@@ -120,6 +120,7 @@ enum Receipt {
 
 fn insert_receipt(
     connection: &Connection,
+    project: Option<ProjectId>,
     id: RequestId,
     receipt: &Receipt,
     limit: usize,
@@ -127,7 +128,7 @@ fn insert_receipt(
     if receipts::count(connection, RequestKind::Workspace)? >= limit as u64 {
         return Err(StoreError::busy("workspace request history is full"));
     }
-    receipts::insert(connection, RequestKind::Workspace, id, receipt)
+    receipts::insert(connection, project, RequestKind::Workspace, id, receipt)
 }
 
 fn accepts_attachment(value: &Instance) -> bool {
@@ -297,19 +298,19 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Workspace, StoreError> {
         let tx = self.connection.write()?;
-        let replayed =
-            receipts::replay(
-                &tx,
-                RequestKind::Workspace,
-                request,
-                |old: Receipt| match old {
-                    Receipt::Remove {
-                        target: previous,
-                        workspace,
-                    } if previous == target => Some(workspace),
-                    _ => None,
-                },
-            )?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Workspace,
+            request,
+            |old: Receipt| match old {
+                Receipt::Remove {
+                    target: previous,
+                    workspace,
+                } if previous == target => Some(workspace),
+                _ => None,
+            },
+        )?;
         if let Some(workspace) = replayed {
             return find(&tx, None, workspace);
         }
@@ -341,6 +342,7 @@ impl ControllerStore {
         value.blocked = Some("waiting for storage deletion".into());
         insert_receipt(
             &tx,
+            self.scope,
             request,
             &Receipt::Remove {
                 target: target.to_owned(),
@@ -382,6 +384,7 @@ pub(crate) fn instance_removing(
         apply_detach(&mut value, &input);
         insert_receipt(
             connection,
+            None,
             input.request_id,
             &Receipt::Detach {
                 attachment: value.id,

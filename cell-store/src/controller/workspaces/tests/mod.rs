@@ -258,7 +258,13 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
         workspace: f.workspace.id,
     };
     for _ in 2..workspace::MAX_NEW_REQUESTS {
-        receipts::insert(&tx, RequestKind::Workspace, RequestId::new(), &receipt)?;
+        receipts::insert(
+            &tx,
+            None,
+            RequestKind::Workspace,
+            RequestId::new(),
+            &receipt,
+        )?;
     }
     tx.commit()?;
     let mut next = f.input(Access::ReadOnly)?;

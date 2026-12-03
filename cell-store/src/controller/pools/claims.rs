@@ -202,7 +202,9 @@ impl ControllerStore {
         }
 
         budget(&tx)?;
-        if receipts::get::<Receipt>(&tx, RequestKind::Pool, request.request_id)?.is_some() {
+        if receipts::get::<Receipt>(&tx, self.scope, RequestKind::Pool, request.request_id)?
+            .is_some()
+        {
             return Err(StoreError::conflict(
                 "request ID belongs to another pool action",
             ));

@@ -248,6 +248,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(ledger) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request,
             |old: Receipt| match old {
@@ -283,6 +284,7 @@ impl ControllerStore {
         insert(&tx, &ledger)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request,
             &Receipt::Create {
@@ -315,6 +317,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(ledger) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request,
             |old: Receipt| match old {
@@ -350,6 +353,7 @@ impl ControllerStore {
         )?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request,
             &Receipt::Remove {
@@ -373,6 +377,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request.request_id,
             |old: Receipt| match old {
@@ -436,6 +441,7 @@ impl ControllerStore {
         save(&tx, &current)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request.request_id,
             &Receipt::Append {
@@ -512,6 +518,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request.request_id,
             |old: Receipt| match old {
@@ -570,6 +577,7 @@ impl ControllerStore {
         save(&tx, &current)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Ledger,
             request.request_id,
             &Receipt::Snapshot {

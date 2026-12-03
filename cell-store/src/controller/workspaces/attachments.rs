@@ -32,6 +32,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Workspace,
             input.request_id,
             |old: Receipt| match old {
@@ -63,6 +64,7 @@ impl ControllerStore {
         apply_detach(&mut value, &input);
         insert_receipt(
             &tx,
+            self.scope,
             input.request_id,
             &Receipt::Detach {
                 attachment: id,
@@ -113,6 +115,7 @@ pub(crate) fn attach(
     cell_protocol::workspace::validate_target(&input.target)?;
     let replayed = receipts::replay(
         connection,
+        scope,
         RequestKind::Workspace,
         input.request_id,
         |old: Receipt| match old {
@@ -159,6 +162,7 @@ pub(crate) fn attach(
     };
     insert_receipt(
         connection,
+        scope,
         input.request_id,
         &Receipt::Attach {
             target: target.to_owned(),

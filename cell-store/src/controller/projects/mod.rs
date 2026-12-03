@@ -90,6 +90,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(project) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Project,
             request.request_id,
             |id: ProjectId| Some(id),
@@ -128,7 +129,13 @@ impl ControllerStore {
             INSERT,
             params![project.id, project.name, records::encode(&project)?],
         )?;
-        receipts::insert(&tx, RequestKind::Project, request.request_id, &project.id)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Project,
+            request.request_id,
+            &project.id,
+        )?;
         tx.commit()?;
         Ok(project)
     }

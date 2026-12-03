@@ -271,6 +271,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     for _ in count..group::MAX_REQUESTS as u64 - 2 {
         insert_receipt(
             &tx,
+            None,
             RequestId::new(),
             &Request::Remove {
                 target: retired.id.to_string(),
@@ -286,7 +287,8 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             .is_err()
     );
     assert!(
-        receipts::get::<Request>(&store.connection, RequestKind::JobGroup, rejected)?.is_none()
+        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, rejected)?
+            .is_none()
     );
     assert!(
         store
@@ -341,8 +343,13 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
             .is_err()
     );
     assert!(
-        receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, refused)?
-            .is_none()
+        receipts::get::<workloads::Request>(
+            &store.connection,
+            None,
+            RequestKind::Workload,
+            refused
+        )?
+        .is_none()
     );
     let first = RequestId::new();
     store.remove_workload(&workload.id.to_string(), first)?;
@@ -396,7 +403,9 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
             .submit_group_job("batch", excess, Valid::create(job("excess")?)?)
             .is_err()
     );
-    assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, excess)?.is_none());
+    assert!(
+        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, excess)?.is_none()
+    );
     assert_eq!(store.list_workloads()?.len(), group::MAX_MEMBERS);
     assert_eq!(
         store.inspect_job_group("batch")?.members.len(),
@@ -459,7 +468,9 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
             .submit_group_job("batch", id, Valid::create(service)?)
             .is_err()
     );
-    assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, id)?.is_none());
+    assert!(
+        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, id)?.is_none()
+    );
     assert!(store.list_workloads()?.is_empty());
     let original = RequestId::new();
     let workload = store.deploy_workload(original, Valid::create(job("existing")?)?)?;

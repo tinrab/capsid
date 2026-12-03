@@ -188,6 +188,7 @@ impl ControllerStore {
     ) -> Result<Backup, StoreError> {
         if let Some(backup) = receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Volume,
             request.request_id,
             |old: Receipt| match old {
@@ -214,6 +215,7 @@ impl ControllerStore {
         )?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request.request_id,
             &Receipt::Backup {
@@ -233,6 +235,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(backup) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request,
             |old: Receipt| match old {
@@ -262,6 +265,7 @@ impl ControllerStore {
         delete_backup(&tx, &backup)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request,
             &Receipt::RemoveBackup {
@@ -431,7 +435,7 @@ impl ControllerStore {
     ) -> Result<Volume, StoreError> {
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        if let Some(volume) = created(&tx, request, &spec, worker)? {
+        if let Some(volume) = created(&tx, self.scope, request, &spec, worker)? {
             return Ok(volume);
         }
 
@@ -481,6 +485,7 @@ impl ControllerStore {
     ) -> Result<Option<Volume>, StoreError> {
         receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Volume,
             request,
             |old: Receipt| match old {
@@ -593,6 +598,7 @@ impl ControllerStore {
         put_volume(&tx, &old)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request.request_id,
             &Receipt::Restore {

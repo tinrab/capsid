@@ -199,7 +199,9 @@ impl ControllerStore {
         let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
         let bound = check_key(&tx, key, authority)?;
-        if let Some(receipt) = receipts::get::<Receipt>(&tx, RequestKind::ManagedSecret, request)? {
+        if let Some(receipt) =
+            receipts::get::<Receipt>(&tx, self.scope, RequestKind::ManagedSecret, request)?
+        {
             if receipt.result.name != name
                 || receipt.expected != expected
                 || !resolve(&tx, key, authority, Some(project), receipt.result.reference)?
@@ -260,7 +262,13 @@ impl ControllerStore {
             expected,
             result: result.clone(),
         };
-        receipts::insert(&tx, RequestKind::ManagedSecret, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::ManagedSecret,
+            request,
+            &receipt,
+        )?;
         tx.commit()?;
         Ok(result)
     }

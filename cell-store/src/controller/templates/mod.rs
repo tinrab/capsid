@@ -358,6 +358,7 @@ impl ControllerStore {
     ) -> Result<Option<Template>, StoreError> {
         receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Template,
             request.request_id,
             |old: Receipt| match old {
@@ -417,6 +418,7 @@ impl ControllerStore {
         )?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Template,
             request.request_id,
             &Receipt::Create {
@@ -435,20 +437,20 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Template, StoreError> {
         let tx = self.connection.write()?;
-        let replayed =
-            receipts::replay(
-                &tx,
-                RequestKind::Template,
-                request,
-                |old: Receipt| match old {
-                    Receipt::Remove { selector, template }
-                        if target == selector || target == template.to_string() =>
-                    {
-                        Some(template)
-                    }
-                    _ => None,
-                },
-            )?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Template,
+            request,
+            |old: Receipt| match old {
+                Receipt::Remove { selector, template }
+                    if target == selector || target == template.to_string() =>
+                {
+                    Some(template)
+                }
+                _ => None,
+            },
+        )?;
         if let Some(template) = replayed {
             return find_template(&tx, template);
         }
@@ -465,6 +467,7 @@ impl ControllerStore {
         save(&tx, &record)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Template,
             request,
             &Receipt::Remove {

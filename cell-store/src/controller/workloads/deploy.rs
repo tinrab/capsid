@@ -84,6 +84,7 @@ fn replayed_deployment(
 ) -> Result<Option<Workload>, StoreError> {
     receipts::replay(
         connection,
+        Some(project),
         RequestKind::Workload,
         id,
         |old: Request| match old {
@@ -96,25 +97,19 @@ fn replayed_deployment(
         },
     )?
     .map(|workload| find_by_id(connection, workload))
-    .transpose()?
-    .map(|workload| {
-        if workload.project == project {
-            Ok(workload)
-        } else {
-            Err(RequestKind::Workload.reused())
-        }
-    })
     .transpose()
 }
 
 fn replayed_scale(
     connection: &Connection,
+    project: Option<ProjectId>,
     target: &str,
     id: RequestId,
     replicas: u16,
 ) -> Result<Option<Workload>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::Workload,
         id,
         |old: Request| match old {
@@ -135,12 +130,14 @@ fn replayed_scale(
 
 fn replayed_rollback(
     connection: &Connection,
+    project: Option<ProjectId>,
     target: &str,
     id: RequestId,
     selected: RevisionId,
 ) -> Result<Option<Workload>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::Workload,
         id,
         |old: Request| match old {
@@ -308,6 +305,7 @@ pub fn deploy_with_source(
     save(tx, &workload)?;
     receipts::insert(
         tx,
+        Some(project),
         RequestKind::Workload,
         id,
         &Request::Deploy {
@@ -399,7 +397,7 @@ impl ControllerStore {
         id: RequestId,
         replicas: u16,
     ) -> Result<Option<Workload>, StoreError> {
-        replayed_scale(&self.connection, target, id, replicas)
+        replayed_scale(&self.connection, self.scope, target, id, replicas)
     }
 
     pub fn scale_workload(
@@ -409,7 +407,7 @@ impl ControllerStore {
         replicas: u16,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_scale(&tx, target, id, replicas)? {
+        if let Some(workload) = replayed_scale(&tx, self.scope, target, id, replicas)? {
             return Ok(workload);
         }
 
@@ -425,6 +423,7 @@ impl ControllerStore {
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             id,
             &Request::Scale {
@@ -445,7 +444,7 @@ impl ControllerStore {
         selected: RevisionId,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_rollback(&tx, target, id, selected)? {
+        if let Some(workload) = replayed_rollback(&tx, self.scope, target, id, selected)? {
             return Ok(workload);
         }
 
@@ -470,6 +469,7 @@ impl ControllerStore {
         save(&tx, &workload)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             id,
             &Request::Rollback {

@@ -153,6 +153,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Workload,
             mutation.request_id,
             |old: workloads::Request| match old {
@@ -208,6 +209,7 @@ impl ControllerStore {
 
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             mutation.request_id,
             &workloads::Request::Autoscale {
@@ -290,6 +292,7 @@ impl ControllerStore {
             };
             receipts::insert(
                 &tx,
+                self.scope,
                 RequestKind::Workload,
                 decision.request_id,
                 &workloads::Request::AutomaticScale {

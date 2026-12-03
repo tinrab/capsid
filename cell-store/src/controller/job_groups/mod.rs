@@ -130,6 +130,7 @@ impl Named for Group {
 
 fn insert_receipt(
     connection: &Connection,
+    project: Option<ProjectId>,
     id: RequestId,
     receipt: &Request,
 ) -> Result<(), StoreError> {
@@ -143,7 +144,7 @@ fn insert_receipt(
         return Err(StoreError::busy("job-group receipt history is full"));
     }
 
-    receipts::insert(connection, RequestKind::JobGroup, id, receipt)
+    receipts::insert(connection, project, RequestKind::JobGroup, id, receipt)
 }
 
 pub fn find(

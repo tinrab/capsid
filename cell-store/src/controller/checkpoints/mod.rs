@@ -218,6 +218,7 @@ fn mutation_target(
 ) -> Result<(Checkpoint, bool), StoreError> {
     let replayed = receipts::replay(
         connection,
+        scope,
         RequestKind::Checkpoint,
         request,
         |old: Receipt| match (kind, old) {
@@ -408,6 +409,7 @@ pub(crate) fn insert(
     )?;
     receipts::insert(
         tx,
+        Some(instance.project),
         RequestKind::Checkpoint,
         request.request_id,
         &Receipt::Create {
@@ -471,6 +473,7 @@ impl ControllerStore {
     ) -> Result<Option<Checkpoint>, StoreError> {
         receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Checkpoint,
             request.request_id,
             |old: Receipt| match old {
@@ -595,6 +598,7 @@ impl ControllerStore {
         save(&tx, &record)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Checkpoint,
             request,
             &Receipt::Restore {
@@ -638,6 +642,7 @@ impl ControllerStore {
 
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Checkpoint,
             request,
             &Receipt::Remove {

@@ -389,6 +389,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(network) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::PrivateNetwork,
             request,
             |old: Receipt| match old {
@@ -464,7 +465,13 @@ impl ControllerStore {
             spec,
             network: network.clone(),
         };
-        receipts::insert(&tx, RequestKind::PrivateNetwork, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::PrivateNetwork,
+            request,
+            &receipt,
+        )?;
         tx.commit()?;
         Ok(network)
     }
@@ -477,6 +484,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(network) = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::PrivateNetwork,
             request,
             |old: Receipt| match old {
@@ -508,7 +516,13 @@ impl ControllerStore {
             target: target.into(),
             network: network.clone(),
         };
-        receipts::insert(&tx, RequestKind::PrivateNetwork, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::PrivateNetwork,
+            request,
+            &receipt,
+        )?;
         tx.commit()?;
         Ok(network)
     }

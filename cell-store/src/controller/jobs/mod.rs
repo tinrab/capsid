@@ -1,6 +1,6 @@
 use cell_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, WorkloadId,
+    OperationKind, ProjectId, RequestId, WorkloadId,
     job::{
         Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},
@@ -192,11 +192,13 @@ pub(crate) fn needs_operator_stop(
 
 fn replayed_retry(
     connection: &Connection,
+    project: Option<ProjectId>,
     target: &str,
     request: &RetryRequest,
 ) -> Result<Option<Workload>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::Workload,
         request.request_id,
         |old: workloads::Request| match old {
@@ -328,8 +330,12 @@ impl ControllerStore {
 
     pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>, StoreError> {
         Ok(
-            match receipts::get::<workloads::Request>(&self.connection, RequestKind::Workload, id)?
-            {
+            match receipts::get::<workloads::Request>(
+                &self.connection,
+                self.scope,
+                RequestKind::Workload,
+                id,
+            )? {
                 Some(workloads::Request::Deploy { job, .. }) => job,
                 Some(workloads::Request::RetryJob { job, .. }) => Some(job),
                 _ => None,
@@ -359,7 +365,7 @@ impl ControllerStore {
         now: &BootTime,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_retry(&tx, target, request)? {
+        if let Some(workload) = replayed_retry(&tx, self.scope, target, request)? {
             return Ok(workload);
         }
 
@@ -383,6 +389,7 @@ impl ControllerStore {
         workloads::save(&tx, &workload)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             request.request_id,
             &workloads::Request::RetryJob {

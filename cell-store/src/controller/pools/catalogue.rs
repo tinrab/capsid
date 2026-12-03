@@ -30,6 +30,7 @@ impl ControllerStore {
     ) -> Result<Option<Pool>, StoreError> {
         previous(
             &self.connection,
+            self.scope,
             request.request_id,
             &records::encode(&request.spec)?,
         )
@@ -46,7 +47,7 @@ impl ControllerStore {
         let spec = spec.into_inner();
         let input = records::encode(&spec)?;
         let tx = self.connection.write()?;
-        if let Some(record) = previous(&tx, request, &input)? {
+        if let Some(record) = previous(&tx, self.scope, request, &input)? {
             return Ok(record);
         }
 
@@ -103,7 +104,7 @@ impl ControllerStore {
             pool: record.id,
             input,
         };
-        receipts::insert(&tx, RequestKind::Pool, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Pool, request, &receipt)?;
         tx.commit()?;
         Ok(record)
     }
@@ -115,7 +116,7 @@ impl ControllerStore {
     ) -> Result<Pool, StoreError> {
         let input = records::encode(&(target, &request.change))?;
         let tx = self.connection.write()?;
-        if let Some(record) = previous(&tx, request.request_id, &input)? {
+        if let Some(record) = previous(&tx, self.scope, request.request_id, &input)? {
             return Ok(record);
         }
 
@@ -154,7 +155,13 @@ impl ControllerStore {
             pool: record.id,
             input,
         };
-        receipts::insert(&tx, RequestKind::Pool, request.request_id, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Pool,
+            request.request_id,
+            &receipt,
+        )?;
         tx.commit()?;
         Ok(record)
     }

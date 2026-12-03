@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -72,6 +73,16 @@ class Token:
         assert result.returncode != 0, f"cell {' '.join(map(str, argv))} succeeded"
         assert contains in result.stderr, result.stderr
         return result.stderr
+
+
+def record_id(value):
+    if "id" in value:
+        return value["id"]
+    nested = [
+        item for item in value.values() if isinstance(item, dict) and "id" in item
+    ]
+    assert len(nested) == 1, value
+    return nested[0]["id"]
 
 
 def fetch(port, path):
@@ -175,7 +186,7 @@ def main():
         nodes = session.json("cluster", "nodes")
         executor = next(node["id"] for node in nodes if node["id"] != controller)
 
-        def token(project, name, role):
+        def token(project, name, role, *extra):
             credentials = root / f"{project}-{name}.json"
             session.command(
                 "--project",
@@ -187,6 +198,7 @@ def main():
                 role,
                 "--credentials",
                 credentials,
+                *extra,
             )
             assert credentials.stat().st_mode & 0o777 == 0o600
             return Token(session, credentials)
@@ -197,8 +209,11 @@ def main():
         alpha_member = token("alpha", "alpha-member", "member")
         alpha_viewer = token("alpha", "alpha-viewer", "viewer")
         beta = token("beta", "beta-admin", "admin")
+        brief = token("alpha", "alpha-brief", "viewer", "--ttl", "1m")
+        brief_expires = time.monotonic() + 60
         # The listener starts once the cluster identity exists.
         session.wait(lambda: listening(api), 30)
+        brief.json("ps")
         whoami = alpha_member.json("whoami")
         assert whoami["principal"]["name"] == "alpha-member", whoami
         checked("credentials_files_reach_the_tls_endpoint_and_whoami_names_the_token")
@@ -238,6 +253,87 @@ def main():
             contains="not found",
         )
         checked("another_projects_records_are_not_found_by_name_or_id")
+
+        # The other kinds of record, each made in alpha under a name beta
+        # also has or could guess, are not found from beta by name or by ID.
+        policy = root / "agent-egress.json"
+        policy.write_text(
+            json.dumps(
+                {
+                    "kind": "policy",
+                    "spec": {
+                        "permissions": [
+                            {
+                                "destination": {"host": "example.com", "port": 443},
+                                "operation": "connect",
+                            }
+                        ],
+                        "limits": {
+                            "concurrent": 2,
+                            "requests": 10,
+                            "bytes": 1024,
+                            "lifetime_seconds": 60,
+                            "idle_seconds": 10,
+                        },
+                    },
+                }
+            )
+        )
+        alpha.command("egress", "put", "agent", "--file", policy)
+        beta.refused("egress", "inspect", "agent", contains="not found")
+        network = record_id(
+            alpha.json("network", "create", "app", "--service", "db:5432")
+        )
+        beta.json("network", "create", "app", "--service", "db:5432")
+        beta.refused("network", "inspect", network, contains="not found")
+        group = record_id(
+            alpha.json("job-group", "create", "batch", "--concurrency", 1)
+        )
+        beta.refused("job-group", "inspect", "batch", contains="not found")
+        beta.refused("job-group", "inspect", group, contains="not found")
+        backup = record_id(
+            alpha.json(
+                "volume", "backup", "create", "data", "--name", "nightly", timeout=300
+            )
+        )
+        beta.refused("volume", "backup", "inspect", backup, contains="not found")
+        run(alpha, "source", node=executor)
+        checkpoint = record_id(
+            alpha.json("checkpoint", "create", "source", "--name", "saved", timeout=300)
+        )
+        beta.refused("checkpoint", "inspect", "saved", contains="not found")
+        beta.refused("checkpoint", "inspect", checkpoint, contains="not found")
+        beta.refused(
+            "checkpoint", "fork", checkpoint, "--name", "taken", contains="not found"
+        )
+        alpha.command("stop", "source", timeout=120)
+        alpha.json("template", "create", "base", "--from", "source", timeout=300)
+        template = record_id(alpha.json("template", "inspect", "base"))
+        beta.refused("template", "inspect", "base", contains="not found")
+        beta.refused("template", "inspect", template, contains="not found")
+        pool_file = root / "pool.toml"
+        pool_file.write_text(
+            'name = "warm"\ntemplate = "base"\nready = 0\nmax_total = 1\n'
+            'lease_ms = 90000\nmax_lease_ms = 120000\negress = "none"\n'
+            'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
+        )
+        pool = record_id(alpha.json("pool", "create", pool_file))
+        beta.refused("pool", "inspect", "warm", contains="not found")
+        beta.refused("pool", "inspect", pool, contains="not found")
+        # beta cannot build a pool on alpha's template either.
+        beta.refused("pool", "create", pool_file, contains="not found")
+        job_file = root / "job.toml"
+        job_file.write_text(
+            'name = "once"\nkind = "job"\ntemplate = "base"\negress = "none"\n'
+            'argv = ["/bin/sh", "-c", "exit 0"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
+        )
+        workload = alpha.json("deploy", job_file)["workload"]["id"]
+        beta.refused("workload", "inspect", "once", contains="not found")
+        beta.refused("workload", "inspect", workload, contains="not found")
+        beta.refused("deploy", job_file, contains="not found")
+        checked("every_kind_of_record_is_not_found_from_another_project")
 
         session.wait(
             lambda: alpha.json("inspect", "web")["observed"].get(
@@ -402,7 +498,9 @@ def main():
 
         session.command("--project", "alpha", "token", "revoke", "alpha-viewer")
         alpha_viewer.refused("ps", contains="invalid or expired token")
-        checked("a_revoked_token_is_refused_on_its_next_request")
+        time.sleep(max(0, brief_expires + 2 - time.monotonic()))
+        brief.refused("ps", contains="invalid or expired token")
+        checked("revoked_and_expired_tokens_are_refused_on_their_next_request")
 
         session.command("project", "set", "beta", "--vcpus", 1)
         stderr = beta.refused(
@@ -421,6 +519,55 @@ def main():
         assert "project beta uses 1 of 1 vCPUs; this needs 1" in stderr, stderr
         checked("a_quota_refuses_a_run_with_the_numbers")
         session.command("project", "set", "beta", "--unset", "vcpus")
+
+        # A rolling update's surge replica that would pass the quota waits
+        # with a blocker, and goes ahead once the quota is lifted.
+        def service(version):
+            path = root / "steady.toml"
+            path.write_text(
+                'name = "steady"\nkind = "service"\ntemplate = "base"\n'
+                'egress = "none"\nreplicas = 1\n'
+                'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
+                f'[environment]\nVERSION = "{version}"\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
+            )
+            return path
+
+        def rollout_phases():
+            replicas = alpha.json("workload", "inspect", "steady")["replicas"]
+            return [
+                entry["replica"]["rollout"]["phase"]
+                for entry in replicas
+                if entry["replica"].get("rollout") is not None
+            ]
+
+        used = next(
+            item["used"]
+            for item in session.json("project", "usage", "alpha")
+            if item["limit"] == "vcpus"
+        )
+        session.command("project", "set", "alpha", "--vcpus", used + 1)
+        alpha.json("deploy", service(1), timeout=300)
+        alpha.command("deploy", "-d", service(2))
+        blocked = session.wait(
+            lambda: next(
+                (
+                    phase
+                    for phase in rollout_phases()
+                    if phase["kind"] == "preparing"
+                    and "project alpha uses" in str(phase.get("blocked"))
+                ),
+                None,
+            ),
+            90,
+        )
+        assert "vCPUs" in blocked["blocked"], blocked
+        session.command("project", "set", "alpha", "--unset", "vcpus")
+        session.wait(
+            lambda: all(phase["kind"] == "succeeded" for phase in rollout_phases()),
+            180,
+        )
+        checked("a_surge_replica_waits_for_the_quota_with_a_blocker")
 
         beta.refused(
             "run",
@@ -459,6 +606,13 @@ def main():
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
+                # Records that hold an instance or a template go first.
+                for project in ("alpha", "beta"):
+                    for kind in ("pool", "workload", "template", "checkpoint"):
+                        for item in session.json("--project", project, kind, "ls"):
+                            session.command(
+                                "--project", project, kind, "rm", record_id(item)
+                            )
                 for instance in session.json("--all-projects", "ps"):
                     session.command("--all-projects", "stop", instance["id"])
                     session.command("--all-projects", "rm", instance["id"])

@@ -3,7 +3,7 @@ mod claims;
 mod members;
 
 use cell_model::{
-    PoolId, RequestId, TemplateId,
+    PoolId, ProjectId, RequestId, TemplateId,
     pool::{self, Pool, State},
 };
 pub use claims::PoolAccess;
@@ -67,12 +67,17 @@ fn budget(connection: &Connection) -> Result<(), StoreError> {
 
 fn previous(
     connection: &Connection,
+    project: Option<ProjectId>,
     request: RequestId,
     input: &str,
 ) -> Result<Option<Pool>, StoreError> {
-    let replayed = receipts::replay(connection, RequestKind::Pool, request, |old: Receipt| {
-        (old.input == input).then_some(old.pool)
-    })?;
+    let replayed = receipts::replay(
+        connection,
+        project,
+        RequestKind::Pool,
+        request,
+        |old: Receipt| (old.input == input).then_some(old.pool),
+    )?;
     if let Some(pool) = replayed {
         return find_pool(connection, pool).map(Some);
     }

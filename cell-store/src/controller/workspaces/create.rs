@@ -24,6 +24,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::Workspace,
             input.request_id,
             |old: Receipt| match old {
@@ -61,6 +62,7 @@ impl ControllerStore {
         };
         insert_receipt(
             &tx,
+            self.scope,
             input.request_id,
             &Receipt::Create {
                 input,

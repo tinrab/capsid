@@ -233,7 +233,9 @@ impl ControllerStore {
     ) -> Result<Child, StoreError> {
         let ChildDefinition { name, spec } = child;
         let tx = self.connection.write()?;
-        if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, request_id)?.is_none() {
+        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
+            .is_none()
+        {
             let budget =
                 parent.spec.children.as_ref().ok_or_else(|| {
                     StoreError::denied("this sandbox declares no children budget")

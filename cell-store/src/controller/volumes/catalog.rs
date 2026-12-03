@@ -51,12 +51,14 @@ pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE 
 
 pub(crate) fn created(
     connection: &Connection,
+    project: Option<ProjectId>,
     request: RequestId,
     spec: &Spec,
     worker: Option<NodeId>,
 ) -> Result<Option<Volume>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::Volume,
         request,
         |old: Receipt| match old {
@@ -131,6 +133,7 @@ pub(crate) fn insert_new(
 pub(crate) fn insert_created(tx: &Connection, volume: &Volume) -> Result<(), StoreError> {
     receipts::insert(
         tx,
+        Some(volume.project),
         RequestKind::Volume,
         volume.request_id,
         &Receipt::Create {
@@ -176,7 +179,7 @@ impl ControllerStore {
         spec: &Spec,
         worker: Option<NodeId>,
     ) -> Result<Option<Volume>, StoreError> {
-        created(&self.connection, request, spec, worker)
+        created(&self.connection, self.scope, request, spec, worker)
     }
 
     pub fn create_volume(
@@ -232,6 +235,7 @@ impl ControllerStore {
     ) -> Result<Option<Volume>, StoreError> {
         receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Volume,
             request,
             |old: Receipt| match old {
@@ -281,6 +285,7 @@ impl ControllerStore {
         put_volume(&tx, &volume)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request,
             &Receipt::Remove {

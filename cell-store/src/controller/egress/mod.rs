@@ -131,12 +131,17 @@ fn current(
 
 fn previous(
     connection: &Connection,
+    project: Option<ProjectId>,
     request: RequestId,
     mutation: &Mutation,
 ) -> Result<Option<Entry>, StoreError> {
-    receipts::replay(connection, RequestKind::Egress, request, |old: Receipt| {
-        (old.mutation == *mutation).then_some(old.result)
-    })
+    receipts::replay(
+        connection,
+        project,
+        RequestKind::Egress,
+        request,
+        |old: Receipt| (old.mutation == *mutation).then_some(old.result),
+    )
 }
 
 impl ControllerStore {
@@ -160,7 +165,7 @@ impl ControllerStore {
         };
         let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
-        if let Some(result) = previous(&tx, request, &mutation)? {
+        if let Some(result) = previous(&tx, self.scope, request, &mutation)? {
             return Ok(result);
         }
 
@@ -233,7 +238,7 @@ impl ControllerStore {
             mutation,
             result: entry.clone(),
         };
-        receipts::insert(&tx, RequestKind::Egress, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt)?;
         tx.commit()?;
         Ok(entry)
     }
@@ -253,7 +258,7 @@ impl ControllerStore {
     ) -> Result<Entry, StoreError> {
         let mutation = Mutation::Remove { reference };
         let tx = self.connection.write()?;
-        if let Some(result) = previous(&tx, request, &mutation)? {
+        if let Some(result) = previous(&tx, self.scope, request, &mutation)? {
             return Ok(result);
         }
 
@@ -272,7 +277,7 @@ impl ControllerStore {
             mutation,
             result: entry.clone(),
         };
-        receipts::insert(&tx, RequestKind::Egress, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt)?;
         tx.commit()?;
         Ok(entry)
     }

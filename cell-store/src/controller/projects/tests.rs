@@ -109,6 +109,44 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     Ok(())
 }
 
+#[test]
+fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let spec = cell_model::volume::Spec {
+        runtime: Default::default(),
+        filesystem: cell_model::volume::Filesystem::Ext4,
+        name: testing::valid_name("data"),
+        size_mib: 32,
+        uid: 0,
+        gid: 0,
+    };
+    let reused = RequestId::new();
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let created = store.create_volume(reused, Valid::create(spec.clone())?)?;
+    assert_eq!(
+        store
+            .create_volume(reused, Valid::create(spec.clone())?)?
+            .id,
+        created.id
+    );
+    let mut other = spec.clone();
+    other.name = testing::valid_name("other");
+    let Err(StoreError::Conflict(different)) = store.create_volume(reused, Valid::create(other)?)
+    else {
+        return Err("a different request under a used ID was accepted".into());
+    };
+
+    store.set_scope(Some(team.id));
+    let Err(StoreError::Conflict(foreign)) = store.create_volume(reused, Valid::create(spec)?)
+    else {
+        return Err("another project's request ID was replayed".into());
+    };
+    assert_eq!(foreign, different);
+    assert!(store.list_volumes()?.is_empty());
+    Ok(())
+}
+
 fn limited(
     store: &mut crate::ControllerStore,
     name: &str,

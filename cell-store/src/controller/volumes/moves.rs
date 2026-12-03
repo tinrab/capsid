@@ -118,6 +118,7 @@ impl ControllerStore {
     ) -> Result<Volume, StoreError> {
         if let Some(volume) = receipts::replay(
             &self.connection,
+            self.scope,
             RequestKind::Volume,
             request.request_id,
             |old: Receipt| match old {
@@ -177,6 +178,7 @@ impl ControllerStore {
         insert_volume(&tx, &new)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Volume,
             request.request_id,
             &Receipt::Move {

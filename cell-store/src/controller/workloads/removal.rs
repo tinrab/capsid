@@ -15,14 +15,19 @@ use crate::{
 impl ControllerStore {
     pub fn remove_workload(&mut self, target: &str, id: RequestId) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        let replayed =
-            receipts::replay(&tx, RequestKind::Workload, id, |old: Request| match old {
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            id,
+            |old: Request| match old {
                 Request::Remove {
                     target: original,
                     workload,
                 } if target == original || target == workload.to_string() => Some(workload),
                 _ => None,
-            })?;
+            },
+        )?;
         if let Some(workload) = replayed {
             return find_by_id(&tx, workload);
         }
@@ -72,6 +77,7 @@ impl ControllerStore {
 
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             id,
             &Request::Remove {

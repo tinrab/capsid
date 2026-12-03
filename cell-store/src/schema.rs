@@ -37,6 +37,7 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS requests (
         kind TEXT NOT NULL,
         request TEXT NOT NULL,
+        project TEXT,
         record TEXT NOT NULL,
         PRIMARY KEY(kind, request)
     );

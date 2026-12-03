@@ -69,9 +69,13 @@ impl ControllerStore {
         secret_sha256: &str,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        if let Some(id) =
-            receipts::replay(&tx, RequestKind::Token, request, |id: TokenId| Some(id))?
-        {
+        if let Some(id) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Token,
+            request,
+            |id: TokenId| Some(id),
+        )? {
             return Err(StoreError::conflict(format!(
                 "request already created token {id}; a token's secret is shown only once"
             )));
@@ -94,7 +98,7 @@ impl ControllerStore {
                 records::encode(token)?
             ],
         )?;
-        receipts::insert(&tx, RequestKind::Token, request, &token.id)?;
+        receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;
         tx.commit()?;
         Ok(())
     }

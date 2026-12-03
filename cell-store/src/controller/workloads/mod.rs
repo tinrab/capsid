@@ -280,7 +280,8 @@ impl ControllerStore {
         id: RequestId,
     ) -> Result<Option<DesiredSelection>, StoreError> {
         Ok(
-            match receipts::get::<Request>(&self.connection, RequestKind::Workload, id)? {
+            match receipts::get::<Request>(&self.connection, self.scope, RequestKind::Workload, id)?
+            {
                 Some(
                     Request::Deploy { selection, .. }
                     | Request::Rollback { selection, .. }

@@ -163,15 +163,19 @@ impl ControllerStore {
 
     pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(group) =
-            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+        if let Some(group) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::JobGroup,
+            id,
+            |old: Request| match old {
                 Request::Cancel {
                     target: accepted,
                     group,
                 } if matches_target(target, &accepted, group) => Some(group),
                 _ => None,
-            })?
-        {
+            },
+        )? {
             return find_by_id(&tx, group);
         }
 
@@ -239,6 +243,7 @@ impl ControllerStore {
 
         insert_receipt(
             &tx,
+            self.scope,
             id,
             &Request::Cancel {
                 target: target.into(),
@@ -251,15 +256,19 @@ impl ControllerStore {
 
     pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(group) =
-            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+        if let Some(group) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::JobGroup,
+            id,
+            |old: Request| match old {
                 Request::Remove {
                     target: accepted,
                     group,
                 } if matches_target(target, &accepted, group) => Some(group),
                 _ => None,
-            })?
-        {
+            },
+        )? {
             return find_by_id(&tx, group);
         }
 
@@ -292,6 +301,7 @@ impl ControllerStore {
 
         insert_receipt(
             &tx,
+            self.scope,
             id,
             &Request::Remove {
                 target: target.into(),

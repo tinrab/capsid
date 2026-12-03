@@ -1,15 +1,16 @@
-use cell_model::RequestId;
+use cell_model::{ProjectId, RequestId};
 use rusqlite::{
-    Connection, ToSql, params,
+    Connection, OptionalExtension, ToSql, params,
     types::{ToSqlOutput, ValueRef},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{StoreError, records};
 
-const SELECT: &str = "SELECT record FROM requests WHERE kind=?1 AND request=?2";
+const SELECT: &str = "SELECT project, record FROM requests WHERE kind=?1 AND request=?2";
 
-const INSERT: &str = "INSERT INTO requests (kind, request, record) VALUES (?1, ?2, ?3)";
+const INSERT: &str =
+    "INSERT INTO requests (kind, request, project, record) VALUES (?1, ?2, ?3, ?4)";
 
 const COUNT: &str = "SELECT COUNT(*) FROM requests WHERE kind=?1";
 
@@ -89,21 +90,44 @@ impl ToSql for RequestKind {
     }
 }
 
+// A request ID that another project used is reported as reused, the same way
+// a different request under that ID is, so the reply says nothing about it.
+// A receipt the controller wrote on its own, or a lookup outside any project,
+// carries no project and matches any.
 pub(crate) fn get<T: DeserializeOwned>(
     connection: &Connection,
+    project: Option<ProjectId>,
     kind: RequestKind,
     request: RequestId,
 ) -> Result<Option<T>, StoreError> {
-    records::get(connection, SELECT, params![kind, request])
+    let row = connection
+        .prepare_cached(SELECT)?
+        .query_row(params![kind, request], |row| {
+            Ok((
+                row.get::<_, Option<ProjectId>>(0)?,
+                row.get::<_, String>(1)?,
+            ))
+        })
+        .optional()?;
+    let Some((owner, record)) = row else {
+        return Ok(None);
+    };
+    if let (Some(owner), Some(project)) = (owner, project)
+        && owner != project
+    {
+        return Err(kind.reused());
+    }
+    records::decode(&record).map(Some)
 }
 
 pub(crate) fn replay<R: DeserializeOwned, T>(
     connection: &Connection,
+    project: Option<ProjectId>,
     kind: RequestKind,
     request: RequestId,
     select: impl FnOnce(R) -> Option<T>,
 ) -> Result<Option<T>, StoreError> {
-    match get(connection, kind, request)? {
+    match get(connection, project, kind, request)? {
         None => Ok(None),
         Some(receipt) => select(receipt).map(Some).ok_or_else(|| kind.reused()),
     }
@@ -111,6 +135,7 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
 
 pub(crate) fn insert<T: Serialize + ?Sized>(
     connection: &Connection,
+    project: Option<ProjectId>,
     kind: RequestKind,
     request: RequestId,
     receipt: &T,
@@ -118,6 +143,7 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     connection.prepare_cached(INSERT)?.execute(params![
         kind,
         request,
+        project,
         records::encode(receipt)?
     ])?;
     Ok(())

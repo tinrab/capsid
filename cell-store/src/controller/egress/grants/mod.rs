@@ -6,7 +6,9 @@ use cell_egress::{
     access::{Definition, Limits, Policy},
     grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
 };
-use cell_model::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId};
+use cell_model::{
+    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, ProjectId, RequestId,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -117,12 +119,17 @@ fn save_operation(connection: &Connection, reservation: &Reservation) -> Result<
 
 fn previous(
     connection: &Connection,
+    project: Option<ProjectId>,
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>, StoreError> {
-    let replayed = receipts::replay(connection, RequestKind::EgressGrant, id, |old: Receipt| {
-        (old.change == *change).then_some(old.grant)
-    })?;
+    let replayed = receipts::replay(
+        connection,
+        project,
+        RequestKind::EgressGrant,
+        id,
+        |old: Receipt| (old.change == *change).then_some(old.grant),
+    )?;
     // Return present authority: replaying an old receipt cannot resurrect access.
     replayed.map(|grant| load(connection, grant)).transpose()
 }

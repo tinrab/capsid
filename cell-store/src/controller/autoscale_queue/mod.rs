@@ -1,5 +1,5 @@
 use cell_model::{
-    DesiredState, ObservedState, RequestId, WorkloadId,
+    DesiredState, ObservedState, ProjectId, RequestId, WorkloadId,
     autoscale::{
         Control, Decision, Mode, Source,
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
@@ -122,11 +122,13 @@ fn selected<'a>(
 
 fn replayed_mutation(
     connection: &Connection,
+    project: Option<ProjectId>,
     target: &str,
     mutation: &Mutation,
 ) -> Result<Option<State>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::Workload,
         mutation.request_id,
         |old: workloads::Request| match old {
@@ -324,7 +326,7 @@ impl ControllerStore {
         now: &BootTime,
     ) -> Result<State, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(state) = replayed_mutation(&tx, target, mutation)? {
+        if let Some(state) = replayed_mutation(&tx, self.scope, target, mutation)? {
             return Ok(state);
         }
 
@@ -334,6 +336,7 @@ impl ControllerStore {
         put(&tx, workload.id, &state)?;
         receipts::insert(
             &tx,
+            self.scope,
             RequestKind::Workload,
             mutation.request_id,
             &workloads::Request::Queue {

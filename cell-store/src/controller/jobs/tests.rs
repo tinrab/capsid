@@ -412,8 +412,13 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
         cell_model::job::group::MAX_RETAINED_RUNS
     );
     assert!(
-        receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, rejected)?
-            .is_none()
+        receipts::get::<workloads::Request>(
+            &store.connection,
+            None,
+            RequestKind::Workload,
+            rejected
+        )?
+        .is_none()
     );
     assert_eq!(
         store.retry_job("batch", &retry(last_request), &now)?,

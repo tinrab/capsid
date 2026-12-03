@@ -81,7 +81,7 @@ impl ControllerStore {
             scope: request.scope.clone(),
         };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, request.request_id, &change)? {
+        if let Some(grant) = previous(&tx, self.scope, request.request_id, &change)? {
             return Ok(grant);
         }
 
@@ -126,7 +126,13 @@ impl ControllerStore {
             change,
             grant: grant.id,
         };
-        receipts::insert(&tx, RequestKind::EgressGrant, request.request_id, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::EgressGrant,
+            request.request_id,
+            &receipt,
+        )?;
         tx.commit()?;
         Ok(grant)
     }
@@ -141,7 +147,7 @@ impl ControllerStore {
             handle: handle.clone(),
         };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, request, &change)? {
+        if let Some(grant) = previous(&tx, self.scope, request, &change)? {
             return Ok(grant);
         }
 
@@ -154,7 +160,7 @@ impl ControllerStore {
             change,
             grant: grant.id,
         };
-        receipts::insert(&tx, RequestKind::EgressGrant, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::EgressGrant, request, &receipt)?;
         tx.commit()?;
         Ok(grant)
     }
@@ -167,7 +173,7 @@ impl ControllerStore {
     ) -> Result<Grant, StoreError> {
         let change = Change::Revoke { grant: id };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, request, &change)? {
+        if let Some(grant) = previous(&tx, self.scope, request, &change)? {
             return Ok(grant);
         }
 
@@ -180,7 +186,7 @@ impl ControllerStore {
         grant.observed_ms = now_ms;
         save(&tx, &grant)?;
         let receipt = Receipt { change, grant: id };
-        receipts::insert(&tx, RequestKind::EgressGrant, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::EgressGrant, request, &receipt)?;
         tx.commit()?;
         Ok(grant)
     }

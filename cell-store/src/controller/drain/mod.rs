@@ -78,6 +78,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
+            self.scope,
             RequestKind::NodePolicy,
             request,
             |previous: Mutation| (previous == input).then_some(()),
@@ -104,7 +105,7 @@ impl ControllerStore {
                 mode,
             };
             tx.execute(PUT_POLICY, params![node, records::encode(&value)?])?;
-            receipts::insert(&tx, RequestKind::NodePolicy, request, &input)?;
+            receipts::insert(&tx, self.scope, RequestKind::NodePolicy, request, &input)?;
         }
 
         tx.commit()?;

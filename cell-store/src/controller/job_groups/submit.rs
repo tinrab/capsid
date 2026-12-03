@@ -16,12 +16,14 @@ const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
 fn submitted(
     connection: &Connection,
+    project: Option<ProjectId>,
     target: &str,
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
     receipts::replay(
         connection,
+        project,
         RequestKind::JobGroup,
         id,
         |old: Request| match old {
@@ -47,7 +49,7 @@ impl ControllerStore {
         id: RequestId,
         spec: &Spec,
     ) -> Result<Option<Workload>, StoreError> {
-        submitted(&self.connection, target, id, spec)
+        submitted(&self.connection, self.scope, target, id, spec)
     }
 
     pub fn create_job_group(
@@ -57,15 +59,19 @@ impl ControllerStore {
     ) -> Result<Group, StoreError> {
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        if let Some(group) =
-            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+        if let Some(group) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::JobGroup,
+            id,
+            |old: Request| match old {
                 Request::Create {
                     spec: accepted,
                     group,
                 } if accepted == spec => Some(group),
                 _ => None,
-            })?
-        {
+            },
+        )? {
             return find_by_id(&tx, group);
         }
 
@@ -98,6 +104,7 @@ impl ControllerStore {
         )?;
         insert_receipt(
             &tx,
+            self.scope,
             id,
             &Request::Create {
                 spec,
@@ -134,7 +141,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        if let Some(workload) = submitted(&tx, target, id, &spec)? {
+        if let Some(workload) = submitted(&tx, self.scope, target, id, &spec)? {
             return Ok(workload);
         }
 
@@ -162,7 +169,9 @@ impl ControllerStore {
             ));
         }
 
-        if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, id)?.is_some() {
+        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, id)?
+            .is_some()
+        {
             return Err(StoreError::conflict(
                 "submission ID already belongs to an ordinary workload request",
             ));
@@ -190,6 +199,7 @@ impl ControllerStore {
         )?;
         insert_receipt(
             &tx,
+            self.scope,
             id,
             &Request::Submit {
                 target: target.into(),
