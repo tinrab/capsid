@@ -32,9 +32,6 @@ pub struct SupervisorConfig {
     pub restricted_context: Option<gateway::Context>,
 
     #[serde(default)]
-    pub(crate) template: Option<cell_model::TemplateId>,
-
-    #[serde(default)]
     pub(crate) restore: Option<RestoreSource>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -80,7 +77,7 @@ impl SupervisorConfig {
                 DiskSource::Checkpoint
             } else if self.require_existing_disk {
                 DiskSource::Existing
-            } else if self.template.is_some() {
+            } else if self.spec.template.is_some() {
                 DiskSource::Template
             } else {
                 DiskSource::Empty

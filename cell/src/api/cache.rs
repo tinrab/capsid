@@ -10,11 +10,19 @@ use cell_model::{
 use serde::Serialize;
 
 use super::ApiState;
-use crate::error::Result;
+use crate::{
+    error::{Error, Result},
+    supervisor::snapshot,
+};
 
 pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<CacheUsage>> {
-    let cache = state.cache;
-    let usage = tokio::task::spawn_blocking(move || cache.lock()?.usage()).await??;
+    let (cache, root) = (state.cache, state.root);
+    let usage = tokio::task::spawn_blocking(move || {
+        let mut usage = cache.lock()?.usage()?;
+        (usage.snapshots, usage.snapshot_bytes) = snapshot::usage(&root)?;
+        Ok::<_, Error>(usage)
+    })
+    .await??;
     Ok(Json(usage))
 }
 

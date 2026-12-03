@@ -207,6 +207,11 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                     out,
                     "{} bytes stored, {} reserved, limit {}, {} leases",
                     usage.used_bytes, usage.reserved_bytes, usage.limit_bytes, usage.leases
+                )?;
+                writeln!(
+                    out,
+                    "{} boot snapshots, {} bytes",
+                    usage.snapshots, usage.snapshot_bytes
                 )
             })?;
         }

@@ -10,7 +10,7 @@ use cell_host::IgnoreNotFound;
 use cell_model::{
     InstanceSpec, RunSpec, TemplateId,
     checkpoint::Artifact,
-    template::{Manifest, State, Template},
+    template::{self, Manifest, State, Template},
     versions,
 };
 use cell_protocol::{ContentDigest, Hasher};
@@ -38,10 +38,14 @@ pub(crate) fn select(
     }
 
     let image = PreparedImage::open(root, &record.image)?;
-    let spec = super::resolve(record, run, &image)?;
+    let mut spec = super::resolve(record, run, &image)?;
     let manifest = ContentDigest::read(open_file(
         &directory(root, record.id).join("manifest.json"),
     )?)?;
+    spec.template = Some(template::Disk {
+        id: record.id,
+        manifest: manifest.clone(),
+    });
     Ok((manifest, spec))
 }
 
@@ -56,7 +60,7 @@ impl Lock {
         Self::open(root, id, false)
     }
 
-    fn read(root: &Path, id: TemplateId) -> Result<Self> {
+    pub(crate) fn read(root: &Path, id: TemplateId) -> Result<Self> {
         Self::open(root, id, true)
     }
 

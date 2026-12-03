@@ -16,7 +16,7 @@ use crate::{
     mounts::{Access, validate_disjoint},
     private_network::{Attachment, tcp_ports},
     restart::Policy,
-    validate_secret_bindings,
+    template, validate_secret_bindings,
 };
 
 pub const MAX_ARGS: usize = 128;
@@ -378,6 +378,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<bundle::Mount>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<template::Disk>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
 
@@ -424,6 +427,12 @@ impl InstanceSpec {
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
+        if self.template.is_some() && self.runtime != Runtime::Firecracker {
+            return Err(Error::unsupported(
+                "filesystem templates require the firecracker runtime",
+            ));
+        }
+
         if let Some(attachment) = &self.private_network {
             attachment.validate()?;
         }

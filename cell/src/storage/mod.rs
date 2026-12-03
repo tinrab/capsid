@@ -463,6 +463,8 @@ impl CacheLock {
             leases: leases.len(),
             objects: inodes.len(),
             reserved_objects: reserved.objects,
+            snapshots: 0,
+            snapshot_bytes: 0,
         })
     }
 

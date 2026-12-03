@@ -472,7 +472,7 @@ impl Attempt<'_> {
             ));
         }
 
-        if let Some(template) = config.template {
+        if let Some(template) = config.spec.template.as_ref().map(|disk| disk.id) {
             files::instantiate(self.state, template, &config.spec, disk)?;
             if config.mode == RuntimeMode::Jailed {
                 cell_host::chown_nobody(disk)?;

@@ -1,7 +1,7 @@
 use cell_model::{
     RequestId, RevisionId, Source,
     run::RunSource,
-    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
+    workload::{Acquisition, AcquisitionState, Lifecycle, Revision},
 };
 use rusqlite::{Connection, params};
 
@@ -62,7 +62,6 @@ pub(crate) fn accept_template(
     };
     super::templates::admit_source(connection, selection)?;
     if !matches!(revision.spec.launch.source, Source::Template(_))
-        || !matches!(revision.spec.placement, Placement::Local)
         || spec.egress != revision.spec.launch.egress
         || spec.mounts != revision.mounts
         || spec.workspaces != revision.workspaces

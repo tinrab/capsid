@@ -750,7 +750,6 @@ def main():
             env={
                 **os.environ,
                 "CELL_PRIVATE_HOST_NETNS": os.readlink("/proc/self/ns/net"),
-                "CELL_OUTBOUND_HOST_NETNS": os.readlink("/proc/self/ns/net"),
             },
         ).returncode
     lab(args)

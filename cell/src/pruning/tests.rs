@@ -76,6 +76,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             auto_remove: false,
             mounts: Vec::new(),
             bundles: Vec::new(),
+            template: None,
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("stopped"),
@@ -139,7 +140,6 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         &directory.supervisor(),
         &SupervisorConfig {
             restricted_context: None,
-            template: None,
             restore: None,
             startup_workspaces: Vec::new(),
             private_context: None,

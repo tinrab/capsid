@@ -13,7 +13,7 @@ use cell_host::{
 };
 use cell_identity::{Identity, PeerDigest};
 use cell_model::{
-    AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
+    AttemptId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
     cluster::{Labels, Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
     management::Desired,
@@ -43,6 +43,7 @@ use crate::{
     error::{Error, Result},
     guest::{self, GuestReply},
     image,
+    template::transfer::{self, Part},
     workspace::data::{self, Source},
 };
 
@@ -99,6 +100,17 @@ pub(crate) struct Image {
 pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
+    Template(TemplateChunk),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TemplateChunk {
+    pub(crate) session: WorkerSession,
+    pub(crate) instance: InstanceId,
+    pub(crate) template: TemplateId,
+    pub(crate) part: Part,
+    pub(crate) offset: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -383,6 +395,7 @@ impl Worker<'_> {
                 .map(|polled| Reply::Polled(Box::new(polled))),
             Call::Asset(Artifact::Image(request)) => self.asset(&request).map(Reply::Bytes),
             Call::Asset(Artifact::Bundle(request)) => self.bundle(&request).map(Reply::Bytes),
+            Call::Asset(Artifact::Template(request)) => self.template(&request).map(Reply::Bytes),
         }
     }
 
@@ -602,6 +615,31 @@ impl Worker<'_> {
                 ));
             }
             bundle::read_chunk(root, &request.bundle, request.offset, CHUNK_BYTES)
+        })
+    }
+
+    fn template(self, request: &TemplateChunk) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            let instance = store.find_instance(request.instance)?;
+            if instance.worker != Some(request.session.node)
+                || instance.spec.template.as_ref().map(|disk| disk.id) != Some(request.template)
+            {
+                return Err(Error::denied(
+                    "template does not belong to an assigned worker instance",
+                ));
+            }
+            match request.part {
+                Part::Manifest => transfer::read_manifest(root, request.template),
+                Part::Disk => transfer::read_extent(root, request.template, request.offset),
+            }
         })
     }
 }

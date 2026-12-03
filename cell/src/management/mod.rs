@@ -358,7 +358,6 @@ impl Controller {
             request: boot.request,
             config: SupervisorConfig {
                 restricted_context: None,
-                template: None,
                 restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,

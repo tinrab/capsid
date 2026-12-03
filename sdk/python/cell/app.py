@@ -180,11 +180,6 @@ class App:
                 "cluster functions take no warm pools or secrets yet: pools stay "
                 "on one host, and workers run no managed secrets"
             )
-        if self.cluster and packages and egress != "public":
-            raise ValueError(
-                "a cluster function installs its packages in each sandbox, "
-                'which needs egress="public"'
-            )
         options = Options(
             image=image or self.image,
             packages=packages,
@@ -221,17 +216,6 @@ class App:
             if roots:
                 root = roots.pop()
                 self._code = self._push(lambda target: bundle.stage(root, target))
-            if self.cluster:
-                if any(f.options.packages for f in self.functions.values()):
-                    import warnings
-
-                    warnings.warn(
-                        "templates stay on one host, so each cluster call installs "
-                        "its packages with pip before it runs",
-                        stacklevel=3,
-                    )
-                yield self
-                return
             for declared in self.functions.values():
                 options = declared.options
                 if (
@@ -669,12 +653,17 @@ class _Group:
     def _definition(self, member, bundles, environment):
         options = self.function.options
         app = self.function.app
+        source = app._source(options)
+        if source[0] == "--template":
+            source_line = f"template = {json.dumps(source[1])}"
+        else:
+            source_line = f"image = {json.dumps(source[0])}"
         lines = [
             f"name = {json.dumps(member)}",
             'kind = "job"',
-            f"image = {json.dumps(options.image)}",
+            source_line,
             f"egress = {json.dumps(options.egress)}",
-            f"argv = {json.dumps(_cluster_command(options))}",
+            f"argv = {json.dumps(RUNNER)}",
             f"working_directory = {json.dumps(CODE)}",
             "[environment]",
             *(
@@ -743,15 +732,6 @@ class ClusterCall:
         if not instance:
             return ""
         return self.group.cli.output("logs", instance).decode(errors="replace")
-
-
-def _cluster_command(options):
-    if not options.packages:
-        return RUNNER
-    import shlex
-
-    install = shlex.join([*PIP_INSTALL, *options.packages])
-    return ["sh", "-c", f"{install} && exec {shlex.join(RUNNER)}"]
 
 
 def _finished(member):

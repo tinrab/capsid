@@ -399,6 +399,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
         bundles: settings.bundles,
+        template: None,
         private_network: settings.private_network,
         secret_environment: settings.secret_environment,
         ledgers: settings.ledgers,

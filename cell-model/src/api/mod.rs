@@ -179,4 +179,9 @@ pub struct CacheUsage {
     pub objects: usize,
 
     pub reserved_objects: usize,
+
+    // Boot snapshots are kept beside the cache, under their own budget.
+    pub snapshots: usize,
+
+    pub snapshot_bytes: u64,
 }

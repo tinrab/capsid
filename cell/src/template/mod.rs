@@ -1,5 +1,6 @@
 pub(crate) mod controller;
 pub(crate) mod files;
+pub(crate) mod transfer;
 
 use cell_model::{InstanceSpec, RunSpec, template::Template};
 pub(crate) use controller::Controller;

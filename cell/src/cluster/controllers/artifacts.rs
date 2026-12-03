@@ -8,7 +8,10 @@ use std::{
 
 use cell_host::{StateLayout, diagnostic};
 use cell_identity::Identity;
-use cell_model::TransferId;
+use cell_model::{
+    TemplateId, TransferId,
+    template::{self, Manifest},
+};
 use cell_protocol::{ContentDigest, ErrorReport};
 use cell_store::{Authority, ControllerStore, ReplicatedConnection, referenced_images};
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,7 @@ use crate::{
     error::{Error, Result},
     image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
+    template::transfer::{self, Part},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -37,6 +41,11 @@ pub(crate) enum Fetch {
         bundle: ContentDigest,
         offset: u64,
     },
+    Template {
+        template: TemplateId,
+        part: Part,
+        offset: u64,
+    },
 }
 
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
@@ -51,6 +60,16 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
         Fetch::Bundle { bundle, offset } => {
             return bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES);
         }
+        Fetch::Template {
+            template,
+            part: Part::Manifest,
+            ..
+        } => return transfer::read_manifest(root, template),
+        Fetch::Template {
+            template,
+            part: Part::Disk,
+            offset,
+        } => return transfer::read_extent(root, template, offset),
     };
     let directory = root.image(&image);
     let manifest = std::fs::read(directory.manifest())?;
@@ -107,7 +126,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, bundles, peers) = {
+    let (missing, bundles, templates, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let controller = ReplicatedConnection::open_controller(&authority)?;
@@ -115,16 +134,25 @@ async fn replicate(
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
-            let bundles: Vec<_> =
-                bundle::controller_references(&ControllerStore::open(&authority)?)?
-                    .into_iter()
-                    .filter(|id| !root.bundle(id).is_file())
-                    .collect();
-            Ok((missing, bundles, controller.peer_addresses()))
+            let store = ControllerStore::open(&authority)?;
+            let bundles: Vec<_> = bundle::controller_references(&store)?
+                .into_iter()
+                .filter(|id| !root.bundle(id).is_file())
+                .collect();
+            // A template is captured on one controller; the others copy it so
+            // that whichever leads can start instances from it.
+            let templates: Vec<_> = store
+                .list_templates()?
+                .into_iter()
+                .filter(|record| record.state == template::State::Ready)
+                .filter_map(|record| record.manifest.map(|manifest| (record.id, manifest)))
+                .filter(|(id, _)| !transfer::present(&root, *id))
+                .collect();
+            Ok((missing, bundles, templates, controller.peer_addresses()))
         })
         .await??
     };
-    if (missing.is_empty() && bundles.is_empty()) || peers.is_empty() {
+    if (missing.is_empty() && bundles.is_empty() && templates.is_empty()) || peers.is_empty() {
         return Ok(());
     }
 
@@ -172,6 +200,23 @@ async fn replicate(
         }
     }
 
+    for (id, manifest) in templates {
+        let mut reports = Vec::new();
+        for peer in &peers {
+            match fetch_template(root, connections, &identity, peer, id, &manifest).await {
+                Ok(()) => {
+                    reports.clear();
+                    break;
+                }
+                Err(error) => reports.push(format!("{peer}: {}", error.report())),
+            }
+        }
+
+        if !reports.is_empty() {
+            unavailable.push(format!("template {id} ({})", reports.join("; ")));
+        }
+    }
+
     if !unavailable.is_empty() {
         return Err(Error::not_found(format!(
             "unavailable from every peer: {}",
@@ -214,6 +259,32 @@ async fn fetch_bundle(
     // Storing checks the stream against its identity.
     tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
     Ok(())
+}
+
+async fn fetch_template(
+    root: &Path,
+    connections: &ControllerConnections,
+    identity: &Identity,
+    peer: &str,
+    id: TemplateId,
+    manifest: &Manifest,
+) -> Result<()> {
+    let fetch = |part, offset| Fetch::Template {
+        template: id,
+        part,
+        offset,
+    };
+    let bytes = request(connections, identity, peer, &fetch(Part::Manifest, 0)).await?;
+    let mut receiver = tokio::task::block_in_place(|| {
+        transfer::Receiver::create(root, &transfer::Expected::Record(id, manifest), bytes)
+    })?;
+    let mut offset = 0;
+    while offset < receiver.size() {
+        let reply = request(connections, identity, peer, &fetch(Part::Disk, offset)).await?;
+        offset = tokio::task::block_in_place(|| receiver.write(offset, &reply))?;
+    }
+
+    tokio::task::block_in_place(|| receiver.finish())
 }
 
 async fn request(

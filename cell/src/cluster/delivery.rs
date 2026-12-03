@@ -11,6 +11,7 @@ use cell_model::{
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
+    template::Disk,
     time::UnixMillis,
 };
 use cell_protocol::{ContentDigest, ErrorReport, reason};
@@ -18,7 +19,9 @@ use cell_store::WorkerJournal;
 use tokio::task::JoinSet;
 
 use super::{
-    dispatch::{Artifact, Asset, BundleChunk, CHUNK_BYTES, Image, Polled, WorkerPoll},
+    dispatch::{
+        Artifact, Asset, BundleChunk, CHUNK_BYTES, Image, Polled, TemplateChunk, WorkerPoll,
+    },
     membership::load_membership,
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
@@ -29,6 +32,7 @@ use crate::{
     image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     supervisor::snapshot,
+    template::transfer::{self, Part},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -132,8 +136,21 @@ impl Downloads {
             .map(|mount| mount.bundle)
             .collect();
         bundle::sweep(&self.root, &referenced)?;
+        let templates = journal
+            .list_execution_instances()?
+            .into_iter()
+            .filter_map(|instance| instance.spec.template.map(|disk| disk.id))
+            .collect();
+        transfer::sweep(&self.root, &templates)?;
         snapshot::sweep(&self.root)?;
         Ok(())
+    }
+
+    fn fetch_template(&mut self, session: WorkerSession, instance: InstanceId, disk: Disk) {
+        self.active = Some((instance, None));
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { fetch_template(&root, session, instance, &disk).await });
     }
 
     fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
@@ -192,6 +209,16 @@ impl SessionWork<Assignment> for Downloads {
         if self.active.is_none() && control_error.is_none() {
             match missing_bundle(&self.root) {
                 Ok(Some((instance, id))) => self.fetch(assignment.session, instance, id),
+                Ok(None) => {}
+                Err(error) => self.download_error = Some(error.report().to_string()),
+            }
+        }
+
+        if self.active.is_none() && control_error.is_none() {
+            match missing_template(&self.root) {
+                Ok(Some((instance, disk))) => {
+                    self.fetch_template(assignment.session, instance, disk);
+                }
                 Ok(None) => {}
                 Err(error) => self.download_error = Some(error.report().to_string()),
             }
@@ -338,6 +365,65 @@ fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
                 .find(|mount| !root.bundle(&mount.bundle).is_file())
                 .map(|mount| (instance.id, mount.bundle.clone()))
         }))
+}
+
+fn missing_template(root: &Path) -> Result<Option<(InstanceId, Disk)>> {
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    Ok(journal
+        .list_execution_instances()?
+        .into_iter()
+        .filter(|instance| instance.desired == DesiredState::Running)
+        .find_map(|instance| {
+            instance
+                .spec
+                .template
+                .filter(|disk| !transfer::present(root, disk.id))
+                .map(|disk| (instance.id, disk))
+        }))
+}
+
+async fn fetch_template(
+    root: &Path,
+    session: WorkerSession,
+    instance: InstanceId,
+    disk: &Disk,
+) -> Result<()> {
+    let member = load_membership(root, Role::Worker)?;
+    let request = |part, offset| {
+        Artifact::Template(TemplateChunk {
+            session,
+            instance,
+            template: disk.id,
+            part,
+            offset,
+        })
+    };
+    let manifest = transport::request_bytes(
+        root,
+        &member.cluster,
+        Some(member.credentials()),
+        Route::Artifact,
+        &request(Part::Manifest, 0),
+    )
+    .await?;
+    let mut receiver =
+        tokio::task::block_in_place(|| {
+            transfer::Receiver::create(root, &transfer::Expected::Instance(disk), manifest)
+        })?;
+    let mut offset = 0;
+    while offset < receiver.size() {
+        let reply = transport::request_bytes(
+            root,
+            &member.cluster,
+            Some(member.credentials()),
+            Route::Artifact,
+            &request(Part::Disk, offset),
+        )
+        .await?;
+        offset = tokio::task::block_in_place(|| receiver.write(offset, &reply))?;
+    }
+
+    tokio::task::block_in_place(|| receiver.finish())
 }
 
 async fn fetch_bundle(

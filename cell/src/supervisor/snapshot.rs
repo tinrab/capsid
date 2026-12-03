@@ -121,7 +121,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
     let spec = &config.spec;
     let template = match launch.disk {
         DiskSource::Empty => None,
-        DiskSource::Template => config.template,
+        DiskSource::Template => config.spec.template.as_ref().map(|disk| disk.id),
         DiskSource::Existing | DiskSource::Checkpoint => return Ok(None),
     };
     if !matches!(config.runtime, RuntimeConfig::Firecracker(_))
@@ -468,6 +468,15 @@ fn list(state: &Path) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
         snapshots.push((path, used, bytes));
     }
     Ok(snapshots)
+}
+
+// The number of snapshots this host keeps and the bytes they hold.
+pub(crate) fn usage(state: &Path) -> Result<(usize, u64)> {
+    let snapshots = list(state)?;
+    Ok((
+        snapshots.len(),
+        snapshots.iter().map(|(_, _, bytes)| *bytes).sum(),
+    ))
 }
 
 fn discard(state: &Path, key: &ContentDigest) -> Result<()> {

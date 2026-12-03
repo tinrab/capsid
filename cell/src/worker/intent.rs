@@ -36,10 +36,6 @@ pub trait IntentStore {
         ))
     }
 
-    fn template_source(&self, _instance: InstanceId) -> Result<Option<cell_model::TemplateId>> {
-        Ok(None)
-    }
-
     fn checkpoint_capture_pending(&self, _instance: InstanceId) -> Result<bool> {
         Ok(false)
     }
@@ -118,11 +114,6 @@ impl IntentStore for ControllerStore {
             grant: grant.id,
             scope: grant.scope,
         })
-    }
-
-    fn template_source(&self, instance: InstanceId) -> Result<Option<cell_model::TemplateId>> {
-        self.get_template_launch_source(instance)
-            .map_err(Error::from)
     }
 
     fn checkpoint_capture_pending(&self, instance: InstanceId) -> Result<bool> {

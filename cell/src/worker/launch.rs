@@ -191,7 +191,6 @@ impl Worker {
             } else {
                 None
             },
-            template: store.template_source(instance.id)?,
             restore: store.checkpoint_restore_source(instance.id, instance.attempt)?,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,

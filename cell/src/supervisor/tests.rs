@@ -16,7 +16,6 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     private_directory(&directory)?;
     let config = SupervisorConfig {
         restricted_context: None,
-        template: None,
         restore: None,
         startup_workspaces: Vec::new(),
         private_context: None,
@@ -38,6 +37,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             auto_remove: false,
             mounts: Vec::new(),
             bundles: Vec::new(),
+            template: None,
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("cancelled"),

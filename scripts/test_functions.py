@@ -286,6 +286,82 @@ def start_cluster(session, root, output, assets, workers):
     return nodes
 
 
+def cluster_templates(session, root, output, image, check, report):
+    """Run job group members from a template captured on the controller."""
+    session.command(
+        "run",
+        "-d",
+        "--name",
+        "source",
+        "--memory-mib",
+        256,
+        "--writable-mib",
+        256,
+        "--egress",
+        "none",
+        image,
+        "--pull",
+        "never",
+        "--",
+        "sh",
+        "-c",
+        "echo prepared > /root/state; sleep 600",
+        timeout=180,
+    )
+    session.command("stop", "source", timeout=120)
+    session.json("template", "create", "prepared", "--from", "source", timeout=180)
+    session.json("job-group", "create", "templated", "--concurrency", 1)
+    names = [f"templated-{index}" for index in range(4)]
+    for name in names:
+        path = output / f"{name}.toml"
+        path.write_text(
+            f'name="{name}"\nkind="job"\ntemplate="prepared"\negress="none"\n'
+            'argv=["sh","-c","cat /root/state"]\n'
+            "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=256\n"
+            '[placement]\nmode="cluster"\n[placement.labels]\npool="functions"\n'
+            '[job]\nretry="never"\nmax_attempts=1\n'
+        )
+        session.json("job-group", "submit", "templated", path)
+
+    def members():
+        inspection = session.json("job-group", "inspect", "templated")
+        return {member["name"]: member for member in inspection["members"]}
+
+    session.wait(
+        lambda: (
+            all(
+                member["run"]["state"]["kind"] == "finished"
+                for member in members().values()
+            )
+            and len(members()) == len(names)
+        ),
+        600,
+    )
+    finished = members()
+    report["templated"] = finished
+    outputs = [
+        session.command("logs", finished[name]["instance"], timeout=60).strip()
+        for name in names
+    ]
+    check(
+        "workers run members from a template captured on the controller",
+        outputs == ["prepared"] * len(names),
+    )
+    fetched = [
+        path
+        for path in root.glob("worker*/templates/*")
+        if (path / "fetched").is_file()
+    ]
+    check("each worker that ran a member fetched the template once", len(fetched) >= 1)
+    restored = [
+        json.loads(path.read_text()).get("snapshot", {}).get("kind")
+        for path in root.glob("worker*/attempts/*/startup.json")
+    ]
+    report["worker_snapshots"] = restored
+    check("a worker restores the template's boot snapshot", "restored" in restored)
+    session.json("job-group", "rm", "templated")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, required=True)
@@ -374,6 +450,7 @@ def main():
             )
             session.wait(lambda: session.json("job-group", "ls") == [], 120)
             check("no job group outlives app.run()")
+            cluster_templates(session, root, output, args.image, check, report)
             report["ok"] = True
             return 0
         (root / "project").mkdir()

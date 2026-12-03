@@ -21,6 +21,16 @@ pub struct Defaults {
     pub process: cell_protocol::ProcessSettings,
 }
 
+// The template whose private disk an instance starts from, named with the
+// digest of the manifest it was selected with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disk {
+    pub id: TemplateId,
+
+    pub manifest: ContentDigest,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {

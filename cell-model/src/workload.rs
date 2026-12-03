@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Instance, InstanceId, InstanceSpec, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId,
-    RevisionId, RunSpec, Source, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    RevisionId, RunSpec, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     autoscale,
     cluster::Labels,
     error::{Error, Result},
@@ -324,11 +324,6 @@ impl Template {
             ));
         }
 
-        if matches!(launch.source, Source::Template(_)) && !self.placement.is_local() {
-            return Err(Error::invalid(
-                "filesystem templates require local placement; remote placement requires an image",
-            ));
-        }
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
     }
@@ -640,17 +635,20 @@ mod tests {
     use crate::{Category, testing::Result};
 
     #[test]
-    fn test_template_services_accept_local_autoscaling_and_reject_remote_placement() -> Result {
+    fn test_template_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {
         let mut spec: Spec = serde_json::from_value(serde_json::json!({
             "name":"workers", "kind":"service", "template":"python", "egress":"none",
             "readiness":{"kind":"file", "path":"/tmp/ready"},
             "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
         }))?;
         spec.validate()?;
-        spec.template.placement = Placement::Cluster {
+        let mut job: Spec = serde_json::from_value(serde_json::json!({
+            "name":"batch", "kind":"job", "template":"python", "egress":"none", "replicas":1
+        }))?;
+        job.template.placement = Placement::Cluster {
             labels: Labels::default(),
         };
-        assert!(spec.validate().is_err());
+        job.validate()?;
         Ok(())
     }
 

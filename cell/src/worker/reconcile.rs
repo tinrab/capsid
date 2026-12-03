@@ -21,6 +21,7 @@ use crate::{
     error::{Error, Result, find, retained_category},
     fault, netns,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig, checkpoint::restore},
+    template::transfer,
     worker::IntentStore,
 };
 
@@ -478,6 +479,16 @@ impl Worker {
                 .bundles
                 .iter()
                 .any(|mount| !self.root.bundle(&mount.bundle).is_file())
+            {
+                return Ok(());
+            }
+
+            // It fetches the template disk that the instance starts from too.
+            if instance
+                .spec
+                .template
+                .as_ref()
+                .is_some_and(|disk| !transfer::present(&self.root, disk.id))
             {
                 return Ok(());
             }

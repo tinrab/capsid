@@ -90,7 +90,9 @@ def main():
         host_time = time.time()
         instance = session.inspect(name)
         attempt = instance["attempt"]
-        timeline = json.loads((root / "attempts" / attempt / "startup.json").read_text())
+        timeline = json.loads(
+            (root / "attempts" / attempt / "startup.json").read_text()
+        )
         probe = json.loads(result.strip().splitlines()[-1])
         seen = {
             "seconds": round(seconds, 3),
@@ -134,9 +136,16 @@ def main():
         )
 
         larger = run("larger", memory=512)
-        check("another memory size captures its own snapshot", kind(larger) == "captured")
+        check(
+            "another memory size captures its own snapshot", kind(larger) == "captured"
+        )
         snapshots = [path for path in (root / "snapshots").iterdir() if path.is_dir()]
         check("each guest shape keeps one snapshot", len(snapshots) == 2)
+        usage = session.json("image", "usage")
+        check(
+            "image usage reports the boot snapshots",
+            usage["snapshots"] == 2 and usage["snapshot_bytes"] > 768 * 1024 * 1024,
+        )
 
         for path in snapshots:
             manifest = json.loads((path / "manifest.json").read_text())
@@ -172,7 +181,10 @@ def main():
         )
         session.command("stop", "source", timeout=120)
         session.json("template", "create", "prepared", "--from", "source", timeout=180)
-        session.wait(lambda: state(session.json("template", "inspect", "prepared")) == "ready", 120)
+        session.wait(
+            lambda: state(session.json("template", "inspect", "prepared")) == "ready",
+            120,
+        )
         template = ["--template", "prepared"]
         cold = run("template-cold", source=template)
         warm = run("template-warm", source=template)

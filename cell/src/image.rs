@@ -441,6 +441,7 @@ pub fn resolve_run(
         workspaces: Vec::new(),
         mounts: Vec::new(),
         bundles: launch.bundles.clone(),
+        template: None,
         published_ports: launch.published_ports.clone(),
         private_network: launch.private_network.clone(),
         egress: launch.egress,

@@ -469,14 +469,13 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(ValueError):
             cell.App("labels", labels={"pool": "a"})
         app = cell.App("cluster", cluster=True, packages=["six==1.17.0"])
-        with self.assertRaises(ValueError):
-            app.function(egress="none")(len)
+        app.function(egress="none")(len)
         app = cell.App("cluster", cluster=True)
         for options in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
             with self.assertRaises(ValueError):
                 app.function(**options)(len)
 
-    def test_a_cluster_member_is_a_job_that_installs_its_packages(self):
+    def test_a_cluster_member_is_a_job_that_starts_from_its_package_template(self):
         import tomllib
 
         definitions = []
@@ -494,15 +493,16 @@ class Sdk(unittest.TestCase):
             packages=["six==1.17.0"],
             cli=Recorder(),
         )
-        declared = app.function(egress="public", retries=2, timeout=30)(len)
+        declared = app.function(retries=2, timeout=30)(len)
+        app._templates[declared.options.source] = "py-0123456789abcdef"
         group = cell_app._Group(declared, 4)
         code = "sha256:" + "a" * 64
         group.submit([f"{code}:/srv/cell"], {"CELL_FUNCTION": "tasks:size"})
         [definition] = definitions
         self.assertEqual(definition["kind"], "job")
-        self.assertEqual(definition["argv"][:2], ["sh", "-c"])
-        self.assertIn("six==1.17.0", definition["argv"][2])
-        self.assertTrue(definition["argv"][2].endswith("exec python3 -m cell.runner"))
+        self.assertEqual(definition["template"], "py-0123456789abcdef")
+        self.assertNotIn("image", definition)
+        self.assertEqual(definition["argv"], cell_app.RUNNER)
         self.assertEqual(
             definition["bundles"], [{"bundle": code, "target": "/srv/cell"}]
         )
