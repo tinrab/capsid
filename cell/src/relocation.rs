@@ -9,7 +9,7 @@ use cell_model::{
     relocation::{MoveRequest, Relocation, State},
     volume::{self, Volume},
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 use cell_store::{ControllerStore, NewInstance, node::Capability};
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     transfer::volume as volumes,
+    volume::backup as volume_backup,
 };
 
 // Starts the moves that drains ask for and advances every move by a step.
@@ -455,6 +456,21 @@ fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
 
     for old in context.store.advance_volume_moves()? {
         volumes::discard(root, old.id)?;
+    }
+
+    context.store.schedule_backups(context.wall)?;
+    volumes::sweep_backups(root, &context.store.list_backups(None)?)?;
+    // The controller backs up the volumes of its own host itself; workers
+    // take theirs in their delivery task.
+    for backup in context.store.list_local_backups()? {
+        let volume = context.store.find_volume(backup.volume)?;
+        let captured = volume_backup::capture_blocking(root, &volume, backup.id)
+            .and_then(|()| volumes::publish_capture(root, &volume, backup.id));
+        match captured {
+            Ok(()) => context.store.finish_backup(backup.id, context.wall)?,
+            Err(error) if error.category() == Category::Busy => {}
+            Err(error) => context.store.fail_backup(backup.id, &reason::of(&error))?,
+        }
     }
     Ok(())
 }

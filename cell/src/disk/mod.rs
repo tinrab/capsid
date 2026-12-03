@@ -42,6 +42,31 @@ impl Disk {
     }
 }
 
+fn holder(root: &Path, record: &Record) -> Result<Holder> {
+    let boot = cell_host::boot_id()?;
+    if matches!(record.state, State::Removed) {
+        return Err(Error::not_found("the disk was removed"));
+    }
+
+    if record.state.available(root, &boot, record.disk)? {
+        return Ok(Holder::Free);
+    }
+
+    Ok(match &record.state {
+        State::Running { owner, .. } | State::Grouped { owner } => Holder::Attempt(owner.attempt),
+        _ => Holder::Changing,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    Free,
+
+    Attempt(AttemptId),
+
+    Changing,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Owner {
@@ -247,7 +272,33 @@ impl DiskLease {
         }
     }
 
-    fn locked(root: &Path, disk: Disk) -> Result<Self> {
+    // Who holds the disk while this lease's lock is held: nobody, a live
+    // attempt that runs with it, or something starting or stopping.
+    pub(crate) fn holder(&self, root: &Path) -> Result<Holder> {
+        holder(root, &self.record)
+    }
+
+    // The holder of a disk whose lock another process has, such as the
+    // supervisor of a running VM, read from its record.
+    pub(crate) fn observe(root: &Path, disk: Disk) -> Result<Holder> {
+        let path = root
+            .join("disk-leases")
+            .join(format!("{}.json", disk.stem()));
+        let Some(record) = cell_host::read_json_optional::<Record>(&path)? else {
+            return Ok(Holder::Changing);
+        };
+        if record.disk != disk {
+            return Err(Error::internal("disk lease identity mismatch"));
+        }
+
+        Ok(match holder(root, &record)? {
+            // A free disk whose lock is held is being claimed or released.
+            Holder::Free => Holder::Changing,
+            holder => holder,
+        })
+    }
+
+    pub(crate) fn locked(root: &Path, disk: Disk) -> Result<Self> {
         let directory = root.join("disk-leases");
         cell_host::private_directory(&directory)?;
         let stem = disk.stem();

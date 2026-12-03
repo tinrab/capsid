@@ -1,6 +1,9 @@
 use cell_model::{
-    AttemptId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount, VolumeMountRequest,
-    volume::{MAX_PROVISIONING_JOBS, Spec, State, Volume, remote::CAPACITY},
+    AttemptId, BackupId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount,
+    VolumeMountRequest,
+    volume::{
+        MAX_PROVISIONING_JOBS, Source, Spec, State, Volume, backup::Backup, remote::CAPACITY,
+    },
 };
 use rusqlite::Connection;
 
@@ -27,13 +30,25 @@ pub(crate) enum Receipt {
         volume: VolumeId,
         target: String,
     },
+    Backup {
+        backup: BackupId,
+        target: String,
+    },
+    RemoveBackup {
+        backup: Box<Backup>,
+        target: String,
+    },
+    Restore {
+        volume: VolumeId,
+        target: String,
+    },
 }
 
 const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker IS ?1";
 
 pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
-fn created(
+pub(crate) fn created(
     connection: &Connection,
     request: RequestId,
     spec: &Spec,
@@ -56,6 +71,71 @@ fn created(
     .transpose()
 }
 
+// Checks room for a new volume and records it with its creation receipt.
+pub(crate) fn insert_new(
+    tx: &Connection,
+    request: RequestId,
+    spec: Spec,
+    worker: Option<NodeId>,
+    source: Option<Source>,
+) -> Result<Volume, StoreError> {
+    if records::exists(
+        tx,
+        "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
+        [&spec.name],
+    )? {
+        return Err(StoreError::conflict("volume name is already in use"));
+    }
+
+    records::ensure_capacity(
+        tx,
+        PROVISIONING,
+        [worker],
+        MAX_PROVISIONING_JOBS as u64,
+        StoreError::busy("volume provisioning capacity is busy"),
+    )?;
+    if let Some(node) = worker {
+        drain::admit(tx, node)?;
+        failure::admit(tx, node)?;
+        records::ensure_capacity(
+            tx,
+            RETAINED_ON_WORKER,
+            [node],
+            CAPACITY as u64,
+            StoreError::busy("worker volume catalogue is full, including retained removal records"),
+        )?;
+    }
+
+    let volume = Volume {
+        worker,
+        source,
+        moving: None,
+        move_error: None,
+        backup: None,
+        backups: None,
+        id: VolumeId::new(),
+        attempt: AttemptId::new(),
+        request_id: request,
+        spec,
+        state: State::Creating,
+    };
+    insert_volume(tx, &volume)?;
+    Ok(volume)
+}
+
+pub(crate) fn insert_created(tx: &Connection, volume: &Volume) -> Result<(), StoreError> {
+    receipts::insert(
+        tx,
+        RequestKind::Volume,
+        volume.request_id,
+        &Receipt::Create {
+            spec: volume.spec.clone(),
+            volume: volume.id,
+            worker: volume.worker,
+        },
+    )
+}
+
 pub struct VolumeReferences {
     pub instances: Vec<InstanceId>,
 
@@ -71,6 +151,16 @@ impl ControllerStore {
         records::list(
             &self.connection,
             "SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name",
+            [],
+        )
+    }
+
+    // Allocations on the controller's own host, including unnamed old ones
+    // that a move or restore deletes.
+    pub fn list_local_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+        records::list(
+            &self.connection,
+            "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid",
             [],
         )
     }
@@ -98,65 +188,7 @@ impl ControllerStore {
         spec: Valid<Spec>,
         worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
-        let spec = spec.into_inner();
-        let tx = self.connection.write()?;
-        if let Some(volume) = created(&tx, request, &spec, worker)? {
-            return Ok(volume);
-        }
-
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
-            [&spec.name],
-        )? {
-            return Err(StoreError::conflict("volume name is already in use"));
-        }
-
-        records::ensure_capacity(
-            &tx,
-            PROVISIONING,
-            [worker],
-            MAX_PROVISIONING_JOBS as u64,
-            StoreError::busy("volume provisioning capacity is busy"),
-        )?;
-        if let Some(node) = worker {
-            drain::admit(&tx, node)?;
-            failure::admit(&tx, node)?;
-            records::ensure_capacity(
-                &tx,
-                RETAINED_ON_WORKER,
-                [node],
-                CAPACITY as u64,
-                StoreError::busy(
-                    "worker volume catalogue is full, including retained removal records",
-                ),
-            )?;
-        }
-
-        let volume = Volume {
-            worker,
-            source: None,
-            moving: None,
-            move_error: None,
-            id: VolumeId::new(),
-            attempt: AttemptId::new(),
-            request_id: request,
-            spec,
-            state: State::Creating,
-        };
-        insert_volume(&tx, &volume)?;
-        receipts::insert(
-            &tx,
-            RequestKind::Volume,
-            request,
-            &Receipt::Create {
-                spec: volume.spec.clone(),
-                volume: volume.id,
-                worker,
-            },
-        )?;
-        tx.commit()?;
-        Ok(volume)
+        self.create_volume_with(request, spec, worker, None, None)
     }
 
     pub fn resolve_mounts(

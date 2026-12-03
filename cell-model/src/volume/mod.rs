@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod remote;
 
 use std::{fmt, str::FromStr};
@@ -5,8 +6,8 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, Name, NodeId, RequestId, Runtime, Validate, VolumeId, WorkloadId,
-    WorkspaceId,
+    AttemptId, BackupId, InstanceId, Name, NodeId, RequestId, Runtime, Validate, VolumeId,
+    WorkloadId, WorkspaceId,
     error::{Error, Result},
 };
 
@@ -23,6 +24,13 @@ pub struct CreateRequest {
     pub request_id: RequestId,
 
     pub spec: Spec,
+
+    // Fills the new volume from a backup, whose size and filesystem it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<backup::Policy>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,6 +47,13 @@ pub struct Inspection {
     pub workloads: Vec<WorkloadId>,
 
     pub workspaces: Vec<WorkspaceId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backups: Vec<backup::Backup>,
+
+    // The backup this volume was filled from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<backup::Backup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +138,19 @@ pub enum State {
     Deleting,
 
     Removed,
+
+    // The volume's worker was declared lost; only its backups remain.
+    Lost,
+}
+
+// Where a new volume's data comes from instead of a fresh filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    // The allocation this one moves from.
+    Volume { id: VolumeId },
+
+    Backup { id: BackupId },
 }
 
 // A move of a volume to another worker: the new allocation imports the old
@@ -134,6 +162,11 @@ pub struct Moving {
     pub to: VolumeId,
 
     pub export: Export,
+
+    // A restore from a backup: the stopped instances that mount the old
+    // allocation mount the new one once it is ready.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,9 +182,15 @@ pub struct Volume {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
 
-    // The allocation this one imports its data from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<VolumeId>,
+    pub source: Option<Source>,
+
+    // A backup the controllers asked this volume's worker to take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups: Option<backup::Policy>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<Moving>,

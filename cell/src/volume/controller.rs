@@ -10,7 +10,7 @@ use std::{
 use cell_host::IgnoreNotFound;
 use cell_model::{
     Category, ObservedState, Runtime, RuntimeMode, VolumeId,
-    volume::{State, Volume},
+    volume::{Source, State, Volume},
 };
 use cell_protocol::reason;
 use cell_store::{
@@ -29,6 +29,7 @@ use crate::{
     error::{Error, Result},
     fault,
     internal::{Invocation, Task},
+    transfer::volume as volumes,
 };
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -76,7 +77,7 @@ pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
     }
     match volume.state {
         State::Creating => Ok(true),
-        State::Ready | State::Removed => Ok(false),
+        State::Ready | State::Removed | State::Lost => Ok(false),
         State::Failed { .. } | State::Deleting => {
             // Failure or deletion intent cannot release a surviving worker's
             // budget. A dead worker can also leave its formatter child alive.
@@ -87,11 +88,7 @@ pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
 }
 
 fn local_volumes(store: &ControllerStore) -> Result<Vec<Volume>> {
-    Ok(store
-        .list_volumes()?
-        .into_iter()
-        .filter(|volume| volume.worker.is_none())
-        .collect())
+    Ok(store.list_local_volumes()?)
 }
 
 pub(crate) fn reservations(root: &Path, store: &impl Catalogue) -> Result<Reservations> {
@@ -160,7 +157,7 @@ impl Controller {
                 (_, Runtime::Docker) => self.poll_docker(store, volume)?,
                 (State::Deleting, _) => self.delete(store, volume)?,
                 (State::Creating, _) => self.create(store, volume, &volumes, &mut admit)?,
-                (State::Ready | State::Failed { .. } | State::Removed, _) => {}
+                (State::Ready | State::Failed { .. } | State::Removed | State::Lost, _) => {}
             }
         }
         Ok(())
@@ -223,7 +220,19 @@ impl Controller {
             return Ok(());
         }
 
-        // The delivery task imports a moved volume's data and publishes it.
+        // A volume of the controller's own host is filled from the backup the
+        // controller holds; on a worker, the delivery task imports a moved
+        // volume's or a backup's data and publishes it.
+        if let Some(Source::Backup { id }) = volume.source
+            && volume.worker.is_none()
+            && volumes::backup_present(&self.root, id)
+            && self.outcome(volume)?.is_none()
+        {
+            if let Err(error) = volumes::restore_local(&self.root, volume, id) {
+                cell_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
+            }
+        }
+
         if volume.source.is_some() {
             if let Some(state) = self.outcome(volume)? {
                 store.observe(volume.id, state)?;
@@ -305,7 +314,7 @@ impl Controller {
                 }
                 State::Removed
             }
-            State::Ready | State::Failed { .. } | State::Removed => {
+            State::Ready | State::Failed { .. } | State::Removed | State::Lost => {
                 return Ok(());
             }
         };
@@ -374,6 +383,8 @@ mod tests {
             source: None,
             moving: None,
             move_error: None,
+            backup: None,
+            backups: None,
             worker: None,
             id: VolumeId::new(),
             attempt: AttemptId::new(),

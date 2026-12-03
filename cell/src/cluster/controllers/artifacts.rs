@@ -9,9 +9,10 @@ use std::{
 use cell_host::{StateLayout, diagnostic};
 use cell_identity::Identity;
 use cell_model::{
-    TemplateId, TransferId,
+    BackupId, TemplateId, TransferId,
     checkpoint::{self, Export},
     template::{self, Manifest},
+    volume::backup,
 };
 use cell_protocol::{ContentDigest, ErrorReport};
 use cell_store::{Authority, ControllerStore, ReplicatedConnection, referenced_images};
@@ -26,7 +27,7 @@ use crate::{
     image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     template::transfer,
-    transfer::{Part, checkpoint as checkpoints},
+    transfer::{Part, checkpoint as checkpoints, volume as volumes},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -54,6 +55,11 @@ pub(crate) enum Fetch {
         part: Part,
         offset: u64,
     },
+    Backup {
+        backup: BackupId,
+        part: Part,
+        offset: u64,
+    },
 }
 
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
@@ -78,6 +84,11 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
             part,
             offset,
         } => return checkpoints::read(root, checkpoint, &part, offset),
+        Fetch::Backup {
+            backup,
+            part,
+            offset,
+        } => return volumes::read_backup(root, backup, &part, offset),
     };
     let directory = root.image(&image);
     let manifest = std::fs::read(directory.manifest())?;
@@ -134,7 +145,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, bundles, templates, exported, peers) = {
+    let (missing, bundles, templates, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let controller = ReplicatedConnection::open_controller(&authority)?;
@@ -178,17 +189,32 @@ async fn replicate(
                 .filter_map(|record| record.manifest.map(|manifest| (record.id, manifest)))
                 .filter(|(id, _)| !transfer::present(&root, *id))
                 .collect();
+            // A backup reaches one controller; the others copy it and drop
+            // the files of removed ones.
+            let records = store.list_backups(None)?;
+            volumes::sweep_backups(&root, &records)?;
+
+            let backups: Vec<_> = records
+                .into_iter()
+                .filter(|record| record.state == backup::State::Ready)
+                .filter(|record| !volumes::backup_present(&root, record.id))
+                .collect();
             Ok((
                 missing,
                 bundles,
                 templates,
                 exported,
+                backups,
                 controller.peer_addresses(),
             ))
         })
         .await??
     };
-    if (missing.is_empty() && bundles.is_empty() && templates.is_empty() && exported.is_empty())
+    if (missing.is_empty()
+        && bundles.is_empty()
+        && templates.is_empty()
+        && exported.is_empty()
+        && backups.is_empty())
         || peers.is_empty()
     {
         return Ok(());
@@ -284,6 +310,32 @@ async fn replicate(
                 manifest.id,
                 reports.join("; ")
             ));
+        }
+    }
+
+    for record in backups {
+        let mut reports = Vec::new();
+        for peer in &peers {
+            let fetched = volumes::fetch_backup(root, &record, |part, offset| {
+                let fetch = Fetch::Backup {
+                    backup: record.id,
+                    part,
+                    offset,
+                };
+                async move { request(connections, identity, peer, &fetch).await }
+            })
+            .await;
+            match fetched {
+                Ok(()) => {
+                    reports.clear();
+                    break;
+                }
+                Err(error) => reports.push(format!("{peer}: {}", error.report())),
+            }
+        }
+
+        if !reports.is_empty() {
+            unavailable.push(format!("backup {} ({})", record.id, reports.join("; ")));
         }
     }
 

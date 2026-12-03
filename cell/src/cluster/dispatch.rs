@@ -13,7 +13,8 @@ use cell_host::{
 };
 use cell_identity::{Identity, PeerDigest};
 use cell_model::{
-    AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId, VolumeId,
+    AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
+    VolumeId,
     checkpoint::{Export, State},
     cluster::{Labels, Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
@@ -120,7 +121,8 @@ pub(crate) enum Artifact {
 #[serde(deny_unknown_fields)]
 pub(crate) struct VolumeChunk {
     pub(crate) session: WorkerSession,
-    pub(crate) source: VolumeId,
+    // The worker's new allocation, whose source the chunk comes from.
+    pub(crate) volume: VolumeId,
     pub(crate) part: Part,
     pub(crate) offset: u64,
 }
@@ -151,6 +153,7 @@ pub(crate) enum Subject {
     Checkpoint { id: Uuid },
     Template { id: TemplateId },
     Volume { id: VolumeId },
+    Backup { id: BackupId },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -754,13 +757,25 @@ impl Worker<'_> {
             ..
         } = self;
         registry.with_execution(peer, request.session, epoch, |_| {
-            let source = store.volume_import(request.source, request.session.node)?;
-            if source.moving.as_ref().map(|moving| moving.export) != Some(volume::Export::Ready) {
-                return Err(Error::busy(
-                    "the moving volume is still being exported to the controllers",
-                ));
+            let node = request.session.node;
+            match store.find_volume(request.volume)?.source {
+                Some(volume::Source::Volume { id }) => {
+                    let source = store.volume_import(id, node)?;
+                    if source.moving.as_ref().map(|moving| moving.export)
+                        != Some(volume::Export::Ready)
+                    {
+                        return Err(Error::busy(
+                            "the moving volume is still being exported to the controllers",
+                        ));
+                    }
+                    volumes::read(root, source.id, &request.part, request.offset)
+                }
+                Some(volume::Source::Backup { .. }) => {
+                    let backup = store.backup_import(request.volume, node)?;
+                    volumes::read_backup(root, backup.id, &request.part, request.offset)
+                }
+                None => Err(Error::conflict("the volume imports no data")),
             }
-            volumes::read(root, source.id, &request.part, request.offset)
         })
     }
 
@@ -774,6 +789,7 @@ impl Worker<'_> {
             store,
             peer,
             epoch,
+            now,
             ..
         } = self;
         let node = request.session.node;
@@ -783,6 +799,7 @@ impl Worker<'_> {
             Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
             Subject::Template { id } => receive_template(root, store, node, id, request.step),
             Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
+            Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
         })?;
         Ok(serde_json::to_vec(&finished)?)
     }
@@ -888,6 +905,39 @@ fn receive_volume(
             Ok(finished)
         }
         None => Err(Error::conflict("the volume is not moving")),
+    }
+}
+
+fn receive_backup(
+    root: &Path,
+    store: &mut ControllerStore,
+    node: NodeId,
+    id: BackupId,
+    step: Step,
+    now: UnixMillis,
+) -> Result<bool> {
+    let record = store.find_backup(id)?;
+    if record.worker != Some(node) {
+        return Err(Error::denied(
+            "the upload belongs to a backup of another worker",
+        ));
+    }
+
+    match record.state {
+        volume::backup::State::Ready => Ok(true),
+        volume::backup::State::Failed { .. } => Err(Error::conflict("the backup failed")),
+        volume::backup::State::Creating => {
+            if let Step::Fail { reason } = step {
+                store.fail_backup(id, &reason)?;
+                return Ok(true);
+            }
+
+            let finished = volumes::receive_backup(root, &record, step)?;
+            if finished {
+                store.finish_backup(id, now)?;
+            }
+            Ok(finished)
+        }
     }
 }
 

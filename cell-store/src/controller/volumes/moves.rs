@@ -1,21 +1,48 @@
 use cell_model::{
-    AttemptId, DesiredState, InstanceId, NodeId, ObservedState, Runtime, VolumeId,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime, VolumeId,
     relocation::MoveRequest,
-    volume::{Export, Moving, State, Volume, remote::CAPACITY},
+    volume::{Export, Moving, Source, State, Volume, remote::CAPACITY},
 };
 
 use super::{
     ControllerStore, StoreError,
+    backups::reassign_backups,
     catalog::{RETAINED_ON_WORKER, Receipt},
     drain, failure, find_volume, insert_volume, put_volume,
     receipts::{self, RequestKind},
     records,
 };
-use crate::controller::find_instance;
+use crate::controller::{find_instance, put_instance};
 
 const MOVING: &str = "
     SELECT record FROM volumes
     WHERE json_extract(record, '$.moving') IS NOT NULL ORDER BY rowid";
+
+const MOUNTING: &str = "
+    SELECT record FROM instances
+    WHERE EXISTS (
+        SELECT 1 FROM json_each(record, '$.spec.mounts')
+        WHERE json_extract(value, '$.volume') = ?1
+    )";
+
+// Points the instances that mount a restored volume's old allocation at the
+// new one.
+fn remap_mounts(
+    connection: &rusqlite::Connection,
+    old: VolumeId,
+    new: VolumeId,
+) -> Result<(), StoreError> {
+    for mut instance in records::list::<Instance>(connection, MOUNTING, [old])? {
+        for mount in &mut instance.spec.mounts {
+            if mount.volume == old {
+                mount.volume = new;
+            }
+        }
+
+        put_instance(connection, &instance)?;
+    }
+    Ok(())
+}
 
 impl ControllerStore {
     // Whether a volume can move: ready on a worker, not moving, and named by
@@ -103,9 +130,11 @@ impl ControllerStore {
         )?;
         let new = Volume {
             worker: Some(node),
-            source: Some(old.id),
+            source: Some(Source::Volume { id: old.id }),
             moving: None,
             move_error: None,
+            backup: None,
+            backups: None,
             id: VolumeId::new(),
             attempt: AttemptId::new(),
             request_id: request.request_id,
@@ -115,6 +144,7 @@ impl ControllerStore {
         old.moving = Some(Moving {
             to: new.id,
             export: Export::Requested,
+            restore: false,
         });
         old.move_error = None;
         put_volume(&tx, &old)?;
@@ -180,13 +210,25 @@ impl ControllerStore {
             let Some(target) = &old.moving else {
                 continue;
             };
+            let restore = target.restore;
             let mut new = find_volume(&tx, target.to)?;
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready) => {
+                    if restore {
+                        remap_mounts(&tx, old.id, new.id)?;
+                    }
+
+                    reassign_backups(&tx, old.id, new.id)?;
                     old.state = State::Deleting;
                     put_volume(&tx, &old)?;
                 }
-                (State::Ready, State::Removed) => {
+                (State::Ready, State::Removed | State::Lost) => {
+                    if restore {
+                        remap_mounts(&tx, old.id, new.id)?;
+                    }
+
+                    reassign_backups(&tx, old.id, new.id)?;
+                    old.state = State::Removed;
                     old.moving = None;
                     put_volume(&tx, &old)?;
                     finished.push(old);

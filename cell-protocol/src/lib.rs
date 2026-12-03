@@ -35,7 +35,7 @@ pub use frame::{
     read_bounded, read_frame, write_frame,
 };
 pub use ids::{
-    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
+    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
     PreparationId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId,
     WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
@@ -88,6 +88,17 @@ pub enum GuestAction {
 
     MountVolumes {
         mounts: Vec<volume::Mount>,
+    },
+
+    // Syncs and freezes one mounted volume so the host can copy a consistent
+    // image; the guest thaws it after thaw_after_ms if the host does not.
+    FreezeVolume {
+        device: u8,
+        thaw_after_ms: u64,
+    },
+
+    ThawVolume {
+        device: u8,
     },
 
     WorkspaceMount {

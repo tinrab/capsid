@@ -326,6 +326,11 @@ impl Agent {
             GuestAction::ManageFiles { user } => self.manage_files(user),
             GuestAction::StageFiles { user } => self.stage_files(user),
             GuestAction::MountVolumes { mounts } => self.mount_volumes(mounts),
+            GuestAction::FreezeVolume {
+                device,
+                thaw_after_ms,
+            } => self.freeze_volume(device, thaw_after_ms),
+            GuestAction::ThawVolume { device } => self.thaw_volume(device),
             GuestAction::Launch {
                 workspaces,
                 argv,

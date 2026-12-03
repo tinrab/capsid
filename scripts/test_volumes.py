@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import traceback
 import uuid
 from pathlib import Path
@@ -204,7 +205,7 @@ def main():
         for mode in ("rw", "ro"):
             name = f"competing-{mode}"
             failed = run(name, [f"volume=data,target=/data,mode={mode}"], expected=1)
-            assert failed["observed"]["kind"] == "failed"
+            assert failed["observed"]["kind"] == "failed", failed["observed"]
             session.command("rm", name)
         assert (
             session.command("exec", "writer", "--", "cat", "/data/marker")
@@ -371,6 +372,88 @@ def main():
         checked(
             "eight_distinct_volumes_map_to_their_drives_and_cleanly_remount_read_only_after_shutdown"
         )
+
+        create("kept")
+        run("writer", ["volume=kept,target=/data"])
+        session.command("exec", "writer", "--", "sh", "-c", "echo first > /data/marker")
+        backup = session.json("volume", "backup", "create", "kept", "--name", "kept-1")
+        assert backup["state"] == {"kind": "ready"}, backup
+        assert [item["id"] for item in info("kept")["backups"]] == [backup["id"]]
+        # The guest thawed the volume: it takes writes after the copy.
+        session.command(
+            "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
+        )
+        checked("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
+
+        copy = session.json(
+            "volume", "create", "copy", "--from-backup", "kept-1", timeout=200
+        )
+        assert copy["spec"]["size_mib"] == 32
+        assert info("copy")["restored_from"]["id"] == backup["id"]
+        run("reader", ["volume=copy,target=/data"])
+        assert (
+            session.command("exec", "reader", "--", "cat", "/data/marker") == "first\n"
+        )
+        stop_remove("reader")
+        session.command("volume", "rm", "copy")
+        checked("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
+
+        old = info("kept")["volume"]["id"]
+        session.execute("volume", "restore", "kept", "--backup", "kept-1", expected=1)
+        session.command("stop", "writer")
+        restored = session.json(
+            "volume", "restore", "kept", "--backup", "kept-1", timeout=200
+        )
+        assert restored["id"] != old
+        assert info("kept")["volume"]["id"] == restored["id"]
+        session.command("start", "writer")
+        assert (
+            session.command("exec", "writer", "--", "cat", "/data/marker") == "first\n"
+        )
+        stop_remove("writer")
+        checked("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
+
+        session.command(
+            "volume",
+            "backup",
+            "schedule",
+            "kept",
+            "--schedule",
+            "* * * * * *",
+            "--keep",
+            "2",
+        )
+
+        def scheduled():
+            return [
+                item
+                for item in session.json("volume", "backup", "ls", "kept")
+                if item["scheduled"]
+            ]
+
+        deadline = time.monotonic() + 60
+        seen = set()
+        while time.monotonic() < deadline:
+            current = scheduled()
+            seen.update(item["id"] for item in current)
+            ready = [item for item in current if item["state"] == {"kind": "ready"}]
+            assert len(ready) <= 2, current
+            if len(seen) >= 4 and len(ready) == 2:
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError(f"scheduled backups did not rotate: {seen}")
+        session.command("volume", "backup", "schedule", "kept", "--off")
+        assert any(
+            item["id"] == backup["id"]
+            for item in session.json("volume", "backup", "ls", "kept")
+        )
+        checked("scheduled_backups_rotate_and_keep_manual_ones")
+
+        session.command("volume", "rm", "kept")
+        for item in session.json("volume", "backup", "ls"):
+            session.command("volume", "backup", "rm", item["id"])
+        assert session.json("volume", "backup", "ls") == []
 
         assert session.json("ps") == []
         assert session.json("volume", "ls") == []

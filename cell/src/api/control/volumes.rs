@@ -1,9 +1,14 @@
+use std::path::Path;
+
 use cell_model::{
-    RequestId, Valid,
+    NodeId, RequestId, Runtime, Valid,
     relocation::MoveRequest,
-    volume::{CreateRequest, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume},
+    volume::{
+        CreateRequest, Inspection, MAX_PROVISIONING_JOBS, Ownership, Source, State, Volume,
+        backup::{self, Backup, PolicyRequest, RestoreRequest},
+    },
 };
-use cell_store::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
+use cell_store::{ControllerStore, node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
 
 use crate::{
     cluster,
@@ -34,11 +39,29 @@ impl Request for Create {
             ..
         } = context;
         let request = self.request;
-        let spec = Valid::create(request.spec)?;
+        let mut spec = request.spec;
+        let backup = match &request.backup {
+            Some(target) => {
+                let backup = store.find_backup(target.as_str())?;
+                let name = spec.name;
+                spec = backup.spec.clone();
+                spec.name = name;
+                Some(backup.id)
+            }
+            None => None,
+        };
+        let spec = Valid::create(spec)?;
+        let policy = request.backups.map(Valid::create).transpose()?;
         if let Some(volume) =
             store.replay_create_volume(request.request_id, &spec, request.worker)?
         {
             return Ok(volume);
+        }
+
+        if policy.is_some() && spec.runtime == Runtime::Docker {
+            return Err(Error::invalid(
+                "backups cover Firecracker volumes; Docker manages its own volumes",
+            ));
         }
 
         if let Some(node) = request.worker {
@@ -53,7 +76,13 @@ impl Request for Create {
                     )
                 })?;
             store.admit_remote_volume(node, &candidate.report, spec.size_mib)?;
-            return Ok(store.create_volume_on(request.request_id, spec, Some(node))?);
+            return Ok(store.create_volume_with(
+                request.request_id,
+                spec,
+                Some(node),
+                backup,
+                policy,
+            )?);
         }
 
         volume::check_backend(root)?;
@@ -67,7 +96,7 @@ impl Request for Create {
         }
 
         worker.admit_volume(spec.size_mib, &store.list_instances()?)?;
-        Ok(store.create_volume(request.request_id, spec)?)
+        Ok(store.create_volume_with(request.request_id, spec, None, backup, policy)?)
     }
 }
 
@@ -91,7 +120,13 @@ impl Request for Get {
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let volume = store.find_volume(&self.target)?;
         let references = store.volume_references(volume.id)?;
+        let restored_from = match volume.source {
+            Some(Source::Backup { id }) => Some(store.find_backup(id)?),
+            _ => None,
+        };
         Ok(Inspection {
+            backups: store.list_backups(Some(volume.id))?,
+            restored_from,
             workspaces: store.list_volume_workspaces(volume.id)?,
             workloads: store.list_volume_workloads(volume.id)?,
             ownership: match volume.worker {
@@ -165,4 +200,143 @@ impl Request for Move {
         };
         Ok(store.move_volume(&self.target, &self.request, node, None)?)
     }
+}
+
+pub(crate) struct CreateBackup {
+    pub(crate) target: String,
+
+    pub(crate) request: backup::CreateRequest,
+}
+
+impl Request for CreateBackup {
+    type Reply = Backup;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Backup> {
+        Ok(store.create_backup(&self.target, &self.request, wall)?)
+    }
+}
+
+pub(crate) struct ListBackups {
+    pub(crate) volume: Option<String>,
+}
+
+impl Request for ListBackups {
+    type Reply = Vec<Backup>;
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<Backup>> {
+        // A removed volume's backups stay listed under its ID.
+        let volume = match self.volume {
+            Some(target) => Some(store.find_volume(target.as_str())?.id),
+            None => None,
+        };
+        Ok(store.list_backups(volume)?)
+    }
+}
+
+pub(crate) struct GetBackup {
+    pub(crate) target: String,
+}
+
+impl Request for GetBackup {
+    type Reply = Backup;
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Backup> {
+        Ok(store.find_backup(self.target.as_str())?)
+    }
+}
+
+pub(crate) struct RemoveBackup {
+    pub(crate) target: String,
+
+    pub(crate) request_id: RequestId,
+}
+
+impl Request for RemoveBackup {
+    type Reply = Backup;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Backup> {
+        Ok(store.remove_backup(&self.target, self.request_id)?)
+    }
+}
+
+pub(crate) struct SetPolicy {
+    pub(crate) target: String,
+
+    pub(crate) request: PolicyRequest,
+}
+
+impl Request for SetPolicy {
+    type Reply = Volume;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Volume> {
+        let policy = self.request.policy.map(Valid::create).transpose()?;
+        Ok(store.set_backup_policy(&self.target, policy)?)
+    }
+}
+
+pub(crate) struct Restore {
+    pub(crate) target: String,
+
+    pub(crate) request: RestoreRequest,
+}
+
+impl Request for Restore {
+    type Reply = Volume;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(
+        self,
+        Context {
+            root,
+            worker,
+            store,
+            ..
+        }: Context<'_>,
+    ) -> Result<Volume> {
+        if let Some(volume) = store.replay_restore_volume(&self.target, self.request.request_id)? {
+            return Ok(volume);
+        }
+
+        let old = store.find_volume(&self.target)?;
+        let node = match (self.request.node, old.worker) {
+            (Some(node), _) => Some(admit_on(store, root, node, old.spec.size_mib)?),
+            (None, Some(_)) if old.state == State::Lost => Some(
+                relocation::volume_target(store, root, &old)?
+                    .ok_or_else(|| Error::busy("no online worker has room for the volume"))?,
+            ),
+            (None, Some(node)) => Some(admit_on(store, root, node, old.spec.size_mib)?),
+            (None, None) => {
+                volume::check_backend(root)?;
+                worker.admit_volume(old.spec.size_mib, &store.list_instances()?)?;
+                None
+            }
+        };
+        Ok(store.restore_volume(&self.target, &self.request, node, None)?)
+    }
+}
+
+fn admit_on(store: &ControllerStore, root: &Path, node: NodeId, size_mib: u64) -> Result<NodeId> {
+    let candidate = cluster::placement_candidates(store, root, &Default::default())?
+        .into_iter()
+        .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
+        .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+    store.admit_remote_volume(node, &candidate.report, size_mib)?;
+    Ok(node)
 }

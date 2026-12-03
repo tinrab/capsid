@@ -37,7 +37,7 @@ use crate::{
     supervisor::snapshot,
     template::{files, transfer},
     transfer::{Part, Step, checkpoint as checkpoints, volume as volumes},
-    volume::directory as volume_directory,
+    volume::{backup as volume_backup, directory as volume_directory},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -201,6 +201,13 @@ impl Downloads {
             .spawn(async move { export_volume(&root, session, &volume).await });
     }
 
+    fn back_up_volume(&mut self, session: WorkerSession, volume: Volume) {
+        self.active = Some(Work::Upload);
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { back_up_volume(&root, session, &volume).await });
+    }
+
     fn import_volume(&mut self, session: WorkerSession, volume: Volume) {
         self.active = Some(Work::Upload);
         let root = self.root.clone();
@@ -318,13 +325,16 @@ impl SessionWork<Assignment> for Downloads {
                 Ok((
                     journal.list_volume_exports()?,
                     journal.list_volume_imports()?,
+                    journal.list_volume_backups()?,
                 ))
             }) {
-                Ok((exports, imports)) => {
+                Ok((exports, imports, backups)) => {
                     if let Some(volume) = exports.into_iter().next() {
                         self.export_volume(assignment.session, volume);
                     } else if let Some(volume) = imports.into_iter().next() {
                         self.import_volume(assignment.session, volume);
+                    } else if let Some(volume) = backups.into_iter().next() {
+                        self.back_up_volume(assignment.session, volume);
                     }
                 }
                 Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
@@ -636,18 +646,45 @@ async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
     .await
 }
 
+// Captures a consistent copy of a volume and sends it to the controllers. A
+// volume that a starting or stopping instance holds is retried; one that
+// cannot be captured fails the backup.
+async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    let backup = volume
+        .backup
+        .ok_or_else(|| Error::internal("the volume has no pending backup"))?;
+    let subject = Subject::Backup { id: backup };
+    let captured = if volumes::captured(root, backup) {
+        Ok(())
+    } else {
+        volume_backup::capture(root, volume, backup).await
+    };
+    match captured {
+        Ok(()) => {
+            volumes::upload_backup(root, volume, backup, |step| {
+                upload(root, member, session, subject, step)
+            })
+            .await
+        }
+        Err(error) if error.category() == cell_model::Category::Busy => Err(error),
+        Err(error) => {
+            let reason = reason::of(&error);
+            upload(root, member, session, subject, Step::Fail { reason }).await?;
+            Err(error)
+        }
+    }
+}
+
 // Copies the data of the volume a new allocation moves from. The controller
 // answers Busy until the old worker exported it; data that cannot match
 // fails the allocation.
 async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
-    let source = volume
-        .source
-        .ok_or_else(|| Error::internal("an imported volume names no source"))?;
     let imported = volumes::import(root, volume, |part, offset| {
         let request = Artifact::Volume(VolumeChunk {
             session,
-            source,
+            volume: volume.id,
             part,
             offset,
         });

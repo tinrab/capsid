@@ -62,6 +62,14 @@ const CONTROLLER: &str = "
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS volumes_worker ON volumes(worker, state);
+    CREATE TABLE IF NOT EXISTS volume_backups (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        volume TEXT NOT NULL,
+        state TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS volume_backups_volume ON volume_backups(volume, state);
     CREATE TABLE IF NOT EXISTS completion_logs (
         instance TEXT PRIMARY KEY REFERENCES instances(id),
         application BLOB NOT NULL,

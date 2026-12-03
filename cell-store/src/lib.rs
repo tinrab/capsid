@@ -209,6 +209,8 @@ pub enum Resource {
 
     Volume,
 
+    Backup,
+
     Checkpoint,
 
     Relocation,
@@ -246,6 +248,7 @@ impl fmt::Display for Resource {
             Self::Template => "template",
             Self::Bundle => "bundle",
             Self::Volume => "volume",
+            Self::Backup => "volume backup",
             Self::Checkpoint => "checkpoint",
             Self::Relocation => "relocation",
             Self::Workspace => "workspace",

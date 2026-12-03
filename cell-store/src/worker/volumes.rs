@@ -100,6 +100,8 @@ pub fn compatible(desired: &State, actual: &State) -> bool {
         State::Failed { .. } => matches!(actual, State::Failed { .. }),
         State::Deleting => matches!(actual, State::Deleting | State::Removed),
         State::Removed => *actual == State::Removed,
+        // A lost worker is never sent another catalogue.
+        State::Lost => true,
     }
 }
 
@@ -216,6 +218,25 @@ impl WorkerJournal {
                     .moving
                     .as_ref()
                     .is_some_and(|moving| moving.export == Export::Requested)
+                    && local
+                        .iter()
+                        .any(|held| held.id == volume.id && held.state == State::Ready)
+            })
+            .collect())
+    }
+
+    // Ready volumes the controllers asked this worker to back up; each
+    // names its pending backup.
+    pub fn list_volume_backups(&self) -> Result<Vec<Volume>, StoreError> {
+        let Some(head) = head(&self.connection)? else {
+            return Ok(Vec::new());
+        };
+        let local = worker_volumes(&self.connection)?;
+        Ok(head
+            .volumes
+            .into_iter()
+            .filter(|volume| {
+                volume.backup.is_some()
                     && local
                         .iter()
                         .any(|held| held.id == volume.id && held.state == State::Ready)

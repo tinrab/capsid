@@ -65,6 +65,7 @@ macro_rules! identity {
 }
 
 identity!(
+    BackupId,
     NetworkId,
     ServiceId,
     InstanceId,

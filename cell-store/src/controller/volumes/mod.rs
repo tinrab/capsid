@@ -1,3 +1,4 @@
+mod backups;
 mod catalog;
 mod moves;
 mod sync;

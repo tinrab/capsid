@@ -28,6 +28,8 @@ const MAX_EXECS: usize = 256;
 
 const MAX_STOP_GRACE: Duration = Duration::from_secs(30);
 
+const MAX_FREEZE: Duration = Duration::from_secs(60);
+
 impl Agent {
     fn mounts(&self) -> Result<&crate::workspaces::Mounts> {
         self.workspaces
@@ -125,6 +127,22 @@ impl Agent {
             identity.uid.as_raw(),
             identity.gid.as_raw(),
         )?);
+        Ok(self.state_result())
+    }
+
+    pub(crate) fn freeze_volume(&mut self, device: u8, thaw_after_ms: u64) -> Result<GuestResult> {
+        self.volumes
+            .as_mut()
+            .ok_or(Error::NotFound("this guest mounts no volumes"))?
+            .freeze(device, Duration::from_millis(thaw_after_ms).min(MAX_FREEZE))?;
+        Ok(self.state_result())
+    }
+
+    pub(crate) fn thaw_volume(&mut self, device: u8) -> Result<GuestResult> {
+        self.volumes
+            .as_mut()
+            .ok_or(Error::NotFound("this guest mounts no volumes"))?
+            .thaw(device)?;
         Ok(self.state_result())
     }
 

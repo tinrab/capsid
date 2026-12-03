@@ -1,8 +1,8 @@
 use std::{fmt, str::FromStr};
 
 use cell_model::{
-    CheckpointId, InstanceId, JobGroupId, LedgerId, NetworkId, PoolId, RequestId, TemplateId,
-    VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, InstanceId, JobGroupId, LedgerId, NetworkId, PoolId, RequestId,
+    TemplateId, VolumeId, WorkloadId, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +65,7 @@ macro_rules! target {
 }
 
 target!(
+    BackupId,
     CheckpointId,
     InstanceId,
     JobGroupId,

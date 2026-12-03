@@ -30,6 +30,8 @@ pub const OPERATIONS: &str = "/v1/operations";
 
 pub const VOLUMES: &str = "/v1/volumes";
 
+pub const BACKUPS: &str = "/v1/backups";
+
 pub const NETWORKS: &str = "/v1/networks";
 
 pub const PRIVATE_CONNECT: &str = "/v1/private/connect";
@@ -135,6 +137,11 @@ routes! {
     VOLUME, volume = "/v1/volumes/{target}" (target);
     VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
     VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
+    VOLUME_BACKUPS, volume_backups = "/v1/volumes/{target}/backups" (target);
+    VOLUME_RESTORE, volume_restore = "/v1/volumes/{target}/restore" (target);
+    VOLUME_BACKUP_POLICY, volume_backup_policy = "/v1/volumes/{target}/backup-policy" (target);
+    BACKUP, backup = "/v1/backups/{target}" (target);
+    BACKUP_REMOVE, backup_remove = "/v1/backups/{target}/remove" (target);
 
     NETWORK, network = "/v1/networks/{target}" (target);
     NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
