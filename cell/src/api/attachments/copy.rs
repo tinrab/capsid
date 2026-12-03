@@ -15,7 +15,7 @@ use cell_vmm::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Client, UPGRADE_TIMEOUT};
+use super::{Client, Held, UPGRADE_TIMEOUT};
 use crate::{
     api::{
         ApiState, GuestEndpoint, client_disconnected,
@@ -125,7 +125,7 @@ async fn remote(
     };
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
         return state
-            .delegate(plan, target, operation, Box::new(permit))
+            .delegate(plan, target, operation, Held::slot(permit))
             .await;
     }
 
@@ -247,7 +247,15 @@ async fn managed_remote(
             action: request.action,
         };
         return state
-            .delegate(plan, target, operation, Box::new((permit, scope)))
+            .delegate(
+                plan,
+                target,
+                operation,
+                Held {
+                    slot: Box::new(permit),
+                    scope: Box::new(scope),
+                },
+            )
             .await;
     }
 

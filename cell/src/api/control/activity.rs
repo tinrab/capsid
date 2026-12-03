@@ -81,6 +81,7 @@ mod tests {
             method: "POST".into(),
             route: "/v1/volumes".into(),
             path: "/v1/volumes".into(),
+            request_id: None,
             status: 200,
             category: None,
         }

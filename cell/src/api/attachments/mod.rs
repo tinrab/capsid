@@ -27,7 +27,11 @@ pub(crate) use session::attach_session;
 use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
 use crate::{
     attachment::{self, Access, Operation, Target},
-    cluster::{self, attachments::direct, proxy::relay::Plan},
+    cluster::{
+        self,
+        attachments::direct::{self, Held},
+        proxy::relay::Plan,
+    },
     error::{Error, Result},
     supervisor::SupervisorConfig,
 };
@@ -230,7 +234,7 @@ impl ApiState {
     ) -> Result<Response> {
         if let Some(plan) = self.relay_plan(target.node, proxy).await? {
             let operation = Operation::Control { request_id, action };
-            return self.delegate(plan, target, operation, Box::new(())).await;
+            return self.delegate(plan, target, operation, Held::slot(())).await;
         }
 
         let mut channel = self
@@ -306,7 +310,7 @@ impl ApiState {
         plan: Plan,
         target: Target,
         operation: Operation,
-        held: Box<dyn Send>,
+        held: Held,
     ) -> Result<Response> {
         let delegation = self
             .cluster

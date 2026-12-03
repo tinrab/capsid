@@ -29,7 +29,7 @@ use crate::{
     attachment::{Broker, Operation, Target},
     cluster::{
         ConfigurePeer, Grant, Node, RecoveryCertificate, RecoveryRequest,
-        attachments::direct::Delegation,
+        attachments::direct::{Delegation, Held},
         initialize, p2p, peers, present,
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
@@ -294,12 +294,12 @@ impl Service {
         plan: relay::Plan,
         target: Target,
         operation: Operation,
-        scope: Box<dyn Send>,
+        held: Held,
     ) -> Result<Delegation> {
         let broker = Arc::clone(&self.attachments);
         let identity = self.identity()?;
         self.operations
-            .run(move || broker.delegate(&identity, plan, target, operation, scope))
+            .run(move || broker.delegate(&identity, plan, target, operation, held))
             .await
     }
 

@@ -108,7 +108,15 @@ pub(crate) fn usage_except(
             template.state,
             template::State::Deleted | template::State::Failed { .. }
         ) {
-            usage.snapshot_mib += template.reserved_bytes.div_ceil(MIB);
+            // A captured template stores only its private disk; the kernel,
+            // runtime, and application disk belong to its image.
+            let bytes = template
+                .manifest
+                .as_ref()
+                .map_or(template.reserved_bytes, |manifest| {
+                    manifest.private_disk.size_bytes
+                });
+            usage.snapshot_mib += bytes.div_ceil(MIB);
         }
     }
     Ok(usage)

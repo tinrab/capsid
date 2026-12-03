@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -9,7 +9,7 @@ use axum::{
     routing::get,
 };
 use cell_model::{
-    Category,
+    Category, RequestId,
     access::Permission,
     activity::{self, Entry},
     api::route,
@@ -18,6 +18,16 @@ use cell_model::{
 
 use super::{ApiState, access, control::activity as control};
 use crate::{access::Caller, error::Result};
+
+tokio::task_local! {
+    // The ID of the control request a handler sent, which the entry for its
+    // HTTP request names; the middleware never reads the body that holds it.
+    static REQUEST_ID: Cell<Option<RequestId>>;
+}
+
+pub(crate) fn note_request(id: RequestId) {
+    let _ = REQUEST_ID.try_with(|noted| noted.set(Some(id)));
+}
 
 async fn list(state: ApiState, Query(query): Query<activity::Query>) -> Result<Json<Vec<Entry>>> {
     let caller = state.caller()?.clone();
@@ -38,7 +48,20 @@ fn recorded(method: &Method, pattern: &str) -> bool {
         )
 }
 
-fn entry(caller: &Caller, method: &Method, route: String, path: String, status: u16) -> Entry {
+struct Answered {
+    route: String,
+    path: String,
+    request_id: Option<RequestId>,
+    status: u16,
+}
+
+fn entry(caller: &Caller, method: &Method, answered: Answered) -> Entry {
+    let Answered {
+        route,
+        path,
+        request_id,
+        status,
+    } = answered;
     Entry {
         sequence: 0,
         at: UnixMillis::now(),
@@ -48,6 +71,7 @@ fn entry(caller: &Caller, method: &Method, route: String, path: String, status: 
         method: method.to_string(),
         route,
         path,
+        request_id,
         status,
         category: (status >= 400).then(|| Category::from_status(status)),
     }
@@ -74,7 +98,12 @@ async fn observe(request: Request, next: Next, sink: impl FnOnce(Entry)) -> Resp
         .map(|path| path.as_str().to_owned());
     let caller = request.extensions().get::<Arc<Caller>>().cloned();
     let path = request.uri().path().to_owned();
-    let response = next.run(request).await;
+    let (response, request_id) = REQUEST_ID
+        .scope(Cell::new(None), async {
+            let response = next.run(request).await;
+            (response, REQUEST_ID.with(Cell::get))
+        })
+        .await;
     let (Some(route), Some(caller)) = (pattern, caller) else {
         return response;
     };
@@ -82,12 +111,16 @@ async fn observe(request: Request, next: Next, sink: impl FnOnce(Entry)) -> Resp
         return response;
     }
 
+    let status = response.status().as_u16();
     sink(entry(
         &caller,
         &method,
-        route,
-        path,
-        response.status().as_u16(),
+        Answered {
+            route,
+            path,
+            request_id,
+            status,
+        },
     ));
     response
 }
@@ -109,17 +142,21 @@ mod tests {
         net::{TcpListener, TcpStream},
     };
 
-    use super::{entry, observe, recorded};
+    use super::{Answered, entry, note_request, observe, recorded};
     use crate::{access::Caller, testing::Result};
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {
         let entries = Arc::new(Mutex::new(Vec::<Entry>::new()));
+        let request_id = cell_model::RequestId::new();
         let recorded = Arc::clone(&entries);
         let app = Router::new()
             .route(
                 route::VOLUMES,
-                post(|Json(body): Json<serde_json::Value>| async move { Json(body) }),
+                post(move |Json(body): Json<serde_json::Value>| async move {
+                    note_request(request_id);
+                    Json(body)
+                }),
             )
             .route_layer(middleware::from_fn(move |request: Request, next: Next| {
                 let recorded = Arc::clone(&recorded);
@@ -155,6 +192,7 @@ mod tests {
 
         let stored = serde_json::to_string(&*cell_host::lock(&entries))?;
         assert_eq!(cell_host::lock(&entries).len(), 1);
+        assert_eq!(cell_host::lock(&entries)[0].request_id, Some(request_id));
         assert!(stored.contains(route::VOLUMES), "{stored}");
         assert!(!stored.contains("secret-value"), "{stored}");
         Ok(())
@@ -173,26 +211,20 @@ mod tests {
     fn test_a_failed_request_is_recorded_with_its_status_and_category() {
         let caller = Caller::root();
         let path = "/v1/volumes/missing/remove".to_owned();
-        let failed = entry(
-            &caller,
-            &Method::POST,
-            route::VOLUME_REMOVE.to_owned(),
-            path.clone(),
-            404,
-        );
+        let answered = |route: &str, status| Answered {
+            route: route.to_owned(),
+            path: path.clone(),
+            request_id: None,
+            status,
+        };
+        let failed = entry(&caller, &Method::POST, answered(route::VOLUME_REMOVE, 404));
         assert_eq!(failed.status, 404);
         assert_eq!(failed.category, Some(Category::NotFound));
         assert_eq!(failed.path, path);
         assert_eq!(failed.project, caller.scope());
-        let denied = entry(
-            &caller,
-            &Method::POST,
-            route::VOLUMES.to_owned(),
-            path.clone(),
-            403,
-        );
+        let denied = entry(&caller, &Method::POST, answered(route::VOLUMES, 403));
         assert_eq!(denied.category, Some(Category::PermissionDenied));
-        let done = entry(&caller, &Method::POST, route::VOLUMES.to_owned(), path, 200);
+        let done = entry(&caller, &Method::POST, answered(route::VOLUMES, 200));
         assert_eq!(done.category, None);
     }
 }

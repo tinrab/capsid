@@ -505,16 +505,19 @@ pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) ->
     };
     let entries: Vec<Entry> = client.get(&path).await?;
     output::show(json, &entries, |out| {
-        writeln!(out, "TIME\tPRINCIPAL\tPROJECT\tREQUEST\tSTATUS")?;
+        writeln!(out, "TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST_ID\tSTATUS")?;
         for entry in &entries {
             writeln!(
                 out,
-                "{}\t{}\t{}\t{} {}\t{}",
+                "{}\t{}\t{}\t{} {}\t{}\t{}",
                 entry.at.timestamp(),
                 entry.principal,
                 entry.project_name.as_deref().unwrap_or("-"),
                 entry.method,
                 entry.path,
+                entry
+                    .request_id
+                    .map_or_else(|| "-".to_owned(), |id| id.to_string()),
                 entry.status
             )?;
         }

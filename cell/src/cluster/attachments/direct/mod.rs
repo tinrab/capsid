@@ -154,10 +154,29 @@ impl Delegation {
     }
 }
 
+// What a delegated ticket keeps alive. The slot is the caller's session or
+// copy permit, released once the client's operation closes; the scope, such
+// as a management lease, lasts until the closed response drains.
+pub(crate) struct Held {
+    pub(crate) slot: Box<dyn Send>,
+
+    pub(crate) scope: Box<dyn Send>,
+}
+
+impl Held {
+    pub(crate) fn slot(slot: impl Send + 'static) -> Self {
+        Self {
+            slot: Box::new(slot),
+            scope: Box::new(()),
+        }
+    }
+}
+
 // What the broker keeps for a delegated ticket in `Delegated::grant`.
 struct Grant {
     plan: Plan,
     fingerprint: PeerDigest,
+    slot: Option<Box<dyn Send>>,
     _scope: Box<dyn Send>,
 }
 
@@ -234,7 +253,7 @@ impl Broker {
         plan: Plan,
         target: Target,
         operation: Operation,
-        scope: Box<dyn Send>,
+        held: Held,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
         if operation_bytes.len() > attachment::MAX_TICKET_BYTES || target.node != plan.worker {
@@ -291,7 +310,8 @@ impl Broker {
                     grant: Box::new(Grant {
                         plan,
                         fingerprint,
-                        _scope: scope,
+                        slot: Some(held.slot),
+                        _scope: held.scope,
                     }),
                 }),
             },
@@ -394,9 +414,13 @@ impl Broker {
                 }
                 ClaimState::Serving => {
                     // The control reply can overtake queued TLS close_notify
-                    // on the data path. Retain ownership while that tail drains.
+                    // on the data path. Retain ownership while that tail drains,
+                    // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
                     entry.deadline = entry.deadline.min(Instant::now() + DRAIN);
+                    if let Some(grant) = state.grant.downcast_mut::<Grant>() {
+                        grant.slot = None;
+                    }
                 }
                 ClaimState::Draining => {}
             },

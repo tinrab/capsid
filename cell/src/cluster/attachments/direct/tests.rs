@@ -118,6 +118,16 @@ impl Fixture {
     }
 
     fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> error::Result<Delegation> {
+        self.delegate_holding(
+            broker,
+            Held {
+                slot: Box::new(()),
+                scope,
+            },
+        )
+    }
+
+    fn delegate_holding(&self, broker: &Arc<Broker>, held: Held) -> error::Result<Delegation> {
         broker.delegate(
             &self.cluster.identity,
             self.plan.clone(),
@@ -130,7 +140,7 @@ impl Fixture {
                 exec_id: Uuid::new_v4().to_string(),
                 offset: 19,
             },
-            scope,
+            held,
         )
     }
 
@@ -217,7 +227,14 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;
+    let slot = Arc::new(AtomicBool::new(false));
+    let value = fixture.delegate_holding(
+        &broker,
+        Held {
+            slot: Box::new(Scope(Arc::clone(&slot))),
+            scope: Box::new(Scope(Arc::clone(&released))),
+        },
+    )?;
     let mut request = fixture.request(&value)?;
     assert!(!broker.direct_apply(&request, false)?.ready);
     assert!(!released.load(Ordering::Acquire));
@@ -265,7 +282,10 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
         .cancel
         .clone();
     request.action = Action::Close;
+    assert!(!slot.load(Ordering::Acquire));
     broker.direct_apply(&request, true)?;
+    // The caller's slot returns at close; the scope waits for the drain.
+    assert!(slot.load(Ordering::Acquire));
     assert!(!released.load(Ordering::Acquire));
     assert!(
         !cancel.is_cancelled(),

@@ -4,7 +4,7 @@ use axum::response::Response;
 use cell_client::Stream;
 use cell_model::{RequestId, api::EXEC_PROTOCOL};
 
-use super::{Client, Selection};
+use super::{Client, Held, Selection};
 use crate::{
     api::{ApiState, sessions::Permit},
     attachment::{self, Operation},
@@ -27,7 +27,7 @@ pub(crate) async fn attach_session(
             let operation = Operation::Attach { exec_id, offset };
             if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
                 return state
-                    .delegate(plan, target, operation, Box::new(permit))
+                    .delegate(plan, target, operation, Held::slot(permit))
                     .await;
             }
 

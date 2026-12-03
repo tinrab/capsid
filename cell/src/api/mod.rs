@@ -153,6 +153,9 @@ impl ApiState {
 
     async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
         let caller = self.caller()?;
+        if let Some(id) = request.request_id() {
+            activity::note_request(id);
+        }
         self.controller
             .call_as(caller.scope(), Some(caller.principal.clone()), request)
             .await

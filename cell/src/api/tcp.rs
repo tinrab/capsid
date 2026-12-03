@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     attachment::Operation,
+    cluster::attachments::direct::Held,
     error::{Error, Result},
 };
 
@@ -44,7 +45,7 @@ pub(crate) async fn attach(
                 Error::internal("remote TCP requires an enrolled attachment relay")
             })?;
             return state
-                .delegate(plan, target, Operation::Tcp { port }, Box::new(permit))
+                .delegate(plan, target, Operation::Tcp { port }, Held::slot(permit))
                 .await;
         }
     };

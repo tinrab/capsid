@@ -463,3 +463,14 @@ fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
     assert!(store.find_template("python").is_err());
     Ok(())
 }
+
+#[test]
+fn test_a_captured_template_counts_its_private_disk_toward_snapshots() -> Result {
+    let mut store = testing::store()?;
+    let (_, record) = capture(&mut store)?;
+    let project = ProjectId::DEFAULT;
+    assert_eq!(store.project_usage(project)?.snapshot_mib, 128);
+    ready(&mut store, &record)?;
+    assert_eq!(store.project_usage(project)?.snapshot_mib, 32);
+    Ok(())
+}

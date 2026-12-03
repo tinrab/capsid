@@ -32,6 +32,7 @@ use crate::{
     api::attachments::{Client, Purpose, Selection},
     attachment::{self, Operation as AttachmentOperation, Target},
     bundle,
+    cluster::attachments::direct::Held,
     error::{Error, Result},
     logs,
 };
@@ -435,7 +436,7 @@ pub(crate) async fn logs(
                             offset: query.offset,
                             stream: LogStream::selected(query.serial),
                         },
-                        Box::new(()),
+                        Held::slot(()),
                     )
                     .await?;
                 return Ok(attachments::delegated(value));
