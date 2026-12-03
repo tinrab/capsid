@@ -17,7 +17,9 @@ use crate::{
     authority::Transaction,
     controller::{
         autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
-        private_network, projects::quota, resolve_mounts, validate_placed_mounts, workload_sources,
+        private_network,
+        projects::{policy, quota},
+        resolve_mounts, validate_placed_mounts, workload_sources,
         workspaces::declarations,
     },
     receipts::RequestKind,
@@ -163,6 +165,7 @@ fn admit_deployment(
     source: Option<&RunSource>,
 ) -> Result<(), StoreError> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
+    policy::check(tx, project, &spec.template.launch)?;
     if spec.template.events {
         ledgers::ensure_events(tx, project, &ledgers::events_name(&spec.template.name))?;
     }

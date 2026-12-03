@@ -9,6 +9,7 @@ use super::{
     ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };
+use crate::controller::projects::policy;
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {
@@ -64,6 +65,7 @@ impl ControllerStore {
             spec: Box::new(sandbox.clone()),
         };
         templates::admit_source(&tx, &source)?;
+        policy::check(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), &sandbox)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)",

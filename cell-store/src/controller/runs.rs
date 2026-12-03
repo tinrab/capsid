@@ -14,7 +14,8 @@ use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
     insert_instance, insert_operation, job_groups, ledgers, placement, pools, private_network,
-    projects::quota, put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
+    projects::{policy, quota},
+    put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
     workloads, workspaces,
 };
 use crate::placement::Candidate;
@@ -197,6 +198,7 @@ impl ControllerStore {
             }
         } else {
             templates::admit_source(&tx, &source)?;
+            policy::check(&tx, project, &run.launch)?;
             quota::admit(&tx, project, &quota::replicas(&run.launch, 1))?;
         }
 
@@ -354,7 +356,12 @@ impl ControllerStore {
 
         egress::validate_selection(&tx, project, spec.egress)?;
         let publisher = workloads::publisher(&tx, request)?;
-        // A replacement moves an instance the project already pays for.
+        // A replacement moves an instance the project already pays for and
+        // allowed; only its new worker is checked, in placement.
+        if replaces.is_none() {
+            policy::check(&tx, project, &spec)?;
+        }
+
         if replaces.is_none() && !quota::is_child(&tx, request)? {
             quota::admit_launch(&tx, project, Some(request), &quota::instance(&spec))?;
         }
@@ -446,12 +453,16 @@ fn place(
             tx,
             request,
             spec,
-            candidates
-                .iter()
+            policy::placement(tx, project, candidates, target)?
+                .into_iter()
                 .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
         )?),
         None => target,
     };
+    if worker.is_none() {
+        policy::admits_local(tx, project)?;
+    }
+
     // Local execution belongs to one controller's host, which a new
     // leader cannot reach; it would launch the instance a second time.
     if worker.is_none() && several {

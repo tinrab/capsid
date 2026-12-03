@@ -376,3 +376,33 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
     assert_eq!(usage.vcpus, u64::from(parent.spec.resources.vcpus) + 2);
     Ok(())
 }
+
+#[test]
+fn test_a_child_cannot_widen_its_projects_policy() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(
+        &cell_model::project::CreateRequest {
+            request_id: RequestId::new(),
+            name: "team-a".into(),
+            quota: Default::default(),
+            policy: None,
+        },
+        cell_model::time::UnixMillis::from_ms(1),
+    )?;
+    store.set_scope(Some(team.id));
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(cell_model::ledger::Spec {
+            name: valid_name("results"),
+            limits: Default::default(),
+        })?,
+    )?;
+    let parent = parent(&mut store, Some(budget()))?;
+    let mut gpu = child("gpu")?;
+    gpu.template.launch.resources.gpus = 1;
+    assert!(matches!(
+        spawn(&mut store, &parent, RequestId::new(), gpu),
+        Err(StoreError::Denied(_))
+    ));
+    Ok(())
+}
