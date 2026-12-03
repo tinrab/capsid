@@ -90,7 +90,7 @@ impl ControllerStore {
         message: String,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         if value.execution.id == grant && value.execution.grant == expected {
             let message: String = reason::truncate(&message);
             if value.blocked.as_ref() != Some(&message) {
@@ -179,7 +179,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         let workspace = find(&tx, None, value.workspace)?;
         if value.execution.id != grant
             || value.execution.grant != Grant::Reserved
@@ -207,7 +207,7 @@ impl ControllerStore {
         report: GrantReport,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         if value.execution.id != grant || storage_attempt(&value.execution.grant) != Some(attempt) {
             return Ok(false);
         }
@@ -249,7 +249,7 @@ impl ControllerStore {
         grant: WorkspaceGrantId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         if value.execution.id != grant
             || value.intent != Intent::Attached
             || value.execution.mount != MountState::Pending
@@ -288,7 +288,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         if value.execution.id != grant
             || value.execution.attempt != attempt
             || matches!(mount, MountState::Pending | MountState::Mounting)
@@ -333,7 +333,7 @@ impl ControllerStore {
         grant: WorkspaceGrantId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         if value.execution.id != grant {
             return Ok(false);
         }
@@ -362,7 +362,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         let client = find_instance(&tx, value.instance)?;
         if value.execution.id != previous
             || value.intent != Intent::Attached

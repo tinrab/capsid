@@ -330,8 +330,10 @@ impl ControllerStore {
     pub fn find_operation(&self, id: OperationId) -> Result<Operation, StoreError> {
         records::find(
             &self.connection,
-            "SELECT record FROM operations WHERE id = ?1",
-            [id],
+            "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+                SELECT 1 FROM instances WHERE instances.id = operations.instance
+                AND instances.project = ?2))",
+            params![id, self.scope],
             Resource::Operation,
             id,
         )

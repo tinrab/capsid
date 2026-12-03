@@ -88,7 +88,7 @@ pub(crate) fn authenticate(
         Some(bearer) => {
             let token = store
                 .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
-                .ok_or_else(|| Error::denied("invalid or expired token"))?;
+                .ok_or_else(Error::unauthenticated)?;
             (
                 Principal::Token {
                     id: token.id,

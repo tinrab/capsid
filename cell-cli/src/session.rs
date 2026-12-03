@@ -33,7 +33,7 @@ pub(crate) async fn run(
     let client = selected
         .endpoint
         .client()?
-        .in_project(target.project.map(str::to_owned));
+        .in_project(target.project.map(str::to_owned).or(selected.project));
     let leader = client.leader_notice();
     let result = command(&client).await;
     // A follower answers reads from state that may lag, and refuses changes.

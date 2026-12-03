@@ -605,7 +605,8 @@ fn retire_attempts(
     incoming: &Instance,
     commanded: &HashSet<AttemptId>,
 ) -> Result<(), StoreError> {
-    if old.instance.worker != incoming.worker
+    if old.instance.project != incoming.project
+        || old.instance.worker != incoming.worker
         || old.instance.job_group != incoming.job_group
         || old.instance.spec != incoming.spec && !remapped(&old.instance, incoming)
         || old.instance.publisher != incoming.publisher

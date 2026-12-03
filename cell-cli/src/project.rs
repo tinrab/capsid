@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, io::Write, path::PathBuf, process::ExitCode, ti
 use cell::error::{Error, Result};
 use cell_client::{Client, Credentials, Server};
 use cell_model::{
+    ProjectId,
     access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, TokenId, Whoami},
     activity::Entry,
     api::route,
@@ -353,6 +354,41 @@ fn usage(inspection: &Inspection) -> Vec<Used> {
             unit: limit.unit(),
         })
         .collect()
+}
+
+// Project names for the PROJECT column that listings across every project
+// add; None when the listing covers one project.
+pub(crate) async fn column(client: &Client) -> Result<Option<ProjectNames>> {
+    if !client.lists_all_projects() {
+        return Ok(None);
+    }
+
+    let projects: Vec<Project> = client.get(route::PROJECTS).await?;
+    Ok(Some(ProjectNames(
+        projects
+            .into_iter()
+            .map(|project| (project.id, project.name))
+            .collect(),
+    )))
+}
+
+pub(crate) struct ProjectNames(BTreeMap<ProjectId, String>);
+
+impl ProjectNames {
+    pub(crate) fn header(names: Option<&Self>) -> &'static str {
+        if names.is_some() { "PROJECT\t" } else { "" }
+    }
+
+    pub(crate) fn cell(names: Option<&Self>, project: ProjectId) -> String {
+        names.map_or_else(String::new, |names| {
+            let name = names
+                .0
+                .get(&project)
+                .cloned()
+                .unwrap_or_else(|| project.to_string());
+            format!("{name}\t")
+        })
+    }
 }
 
 pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) -> Result<ExitCode> {

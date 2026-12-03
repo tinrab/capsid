@@ -7,7 +7,7 @@ use cell_model::{
 use cell_store::ControllerStore;
 
 use super::{Caller, authenticate, secret_digest};
-use crate::testing::Result;
+use crate::{error::Error, testing::Result};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -105,20 +105,24 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         secret: "other".into(),
         ..bearer.clone()
     };
-    assert!(denied(authenticate(&store, Some(&wrong), None, NOW)));
     let unknown = Bearer {
         id: TokenId::new(),
         ..bearer.clone()
     };
-    assert!(denied(authenticate(&store, Some(&unknown), None, NOW)));
-    assert!(denied(authenticate(
-        &store,
-        Some(&bearer),
-        None,
-        UnixMillis::from_ms(5_000)
-    )));
+    let mut refusals = vec![
+        authenticate(&store, Some(&wrong), None, NOW),
+        authenticate(&store, Some(&unknown), None, NOW),
+        authenticate(&store, Some(&bearer), None, UnixMillis::from_ms(5_000)),
+    ];
     store.revoke_token(&bearer.id.to_string(), None, NOW)?;
-    let revoked = authenticate(&store, Some(&bearer), None, NOW);
-    assert!(denied(revoked));
+    refusals.push(authenticate(&store, Some(&bearer), None, NOW));
+    // Each failure is the same 401, whatever the reason.
+    for refusal in refusals {
+        let Err(error) = refusal else {
+            return Err("a bad token was accepted".into());
+        };
+        assert_eq!(error.category(), cell_model::Category::Unauthenticated);
+        assert_eq!(error.to_string(), Error::unauthenticated().to_string());
+    }
     Ok(())
 }

@@ -31,6 +31,21 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
     Ok(())
 }
 
+#[test]
+fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Result {
+    let mut f = Fixture::create()?;
+    f.journal.accept_execution(&f.delivery)?;
+    let receipt = f.journal.get_execution_receipt()?;
+    f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
+    f.delivery.command.instance.project = cell_model::ProjectId::new();
+    assert!(matches!(
+        f.journal.accept_execution(&f.delivery),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(f.journal.get_execution_receipt()?, receipt);
+    Ok(())
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     journal: WorkerJournal,

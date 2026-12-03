@@ -147,6 +147,57 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     Ok(())
 }
 
+#[test]
+fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let volume = store.create_volume(
+        RequestId::new(),
+        Valid::create(cell_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: cell_model::volume::Filesystem::Ext4,
+            name: testing::valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+    )?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(cell_model::private_network::NetworkSpec {
+            name: "app".parse()?,
+            services: vec!["db:5432".parse()?],
+        })?,
+    )?;
+
+    store.set_scope(Some(team.id));
+    let mounted = cell_model::InstanceSpec {
+        mounts: vec![cell_model::VolumeMount {
+            volume: volume.id,
+            target: "/data".into(),
+            read_only: false,
+        }],
+        ..testing::spec("mounted")
+    };
+    let attached = cell_model::InstanceSpec {
+        private_network: Some(cell_model::private_network::Attachment {
+            network: network.id,
+            provide: Vec::new(),
+            allow: vec!["db:5432".parse()?],
+        }),
+        ..testing::spec("attached")
+    };
+    for spec in [mounted, attached] {
+        assert!(matches!(
+            store.create_instance(NewInstance::new(RequestId::new(), spec)),
+            Err(StoreError::NotFound { .. })
+        ));
+    }
+    assert!(store.list_instances()?.is_empty());
+    Ok(())
+}
+
 fn limited(
     store: &mut crate::ControllerStore,
     name: &str,

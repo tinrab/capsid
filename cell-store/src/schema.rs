@@ -395,15 +395,7 @@ const CONTROLLER: &str = "
         secret_sha256 TEXT NOT NULL,
         record TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS api_tokens_project ON api_tokens(project);
-    CREATE TABLE IF NOT EXISTS activity (
-        sequence INTEGER PRIMARY KEY,
-        at INTEGER NOT NULL,
-        project TEXT,
-        record TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS activity_project ON activity(project, sequence);
-    CREATE INDEX IF NOT EXISTS activity_at ON activity(at);";
+    CREATE INDEX IF NOT EXISTS api_tokens_project ON api_tokens(project);";
 
 const REGISTRY: &str = "
     CREATE TABLE IF NOT EXISTS identity (

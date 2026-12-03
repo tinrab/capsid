@@ -9,7 +9,7 @@ use cell_model::{
 };
 use cell_protocol::ExitOutcome;
 
-use crate::output;
+use crate::{output, project::ProjectNames};
 
 pub(crate) fn workload(inspection: &Inspection, json: bool) -> Result<()> {
     output::show(json, inspection, |out| describe(out, inspection))?;
@@ -21,12 +21,21 @@ pub(crate) fn job(run: &Run, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn workloads(out: &mut impl Write, workloads: &[Workload]) -> io::Result<()> {
-    writeln!(out, "NAME\tID\tREVISION\tSTATE")?;
+pub(crate) fn workloads(
+    out: &mut impl Write,
+    workloads: &[Workload],
+    projects: Option<&ProjectNames>,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "{}NAME\tID\tREVISION\tSTATE",
+        ProjectNames::header(projects)
+    )?;
     for workload in workloads {
         writeln!(
             out,
-            "{}\t{}\t{}\t{}",
+            "{}{}\t{}\t{}\t{}",
+            ProjectNames::cell(projects, workload.project),
             workload.name,
             workload.id,
             workload.revision,

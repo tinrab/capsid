@@ -16,7 +16,9 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output, wait,
+    output,
+    project::{self, ProjectNames},
+    wait,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(200);
@@ -199,13 +201,23 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let volumes: Vec<Volume> = client.get(route::VOLUMES).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &volumes, |out| {
-                writeln!(out, "NAME\tSIZE_MIB\tSTATE\tVOLUME")?;
+                writeln!(
+                    out,
+                    "{}NAME\tSIZE_MIB\tSTATE\tVOLUME",
+                    ProjectNames::header(projects)
+                )?;
                 for volume in &volumes {
                     writeln!(
                         out,
-                        "{}\t{}\t{:?}\t{}",
-                        volume.spec.name, volume.spec.size_mib, volume.state, volume.id
+                        "{}{}\t{}\t{:?}\t{}",
+                        ProjectNames::cell(projects, volume.project),
+                        volume.spec.name,
+                        volume.spec.size_mib,
+                        volume.state,
+                        volume.id
                     )?;
                 }
                 Ok(())

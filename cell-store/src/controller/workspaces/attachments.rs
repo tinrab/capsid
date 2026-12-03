@@ -44,10 +44,10 @@ impl ControllerStore {
             },
         )?;
         if replayed.is_some() {
-            return attachment(&tx, id);
+            return attachment(&tx, self.scope, id);
         }
 
-        let mut value = attachment(&tx, id)?;
+        let mut value = attachment(&tx, self.scope, id)?;
         match value.intent {
             Intent::Attached => {}
             Intent::Detached {
@@ -128,7 +128,7 @@ pub(crate) fn attach(
         },
     )?;
     if let Some(id) = replayed {
-        return attachment(connection, id);
+        return attachment(connection, scope, id);
     }
 
     let workspace = find(connection, scope, target)?;

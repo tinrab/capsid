@@ -142,12 +142,14 @@ const LOCAL_INSTANCES: &str = "
 
 impl ControllerStore {
     pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
-        find_intent(&self.connection, request)
+        Ok(find_intent(&self.connection, request)?.filter(|intent| self.sees(intent.project)))
     }
 
     pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
         let tx = self.connection.snapshot()?;
-        let Some(instance) = records::get(&tx, INSTANCE_BY_CREATION, [request])? else {
+        let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])?
+            .filter(|instance| self.sees(instance.project))
+        else {
             return Ok(None);
         };
         let operation: String = tx.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;

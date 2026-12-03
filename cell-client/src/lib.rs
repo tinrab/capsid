@@ -193,6 +193,10 @@ impl Client {
         self
     }
 
+    pub fn lists_all_projects(&self) -> bool {
+        self.project.as_deref() == Some(api::ALL_PROJECTS)
+    }
+
     fn delegate(&self) -> Result<&dyn Delegate> {
         self.delegate.as_deref().ok_or_else(|| {
             Error::internal("daemon delegated an operation this client did not accept")

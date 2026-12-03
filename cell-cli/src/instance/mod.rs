@@ -21,7 +21,9 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output, wait,
+    output,
+    project::{self, ProjectNames},
+    wait,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -336,12 +338,19 @@ async fn inspect(
 
 async fn list(client: &Client, json: bool) -> Result<()> {
     let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
+    let projects = project::column(client).await?;
+    let projects = projects.as_ref();
     output::show(json, &instances, |out| {
-        writeln!(out, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT")?;
+        writeln!(
+            out,
+            "{}NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT",
+            ProjectNames::header(projects)
+        )?;
         for instance in &instances {
             writeln!(
                 out,
-                "{}\t{}\t{}\t{}\t{}\t{}",
+                "{}{}\t{}\t{}\t{}\t{}\t{}",
+                ProjectNames::cell(projects, instance.project),
                 instance.spec.name,
                 state_name(&instance.observed),
                 runtime_name(instance),

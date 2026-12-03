@@ -22,6 +22,8 @@ pub enum Category {
 
     PermissionDenied,
 
+    Unauthenticated,
+
     TimedOut,
 
     Unsupported,
@@ -44,6 +46,7 @@ impl Category {
     pub fn status(self) -> u16 {
         match self {
             Self::InvalidInput => 400,
+            Self::Unauthenticated => 401,
             Self::PermissionDenied => 403,
             Self::NotFound => 404,
             Self::Conflict => 409,
@@ -59,7 +62,8 @@ impl Category {
     pub fn from_status(status: u16) -> Self {
         match status {
             400 | 411 | 413 | 415 | 422 => Self::InvalidInput,
-            401 | 403 => Self::PermissionDenied,
+            401 => Self::Unauthenticated,
+            403 => Self::PermissionDenied,
             404 => Self::NotFound,
             409 => Self::Conflict,
             429 => Self::QuotaExceeded,
@@ -79,7 +83,7 @@ impl Category {
             Self::QuotaExceeded => io::ErrorKind::QuotaExceeded,
             Self::StorageFull => io::ErrorKind::StorageFull,
             Self::InvalidInput => io::ErrorKind::InvalidInput,
-            Self::PermissionDenied => io::ErrorKind::PermissionDenied,
+            Self::PermissionDenied | Self::Unauthenticated => io::ErrorKind::PermissionDenied,
             Self::TimedOut => io::ErrorKind::TimedOut,
             Self::Unsupported => io::ErrorKind::Unsupported,
             Self::Internal => io::ErrorKind::Other,

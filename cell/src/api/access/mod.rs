@@ -205,8 +205,10 @@ fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
         .to_str()
         .ok()
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| Error::denied("the authorization header takes a bearer token"))?;
-    Ok(Some(Bearer::parse(value.trim())?))
+        .ok_or_else(Error::unauthenticated)?;
+    Bearer::parse(value.trim())
+        .map(Some)
+        .map_err(|_| Error::unauthenticated())
 }
 
 fn selected_project(headers: &HeaderMap) -> Result<Option<String>> {
@@ -227,7 +229,7 @@ async fn caller(state: &ApiState, transport: Transport, headers: &HeaderMap) -> 
     match (transport, &bearer, &project) {
         (Transport::Unix, None, None) => return Ok(Caller::root()),
         (Transport::Network, None, _) => {
-            return Err(Error::denied("this endpoint needs a token"));
+            return Err(Error::unauthenticated());
         }
         _ => {}
     }
@@ -254,6 +256,12 @@ pub(crate) async fn authenticate(
     let headers = request.headers().clone();
     let admitted = async {
         let permission = permission?;
+        // The daemon's internal routes exist only on the Unix socket; the
+        // network listener answers them as it answers any unknown path.
+        if transport == Transport::Network && permission == Some(Permission::Internal) {
+            return Err(Error::not_found("no route matches this path"));
+        }
+
         let mut caller = caller(&state, transport, &headers).await?;
         if let Some(permission) = permission {
             caller.require(permission)?;

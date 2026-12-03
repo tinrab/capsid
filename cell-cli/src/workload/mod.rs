@@ -23,7 +23,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    egress, instance, output,
+    egress, instance, output, project,
 };
 
 #[derive(Subcommand)]
@@ -252,7 +252,10 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
         }
         WorkloadCommand::Ls => {
             let workloads: Vec<Workload> = client.get(route::WORKLOADS).await?;
-            output::show(json, &workloads, |out| display::workloads(out, &workloads))?;
+            let projects = project::column(client).await?;
+            output::show(json, &workloads, |out| {
+                display::workloads(out, &workloads, projects.as_ref())
+            })?;
         }
         WorkloadCommand::Inspect(args) => {
             let inspection: Inspection = client.get(&path(&args.target)?).await?;

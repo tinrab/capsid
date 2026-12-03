@@ -139,6 +139,12 @@ impl ControllerStore {
         self.scope.unwrap_or(ProjectId::DEFAULT)
     }
 
+    // Whether a record of `project` is visible to the current request; the
+    // controller's own work runs without a scope and sees every project.
+    pub(crate) fn sees(&self, project: ProjectId) -> bool {
+        self.scope.is_none_or(|scope| scope == project)
+    }
+
     pub fn authority(&self) -> Authority {
         self.connection.authority()
     }

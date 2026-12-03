@@ -183,12 +183,15 @@ fn find(
 
 fn attachment(
     connection: &Connection,
+    scope: Option<ProjectId>,
     id: WorkspaceAttachmentId,
 ) -> Result<Attachment, StoreError> {
     records::find(
         connection,
-        "SELECT record FROM workspace_attachments WHERE id = ?1",
-        [id],
+        "SELECT record FROM workspace_attachments WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+            SELECT 1 FROM workspaces WHERE workspaces.id = workspace_attachments.workspace
+            AND workspaces.project = ?2))",
+        params![id, scope],
         Resource::Workspace,
         id,
     )
@@ -285,7 +288,7 @@ impl ControllerStore {
         &self,
         id: WorkspaceAttachmentId,
     ) -> Result<Attachment, StoreError> {
-        attachment(&self.connection, id)
+        attachment(&self.connection, self.scope, id)
     }
 
     pub fn list_reconciling_workspace_attachments(&self) -> Result<Vec<Attachment>, StoreError> {

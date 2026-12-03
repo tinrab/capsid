@@ -318,6 +318,12 @@ impl Error {
         Self::new(Category::PermissionDenied, message)
     }
 
+    // Every failed authentication gets the same reply, so it does not tell a
+    // caller whether a token exists, was revoked, or has expired.
+    pub fn unauthenticated() -> Self {
+        Self::new(Category::Unauthenticated, "invalid or expired token")
+    }
+
     pub fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(Category::Unsupported, message)
     }

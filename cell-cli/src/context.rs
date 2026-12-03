@@ -96,6 +96,10 @@ pub(crate) enum Command {
         remote_cell: String,
         #[arg(long)]
         ssh_config: Option<PathBuf>,
+        // The project requests through this context use unless `--project`
+        // names another; a credentials file already fixes its own.
+        #[arg(long, conflicts_with = "credentials")]
+        project: Option<String>,
     },
 
     Use {
@@ -119,6 +123,8 @@ struct Config {
     version: u32,
     active: String,
     contexts: BTreeMap<String, Endpoint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    projects: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -127,6 +133,7 @@ impl Default for Config {
             version: CONFIG_VERSION,
             active: LOCAL.into(),
             contexts: BTreeMap::new(),
+            projects: BTreeMap::new(),
         }
     }
 }
@@ -136,6 +143,8 @@ struct Inspection<'a> {
     name: &'a str,
     active: bool,
     endpoint: Endpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -255,6 +264,7 @@ fn lookup(config: &Config, selected: &str) -> Result<Endpoint> {
 pub(crate) struct Selected {
     pub(crate) name: String,
     pub(crate) endpoint: Endpoint,
+    pub(crate) project: Option<String>,
 }
 
 impl Selected {
@@ -270,6 +280,7 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
             endpoint: Endpoint::Unix {
                 socket: socket.to_owned(),
             },
+            project: None,
         });
     }
 
@@ -282,6 +293,7 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
         return Ok(Selected {
             name: CREDENTIALS_ENV.into(),
             endpoint: Endpoint::Https { credentials },
+            project: None,
         });
     }
 
@@ -290,6 +302,7 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
     Ok(Selected {
         name: selected.into(),
         endpoint: lookup(&config, selected)?,
+        project: config.projects.get(selected).cloned(),
     })
 }
 
@@ -303,6 +316,7 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
             remote_socket,
             remote_cell,
             ssh_config,
+            project,
         } => {
             let endpoint = match (endpoint, credentials) {
                 (_, Some(credentials)) => {
@@ -318,7 +332,7 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                     ));
                 }
             };
-            add(&directory, key, endpoint)?;
+            add(&directory, key, endpoint, project)?;
         }
         Command::Use { name: key } => change(&directory, |config| {
             lookup(config, &key)?;
@@ -336,6 +350,7 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                 .contexts
                 .remove(&key)
                 .ok_or_else(|| Error::not_found(format!("context not found: {key}")))?;
+            config.projects.remove(&key);
             Ok(())
         })?,
         Command::Inspect { name } => {
@@ -347,6 +362,7 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                     name: selected,
                     active: selected == config.active,
                     endpoint: lookup(&config, selected)?,
+                    project: config.projects.get(selected).map(String::as_str),
                 },
             )?;
         }
@@ -437,7 +453,7 @@ fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoi
     Ok(Endpoint::Https { credentials: path })
 }
 
-fn add(directory: &Path, key: String, endpoint: Endpoint) -> Result<()> {
+fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String>) -> Result<()> {
     name(&key)?;
     if key == LOCAL {
         return Err(Error::invalid(
@@ -446,10 +462,16 @@ fn add(directory: &Path, key: String, endpoint: Endpoint) -> Result<()> {
     }
 
     change(directory, |config| match config.contexts.get(&key) {
-        Some(old) if *old != endpoint => Err(Error::conflict(
-            "context already exists with a different endpoint; remove it before replacing it",
-        )),
+        Some(old) if *old != endpoint || config.projects.get(&key) != project.as_ref() => {
+            Err(Error::conflict(
+                "context already exists with a different endpoint or project; remove it before replacing it",
+            ))
+        }
         _ => {
+            if let Some(project) = project {
+                config.projects.insert(key.clone(), project);
+            }
+
             config.contexts.insert(key, endpoint);
             Ok(())
         }
@@ -526,7 +548,7 @@ mod tests {
         credentials.write(&source)?;
         let directory = root.path().join("config");
         let endpoint = keep_credentials(&directory, "team", &source)?;
-        add(&directory, "team".into(), endpoint.clone())?;
+        add(&directory, "team".into(), endpoint.clone(), None)?;
         let Endpoint::Https { credentials: kept } = &endpoint else {
             return Err(Error::internal("expected a credentials endpoint").into());
         };
@@ -544,6 +566,48 @@ mod tests {
         )
         .write(&other)?;
         assert!(keep_credentials(&directory, "team", &other).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_context_keeps_the_project_its_requests_default_to() -> Result {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("config");
+        let endpoint = Endpoint::Unix {
+            socket: root.path().join("api.sock"),
+        };
+        add(
+            &directory,
+            "ci".into(),
+            endpoint.clone(),
+            Some("builds".into()),
+        )?;
+        add(
+            &directory,
+            "ci".into(),
+            endpoint.clone(),
+            Some("builds".into()),
+        )?;
+        assert!(
+            add(
+                &directory,
+                "ci".into(),
+                endpoint.clone(),
+                Some("other".into())
+            )
+            .is_err()
+        );
+        let config = read(&directory)?;
+        assert_eq!(
+            config.projects.get("ci").map(String::as_str),
+            Some("builds")
+        );
+        change(&directory, |config| {
+            config.contexts.remove("ci");
+            config.projects.remove("ci");
+            Ok(())
+        })?;
+        assert!(read(&directory)?.projects.is_empty());
         Ok(())
     }
 }
