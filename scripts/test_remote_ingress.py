@@ -24,7 +24,7 @@ from acceptance_http import unused_port
 from acceptance_process import process
 from cli_session import CliSession
 from node_observer import NodeObserver
-from release_bundle import digest, unpack
+from guest_images import digest
 from test_updates import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
@@ -32,45 +32,30 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path)
-    parser.add_argument("--cell", type=Path)
-    parser.add_argument(
-        "--assets",
-        type=Path,
-        help="override archived guests with a freshly built bundle",
-    )
+    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
+    parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument(
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
     args = parser.parse_args()
-    if args.archive is None and (args.cell is None or args.assets is None):
-        parser.error("use --archive or both --cell and --assets")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-ingress-", default_dir="/var/tmp"))
-    package = root / "package"
-    if args.archive:
-        unpack(args.archive.resolve(), package)
-        os.environ["PATH"] = str(package / "bin") + os.pathsep + os.environ["PATH"]
     cell = root / "candidate-cell"
-    shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
+    shutil.copyfile(args.cell.resolve(), cell)
     cell.chmod(0o700)
     os.environ["CELL_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
-    guest_assets = (
-        args.assets.resolve()
-        if args.assets
-        else package / "share/cell/guests/builder.json"
-    )
+    guest_assets = args.assets.resolve()
     session = CliSession(
         cell,
         state,
         report_dir,
-        True,
+        args.diagnostic_unjailed,
         guest_assets,
     )
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
@@ -86,14 +71,13 @@ def main():
     report = {
         "result": "failed",
         "checks": [],
-        "archive_sha256": digest(args.archive) if args.archive else None,
         "cell_sha256": digest(cell),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(guest_assets.read_bytes()),
-        "cell_override": args.cell is not None,
         "state_root": str(root),
         "actual_separate_machine": False,
-        "scope": "one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker; diagnostic unjailed",
+        "scope": "one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
+        "diagnostic_unjailed": args.diagnostic_unjailed,
         "worker_ingress_endpoints": endpoints,
         "proxy_endpoint": f"{proxy_address}:{proxy_port}",
     }
@@ -146,7 +130,7 @@ def main():
                     "worker",
                     "--state-dir",
                     str(worker.root),
-                    "--diagnostic-unjailed",
+                    *(["--diagnostic-unjailed"] if args.diagnostic_unjailed else []),
                     "--label",
                     f"pool={label}",
                     *(["--ingress-endpoint", endpoints[index]] if ingress else []),

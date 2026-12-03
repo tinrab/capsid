@@ -491,7 +491,9 @@ def main():
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
         alpha_viewer.refused("logs", "web", contains="may not")
-        assert alpha_viewer.json("inspect", "web")["name"] == "web"
+        assert record_id(alpha_viewer.json("inspect", "web")) == record_id(
+            alpha_member.json("inspect", "web")
+        )
         alpha_viewer.refused(
             "volume", "create", "other", "--size", "64MiB", contains="may not"
         )

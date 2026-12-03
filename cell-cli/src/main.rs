@@ -8,7 +8,6 @@ mod doctor;
 mod egress;
 mod exit;
 mod image;
-mod installation;
 mod instance;
 mod job_group;
 mod ledger;

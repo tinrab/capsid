@@ -21,7 +21,7 @@ from acceptance_http import unused_port
 from acceptance_process import process
 from cli_session import CliSession
 from node_observer import NodeObserver
-from release_bundle import digest, unpack
+from guest_images import digest
 from test_updates import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
@@ -29,42 +29,20 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path)
-    parser.add_argument("--cell", type=Path)
-    parser.add_argument(
-        "--assets", type=Path, help="development guest assets instead of an archive"
-    )
-    parser.add_argument(
-        "--layout",
-        type=Path,
-        help="development OCI fixture instead of the repository fixture",
-    )
+    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--layout", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
-    if args.archive is None and (
-        args.cell is None or args.assets is None or args.layout is None
-    ):
-        parser.error("provide --archive or all of --cell, --assets, and --layout")
-    if args.archive is not None and (
-        args.assets is not None or args.layout is not None
-    ):
-        parser.error(
-            "--assets and --layout select development inputs without --archive"
-        )
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, output / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-drain-", default_dir="/var/tmp"))
-    package = root / "package"
-    if args.archive:
-        unpack(args.archive.resolve(), package)
     cell = root / "cell"
-    shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
+    shutil.copyfile(args.cell.resolve(), cell)
     cell.chmod(0o700)
     os.environ["CELL_CONFIG_DIR"] = str(root / "client")
-    if args.archive:
-        os.environ["PATH"] = str(package / "bin") + os.pathsep + os.environ["PATH"]
     state = root / "s"
     state.mkdir(mode=0o700)
     session = CliSession(
@@ -72,9 +50,7 @@ def main():
         state,
         output,
         True,
-        args.assets.resolve()
-        if args.assets
-        else package / "share/cell/guests/builder.json",
+        args.assets.resolve(),
     )
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     observers = [NodeObserver(session), *[NodeObserver(worker) for worker in workers]]
@@ -85,10 +61,8 @@ def main():
         "result": "failed",
         "checks": [],
         "state_root": str(root),
-        "archive_sha256": digest(args.archive) if args.archive else None,
         "guest_assets": json.loads(session.guest_assets.read_bytes()),
         "cell_sha256": digest(cell),
-        "cell_override": args.cell is not None,
         "driver_sha256": digest(Path(__file__)),
         "actual_separate_machine": False,
         "scope": "one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",

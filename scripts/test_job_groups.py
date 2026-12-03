@@ -411,7 +411,7 @@ def qualify_batch(lab):
         "forty_durable_jobs_queue_behind_four_application_slots_across_two_workers"
     )
     if lab.args.inject_failure:
-        raise RuntimeError("injected driver failure with four live and 36 queued jobs")
+        raise InjectedFailure("injected driver failure with four live and 36 queued jobs")
     assert (
         lab.session.execute(
             "job-group", "wait", group, "--timeout-seconds", 1, "--json", expected=124
@@ -541,8 +541,13 @@ def qualify_batch(lab):
     )
 
 
+class InjectedFailure(RuntimeError):
+    pass
+
+
 def lab(args):
     fixture = Lab(args)
+    injected = False
     try:
         fixture.start()
         cases = {
@@ -564,6 +569,12 @@ def lab(args):
             "source changed during qualification"
         )
         fixture.report["result"] = "pass"
+    # With --inject-failure the driver stops with four VMs running; cleanup must
+    # still stop every one of them without forcing processes.
+    except InjectedFailure:
+        injected = True
+        fixture.report["result"] = "failed"
+        fixture.report["error"] = traceback.format_exc()
     except (Exception, KeyboardInterrupt):
         fixture.report["result"] = "failed"
         fixture.report["error"] = traceback.format_exc()
@@ -574,6 +585,15 @@ def lab(args):
             fixture.cleanup()
         finally:
             fixture.save()
+    if injected:
+        cleanup = fixture.report["cleanup"]
+        observations = fixture.report["observations"]
+        assert cleanup["errors"] == cleanup["forced_processes"] == [], cleanup
+        assert observations["error"] is None, observations["error"]
+        assert max(observations["peak_application_vms"].values()) == 4
+        fixture.report["result"] = "pass"
+        fixture.checked("an_injected_driver_failure_with_four_live_vms_cleans_up_without_force")
+        fixture.save()
     assert fixture.report["result"] == "pass", fixture.report["cleanup"]
     return 0
 

@@ -5,32 +5,27 @@ It accepts OCI images and supports interactive instances, services, jobs, local
 volumes, and SSH control of owned servers. Cluster workers are an experimental
 extension.
 
-The installation path below uses explicit diagnostic execution for trusted
+The commands below run Cell with explicit diagnostic execution for trusted
 applications. Jailed execution (Firecracker's jailer, run as root) and gVisor
 for Docker instances pass Cell's acceptance suites in a nested test VM, but
 are not yet qualified on a production host.
 
-## Install and start
+## Build and start
 
-Use Linux x86-64 with KVM, systemd, and local storage. Install from a native
-archive and its checksum. Rust and Nix are development tools, not installed runtime requirements.
-Installation requires Python 3.11 or newer.
-
-For an archive built from this source, extract it and install a user service:
+Use Linux x86-64 with KVM and local storage.
+Cell runs from a checkout: the Nix development shell (`nix develop`, or direnv) provides Firecracker, the jailer, the guest kernel, and `mkfs.ext4`, and Rust comes from the host.
+Build the CLI and the builder guest assets, then start the daemon in that shell:
 
 ```sh
-mkdir cell-node
-tar -xzf cell-linux-amd64.tar.gz -C cell-node
-python3 cell-node/libexec/install.py \
-	--archive cell-linux-amd64.tar.gz --sha256 PASTE_ARCHIVE_SHA256 \
-	--user --diagnostic-unjailed
-export PATH="$HOME/.local/lib/cell/bin:$PATH"
-cell up
+just build --release
+just fixtures
+target/release/cell --socket "$XDG_RUNTIME_DIR/cell/api.sock" daemon \
+	--state-dir ~/.cell --guest-assets fixtures/builder/builder.json \
+	--diagnostic-unjailed
 ```
 
-The default state directory is `~/.cell`. The installed CLI reads its socket and
-service settings from the installation receipt. `cell up` always operates on the
-invoking host, including when a remote context is active.
+Point other shells at it with `--socket`, or run it as root without `--socket` and `--state-dir` to use `/run/cell/api.sock` and `/var/lib/cell`.
+`cell up [--user] [--unit NAME.service]` starts a systemd unit you wrote for the daemon and waits until it answers.
 
 ## Run an application
 

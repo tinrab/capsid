@@ -18,7 +18,7 @@ use cell_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
-use crate::{installation, output};
+use crate::output;
 
 pub(crate) const DEFAULT_SOCKET: &str = "/run/cell/api.sock";
 
@@ -251,7 +251,7 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> Result<()>) -> R
 fn lookup(config: &Config, selected: &str) -> Result<Endpoint> {
     if selected == LOCAL {
         return Ok(Endpoint::Unix {
-            socket: installation::local_socket()?,
+            socket: DEFAULT_SOCKET.into(),
         });
     }
     config
@@ -383,7 +383,7 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
             contexts.insert(
                 LOCAL.into(),
                 Endpoint::Unix {
-                    socket: installation::local_socket()?,
+                    socket: DEFAULT_SOCKET.into(),
                 },
             );
             let listing = Listing {

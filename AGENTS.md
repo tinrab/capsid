@@ -79,7 +79,7 @@ Run Python through `uv`; the justfile does this for every script.
 - `guest/`: guest-side scripts and probes that the fixtures install.
 - `network/`: the nftables rules and limits for guest networking and egress; its README describes them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
-- `scripts/`: fixture builders, the installer, release bundling, and the acceptance suites with their shared modules.
+- `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `xtask`: the `no-slop` checker; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.

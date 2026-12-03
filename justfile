@@ -85,7 +85,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process installer_bootstrap ledger_client sdk; do
+        for name in scratch acceptance_process ledger_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
     fi

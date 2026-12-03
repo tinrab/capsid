@@ -9,21 +9,12 @@ use std::{
 use cell::{
     api::Health,
     error::{Error, Result},
-    preparation,
 };
 use cell_client::Client;
-use cell_model::{
-    RuntimeMode,
-    api::{self, route},
-};
+use cell_model::api::{self, route};
 use clap::Args;
-use serde::Deserialize;
 
-use crate::{
-    context,
-    installation::{self, Installation},
-    output, wait,
-};
+use crate::{context, output, wait};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -31,46 +22,23 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(10);
 
-const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
-
 const MAX_UNIT_LEN: usize = 109;
 
 #[derive(Args)]
 pub(crate) struct UpArgs {
-    #[arg(long, conflicts_with = "system")]
+    // The user's service manager instead of the system's.
+    #[arg(long)]
     user: bool,
-
-    #[arg(long, conflicts_with = "user")]
-    system: bool,
 
     #[arg(long)]
     unit: Option<String>,
 }
 
-const INSTALL_HELP: &str = "Install a verified Cell archive first: python3 cell-node/libexec/install.py --archive cell-linux-amd64.tar.gz --sha256 SHA256 --user --diagnostic-unjailed. Then use the installed ~/.local/lib/cell/bin/cell. For an existing custom service, pass --user or --system, --unit NAME.service, and --socket /absolute/api.sock.";
-
 pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> {
-    let UpArgs { user, system, unit } = args;
-    let installed = installation::current()?;
-    if installed.is_none() && !user && !system && unit.is_none() {
-        return Err(Error::invalid(INSTALL_HELP));
-    }
-
-    let saved = installed.as_ref().map(|i| &i.service);
-    let user = user || (!system && saved.is_some_and(|service| service.user));
-    let unit = unit.unwrap_or_else(|| saved.map_or("cell.service", |s| &s.unit).to_owned());
+    let UpArgs { user, unit } = args;
+    let unit = unit.unwrap_or_else(|| "cell.service".to_owned());
     validate_unit(&unit)?;
-    let matches_installation = saved.is_some_and(|s| s.user == user && s.unit == unit);
-    if socket.is_none() && saved.is_some() && !matches_installation {
-        return Err(Error::invalid(
-            "the service override differs from this installation; pass --socket /absolute/api.sock for that service",
-        ));
-    }
-
-    let socket: PathBuf = socket.map_or_else(
-        || saved.map_or_else(|| context::DEFAULT_SOCKET.into(), |s| s.socket.clone()),
-        Path::to_owned,
-    );
+    let socket: PathBuf = socket.map_or_else(|| context::DEFAULT_SOCKET.into(), Path::to_owned);
     let manager = if user { "user" } else { "system" };
     let journal = format!(
         "journalctl {}-u {unit} -n 50 --no-pager",
@@ -83,21 +51,11 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> 
     .await?;
     if String::from_utf8_lossy(&show.stdout).trim() != "loaded" {
         return Err(Error::not_found(format!(
-            "{manager} service {unit} is not installed. {INSTALL_HELP}"
+            "{manager} service {unit} is not installed; write a unit that runs cell daemon, or pass --user, --unit NAME.service, and --socket /absolute/api.sock for an existing one"
         )));
     }
 
-    let expected_mode = saved
-        .filter(|_| matches_installation)
-        .map(|s| RuntimeMode::selected(s.diagnostic_unjailed));
-    let healthy = readiness(user, &unit, &socket, expected_mode).await?;
-    if !healthy {
-        if matches_installation
-            && saved.is_some_and(|s| socket == s.socket)
-            && let Some(installed) = &installed
-        {
-            preflight(installed).await?;
-        }
+    if !readiness(user, &unit, &socket).await? {
         for action in ["reset-failed", "start"] {
             systemctl(user, &[action, "--", &unit])
                 .await
@@ -107,11 +65,7 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> 
 
     wait::until(
         READY_TIMEOUT,
-        async || {
-            Ok(readiness(user, &unit, &socket, expected_mode)
-                .await?
-                .then_some(()))
-        },
+        async || Ok(readiness(user, &unit, &socket).await?.then_some(())),
         || {
             format!(
                 "{manager} service {unit} did not become ready at {}; inspect {journal}",
@@ -128,12 +82,7 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-async fn readiness(
-    user: bool,
-    unit: &str,
-    socket: &Path,
-    expected_mode: Option<RuntimeMode>,
-) -> Result<bool> {
+async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
     let probe = async {
         let state = systemctl(
             user,
@@ -188,12 +137,6 @@ async fn readiness(
                 health.api_version,
                 socket.display(),
                 api::VERSION
-            )));
-        }
-
-        if expected_mode.is_some_and(|mode| mode != health.mode) {
-            return Err(Error::conflict(format!(
-                "service {unit} reports an execution mode different from its installation receipt; check the unit and socket"
             )));
         }
         Ok(true)
@@ -259,96 +202,4 @@ async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
         )));
     }
     Ok(output)
-}
-
-#[derive(Deserialize)]
-struct Prerequisites {
-    checks: Vec<Prerequisite>,
-}
-
-#[derive(Deserialize)]
-struct Prerequisite {
-    name: String,
-    status: String,
-    detail: String,
-    remedy: Option<String>,
-}
-
-async fn preflight(installed: &Installation) -> Result<()> {
-    let mut command = tokio::process::Command::new(installed.prefix.join("bin/cell-node"));
-    command
-        .args(["doctor", "--json", "--storage-path"])
-        .arg(&installed.service.state_dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::null());
-    let output = tokio::time::timeout(PREFLIGHT_TIMEOUT, command.output())
-        .await
-        .map_err(|_| {
-            Error::timed_out(
-                "host prerequisite checks timed out; run cell doctor --json for details",
-            )
-        })??;
-    let report: Prerequisites = serde_json::from_slice(&output.stdout).map_err(|error| {
-        Error::internal(format!(
-            "cannot read installed host checks: {error}; {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    })?;
-    let required = if installed.service.diagnostic_unjailed {
-        &[
-            "platform",
-            "kvm",
-            "firecracker",
-            "jailer",
-            "mkfs.ext4",
-            "storage",
-        ][..]
-    } else {
-        &[
-            "platform",
-            "kvm",
-            "systemd",
-            "cgroup_v2",
-            "jailer_permissions",
-            "firecracker",
-            "jailer",
-            "systemd-run",
-            "mkfs.ext4",
-            "storage",
-        ][..]
-    };
-    let mut failures = Vec::new();
-    for name in required {
-        match report.checks.iter().find(|c| c.name == *name) {
-            Some(check) if check.status == "passed" => {}
-            Some(check) => failures.push(format!(
-                "{}: {}. {}",
-                check.name,
-                check.detail,
-                check
-                    .remedy
-                    .as_deref()
-                    .unwrap_or("Run cell doctor --json for details.")
-            )),
-            None => failures.push(format!(
-                "missing host check {name}; reinstall a compatible Cell bundle"
-            )),
-        }
-    }
-
-    if !failures.is_empty() {
-        return Err(Error::internal(format!(
-            "host prerequisites failed:\n{}",
-            failures.join("\n")
-        )));
-    }
-
-    let assets = installed.guest_assets();
-    preparation::validate_guest_assets(&assets).map_err(|error| {
-        error.context(format!(
-            "guest assets at {} are invalid; reinstall a compatible verified Cell archive",
-            assets.display()
-        ))
-    })?;
-    Ok(())
 }

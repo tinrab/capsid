@@ -162,7 +162,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         report.checks.push(Check::from_result(
             binary,
             runtime_binary(binary),
-            "Restore the matching Firecracker and jailer from a verified Cell archive; developers can use nix develop.",
+            "Put the Firecracker and jailer from the Nix development shell on PATH (nix develop).",
         ));
     }
 
@@ -170,7 +170,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         report.checks.push(Check::from_result(
             binary,
             executable(binary).map(|p| p.display().to_string()),
-            "Install the required host utility or restore the bundled formatter from a verified Cell archive; developers can use nix develop.",
+            "Install the host utility, or use the Nix development shell (nix develop).",
         ));
     }
 

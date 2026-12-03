@@ -24,39 +24,28 @@ from acceptance_process import process
 from cli_session import CliSession
 from guest_images import digest
 from node_observer import NodeObserver
-from release_bundle import unpack
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path)
-    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument("--probe", type=Path, required=True)
-    parser.add_argument("--cell", type=Path)
+    parser.add_argument("--cell", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
-    if args.archive is None and (args.cell is None or args.assets is None):
-        parser.error("use --archive or both --cell and --assets")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-wi-", default_dir="/var/tmp"))
     node, state, worker, source = (root / name for name in ("node", "s", "w", "source"))
-    if args.archive:
-        unpack(args.archive.resolve(), node)
-        os.environ["PATH"] = str(node / "bin") + os.pathsep + os.environ["PATH"]
     state.mkdir(mode=0o700)
     os.environ["CELL_CONFIG_DIR"] = str(root / "config")
-    cell = args.cell.resolve() if args.cell else node / "bin/cell"
-    assets = (
-        args.assets.resolve()
-        if args.assets
-        else node / "share/cell/guests/builder.json"
-    )
+    cell = args.cell.resolve()
+    assets = args.assets.resolve()
     probe = args.probe.resolve()
     session = CliSession(cell, state, report_dir, True, assets)
     worker_session = SimpleNamespace(root=worker, daemon=None)
@@ -66,12 +55,10 @@ def main():
     report = {
         "result": "failed",
         "checks": [],
-        "archive_sha256": digest(args.archive) if args.archive else None,
         "guest_assets": json.loads(assets.read_bytes()),
         "cell_sha256": digest(cell),
         "probe_sha256": digest(probe),
         "driver_sha256": digest(Path(__file__)),
-        "cell_override": args.cell is not None,
         "state_root": str(root),
         "actual_separate_machine": False,
         "scope": "real CLI agent and microVM runtime on one kernel; local fixture command injection and image copy; no remote command dispatch",

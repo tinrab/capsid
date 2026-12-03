@@ -21,10 +21,7 @@ use cell_model::{
 use cell_vmm::{Docker, Drivers};
 use clap::Args;
 
-use crate::{
-    context,
-    installation::{self, Installation},
-};
+use crate::context;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -117,10 +114,7 @@ impl RuntimeArgs {
             );
         }
 
-        let installed = installation::current()?;
-        let guest_assets = self
-            .guest_assets
-            .or_else(|| installed.as_ref().map(Installation::guest_assets));
+        let guest_assets = self.guest_assets;
         let docker = self
             .docker_socket
             .map(|socket| {
@@ -137,12 +131,11 @@ impl RuntimeArgs {
                 })
             })
             .transpose()?;
-        let bundled = installed.map(|installed| installed.release.join("bin"));
         Ok(Runtime {
             host: Host {
                 root,
                 mode: RuntimeMode::selected(self.diagnostic_unjailed),
-                drivers: Drivers::discover(internal::executable()?, bundled.as_deref(), docker)?,
+                drivers: Drivers::discover(internal::executable()?, docker)?,
                 network: NetworkOptions {
                     dns_upstream: self.dns_upstream,
                     protected_addresses: self.egress_deny,

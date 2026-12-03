@@ -27,22 +27,15 @@ pub struct Firecracker {
 
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
-    pub(crate) fn locate(bundled: Option<&Path>) -> Result<Self> {
+    pub(crate) fn locate() -> Result<Self> {
         Ok(Self {
-            firecracker: executable("firecracker", bundled)?,
-            jailer: executable("jailer", bundled)?,
+            firecracker: executable("firecracker")?,
+            jailer: executable("jailer")?,
         })
     }
 }
 
-fn executable(name: &str, bundled: Option<&Path>) -> Result<PathBuf> {
-    if let Some(path) = bundled
-        .map(|directory| directory.join(name))
-        .filter(|path| path.is_file())
-    {
-        return Ok(path);
-    }
-
+fn executable(name: &str) -> Result<PathBuf> {
     let search = env::var_os("PATH").unwrap_or_default();
     for directory in env::split_paths(&search) {
         let path = directory.join(name);

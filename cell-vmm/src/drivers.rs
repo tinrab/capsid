@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use cell_model::{Isolation, Runtime};
@@ -26,12 +26,8 @@ pub struct DockerDriver {
 
 impl Drivers {
     // A Docker-only host may lack Firecracker; any other host needs it.
-    pub fn discover(
-        executable: PathBuf,
-        bundled: Option<&Path>,
-        docker: Option<Docker>,
-    ) -> Result<Self> {
-        let firecracker = match Firecracker::locate(bundled) {
+    pub fn discover(executable: PathBuf, docker: Option<Docker>) -> Result<Self> {
+        let firecracker = match Firecracker::locate() {
             Ok(tools) => Some(tools),
             Err(error) if docker.is_none() => return Err(error),
             Err(_) => None,
