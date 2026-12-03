@@ -145,6 +145,12 @@ impl ControllerStore {
     // deletes the old allocation, and a failed one is deleted and gives the
     // old one its name back. Returns the old allocations of finished moves.
     pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>, StoreError> {
+        // Every controller tick calls this; a write transaction replicates
+        // through the group, so it opens one only while a volume moves.
+        if records::list::<Volume>(&self.connection, MOVING, [])?.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let tx = self.connection.write()?;
         let moving: Vec<Volume> = records::list(&tx, MOVING, [])?;
         let mut finished = Vec::new();

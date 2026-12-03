@@ -427,6 +427,77 @@ def main():
             "an_unnamed_bundle_and_a_template_captured_on_the_worker_run_from_the_new_leader"
         )
 
+        # A checkpoint exported to the controllers forks from the next leader.
+        current.command(
+            "run",
+            "-d",
+            "--node",
+            node,
+            "--name",
+            "saved",
+            "--user",
+            "0:0",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            "echo checkpointed > /saved; sleep 600",
+            timeout=300,
+        )
+        current.wait(
+            lambda: (
+                current.json("inspect", "saved")["observed"]["kind"] == "running"
+                or None
+            ),
+            120,
+        )
+        saved = current.json(
+            "checkpoint", "create", "saved", "--name", "saved", timeout=300
+        )
+        current.json("checkpoint", "export", "saved", timeout=600)
+        held = [controller for controller in controllers if controller is not current]
+        current.wait(
+            lambda: all(
+                (
+                    controller.root / "checkpoints" / saved["id"] / "manifest.json"
+                ).is_file()
+                for controller in held
+            ),
+            180,
+        )
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        current.command(
+            "checkpoint",
+            "fork",
+            "saved",
+            "--name",
+            "forked",
+            "--node",
+            node,
+            timeout=300,
+        )
+        remember()
+        forked = current.command(
+            "exec", "forked", "--", "/bin/sh", "-c", "cat /saved", timeout=60
+        )
+        assert forked.split() == ["checkpointed"], forked
+        for name in ("forked", "saved"):
+            current.command("stop", name, timeout=120)
+        current.command("rm", "forked", timeout=120)
+        current.command("checkpoint", "rm", "saved", timeout=120)
+        current.command("rm", "saved", timeout=120)
+        rejoin(old, current)
+        checked("an_exported_checkpoint_forks_from_the_new_leader")
+
         port, public = unused_port(), unused_port()
 
         def web(body):

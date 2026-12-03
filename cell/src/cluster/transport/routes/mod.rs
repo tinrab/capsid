@@ -80,6 +80,9 @@ pub(crate) async fn handle(
     }
 
     if !context.leading {
+        // A client still writing a large body, such as an upload step, sees
+        // a reset instead of the redirect unless the body is read first.
+        let _ = body(request, route).await;
         return misdirected(&context);
     }
 
