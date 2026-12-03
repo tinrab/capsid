@@ -48,6 +48,7 @@ fn uncreated_attempt(
         .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
+                lifetime_ms: None,
                 isolation: Default::default(),
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),

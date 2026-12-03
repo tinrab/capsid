@@ -31,6 +31,7 @@ pub fn image_id(digit: char) -> ContentDigest {
 
 pub fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
+        lifetime_ms: None,
         isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),

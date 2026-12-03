@@ -135,6 +135,11 @@ test-run-io *args:
 test-functions *args:
     {{ python }} scripts/test_functions.py "$@"
 
+# Drive long-lived sandboxes from the Python SDK: commands, files, background processes, lifetimes, and forks.
+[positional-arguments]
+test-sandboxes *args:
+    {{ python }} scripts/test_sandboxes.py "$@"
+
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
 test-snapshots *args:

@@ -15,6 +15,7 @@ from cell.guest import (
     spawn,
 )
 from cell.host import Cli, CliError
+from cell.sandbox import ExecError, Process, Sandbox, SandboxError
 
 __all__ = [
     "App",
@@ -26,9 +27,13 @@ __all__ = [
     "Cli",
     "CliError",
     "Client",
+    "ExecError",
     "Function",
     "Ledger",
+    "Process",
     "RemoteError",
+    "Sandbox",
+    "SandboxError",
     "broker",
     "brokers",
     "children",

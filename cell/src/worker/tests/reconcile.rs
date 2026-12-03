@@ -345,6 +345,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
+                lifetime_ms: None,
                 isolation: Default::default(),
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),

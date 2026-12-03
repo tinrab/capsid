@@ -437,6 +437,7 @@ pub fn resolve_run(
         secret_environment: launch.secret_environment.clone(),
         process,
         restart: launch.restart,
+        lifetime_ms: launch.lifetime_ms,
         auto_remove: input.auto_remove,
         workspaces: Vec::new(),
         mounts: Vec::new(),

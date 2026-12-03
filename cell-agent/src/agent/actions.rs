@@ -275,8 +275,10 @@ impl Agent {
             };
         }
 
-        if self.execs.len() + self.sessions.len() >= MAX_EXECS {
-            return Err(Error::Conflict("exec history limit reached for this boot"));
+        if !self.make_exec_room() {
+            return Err(Error::Conflict(
+                "exec history limit reached; every retained command is still running",
+            ));
         }
 
         let mut active = 0;
@@ -331,9 +333,9 @@ impl Agent {
             return Err(Error::Conflict("exec requires a running application"));
         }
 
-        if self.execs.len() + self.sessions.len() >= MAX_EXECS {
+        if !self.make_exec_room() {
             return Err(Error::Conflict(
-                "exec history limit reached for this boot; entries cannot be evicted safely",
+                "exec history limit reached; every retained command is still running",
             ));
         }
 
@@ -351,6 +353,37 @@ impl Agent {
         Ok(GuestResult::Exec {
             state: ExecState::Running,
         })
+    }
+
+    // A long-lived sandbox runs far more commands than the agent retains, so
+    // a finished command is forgotten to admit a new one; its request ID then
+    // reports an unknown outcome instead of replaying.
+    fn make_exec_room(&mut self) -> bool {
+        if self.execs.len() + self.sessions.len() < MAX_EXECS {
+            return true;
+        }
+
+        let exec = self
+            .execs
+            .iter()
+            .find(|(_, record)| !matches!(record.process.state(), ExecState::Running))
+            .map(|(id, _)| id.clone());
+        if let Some(id) = exec {
+            self.execs.remove(&id);
+            return true;
+        }
+
+        let session = self
+            .sessions
+            .iter()
+            .find(|(_, record)| !record.session.active())
+            .map(|(id, _)| id.clone());
+        if let Some(id) = session {
+            self.sessions.remove(&id);
+            self.session_registry.remove(&id);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn exec_status(&self, exec_id: &str) -> Result<GuestResult> {

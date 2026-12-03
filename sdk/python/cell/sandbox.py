@@ -1,0 +1,390 @@
+"""Long-lived sandboxes driven from the host: commands, files, and forks.
+
+A `Sandbox` is one Cell instance whose main process only waits, so commands
+run in it one after another, or side by side, and share its files. Every
+operation runs the `cell` command line, as `cell.App` does.
+"""
+
+import base64
+import json
+import os
+import posixpath
+import sys
+import time
+import uuid
+
+from cell.host import Cli, CliError
+
+# The main process waits until it is stopped, with any image's /bin/sh.
+IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+
+START_TIMEOUT = 300
+
+STOP_TIMEOUT = 60
+
+POLL_SECONDS = 0.2
+
+# How long a timed-out command has to exit after SIGTERM before the CLI is killed.
+TERMINATE_GRACE = 10
+
+
+class SandboxError(Exception):
+    """A sandbox that could not start, or an operation the daemon refused."""
+
+
+class ExecError(Exception):
+    """A command that exited with a failure status when `check=True`."""
+
+    def __init__(self, process):
+        super().__init__(
+            f"{' '.join(process.argv)} exited with {process.returncode}: "
+            f"{process.stderr.decode(errors='replace')[-2000:]}"
+        )
+        self.process = process
+
+
+class Process:
+    """A command in a sandbox: finished when `exec` returns, running after `spawn`."""
+
+    def __init__(self, sandbox, argv, request):
+        self.sandbox = sandbox
+        self.argv = list(argv)
+        self.request = request
+        self.stdout = b""
+        self.stderr = b""
+        self.returncode = None
+        self.signal = None
+        self.gaps = 0
+
+    @property
+    def text(self):
+        """Standard output as text."""
+        return self.stdout.decode(errors="replace")
+
+    def wait(self, timeout=None, stream=False):
+        """Wait for a spawned command, collect its output, and return its status."""
+        if self.returncode is None and self.signal is None:
+            self.sandbox._run_exec(
+                self, ["--attach", self.request], None, timeout, stream
+            )
+        return self.returncode
+
+    def kill(self):
+        """Send SIGTERM to the command and wait for it to exit."""
+        self.sandbox._run_exec(
+            self, ["--attach", self.request], None, 0, False, terminate=True
+        )
+        return self.returncode
+
+    def _record(self, event, stream):
+        kind = event["kind"]
+        if kind in ("stdout", "stderr"):
+            data = base64.b64decode(event["data"])
+            if kind == "stdout":
+                self.stdout += data
+            else:
+                self.stderr += data
+            if stream:
+                _echo(sys.stdout if kind == "stdout" else sys.stderr, data)
+        elif kind == "gap":
+            self.gaps += 1
+        elif kind == "exit":
+            outcome = event["outcome"]
+            if outcome["kind"] == "code":
+                self.returncode = outcome["value"]
+            else:
+                self.signal = outcome["value"]
+                self.returncode = 128 + outcome["value"]
+            return True
+        return False
+
+
+class Sandbox:
+    """One long-lived sandbox; use `Sandbox.create` or `Sandbox.attach`."""
+
+    def __init__(self, cli, name, workdir=None):
+        self.cli = cli
+        self.name = name
+        self.workdir = workdir
+
+    @classmethod
+    def create(
+        cls,
+        image=None,
+        *,
+        template=None,
+        name=None,
+        cpus=1,
+        memory_mib=512,
+        writable_mib=1024,
+        egress="none",
+        env=None,
+        secrets=None,
+        workdir=None,
+        node=None,
+        lifetime=None,
+        cli=None,
+    ):
+        """Start a sandbox from an image or a filesystem template and wait until it runs.
+
+        `lifetime` (seconds) stops the sandbox even if this process dies;
+        `node` places it on a cluster worker.
+        """
+        if (image is None) == (template is None):
+            raise ValueError("pass exactly one of image= or template=")
+        cli = cli or Cli()
+        name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
+        command = ["run", "-d", "--name", name]
+        if image is not None:
+            command += [
+                "--entrypoint",
+                "/bin/sh",
+                "--pull",
+                "missing",
+                "--cpus",
+                cpus,
+            ]
+        else:
+            command += ["--template", template, "--cpus", cpus]
+        command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
+        command += ["--egress", egress]
+        for key, value in (env or {}).items():
+            command += ["--env", f"{key}={value}"]
+        for key, value in (secrets or {}).items():
+            command += ["--secret-env", f"{key}={value}"]
+        if workdir is not None:
+            command += ["--workdir", workdir]
+        if node is not None:
+            command += ["--node", node]
+        if lifetime is not None:
+            command += ["--lifetime-seconds", max(1, int(lifetime))]
+        if image is not None:
+            command += [image, "--", "-c", IDLE]
+        else:
+            command += ["--", "/bin/sh", "-c", IDLE]
+        cli.output(*command, timeout=START_TIMEOUT)
+        sandbox = cls(cli, name, workdir)
+        sandbox._wait_running()
+        return sandbox
+
+    @classmethod
+    def attach(cls, name, *, workdir=None, cli=None):
+        """Reopen a running sandbox by name, from this or another process."""
+        sandbox = cls(cli or Cli(), name, workdir)
+        sandbox._wait_running(timeout=0)
+        return sandbox
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.remove()
+
+    def __repr__(self):
+        return f"Sandbox({self.name!r})"
+
+    def inspect(self):
+        """The instance record: `id`, `attempt`, `worker`, `observed`, and the spec."""
+        return self.cli.json("inspect", self.name)
+
+    def exec(
+        self,
+        *argv,
+        env=None,
+        workdir=None,
+        user=None,
+        input=None,
+        timeout=None,
+        stream=False,
+        check=False,
+    ):
+        """Run a command to completion and return its `Process`.
+
+        `input` (bytes or str) is the command's standard input; `stream=True`
+        writes its output here as it arrives; `timeout` sends SIGTERM to the
+        command and raises `TimeoutError`; `check=True` raises `ExecError` on a
+        failure status.
+        """
+        if not argv:
+            raise ValueError("exec needs a command")
+        if isinstance(input, str):
+            input = input.encode()
+        process = Process(self, argv, str(uuid.uuid4()))
+        flags = self._flags(env, workdir, user)
+        flags += ["--request-id", process.request]
+        if input is not None:
+            flags.append("-i")
+        self._run_exec(process, [*flags, "--", *argv], input, timeout, stream)
+        if check and process.returncode != 0:
+            raise ExecError(process)
+        return process
+
+    def spawn(self, *argv, env=None, workdir=None, user=None):
+        """Start a command in the background and return its `Process` at once."""
+        if not argv:
+            raise ValueError("spawn needs a command")
+        process = Process(self, argv, str(uuid.uuid4()))
+        flags = self._flags(env, workdir, user)
+        self.cli.json(
+            "exec", "-d", "--request-id", process.request, *flags, "--", *argv
+        )
+        return process
+
+    def write(self, path, data):
+        """Write bytes or text to a file in the sandbox, creating it or replacing it."""
+        import tempfile
+
+        if isinstance(data, str):
+            data = data.encode()
+        with tempfile.TemporaryDirectory(prefix="cell-sandbox-") as folder:
+            local = os.path.join(folder, posixpath.basename(path) or "data")
+            with open(local, "wb") as file:
+                file.write(data)
+            self.upload(local, path)
+
+    def read(self, path):
+        """Read a file from the sandbox and return its bytes."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="cell-sandbox-") as folder:
+            local = os.path.join(folder, "data")
+            self.download(path, local)
+            with open(local, "rb") as file:
+                return file.read()
+
+    def upload(self, local, remote):
+        """Copy a local file or directory into the sandbox."""
+        self.cli.output("cp", local, f"{self.name}:{self._path(remote)}")
+
+    def download(self, remote, local):
+        """Copy a file or directory out of the sandbox to a local path that does not exist yet."""
+        self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
+
+    def stop(self):
+        """Stop the sandbox; its files stay until `remove`."""
+        try:
+            self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
+        except CliError:
+            if self._observed() not in ("stopped", "failed", "removed"):
+                raise
+
+    def remove(self):
+        """Stop the sandbox and remove it with its files."""
+        try:
+            self.stop()
+        except CliError:
+            pass
+        try:
+            self.cli.output("rm", self.name, timeout=STOP_TIMEOUT)
+        except CliError:
+            if self._observed() is not None:
+                raise
+
+    def _flags(self, env, workdir, user):
+        flags = [self.name]
+        workdir = workdir or self.workdir
+        if workdir is not None:
+            flags += ["--workdir", workdir]
+        if user is not None:
+            flags += ["--user", user]
+        for key, value in (env or {}).items():
+            flags += ["--env", f"{key}={value}"]
+        return flags
+
+    def _path(self, path):
+        if posixpath.isabs(path):
+            return path
+        return posixpath.join(self.workdir or "/", path)
+
+    def _observed(self):
+        try:
+            return self.inspect()["observed"]["kind"]
+        except CliError:
+            return None
+
+    def _wait_running(self, timeout=START_TIMEOUT):
+        deadline = time.monotonic() + timeout
+        while True:
+            instance = self.inspect()
+            observed = instance["observed"]
+            if observed["kind"] == "running":
+                return instance
+            if observed["kind"] in ("stopped", "failed", "unknown", "removed"):
+                raise SandboxError(
+                    f"sandbox {self.name} is {observed['kind']}: {json.dumps(observed)}"
+                )
+            if time.monotonic() >= deadline:
+                raise SandboxError(
+                    f"sandbox {self.name} did not start: {json.dumps(observed)}"
+                )
+            time.sleep(POLL_SECONDS)
+
+    def _run_exec(self, process, arguments, input, timeout, stream, terminate=False):
+        import subprocess
+
+        if arguments[:1] == ["--attach"]:
+            argv = self.cli._argv(["exec", *arguments, self.name])
+        else:
+            argv = self.cli._argv(["exec", *arguments])
+        child = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if input is not None:
+            import threading
+
+            def feed():
+                try:
+                    child.stdin.write(input)
+                finally:
+                    child.stdin.close()
+
+            threading.Thread(target=feed, daemon=True).start()
+        if terminate:
+            # Give the CLI a moment to attach before it forwards the signal.
+            time.sleep(0.5)
+            child.terminate()
+
+        timer = None
+        timed_out = []
+        if timeout:
+            import threading
+
+            def expire():
+                timed_out.append(True)
+                child.terminate()
+                try:
+                    child.wait(TERMINATE_GRACE)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+        exited = False
+        try:
+            for line in child.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                exited = process._record(event, stream) or exited
+        finally:
+            if timer is not None:
+                timer.cancel()
+        stderr = child.stderr.read().decode(errors="replace")
+        status = child.wait()
+        if timed_out:
+            raise TimeoutError(f"{' '.join(process.argv)} ran longer than {timeout} s")
+        if not exited:
+            raise CliError(["exec", *map(str, arguments)], status, stderr)
+        return process
+
+
+def _echo(target, data):
+    if hasattr(target, "buffer"):
+        target.buffer.write(data)
+    else:
+        target.write(data.decode(errors="replace"))
+    target.flush()

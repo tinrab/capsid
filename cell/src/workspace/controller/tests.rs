@@ -31,6 +31,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
+                lifetime_ms: None,
                 bundles: Vec::new(),
                 template: None,
                 isolation: Default::default(),

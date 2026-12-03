@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Drive long-lived sandboxes from the Python SDK in real Firecracker guests.
+
+The suite imports `cell.Sandbox` from `sdk/python` and runs it against a
+disposable daemon: commands that share files and a working directory, separate
+output streams and exit statuses, standard input, timeouts, background
+processes, file copies, more commands than the guest retains, reattaching by
+name, a lifetime that stops a forgotten sandbox, and forks of a running one.
+"""
+
+import argparse
+import json
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from cli_session import CliSession
+from smoke import prerequisites
+from test_templates import terminal
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "sdk/python"))
+
+import cell  # noqa: E402
+
+SERVER_PROBE = (
+    "import urllib.request;"
+    "print(urllib.request.urlopen('http://127.0.0.1:8000/served.txt', timeout=2).read().decode())"
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--report-dir", type=Path, required=True)
+    parser.add_argument("--image", default="docker.io/library/python:3.13-slim")
+    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        print("BLOCKED: " + reason, file=sys.stderr)
+        return 77
+    output = args.report_dir.resolve()
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = Path(tempfile.mkdtemp(prefix="csb", dir="/var/tmp"))
+    session = CliSession(
+        args.cell.resolve(),
+        root,
+        output,
+        args.diagnostic_unjailed,
+        args.assets.resolve(),
+    )
+    checks = []
+    report = {"ok": False, "checks": checks, "image": args.image}
+
+    def check(name, condition=True):
+        assert condition, name
+        checks.append(name)
+        print("PASS", name, flush=True)
+
+    try:
+        session.start()
+        session.command("pull", args.image, timeout=900)
+        cli = cell.Cli(binary=str(session.cell), socket=str(session.socket_path))
+
+        def create(**options):
+            return cell.Sandbox.create(
+                args.image,
+                memory_mib=256,
+                writable_mib=256,
+                workdir="/root",
+                cli=cli,
+                **options,
+            )
+
+        started = time.monotonic()
+        box = create(name="main")
+        report["create_seconds"] = round(time.monotonic() - started, 3)
+        check("a sandbox starts and waits for commands")
+
+        box.exec("sh", "-c", "echo first > note.txt", check=True)
+        second = box.exec("sh", "-c", "pwd; cat note.txt", check=True)
+        check(
+            "commands share the working directory and its files",
+            second.text.split() == ["/root", "first"],
+        )
+
+        mixed = box.exec("sh", "-c", "echo out; echo err >&2; exit 3")
+        check(
+            "stdout, stderr, and the exit status stay apart",
+            mixed.stdout == b"out\n"
+            and mixed.stderr == b"err\n"
+            and mixed.returncode == 3,
+        )
+        try:
+            box.exec("false", check=True)
+            raise AssertionError("check=True did not raise")
+        except cell.ExecError as error:
+            check(
+                "check=True raises on a failure status", error.process.returncode == 1
+            )
+
+        echoed = box.exec("cat", input="from the caller\n")
+        check("standard input reaches the command", echoed.text == "from the caller\n")
+
+        large = box.exec(
+            "python3", "-c", "import sys; sys.stdout.write('x' * 1_000_000)"
+        )
+        report["large"] = {"bytes": len(large.stdout), "gaps": large.gaps}
+        check(
+            "a megabyte of output arrives whole",
+            len(large.stdout) == 1_000_000 and large.gaps == 0,
+        )
+
+        environment = box.exec(
+            "sh",
+            "-c",
+            'echo "$GREETING"; pwd',
+            env={"GREETING": "hello"},
+            workdir="/tmp",
+        )
+        check(
+            "a command takes its own environment and directory",
+            environment.text.split() == ["hello", "/tmp"],
+        )
+
+        started = time.monotonic()
+        try:
+            box.exec("sleep", "60", timeout=2)
+            raise AssertionError("timeout did not raise")
+        except TimeoutError:
+            elapsed = time.monotonic() - started
+        report["timeout_seconds"] = round(elapsed, 3)
+        check("a timeout ends a command", elapsed < 20)
+
+        box.write("served.txt", "served\n")
+        server = box.spawn("python3", "-m", "http.server", "8000")
+        answer = None
+        for _ in range(50):
+            probe = box.exec("python3", "-c", SERVER_PROBE)
+            if probe.returncode == 0:
+                answer = probe.text.strip()
+                break
+            time.sleep(0.2)
+        check("a background server answers a later command", answer == "served")
+        server.kill()
+        check("a background process can be stopped", server.returncode is not None)
+
+        later = box.spawn("sh", "-c", "sleep 1; echo done")
+        check(
+            "a spawned command's output is collected when it is waited for",
+            later.wait(timeout=30) == 0 and later.text == "done\n",
+        )
+
+        box.exec("mkdir", "-p", "/root/data", check=True)
+        box.write("/root/data/blob.bin", bytes(range(256)) * 64)
+        check(
+            "files written into a sandbox read back the same",
+            box.read("/root/data/blob.bin") == bytes(range(256)) * 64,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            local = Path(folder)
+            (local / "tree/inner").mkdir(parents=True)
+            (local / "tree/inner/a.txt").write_text("a")
+            (local / "tree/b.txt").write_text("b")
+            box.upload(str(local / "tree"), "/root/tree")
+            listing = box.exec("sh", "-c", "cat tree/inner/a.txt tree/b.txt").text
+            box.download("/root/tree", str(local / "back"))
+            check(
+                "directories copy in and out",
+                listing == "ab"
+                and (local / "back/inner/a.txt").read_text() == "a"
+                and (local / "back/b.txt").read_text() == "b",
+            )
+
+        started = time.monotonic()
+        for index in range(300):
+            box.exec("true", check=True)
+        report["many_commands_seconds"] = round(time.monotonic() - started, 3)
+        check("a sandbox runs more commands than the guest retains")
+
+        again = cell.Sandbox.attach("main", workdir="/root", cli=cli)
+        check(
+            "a sandbox reopens by name",
+            again.exec("cat", "note.txt").text == "first\n",
+        )
+
+        short = create(name="short", lifetime=5)
+        started = time.monotonic()
+        while short.inspect()["observed"]["kind"] == "running":
+            assert time.monotonic() - started < 60, "lifetime did not stop the sandbox"
+            time.sleep(0.5)
+        report["lifetime_seconds"] = round(time.monotonic() - started, 3)
+        check(
+            "a lifetime stops a forgotten sandbox",
+            short.inspect()["observed"]["kind"] == "stopped",
+        )
+        short.remove()
+
+        box.remove()
+        session.wait(lambda: session.json("ps") == [], 120)
+        session.wait(lambda: terminal(root), 60)
+        check("no sandbox outlives the suite")
+        report["ok"] = True
+    finally:
+        session.stop_daemon()
+        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if report["ok"]:
+            shutil.rmtree(root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

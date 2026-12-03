@@ -22,6 +22,7 @@ pub fn parent_on(
     isolation: Isolation,
 ) -> std::result::Result<Instance, StoreError> {
     let spec = InstanceSpec {
+        lifetime_ms: None,
         isolation,
         runtime,
         workspaces: Vec::new(),

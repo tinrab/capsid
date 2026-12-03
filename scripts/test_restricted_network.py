@@ -791,7 +791,7 @@ def native_guest(root, report, options):
                     # BusyBox stops printing after an error status line. Use the
                     # Python client's HTTPError response to inspect actual headers.
                     if python_agent:
-                        quota = session.json(
+                        quota = session.command(
                             "exec",
                             "agent",
                             "--",
@@ -805,6 +805,7 @@ def native_guest(root, report, options):
                             "except urllib.error.HTTPError as response:\n"
                             "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-cell-egress-error')}))\n",
                         )
+                        quota = json.loads(quota)
                         (report / "quota-response.json").write_text(
                             json.dumps(quota, indent=2) + "\n"
                         )

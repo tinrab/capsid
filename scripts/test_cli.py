@@ -163,8 +163,14 @@ def main():
         connection = UnixHTTP(socket_path)
         connection.request(
             "POST",
-            "/v1/instances/hello/exec",
-            json.dumps({"request_id": lost_exec_id, "argv": lost_exec_argv}),
+            "/v1/instances/hello/exec-sessions",
+            json.dumps(
+                {
+                    "request_id": lost_exec_id,
+                    "argv": lost_exec_argv,
+                    "options": {"tty": False, "stdin": False},
+                }
+            ),
             {"Content-Type": "application/json"},
         )
         wait(

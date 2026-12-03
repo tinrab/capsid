@@ -91,9 +91,56 @@ impl Drop for ReaderTask {
 pub(crate) struct Terminal {
     input: Option<Source>,
     console: Option<Console>,
+    events: bool,
+}
+
+// One line of `cell exec --json`: output keeps its stream, so a caller can
+// tell stdout from stderr and the command's exit from a CLI error.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum OutputEvent {
+    Stdout {
+        offset: u64,
+        #[serde(with = "cell_protocol::encoding")]
+        data: Vec<u8>,
+    },
+    Stderr {
+        offset: u64,
+        #[serde(with = "cell_protocol::encoding")]
+        data: Vec<u8>,
+    },
+    Gap {
+        from: u64,
+        to: u64,
+    },
+    Exit {
+        outcome: ExitOutcome,
+    },
+}
+
+impl OutputEvent {
+    pub(crate) fn data(stderr: bool, offset: u64, data: Vec<u8>) -> Self {
+        if stderr {
+            Self::Stderr { offset, data }
+        } else {
+            Self::Stdout { offset, data }
+        }
+    }
+}
+
+pub(crate) fn write_event(out: &mut impl Write, event: &OutputEvent) -> Result<()> {
+    serde_json::to_writer(&mut *out, event)?;
+    out.write_all(b"\n")?;
+    out.flush()?;
+    Ok(())
 }
 
 impl Terminal {
+    pub(crate) fn events(mut self, events: bool) -> Self {
+        self.events = events;
+        self
+    }
+
     pub(crate) fn size(&self) -> Result<Option<Size>> {
         self.console.as_ref().map(Console::size).transpose()
     }
@@ -170,7 +217,11 @@ impl Terminal {
         } else {
             None
         };
-        Ok(Self { input, console })
+        Ok(Self {
+            input,
+            console,
+            events: false,
+        })
     }
 
     pub(crate) async fn run(
@@ -218,6 +269,7 @@ impl Terminal {
             }
         }));
         let mut exchange = Exchange {
+            events: self.events,
             offset,
             pending: None,
             next_size: None,
@@ -291,6 +343,7 @@ impl Terminal {
 const HUNG_UP: &str = "local terminal hung up; guest command remains running";
 
 struct Exchange {
+    events: bool,
     offset: u64,
     pending: Option<Input>,
     next_size: Option<Size>,
@@ -333,7 +386,9 @@ impl Exchange {
                 self.offset = offset
                     .checked_add(bytes.len() as u64)
                     .ok_or_else(|| Error::internal("output offset overflow"))?;
-                if stderr {
+                if self.events {
+                    write_event(&mut output::stdout(), &OutputEvent::data(stderr, start, bytes))?;
+                } else if stderr {
                     let mut stderr = io::stderr();
                     stderr.write_all(&bytes)?;
                     stderr.flush()?;
@@ -345,11 +400,26 @@ impl Exchange {
                 Ok(None)
             }
             Event::Gap { offset: first } if first >= offset => {
-                eprintln!("exec output bytes {offset}..{first} exceeded retained history");
+                if self.events {
+                    write_event(
+                        &mut output::stdout(),
+                        &OutputEvent::Gap {
+                            from: offset,
+                            to: first,
+                        },
+                    )?;
+                } else {
+                    eprintln!("exec output bytes {offset}..{first} exceeded retained history");
+                }
                 self.offset = first;
                 Ok(None)
             }
-            Event::Exit { outcome } => Ok(Some(outcome)),
+            Event::Exit { outcome } => {
+                if self.events {
+                    write_event(&mut output::stdout(), &OutputEvent::Exit { outcome })?;
+                }
+                Ok(Some(outcome))
+            }
             Event::Error { message } => Err(Error::internal(message)),
             _ => Err(Error::internal("invalid streaming output or byte offset")),
         }

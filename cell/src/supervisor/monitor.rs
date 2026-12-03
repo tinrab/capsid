@@ -164,6 +164,7 @@ pub(crate) struct Monitor<'a, 'b> {
     logs: RetainedLog,
     pool_deadline: Option<Deadline>,
     startup_deadline: Instant,
+    lifetime_deadline: Option<Instant>,
     stop_deadline: Option<Instant>,
     terminal_deadline: Option<Instant>,
     stop_sent: bool,
@@ -198,6 +199,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
             logs: RetainedLog::default(),
             pool_deadline: None,
             startup_deadline: Instant::now() + STARTUP_TIMEOUT,
+            lifetime_deadline: config
+                .spec
+                .lifetime_ms
+                .map(|lifetime| Instant::now() + Duration::from_millis(lifetime)),
             stop_deadline: None,
             terminal_deadline: None,
             stop_sent: false,
@@ -273,6 +278,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.read_stop_intent()?;
+        // An expired lifetime stops the attempt as `cell stop` would.
+        if self
+            .lifetime_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.stop_deadline
+                .get_or_insert_with(|| Instant::now() + STOP_GRACE);
+        }
+
         if self
             .stop_deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -286,6 +300,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
         let limit = [
             lease_limit,
+            self.lifetime_deadline,
             self.stop_deadline,
             self.terminal_deadline,
             (!self.launched).then_some(self.startup_deadline),

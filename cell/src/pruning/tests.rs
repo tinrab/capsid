@@ -65,6 +65,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let created = store.create_instance(NewInstance::new(
         RequestId::new(),
         InstanceSpec {
+            lifetime_ms: None,
             isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),

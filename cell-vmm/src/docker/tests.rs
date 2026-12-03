@@ -14,6 +14,7 @@ use crate::{
 
 fn instance_spec() -> InstanceSpec {
     InstanceSpec {
+        lifetime_ms: None,
         isolation: Default::default(),
         runtime: Runtime::Docker,
         workspaces: Vec::new(),

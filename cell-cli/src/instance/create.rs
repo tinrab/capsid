@@ -116,6 +116,9 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "never")]
     restart: Policy,
 
+    #[arg(long)]
+    lifetime_seconds: Option<u64>,
+
     #[command(flatten)]
     request: RequestArgs,
 
@@ -164,6 +167,7 @@ struct Settings {
     stop_signal: Option<StopSignal>,
     readiness: Option<ReadinessProbe>,
     restart: Policy,
+    lifetime_ms: Option<u64>,
     workspaces: Vec<WorkspaceMountRequest>,
     mounts: Vec<VolumeMountRequest>,
     bundles: Vec<bundle::Mount>,
@@ -317,6 +321,9 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         stop_signal: args.stop_signal,
         readiness,
         restart: args.restart,
+        lifetime_ms: args
+            .lifetime_seconds
+            .map(|seconds| seconds.saturating_mul(1000)),
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
@@ -356,6 +363,7 @@ fn run_spec(
             stop_signal: settings.stop_signal,
             readiness: settings.readiness,
             restart: settings.restart,
+            lifetime_ms: settings.lifetime_ms,
             workspaces: settings.workspaces,
             mounts: settings.mounts,
             bundles: settings.bundles,
@@ -405,6 +413,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         ledgers: settings.ledgers,
         children: None,
         restart: settings.restart,
+        lifetime_ms: settings.lifetime_ms,
         auto_remove: settings.auto_remove,
         egress: settings.egress,
         published_ports: settings.published_ports,

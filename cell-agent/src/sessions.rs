@@ -46,6 +46,10 @@ impl Registry {
         cell_guest::lock(&self.0).insert(exec_id, session.shared());
     }
 
+    pub(crate) fn remove(&self, exec_id: &str) {
+        cell_guest::lock(&self.0).remove(exec_id);
+    }
+
     fn get(&self, exec_id: &str) -> Option<SharedState> {
         cell_guest::lock(&self.0).get(exec_id).cloned()
     }

@@ -13,8 +13,12 @@ use cell_model::{
 };
 use cell_protocol::{ExecOverrides, ExecState, GuestResult, session};
 use clap::Args;
+use serde::Serialize;
 
-use super::{create, path, terminal::Terminal};
+use super::{
+    create, path,
+    terminal::{self, Terminal},
+};
 use crate::{cli::RequestArgs, exit, output, wait};
 
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
@@ -35,6 +39,12 @@ pub(crate) struct ExecArgs {
     #[arg(long, default_value_t = 0)]
     output_offset: u64,
 
+    #[arg(short = 'd', long, conflicts_with_all = ["interactive", "tty", "bundles", "attach"])]
+    detach: bool,
+
+    #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["interactive", "tty", "bundles"])]
+    attach: Option<RequestId>,
+
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
 
@@ -50,7 +60,7 @@ pub(crate) struct ExecArgs {
     #[command(flatten)]
     request: RequestArgs,
 
-    #[arg(last = true, required = true)]
+    #[arg(last = true, required_unless_present = "attach")]
     argv: Vec<String>,
 }
 
@@ -66,8 +76,29 @@ struct Session {
     offset: u64,
 }
 
+#[derive(Serialize)]
+struct Detached {
+    instance: InstanceId,
+    attempt: AttemptId,
+    request: RequestId,
+}
+
 pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<ExitCode> {
     let instance: Instance = client.get(&path(&args.target)?).await?;
+    if args.tty && json {
+        return Err(Error::invalid("--json reports output as events and cannot use -t"));
+    }
+
+    if let Some(request) = args.attach {
+        let selected = Selected {
+            instance: instance.id,
+            attempt: args.attempt.unwrap_or(instance.attempt),
+            request,
+        };
+        let terminal = Terminal::prepare(false, false)?.events(json);
+        return reattach(client, &selected, terminal, args.output_offset).await;
+    }
+
     let mut overrides = ExecOverrides {
         user: args.user,
         working_directory: args.working_directory,
@@ -80,68 +111,81 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
         attempt: args.attempt.unwrap_or(instance.attempt),
         request: args.request.resolve(),
     };
-    if !json {
+    if !json && !args.detach {
         eprintln!(
             "exec request {} attempt {}",
             selected.request, selected.attempt
         );
     }
 
-    if args.interactive || args.tty {
-        let options = session::Options {
-            stdin: args.interactive,
-            tty: args.tty,
-        };
-        let terminal = Terminal::prepare(args.interactive, args.tty)?;
-        let exec = Session {
-            terminal,
-            options,
-            offset: args.output_offset,
-        };
-        return attach(client, selected, exec, args.argv, overrides).await;
+    // Bundles are delivered before a captured command; every other command
+    // streams, so its output is not cut to the captured limit.
+    if !args.bundles.is_empty() {
+        if args.output_offset != 0 {
+            return Err(Error::invalid("--output-offset does not apply with --bundle"));
+        }
+
+        bundle::Mount::validate_all(&args.bundles)?;
+        return captured(client, selected, args.argv, overrides, args.bundles, json).await;
     }
 
-    if args.output_offset != 0 {
-        return Err(Error::invalid("--output-offset requires -i or -t"));
-    }
-
-    bundle::Mount::validate_all(&args.bundles)?;
-    captured(client, selected, args.argv, overrides, args.bundles).await
-}
-
-async fn attach(
-    client: &Client,
-    selected: Selected,
-    exec: Session,
-    argv: Vec<String>,
-    overrides: ExecOverrides,
-) -> Result<ExitCode> {
-    let Session {
+    let options = session::Options {
+        stdin: args.interactive,
+        tty: args.tty,
+    };
+    let terminal = Terminal::prepare(args.interactive, args.tty)?.events(json);
+    let exec = Session {
         terminal,
         options,
-        offset,
-    } = exec;
+        offset: args.output_offset,
+    };
+    if args.detach {
+        start(client, &selected, &exec, args.argv, overrides).await?;
+        let detached = Detached {
+            instance: selected.instance,
+            attempt: selected.attempt,
+            request: selected.request,
+        };
+        output::show(json, &detached, |out| writeln!(out, "{}", detached.request))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    attach(client, selected, exec, args.argv, overrides).await
+}
+
+async fn start(
+    client: &Client,
+    selected: &Selected,
+    exec: &Session,
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+) -> Result<()> {
     let request = ExecSessionRequest {
         expected_attempt: Some(selected.attempt),
         request_id: selected.request,
         argv,
         overrides,
-        options,
-        initial_size: terminal.size()?,
+        options: exec.options,
+        initial_size: exec.terminal.size()?,
     };
     let result: GuestResult = client
         .post(&route::instance_exec_sessions(selected.instance), &request)
         .await?;
     match result {
-        GuestResult::ExecSession { version } if version == cell_protocol::VERSION => {}
-        GuestResult::Error { message } => return Err(Error::internal(message)),
-        _ => {
-            return Err(Error::unsupported(
-                "unsupported streaming exec response; command was not rerun",
-            ));
-        }
+        GuestResult::ExecSession { version } if version == cell_protocol::VERSION => Ok(()),
+        GuestResult::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::unsupported(
+            "unsupported streaming exec response; command was not rerun",
+        )),
     }
+}
 
+async fn reattach(
+    client: &Client,
+    selected: &Selected,
+    terminal: Terminal,
+    offset: u64,
+) -> Result<ExitCode> {
     let stream = client
         .attach_exec(&format!(
             "{}?offset={offset}&attempt={}",
@@ -152,12 +196,24 @@ async fn attach(
     Ok(exit::outcome(terminal.run(stream, offset).await?))
 }
 
+async fn attach(
+    client: &Client,
+    selected: Selected,
+    exec: Session,
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+) -> Result<ExitCode> {
+    start(client, &selected, &exec, argv, overrides).await?;
+    reattach(client, &selected, exec.terminal, exec.offset).await
+}
+
 async fn captured(
     client: &Client,
     selected: Selected,
     argv: Vec<String>,
     overrides: ExecOverrides,
     bundles: Vec<bundle::Mount>,
+    json: bool,
 ) -> Result<ExitCode> {
     let request = ExecRequest {
         expected_attempt: Some(selected.attempt),
@@ -189,8 +245,18 @@ async fn captured(
                         truncated,
                     },
             } => {
-                output::stdout().write_all(&stdout)?;
-                io::stderr().write_all(&stderr)?;
+                if json {
+                    let mut out = output::stdout();
+                    for (stderr, bytes) in [(false, stdout), (true, stderr)] {
+                        if !bytes.is_empty() {
+                            terminal::write_event(&mut out, &terminal::OutputEvent::data(stderr, 0, bytes))?;
+                        }
+                    }
+                    terminal::write_event(&mut out, &terminal::OutputEvent::Exit { outcome })?;
+                } else {
+                    output::stdout().write_all(&stdout)?;
+                    io::stderr().write_all(&stderr)?;
+                }
                 if truncated {
                     eprintln!("exec output exceeded retained history and was truncated");
                 }

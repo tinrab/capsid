@@ -206,6 +206,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "is_default")]
     pub restart: Policy,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ms: Option<u64>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMountRequest>,
 
@@ -254,6 +257,7 @@ impl Launch {
             stop_signal: None,
             readiness: None,
             restart: Policy::default(),
+            lifetime_ms: None,
             workspaces: Vec::new(),
             mounts: Vec::new(),
             bundles: Vec::new(),
@@ -283,6 +287,7 @@ impl Launch {
         }
 
         validate_secret_bindings(&self.secret_environment, &self.environment)?;
+        validate_lifetime(self.lifetime_ms)?;
         Binding::validate_all(&self.ledgers)?;
         if let Some(budget) = &self.children {
             budget.validate()?;
@@ -328,6 +333,16 @@ impl Launch {
     }
 }
 
+// An attempt runs at most this long; the supervisor stops it then.
+const MAX_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
+    if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {
+        return Err(Error::invalid("lifetime must be between 1 ms and 30 days"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub name: Name,
@@ -368,6 +383,9 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_remove: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,
@@ -412,6 +430,7 @@ impl InstanceSpec {
         validate_secret_bindings(&self.secret_environment, &self.environment)?;
         self.process.validate()?;
         self.restart.validate(self.auto_remove)?;
+        validate_lifetime(self.lifetime_ms)?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;
         validate_disjoint(
