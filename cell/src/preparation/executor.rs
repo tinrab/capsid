@@ -45,6 +45,10 @@ use crate::{
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
+// The builder reads and unpacks every byte of its input disk. On a loaded host,
+// such as the test VM booting several guests, a large image like Postgres
+// takes longer than the base allowance, so each input byte adds time.
+const PREPARATION_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -344,6 +348,10 @@ fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
     .drive(Drive::writable("output", path("application.ext4")))
 }
 
+fn preparation_timeout(input_bytes: u64) -> Duration {
+    PREPARATION_TIMEOUT + Duration::from_secs(input_bytes / PREPARATION_BYTES_PER_SECOND)
+}
+
 fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
     let firecracker = config.firecracker.as_ref().ok_or_else(|| {
         Error::unsupported("this worker is not configured for the firecracker runtime")
@@ -378,7 +386,8 @@ fn run_builder(
     };
     let mut capture = None;
     let mut selection = None;
-    let deadline = Instant::now() + PREPARATION_TIMEOUT;
+    let input_bytes = fs::metadata(vm.join("input.ext4"))?.len();
+    let deadline = Instant::now() + preparation_timeout(input_bytes);
     let execution = (|| -> Result<()> {
         snapshot.runtime = ProcessState::Running {
             process: cell_host::process_identity(child.id())?,
@@ -854,5 +863,13 @@ mod tests {
         assert!(browser.output_mib >= 4 * 344);
         let huge = Disks::for_archive(4 * 1024 * 1024 * 1024);
         assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
+    }
+
+    #[test]
+    fn test_a_larger_builder_input_gets_a_longer_deadline() {
+        let small = preparation_timeout(Disks::for_archive(17 * 1024 * 1024).input_mib * 1024 * 1024);
+        let postgres = preparation_timeout(Disks::for_archive(110 * 1024 * 1024).input_mib * 1024 * 1024);
+        assert!(small >= PREPARATION_TIMEOUT);
+        assert!(postgres > small);
     }
 }

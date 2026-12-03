@@ -142,6 +142,18 @@ ROOT = [
         "test_crawler_swarm.py",
         ["--jailed", "--kill-worker", "--assets", ASSETS, "--image", "fixtures/oci/crawler.oci.tar"],
     ),
+    # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
+    ("ha-jailed", "jailed", "test_ha.py", ["--assets", ASSETS, "--cell", CELL]),
+    ("jobs-jailed", "jailed", "test_jobs.py", ["--assets", ASSETS]),
+    ("autoscale-jailed", "jailed", "test_autoscale.py", []),
+    ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
+    ("ingress-jailed", "jailed", "test_remote_ingress.py", BUILT),
+    (
+        "private-network-jailed",
+        "jailed",
+        "test_private_network.py",
+        ["--cell", CELL, *PRIVATE, "--jailed"],
+    ),
 ]
 
 # These suites name their report directory `--report`; the rest use `--report-dir`.
