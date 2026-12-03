@@ -30,12 +30,15 @@ Run Python through `uv`; the justfile does this for every script.
 | Build the binaries                                        | `just build`                                                   |
 | Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`                   |
 | An acceptance suite                                       | `just test-<suite>`, such as `just test-cli`                   |
+| Every acceptance suite, after building fixtures           | `just test-all <report-dir>` (`--only <suite or group>`)       |
 | Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
 | Repository syntax rules                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
 - `just lint` runs `scripts/dev.py` first, which checks formatting, local Markdown links (`scripts/check_docs.py`), and Ruff.
-- Acceptance suites start real VMs: they need KVM and the guest fixtures that the `build-*` recipes and `scripts/build_*.py` write to `fixtures/`, which is gitignored.
+- Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
+  A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
+  The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
 - Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature.
 - Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/cell-test-vm.nix` and `scripts/vm.py`.
   It mounts the checkout read-only and writes results to `.artifacts/vm/results`; build on the host first.

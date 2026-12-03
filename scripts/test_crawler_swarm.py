@@ -6,7 +6,7 @@ through the guest protocol, and they report through ledgers. The daemon runs
 in a disposable user and network namespace, where it may manage guest public
 egress; slirp4netns gives that namespace the host's internet access.
 
-Build the image first with `just build-crawler-image .artifacts/crawler.oci.tar`.
+Build the image first with `just fixtures`, which writes `fixtures/oci/crawler.oci.tar`.
 With `--runtime docker`, sandboxes are containers that reach websites through
 the egress proxy on their loopback.
 """

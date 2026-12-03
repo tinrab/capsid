@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from guest_images import digest, make_disk, trusted_archive
+from guest_images import build_guest_packages, digest, make_disk, trusted_archive
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -86,7 +86,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--with-nfs", action="store_true")
-    parser.add_argument("--kernel", type=Path)
+    parser.add_argument(
+        "--kernel",
+        type=Path,
+        help="guest kernel; defaults to the flake's workspace kernel, which supports quotas",
+    )
     parser.add_argument("--agent-mounts", action="store_true")
     parser.add_argument(
         "--builder-assets",
@@ -104,16 +108,11 @@ def main():
     extra = (
         {name: package(name) for name in ("nfs", "transport")} if args.with_nfs else {}
     )
-    probe = (
-        REPO / "target/x86_64-unknown-linux-musl/release/examples/workspace-sftp-probe"
-    )
-    if not probe.is_file():
-        parser.error(
-            "build the cell-workspace workspace-sftp-probe example for musl first"
-        )
-    service = REPO / "target/x86_64-unknown-linux-musl/release/cell-workspace"
-    if not service.is_file():
-        parser.error("build cell-workspace for musl first")
+    binaries = build_guest_packages(REPO, ["cell-agent", "cell-workspace"])
+    build_guest_packages(REPO, ["cell-workspace"], examples=["workspace-sftp-probe"])
+    probe = binaries / "examples/workspace-sftp-probe"
+    service = binaries / "cell-workspace"
+    kernel = args.kernel or package("kernel") / "vmlinux"
     closure = subprocess.run(
         ["nix-store", "--query", "--requisites", str(sshfs), *map(str, extra.values())],
         check=True,
@@ -169,9 +168,7 @@ def main():
     shutil.rmtree(tree)
     for key in ("kernel", "runtime"):
         if key == "runtime" and args.agent_mounts:
-            agent = REPO / "target/x86_64-unknown-linux-musl/release/cell-agent"
-            if not agent.is_file():
-                parser.error("build cell-agent for musl before --agent-mounts")
+            agent = binaries / "cell-agent"
             runtime = args.output / "runtime-tree"
             for directory in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp"):
                 (runtime / directory).mkdir(parents=True)
@@ -200,12 +197,8 @@ def main():
                 size_bytes=(args.output / "runtime.ext4").stat().st_size,
             )
             continue
-        source = (
-            args.kernel
-            if key == "kernel" and args.kernel
-            else args.prepared.parent / manifest[key]["path"]
-        )
-        if key == "kernel" and args.kernel:
+        source = kernel if key == "kernel" else args.prepared.parent / manifest[key]["path"]
+        if key == "kernel":
             manifest[key].update(
                 digest=f"sha256:{digest(source)}", size_bytes=source.stat().st_size
             )

@@ -709,17 +709,17 @@ def main():
     parser.add_argument(
         "--assets",
         type=Path,
-        default=REPO / ".artifacts/private-network/lifecycle-assets/builder.json",
+        default=REPO / "fixtures/builder/builder.json",
     )
     parser.add_argument(
         "--layout",
         type=Path,
-        default=REPO / ".artifacts/private-network/lifecycle-api-oci",
+        default=REPO / "fixtures/oci/private-network",
     )
     parser.add_argument(
         "--postgres-layout",
         type=Path,
-        default=REPO / ".artifacts/private-network/postgres-oci",
+        default=REPO / "fixtures/oci/postgres",
     )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)

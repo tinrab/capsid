@@ -90,7 +90,7 @@ def trusted_formatter():
     return Path(selected).resolve()
 
 
-def build_guest_packages(repo, packages, target="x86_64-unknown-linux-musl"):
+def build_guest_packages(repo, packages, target="x86_64-unknown-linux-musl", examples=()):
     """Build with the host Rust toolchain without embedding checkout/cache paths."""
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", repo / "target"))
     if not target_dir.is_absolute():
@@ -119,6 +119,8 @@ def build_guest_packages(repo, packages, target="x86_64-unknown-linux-musl"):
     ]
     for package in packages:
         command.extend(["-p", package])
+    for example in examples:
+        command.extend(["--example", example])
     subprocess.run(
         command,
         cwd=repo,

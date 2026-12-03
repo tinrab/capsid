@@ -85,7 +85,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process installer_bootstrap qualification_resume ledger_client sdk; do
+        for name in scratch acceptance_process installer_bootstrap ledger_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
     fi
@@ -95,10 +95,14 @@ test *args:
 test-p2p-network *args:
     {{ python }} scripts/test_p2p.py "$@"
 
-# Build trusted guest inputs before starting the Cell peer networking workflow.
-build-p2p-fixtures:
-    {{ python }} scripts/build_builder.py
-    {{ python }} scripts/build_fixture.py
+# Build every fixture the acceptance suites read; a fixture rebuilds when its inputs change.
+[positional-arguments]
+fixtures *args:
+    {{ python }} scripts/build_fixtures.py "$@"
+
+# Build, refresh fixtures, then run every acceptance suite; --root runs the root suites (in the test VM).
+test-all report_dir *args:
+    {{ python }} scripts/test_all.py --report-dir {{ quote(report_dir) }} {{ args }}
 
 # Deploy an enrolled worker service over direct or relayed peer connections.
 [positional-arguments]
@@ -109,16 +113,6 @@ test-p2p-cell *args:
 [positional-arguments]
 run *args:
     cargo run --package cell-cli --locked -- "$@"
-
-# Build trusted OCI and application runtimes with filesystem-template initialization.
-[positional-arguments]
-build-template-fixture output:
-    {{ python }} scripts/build_builder.py --output "$1"
-
-# Pull the pinned Python image through a disposable daemon and keep its prepared disks.
-[positional-arguments]
-build-python-fixture output *args:
-    {{ python }} scripts/build_python_fixture.py --output "$@"
 
 # Time cold, template, and pool starts of a prepared image.
 [positional-arguments]
@@ -242,23 +236,10 @@ test-docker *args:
 test-registry-login *args:
     {{ python }} scripts/test_registry_login.py "$@"
 
-# Build trusted guest assets with the current checkpoint-capable agent.
-[positional-arguments]
-build-checkpoint-fixture output:
-    {{ python }} scripts/build_fixture.py --output "$1"
-
 # Inspect shared-filesystem support inside the pinned real-KVM guest.
 [positional-arguments]
 probe-workspace-kernel *args:
     {{ python }} scripts/probe_workspace_backend.py "$@"
-
-# Build trusted assets for the shared-workspace backend experiment.
-[positional-arguments]
-build-workspace-fixture output *args:
-    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-agent --jobs 4
-    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-workspace --example workspace-sftp-probe --jobs 4
-    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-workspace --jobs 4
-    {{ python }} scripts/build_workspace_fixture.py --output "$@"
 
 # Exercise live sharing and server grants using three local diagnostic VMs.
 [positional-arguments]
@@ -290,10 +271,9 @@ test-workspace-mounts *args:
 test-workspace-workflow *args:
     {{ python }} scripts/test_workspace_workflow.py "$@"
 
-# Qualify local and two-worker networking, faults, egress, SSH, and ingress.
-[positional-arguments]
-test-network report_dir:
-    {{ python }} scripts/qualify_private_network.py --report-dir "$1"
+# Run the networking suites: private networks, faults, workers, egress, SSH, and ingress.
+test-network report_dir *args:
+    {{ python }} scripts/test_all.py --report-dir {{ quote(report_dir) }} --only network {{ args }}
 
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]
@@ -351,7 +331,3 @@ test-worker-loss *args:
 test-job-groups *args:
     {{ python }} scripts/test_job_groups.py "$@"
 
-# Build and qualify groups, fault cleanup, and affected local regressions.
-[positional-arguments]
-qualify-job-groups report_dir postgres_layout:
-    {{ python }} scripts/qualify_job_groups.py --report-dir "$1" --postgres-layout "$2"
