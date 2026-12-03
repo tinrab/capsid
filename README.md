@@ -139,6 +139,8 @@ def serve():
 `app.run()` deploys the function as a service with HTTP readiness on `path`, sets `serve.url`, and removes the service when the block exits.
 `app.deploy()` keeps it running after the script ends and returns the URLs, and `cell.App.lookup("site")` finds them from another process.
 Endpoints publish a port on the local host; in a `cluster=True` app the replicas run on workers started with `--ingress-endpoint`, and the controller publishes the port and routes to them.
+With `children=N`, the endpoint's handlers can call the app's functions with `.remote()` and `.map()`; each call runs as a child job of the replica's sandbox, at most `N` at a time, and a call past that waits for a slot.
+Such calls start from the function's image, so functions with `packages` cannot be called this way, and their encoded arguments must fit in the environment.
 
 ### Scheduled jobs
 

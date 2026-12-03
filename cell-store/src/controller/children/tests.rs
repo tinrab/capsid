@@ -63,6 +63,17 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         ledger: None,
     }];
     assert!(denied(store.spawn_child(&parent, RequestId::new(), writer)));
+    // The parent mounts no bundles, so its children cannot mount one.
+    let mut mounted = child("mounted")?;
+    mounted.template.launch.bundles = vec![cell_model::bundle::Mount {
+        bundle: cell_protocol::ContentDigest::of(b"code"),
+        target: "/srv/cell".into(),
+    }];
+    assert!(denied(store.spawn_child(
+        &parent,
+        RequestId::new(),
+        mounted
+    )));
     let mut published = child("published")?;
     published.template.placement = Placement::Cluster {
         labels: Default::default(),

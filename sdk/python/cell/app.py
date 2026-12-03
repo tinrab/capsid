@@ -27,10 +27,12 @@ import contextlib
 import functools
 import io
 import json
+import os
 import pickle
 import re
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -56,6 +58,12 @@ IDLE = [
 ]
 # A base64 value must fit one environment value of 4096 bytes.
 MAX_INLINE_ARGUMENTS = 4000
+
+CHILD_SLOT_TIMEOUT = 600
+
+CHILD_SLOT_INTERVAL = 0.2
+
+ANSWER_INTERVAL = 0.2
 # Matches `cell_model::pool`: at most 16 members, and claims wait at most 20 s.
 MAX_POOL = 16
 CLAIM_WAIT_SECONDS = 20
@@ -225,6 +233,7 @@ class App:
         path="/",
         replicas=1,
         host_port=None,
+        children=0,
         image=None,
         packages=(),
         cpus=1,
@@ -238,7 +247,9 @@ class App:
         `app.run()` deploys it as a service of `replicas` sandboxes behind one
         host port, ready once `path` answers, and removes it on exit;
         `app.deploy()` keeps it. `host_port` defaults to a free port on this
-        host, so pass one when the daemon runs elsewhere.
+        host, so pass one when the daemon runs elsewhere. With `children`, each
+        replica can run that many calls of the app's functions at once, as
+        child jobs of its sandbox.
         """
         if not 1 <= replicas <= MAX_REPLICAS:
             raise ValueError(f"replicas takes 1 to {MAX_REPLICAS}")
@@ -258,7 +269,7 @@ class App:
 
         def declare(function):
             endpoint = Endpoint(
-                self, function, options, port, path, replicas, host_port
+                self, function, options, port, path, replicas, host_port, children
             )
             self.endpoints[function.__qualname__] = endpoint
             return endpoint
@@ -498,6 +509,8 @@ class Function:
 
     def remote(self, *args, **kwargs):
         """Run one call in a fresh sandbox and return its value or raise its exception."""
+        if _in_sandbox(self.app):
+            return self._child_call(args, kwargs)
         # A cluster job reruns a crashed call itself.
         retries = 0 if self.app.cluster else self.options.retries
         for attempt in range(retries + 1):
@@ -526,6 +539,13 @@ class Function:
 
         Results come in input order, or in completion order with `order=False`.
         """
+        if _in_sandbox(self.app):
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(concurrency) as pool:
+                results = pool.map(lambda item: self.remote(item), inputs)
+                yield from results
+            return
         if self.app.cluster:
             yield from self._cluster_map(inputs, concurrency, order)
             return
@@ -550,6 +570,88 @@ class Function:
                 yield value
         finally:
             group.close()
+
+    def _spawn_child(self, name, image, **definition):
+        from cell import guest
+
+        # The children budget bounds how many calls run at once; a call past it
+        # waits for one to finish.
+        deadline = time.monotonic() + CHILD_SLOT_TIMEOUT
+        while True:
+            try:
+                return guest.spawn(name, image, **definition)
+            except guest.CellError as error:
+                if error.code != "quota_exceeded" or time.monotonic() > deadline:
+                    raise
+            time.sleep(CHILD_SLOT_INTERVAL)
+
+    def _child_call(self, args, kwargs):
+        # Inside a web endpoint there is no `cell` binary: the call runs as a
+        # child job of the endpoint's sandbox, within its children budget.
+        from cell import bundle, guest
+
+        options = self.options
+        if options.packages:
+            raise RemoteError(
+                "cell.Unsupported",
+                "a call from inside a sandbox starts from an image, so its function cannot add packages",
+                "",
+            )
+        _, reference = bundle.reference(self.function)
+        arguments = base64.b64encode(pickle.dumps((args, kwargs))).decode()
+        if len(arguments) > MAX_INLINE_ARGUMENTS:
+            raise RemoteError(
+                "cell.ArgumentsTooLarge",
+                f"a call from inside a sandbox takes at most {MAX_INLINE_ARGUMENTS} bytes of encoded arguments",
+                "",
+            )
+        code = os.environ["CELL_CODE_BUNDLE"]
+        environment = {
+            **options.environment,
+            "CELL_FUNCTION": reference,
+            "CELL_PYTHON": PYTHON,
+            "CELL_ARGUMENTS": arguments,
+            "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
+            "PYTHONUNBUFFERED": "1",
+        }
+        job = {
+            "retry": "on_failure" if options.retries else "never",
+            "max_attempts": options.retries + 1,
+            "backoff_ms": 100,
+        }
+        if options.timeout:
+            job["timeout_ms"] = int(options.timeout * 1000)
+        name = _name(self.app.name, self.__name__)
+        child = self._spawn_child(
+            name,
+            options.image,
+            argv=RUNNER,
+            environment=environment,
+            resources={
+                "vcpus": options.cpus,
+                "memory_mib": options.memory_mib,
+                "writable_mib": options.writable_mib,
+            },
+            egress=options.egress,
+            bundles=[{"bundle": code, "target": CODE}],
+            working_directory=CODE,
+            job=job,
+        )
+        try:
+            child.wait()
+            try:
+                data = child.result()
+            except guest.CellError as error:
+                raise RemoteError(
+                    "cell.NoResult", f"{name} posted no result: {error}", ""
+                ) from error
+            status, value = _decode(data)
+        finally:
+            with contextlib.suppress(guest.CellError, OSError):
+                child.remove()
+        if status == "error":
+            raise value
+        return value
 
     def _prepare(self, args, kwargs):
         from cell import bundle
@@ -869,8 +971,11 @@ class Schedule:
 class Endpoint:
     """A web endpoint declared with `@app.web`; `.url` is set once it is deployed."""
 
-    def __init__(self, app, function, options, port, path, replicas, host_port):
+    def __init__(
+        self, app, function, options, port, path, replicas, host_port, children
+    ):
         self.app = app
+        self.children = children
         self.function = function
         self.options = options
         self.port = port
@@ -904,6 +1009,25 @@ class Endpoint:
             file.flush()
             self.app.cli.json("deploy", file.name, timeout=DEPLOY_TIMEOUT)
         self.url = f"http://127.0.0.1:{host_port}"
+        self._wait_answering()
+
+    def _wait_answering(self):
+        import urllib.error
+        import urllib.request
+
+        # A ready replica can come before the published port routes to it,
+        # which a cluster controller does a moment later.
+        deadline = time.monotonic() + DEPLOY_TIMEOUT
+        while True:
+            try:
+                with urllib.request.urlopen(self.url + self.path, timeout=5):
+                    return
+            except urllib.error.HTTPError:
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+            time.sleep(ANSWER_INTERVAL)
 
     def _remove(self):
         if self.url is None:
@@ -926,6 +1050,8 @@ class Endpoint:
             **options.environment,
             "CELL_FUNCTION": reference,
             "CELL_SERVE": "1",
+            "CELL_CODE_BUNDLE": app._code,
+            "CELL_PYTHON": PYTHON,
             "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
             "PYTHONUNBUFFERED": "1",
         }
@@ -952,6 +1078,15 @@ class Endpoint:
             f"port = {self.port}",
             f"path = {json.dumps(self.path)}",
         ]
+        functions = [function.options for function in app.functions.values()]
+        if self.children and functions:
+            lines += [
+                "[children]",
+                f"max = {self.children}",
+                f"vcpus = {self.children * max(f.cpus for f in functions)}",
+                f"memory_mib = {self.children * max(f.memory_mib for f in functions)}",
+                f"images = {json.dumps(sorted({f.image for f in functions}))}",
+            ]
         if app.cluster:
             # The controller publishes the port and routes to replicas on
             # workers that serve ingress.
@@ -1079,6 +1214,12 @@ class _Unpickler(pickle.Unpickler):
         if module == "__cell_main__":
             module = "__main__"
         return super().find_class(module, name)
+
+
+def _in_sandbox(app):
+    # The endpoint's sandbox imports the app module without running the app,
+    # so its code bundle comes from the environment.
+    return app._code is None and "CELL_CODE_BUNDLE" in os.environ
 
 
 def _decode(data):

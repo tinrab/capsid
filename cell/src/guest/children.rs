@@ -1,4 +1,6 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
+
+use cell_host::{IgnoreNotFound, StateLayout};
 
 use cell_model::{
     AttemptId, Instance, RequestId,
@@ -34,6 +36,11 @@ pub(crate) enum Attachment {
         selection: Box<Selection>,
         request_id: String,
         action: GuestAction,
+    },
+
+    Result {
+        target: Target,
+        offset: u64,
     },
 }
 
@@ -79,6 +86,15 @@ pub(crate) fn execute(
             let instance = replica_instance(store, parent, name, *replica)?;
             child_exec(root, store, &instance, *attempt, *request, argv.as_deref())
         }
+        ChildOperation::Result {
+            name,
+            replica,
+            attempt,
+            offset,
+        } => {
+            let instance = replica_instance(store, parent, name, *replica)?;
+            child_result(root, store, &instance, *attempt, *offset)
+        }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
             let workload = store.remove_workload(&workload.id.to_string(), *request)?;
@@ -105,6 +121,30 @@ fn child_logs(
             stream,
         }))),
         Selection::Local { attempt, .. } => logs(local(root, attempt, offset, stream)?, attempt),
+    }
+}
+
+fn child_result(
+    root: &Path,
+    store: &ControllerStore,
+    instance: &Instance,
+    attempt: Option<AttemptId>,
+    offset: u64,
+) -> Result<GuestReply, Error> {
+    let target = instance.id.to_string();
+    match select(store, root, &target, attempt, Purpose::Result)? {
+        Selection::Local { attempt, .. } => {
+            let chunk = match fs::read(root.attempt(attempt).result()).ignore_not_found()? {
+                Some(result) => GuestResult::result_chunk(&result, offset),
+                None => GuestResult::NoResult,
+            };
+            Ok(GuestReply::Result(chunk))
+        }
+        Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Result {
+            target,
+            offset,
+        }))),
+        Selection::Complete { .. } => Err(Error::internal("a result selection is never complete")),
     }
 }
 
@@ -182,6 +222,9 @@ pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Resu
             }
             _ => Err(Error::internal("child command has no running VM")),
         },
+        Attachment::Result { target, offset } => Ok(GuestReply::Result(
+            remote(broker, target, Operation::Result { offset }).await?,
+        )),
     }
 }
 

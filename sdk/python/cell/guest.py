@@ -15,6 +15,7 @@ are needed.
     cell.result(b"done")  # read on the host with `cell result <instance>`
 """
 
+import base64
 import http.client
 import json
 import os
@@ -241,6 +242,9 @@ def spawn(
     ledgers=None,
     restart=None,
     children=None,
+    bundles=None,
+    working_directory=None,
+    job=None,
     request_id=None,
     client=None,
 ):
@@ -252,7 +256,8 @@ def spawn(
     `restart="unless_stopped"`, a child restarts as the same replica even after
     its VM dies; `"on_failure"` restarts only confirmed failures. `children`
     gives the child its own budget, `{max, vcpus, memory_mib, images}`, taken from
-    this sandbox's.
+    this sandbox's. `bundles` mounts bundles this sandbox has, as
+    `[{"bundle": digest, "target": path}]`, and `job` takes the `[job]` settings.
     """
     client = _client(client)
     definition = {
@@ -276,6 +281,12 @@ def spawn(
         definition["restart"] = restart
     if children is not None:
         definition["children"] = children
+    if bundles:
+        definition["bundles"] = list(bundles)
+    if working_directory is not None:
+        definition["working_directory"] = working_directory
+    if job is not None:
+        definition["job"] = job
     headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
     client.call("POST", "/children", body=definition, headers=headers)
     return Child(name, client)
@@ -355,6 +366,25 @@ class Child:
             child = self.inspect(wait_ms)
             if (child.get("job") or {}).get("state", {}).get("kind") == "finished":
                 return child
+
+    def result(self, replica=0, attempt=None):
+        """The bytes a job child posted with `cell.result()`, read in chunks."""
+        data = b""
+        while True:
+            query = {"replica": replica, "offset": len(data)}
+            if attempt is not None:
+                query["attempt"] = attempt
+            chunk = self.client.call(
+                "GET", f"/children/{urllib.parse.quote(self.name)}/result", query
+            )
+            if chunk["kind"] != "result":
+                raise CellError(404, "not_found", "the child has posted no result")
+            part = base64.b64decode(chunk["bytes"])
+            data += part
+            if len(data) >= chunk["size"]:
+                return data
+            if not part:
+                raise CellError(500, "internal", "the child's result ended early")
 
     def remove(self, request_id=None):
         """Remove the child and its instances."""

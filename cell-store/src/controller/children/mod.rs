@@ -135,6 +135,19 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         ));
     }
 
+    // A child may mount only bundles its parent has, such as the code it runs.
+    if !spec.template.launch.bundles.iter().all(|mount| {
+        parent
+            .spec
+            .bundles
+            .iter()
+            .any(|own| own.bundle == mount.bundle)
+    }) {
+        return Err(StoreError::denied(
+            "a child can mount only its parent's bundles",
+        ));
+    }
+
     if let Some(own) = &spec.template.launch.children {
         own.validate()?;
         if !own.images.iter().all(|image| budget.images.contains(image)) {

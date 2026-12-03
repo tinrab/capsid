@@ -3,7 +3,8 @@
 
 The suite writes a small project that imports the SDK from `sdk/python` and
 drives it against a disposable daemon: `app.run()` deploys an endpoint as a
-service with two replicas, the endpoint keeps answering after one replica
+service with two replicas, the endpoint calls an app function as child jobs
+of its sandbox, the endpoint keeps answering after one replica
 stops, the service is gone when the block exits, `app.deploy()` leaves it
 running after the script ends, `App.lookup` finds its URL from another
 process, and a redeploy with changed code serves the new code at the same URL.
@@ -48,13 +49,30 @@ IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
 
 
-@app.web(image=IMAGE, port=8000, path="/health", replicas=2, memory_mib=256, writable_mib=256)
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def square(x):
+    return {{"value": x * x, "instance": cell.identity()["instance"]}}
+
+
+@app.web(
+    image=IMAGE,
+    port=8000,
+    path="/health",
+    replicas=2,
+    memory_mib=256,
+    writable_mib=256,
+    children=2,
+)
 def serve():
     instance = cell.identity()["instance"]
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({{"version": VERSION, "instance": instance}}).encode()
+            reply = {{"version": VERSION, "instance": instance}}
+            if self.path.startswith("/square"):
+                reply["one"] = square.remote(7)
+                reply["many"] = list(square.map([1, 2, 3]))
+            body = json.dumps(reply).encode()
             self.send_response(200)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(body)))
@@ -86,6 +104,8 @@ with site_app.app.run():
     instances = [entry["instance"] for entry in workload["replicas"] if entry["instance"]]
     replicas = [instance["id"] for instance in instances]
     workers = [instance.get("worker") for instance in instances]
+    with urllib.request.urlopen(url + "/square", timeout=600) as reply:
+        squared = json.loads(reply.read())
     site_app.app.cli.output("stop", replicas[0], timeout=60)
     after = []
     for _ in range(20):
@@ -101,6 +121,7 @@ print(
             "seen": sorted(seen),
             "replicas": replicas,
             "workers": workers,
+            "squared": squared,
             "after": after,
         }
     )
@@ -220,6 +241,13 @@ def main():
                 "the replicas run on the cluster's workers",
                 all(worker in report["nodes"] for worker in ran["workers"]),
             )
+        squared = ran["squared"]
+        check(
+            "an endpoint calls an app function and maps over it as child jobs",
+            squared["one"]["value"] == 49
+            and [item["value"] for item in squared["many"]] == [1, 4, 9]
+            and squared["one"]["instance"] not in ran["replicas"],
+        )
         check(
             "requests reach both replicas",
             len(ran["seen"]) == 2 and set(ran["seen"]) == set(ran["replicas"]),

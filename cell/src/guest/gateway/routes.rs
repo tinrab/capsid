@@ -111,6 +111,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/children", get(list_children).post(spawn_child))
         .route("/children/{name}", get(inspect_child).delete(remove_child))
         .route("/children/{name}/logs", get(child_logs))
+        .route("/children/{name}/result", get(child_result))
         .route("/children/{name}/exec", post(exec))
         .route("/children/{name}/exec/{request}", get(exec_status));
     Router::new()
@@ -277,6 +278,38 @@ async fn child_logs(
     settle(deadline, logs, |logs| !logs.text.is_empty())
         .await
         .map(Json)
+}
+
+#[derive(Deserialize)]
+struct ResultParameters {
+    #[serde(default)]
+    replica: u16,
+    attempt: Option<AttemptId>,
+    #[serde(default)]
+    offset: u64,
+}
+
+// One chunk of a child's posted result; a caller reads on from `offset`
+// until it has `size` bytes.
+async fn child_result(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<ResultParameters>,
+) -> Reply<cell_protocol::GuestResult> {
+    let query = parameters(query)?;
+    let operation = ChildOperation::Result {
+        name,
+        replica: query.replica,
+        attempt: query.attempt,
+        offset: query.offset,
+    };
+    match child(&context, operation).await? {
+        GuestReply::Result(chunk) => {
+            chunk.validate()?;
+            Ok(Json(chunk))
+        }
+        _ => Err(unexpected()),
+    }
 }
 
 async fn exec(

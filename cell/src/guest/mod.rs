@@ -79,6 +79,8 @@ pub(crate) enum GuestReply {
     Command(ChildCommand),
 
     Attach(Box<children::Attachment>),
+
+    Result(cell_protocol::GuestResult),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +151,19 @@ pub(crate) enum ChildOperation {
         request: RequestId,
 
         name: String,
+    },
+
+    Result {
+        name: String,
+
+        #[serde(default)]
+        replica: u16,
+
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+
+        #[serde(default)]
+        offset: u64,
     },
 }
 
