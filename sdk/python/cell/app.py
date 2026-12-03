@@ -706,9 +706,10 @@ class ClusterCall:
         self._outcome = None
 
     def get(self):
-        """Wait for the call and return its value."""
+        """Wait for the call, with its output streamed here, and return its value."""
         if self._outcome is None:
             try:
+                self._follow()
                 self._outcome = next(self.group.outcomes())
             finally:
                 self.group.close()
@@ -725,6 +726,38 @@ class ClusterCall:
                 RemoteError("cell.Cancelled", f"{self.name} was cancelled"),
             )
         self.group.close()
+
+    def _follow(self):
+        # Each attempt of the member writes its own log, so a rerun call
+        # streams every attempt in turn.
+        import subprocess
+        import time
+
+        timeout = self.group.function.options.timeout
+        followed = set()
+        while True:
+            member = self.group.inspect().get(self.name)
+            attempt = (member or {}).get("attempt")
+            if (
+                member
+                and member.get("instance")
+                and attempt
+                and attempt not in followed
+            ):
+                followed.add(attempt)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.group.cli.stream(
+                        "logs",
+                        "--follow",
+                        member["instance"],
+                        "--attempt",
+                        attempt,
+                        timeout=timeout + STOP_TIMEOUT if timeout else None,
+                    )
+                continue
+            if _finished(member):
+                return
+            time.sleep(GROUP_POLL_SECONDS)
 
     def logs(self):
         """The call's output so far."""

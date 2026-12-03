@@ -35,7 +35,7 @@ const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    #[arg(long, conflicts_with_all = ["prepared", "image", "worker"])]
+    #[arg(long, conflicts_with_all = ["prepared", "image"])]
     template: Option<String>,
 
     #[arg(long)]

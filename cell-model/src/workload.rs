@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn test_template_workloads_accept_local_autoscaling_and_cluster_jobs() -> Result {
-        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+        let spec: Spec = serde_json::from_value(serde_json::json!({
             "name":"workers", "kind":"service", "template":"python", "egress":"none",
             "readiness":{"kind":"file", "path":"/tmp/ready"},
             "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}

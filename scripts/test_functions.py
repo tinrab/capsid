@@ -187,6 +187,7 @@ IMAGE = os.environ.get("TEST_IMAGE", "")
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def where(n):
+    print(f"where {n} on {cell.identity()['instance']}", flush=True)
     time.sleep(1)
     return {"n": n, "cwd": os.getcwd(), "instance": cell.identity()["instance"]}
 
@@ -196,19 +197,26 @@ def fail(message):
     raise ValueError(message)
 
 
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256, retries=1)
+def flaky(message):
+    raise ValueError(message)
+
+
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def size(data):
     return len(data)
 
 
 if __name__ == "__main__":
-    seen = {"workers": []}
+    seen = {"workers": [], "attempts": {}}
     inspect = app.cli.json
 
     def recorded(*argv, **options):
         value = inspect(*argv, **options)
         if argv[:2] == ("job-group", "inspect"):
             seen["workers"] += [m["worker"] for m in value["members"] if m["worker"]]
+            for member in value["members"]:
+                seen["attempts"][member["name"]] = member["run"]["attempts"]
         return value
 
     app.cli.json = recorded
@@ -218,6 +226,10 @@ if __name__ == "__main__":
             fail.remote("broken input")
         except ValueError as error:
             seen["fail"] = str(error)
+        try:
+            flaky.remote("still broken")
+        except ValueError as error:
+            seen["flaky"] = str(error)
         seen["size"] = size.remote(os.urandom(256 * 1024))
         seen["spawn"] = where.spawn(1).get()["n"]
         seen["map"] = [value["n"] for value in where.map(range(8), concurrency=4)]
@@ -360,6 +372,36 @@ def cluster_templates(session, root, output, image, check, report):
     report["worker_snapshots"] = restored
     check("a worker restores the template's boot snapshot", "restored" in restored)
     session.json("job-group", "rm", "templated")
+    worker = finished[names[0]]["worker"]
+    session.command(
+        "run",
+        "-d",
+        "--name",
+        "targeted",
+        "--template",
+        "prepared",
+        "--node",
+        worker,
+        "--memory-mib",
+        256,
+        "--writable-mib",
+        256,
+        "--egress",
+        "none",
+        "--",
+        "sh",
+        "-c",
+        "cat /root/state",
+        timeout=300,
+    )
+    session.wait(
+        lambda: session.inspect("targeted")["observed"]["kind"] == "stopped", 300
+    )
+    check(
+        "a run with a template starts on the node it targets",
+        session.command("logs", "targeted", timeout=60).strip() == "prepared"
+        and session.inspect("targeted")["worker"] == worker,
+    )
 
 
 def main():
@@ -424,15 +466,26 @@ def main():
             nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
             (root / "project").mkdir()
             (root / "project/main.py").write_text(CLUSTER)
-            seen, _ = project(False)
+            seen, printed = project(False)
             report["seen"] = seen
             check("a cluster call returns its value", seen["where"]["n"] == 0)
+            check(
+                "a cluster call's output streams to the caller",
+                f"where 0 on {seen['where']['instance']}" in printed,
+            )
             check(
                 "a cluster call runs from the code bundle on a worker",
                 seen["where"]["cwd"] == "/srv/cell" and len(seen["workers"]) >= 1,
             )
             check(
                 "a remote exception crosses the cluster", seen["fail"] == "broken input"
+            )
+            flaky = [
+                count for name, count in seen["attempts"].items() if "flaky" in name
+            ]
+            check(
+                "a cluster call that raised is rerun once with retries=1",
+                seen.get("flaky") == "still broken" and flaky and max(flaky) == 2,
             )
             check(
                 "large arguments reach a worker as a bundle",

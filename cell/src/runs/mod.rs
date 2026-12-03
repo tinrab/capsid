@@ -113,23 +113,23 @@ pub(crate) fn start(
     let image = match &run.launch.source {
         Source::Image(image) => image.clone(),
         Source::Template(template) => {
-            if target.is_some() {
-                return Err(Error::unsupported(
-                    "filesystem templates currently support local standalone runs only",
-                ));
-            }
-
             let record = store.find_template(template)?;
             let (manifest, mut spec) = files::select(root, &record, &run)?;
             (spec.mounts, spec.workspaces) = storage;
-            worker.validate(&spec)?;
+            // A worker fetches the template disk before it launches the instance.
+            if target.is_some() {
+                worker.validate_image(&spec)?;
+            } else {
+                worker.validate(&spec)?;
+            }
+
             let source = RunSource::Template {
                 template: record.id,
                 manifest,
                 spec: Box::new(spec),
             };
             return Ok(RunResponse::Pending(Box::new(
-                store.begin_run(request, run, source)?,
+                store.begin_run_on(request, run, source, target)?,
             )));
         }
     };
@@ -275,7 +275,7 @@ fn advance(
                 manifest: manifest.clone(),
             },
             *spec.clone(),
-            None,
+            intent.worker,
         )?;
         return Ok(created.is_none().then_some(RunStage::Capacity));
     }
