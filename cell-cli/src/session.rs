@@ -6,19 +6,31 @@ use cell_protocol::ErrorReport;
 
 use crate::context::{self, Endpoint};
 
+// Where a command connects and the project it acts in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Target<'a> {
+    pub(crate) context: Option<&'a str>,
+
+    pub(crate) socket: Option<&'a Path>,
+
+    pub(crate) project: Option<&'a str>,
+}
+
 pub(crate) async fn run(
-    context: Option<&str>,
-    socket: Option<&Path>,
+    target: Target<'_>,
     command: impl AsyncFnOnce(&Client) -> Result<ExitCode>,
 ) -> Result<ExitCode> {
-    let selected = context::select(context, socket)?;
+    let selected = context::select(target.context, target.socket)?;
     let label = selected.label();
     let remote = matches!(selected.endpoint, Endpoint::Ssh { .. });
     if remote {
         eprintln!("Using {label}");
     }
 
-    let client = selected.endpoint.client()?;
+    let client = selected
+        .endpoint
+        .client()?
+        .in_project(target.project.map(str::to_owned));
     let leader = client.leader_notice();
     let result = command(&client).await;
     // A follower answers reads from state that may lag, and refuses changes.

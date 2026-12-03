@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_model::{
@@ -12,25 +12,25 @@ use super::{ApiState, control::pools as control};
 use crate::error::Result;
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Pool>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn mutate(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
 ) -> Result<Json<Pool>> {
@@ -41,7 +41,7 @@ pub(crate) async fn mutate(
 }
 
 pub(crate) async fn claim(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
 ) -> Result<Json<Claim>> {
@@ -52,21 +52,21 @@ pub(crate) async fn claim(
 }
 
 pub(crate) async fn inspect_claim(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Claim>> {
     state.call(control::ClaimStatus { target }).await.map(Json)
 }
 
 pub(crate) async fn cancel_claim(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Claim>> {
     state.call(control::ClaimCancel { target }).await.map(Json)
 }
 
 pub(crate) async fn release(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRelease>,
 ) -> Result<Json<Claim>> {

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path},
     response::Response,
 };
 use cell_host::net::hop;
@@ -11,7 +11,7 @@ use super::{ApiState, switching_protocols};
 use crate::error::{Error, Result};
 
 pub(crate) async fn data(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
 ) -> Result<Response> {

@@ -118,6 +118,7 @@ pub struct Client {
     transfer: TransferId,
     leader: LeaderNotice,
     delegate: Option<Arc<dyn Delegate>>,
+    project: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -154,11 +155,19 @@ impl Client {
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
             delegate: None,
+            project: None,
         })
     }
 
     pub fn delegating(mut self, delegate: Arc<dyn Delegate>) -> Self {
         self.delegate = Some(delegate);
+        self
+    }
+
+    // Selects the project every request acts in, by name or ID, or `*` for
+    // every project; without one the daemon picks the caller's default.
+    pub fn in_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
         self
     }
 
@@ -308,6 +317,7 @@ impl Client {
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
             delegate: None,
+            project: None,
         }
     }
 
@@ -320,6 +330,7 @@ impl Client {
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
             delegate: None,
+            project: None,
         }
     }
 

@@ -41,10 +41,19 @@ impl Client {
             .uri(path)
             .header(HOST, "cell")
             .header(api::VERSION_HEADER, api::VERSION);
+        let builder = self.identify(builder);
         if self.delegate.is_some() {
             builder.header(api::DELEGATION_HEADER, "1")
         } else {
             builder
+        }
+    }
+
+    // Adds the project selection that every request carries.
+    pub(crate) fn identify(&self, builder: Builder) -> Builder {
+        match &self.project {
+            Some(project) => builder.header(api::PROJECT_HEADER, project.as_str()),
+            None => builder,
         }
     }
 

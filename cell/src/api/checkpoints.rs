@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_model::{
@@ -13,25 +13,25 @@ use super::{ApiState, control::checkpoints as control};
 use crate::error::Result;
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Checkpoint>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn restore(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<RestoreReply>> {
@@ -42,7 +42,7 @@ pub(crate) async fn restore(
 }
 
 pub(crate) async fn fork(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ForkRequest>,
 ) -> Result<Json<Creation>> {
@@ -53,7 +53,7 @@ pub(crate) async fn fork(
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Checkpoint>> {
@@ -64,7 +64,7 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn export(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Export { target }).await.map(Json)

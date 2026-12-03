@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_host::StateLayout;
@@ -33,13 +33,13 @@ use crate::{
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) async fn cluster_controllers(
-    State(state): State<ApiState>,
+    state: ApiState,
 ) -> Result<Json<ControllerStatus>> {
     state.call(control::Controllers).await.map(Json)
 }
 
 pub(crate) async fn cluster_controller_remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(member): Path<u64>,
 ) -> Result<Json<ControllerStatus>> {
     state
@@ -71,7 +71,7 @@ pub(crate) enum PeerRuntime {
     },
 }
 
-pub(crate) async fn cluster_networking(State(state): State<ApiState>) -> Result<Json<Networking>> {
+pub(crate) async fn cluster_networking(state: ApiState) -> Result<Json<Networking>> {
     let info = state.cluster.info().await?;
     let bindings = state.cluster.peer_bindings().await?;
     let query = async {
@@ -115,12 +115,12 @@ pub(crate) async fn cluster_networking(State(state): State<ApiState>) -> Result<
     }))
 }
 
-pub(crate) async fn cluster_peers(State(state): State<ApiState>) -> Result<Json<Vec<Binding>>> {
+pub(crate) async fn cluster_peers(state: ApiState) -> Result<Json<Vec<Binding>>> {
     Ok(Json(state.cluster.peer_bindings().await?))
 }
 
 pub(crate) async fn cluster_replace_peer(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<ReplaceRequest>,
 ) -> Result<Json<Binding>> {
     Ok(Json(
@@ -131,15 +131,15 @@ pub(crate) async fn cluster_replace_peer(
     ))
 }
 
-pub(crate) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<node::Report>> {
+pub(crate) async fn node_inspect(state: ApiState) -> Result<Json<node::Report>> {
     state.call(control::Get).await.map(Json)
 }
 
-pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>> {
+pub(crate) async fn cluster_info(state: ApiState) -> Result<Json<Info>> {
     Ok(Json(state.cluster.info().await?))
 }
 
-pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>> {
+pub(crate) async fn cluster_nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
     let lost = state.call(control::LostWorkers).await?;
@@ -170,7 +170,7 @@ pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result
 }
 
 pub(crate) async fn cluster_drain_status(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Drain>> {
     require_drain_node(&state, node).await?;
@@ -178,7 +178,7 @@ pub(crate) async fn cluster_drain_status(
 }
 
 pub(crate) async fn cluster_drain(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<DrainRequest>,
 ) -> Result<Json<Drain>> {
@@ -190,7 +190,7 @@ pub(crate) async fn cluster_drain(
 }
 
 pub(crate) async fn cluster_resume_node(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Drain>> {
@@ -202,7 +202,7 @@ pub(crate) async fn cluster_resume_node(
 }
 
 pub(crate) async fn cluster_initialize(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<InitRequest>,
 ) -> Result<Json<Info>> {
     let node = state.call(control::Get).await?;
@@ -218,7 +218,7 @@ pub(crate) async fn cluster_initialize(
 }
 
 pub(crate) async fn cluster_token(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<TokenRequest>,
 ) -> Result<Json<Grant>> {
     Ok(Json(
@@ -230,14 +230,14 @@ pub(crate) async fn cluster_token(
 }
 
 pub(crate) async fn cluster_proxy_ownership(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Ownership>> {
     Ok(Json(state.cluster.proxy_ownership(node).await?))
 }
 
 pub(crate) async fn cluster_fence_proxy(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<FenceRequest>,
 ) -> Result<Json<FenceReceipt>> {
@@ -245,13 +245,13 @@ pub(crate) async fn cluster_fence_proxy(
 }
 
 pub(crate) async fn cluster_relays(
-    State(state): State<ApiState>,
+    state: ApiState,
 ) -> Result<Json<Vec<relay::Inspection>>> {
     Ok(Json(state.cluster.relays().await?))
 }
 
 pub(crate) async fn cluster_revoke(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Revocation>> {
     state.cluster.revoke(node).await?;
@@ -261,7 +261,7 @@ pub(crate) async fn cluster_revoke(
 // Declares a worker lost: the registry refuses it from now on, and the
 // controllers stop waiting for its executions and volumes.
 pub(crate) async fn cluster_forget(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<ForgetRequest>,
 ) -> Result<Json<LostWorker>> {
@@ -276,7 +276,7 @@ pub(crate) async fn cluster_forget(
 }
 
 pub(crate) async fn cluster_recover(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<RecoveryRequest>,
 ) -> Result<Json<RecoveryCertificate>> {
     Ok(Json(state.cluster.recover_credentials(request).await?))

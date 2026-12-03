@@ -63,14 +63,13 @@ impl Command {
 
 pub(crate) async fn run(
     command: Command,
-    context: Option<&str>,
-    socket: Option<&Path>,
+    target: session::Target<'_>,
     json: bool,
 ) -> Result<ExitCode> {
     match command {
         Command::Keygen { output } => keygen(&output),
         Command::Store(command) => {
-            session::run(context, socket, async |client| {
+            session::run(target, async |client| {
                 store(client, command, json).await
             })
             .await

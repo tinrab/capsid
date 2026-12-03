@@ -112,7 +112,18 @@ pub const CLUSTER_TOKENS: &str = "/v1/cluster/tokens";
 
 pub const CLUSTER_RECOVER: &str = "/v1/cluster/recover";
 
+pub const PROJECTS: &str = "/v1/projects";
+
+pub const TOKENS: &str = "/v1/tokens";
+
+pub const WHOAMI: &str = "/v1/whoami";
+
 routes! {
+    PROJECT, project = "/v1/projects/{target}" (target);
+    PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
+    TOKEN, token = "/v1/tokens/{target}" (target);
+    TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
+
     RUN, run = "/v1/runs/{id}" (id);
     RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
     OPERATION, operation = "/v1/operations/{id}" (id);

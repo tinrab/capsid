@@ -1,3 +1,4 @@
+mod access;
 mod attachments;
 mod bundles;
 mod cache;
@@ -13,6 +14,7 @@ mod ledgers;
 mod networks;
 mod peer;
 mod pools;
+mod projects;
 mod registry_logins;
 mod relocations;
 mod secrets;
@@ -41,11 +43,13 @@ use cell_host::net;
 use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use cell_store::Commits;
 use serde::{Deserialize, Serialize};
+pub(crate) use access::Transport;
 pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
 pub use crate::attachment::AttachmentUsage;
 use crate::{
+    access::Caller,
     cluster::Service,
     controller::{self, Request},
     error::{Error, Result},
@@ -106,6 +110,9 @@ struct ApiState {
     cache: ArtifactCache,
 
     commits: Arc<Commits>,
+
+    // Set for each request by its extractor; the router's own copy has none.
+    caller: Option<Arc<Caller>>,
 }
 
 fn switching_protocols(protocol: &'static str) -> Response {
@@ -125,8 +132,15 @@ impl IntoResponse for Error {
 }
 
 impl ApiState {
+    fn caller(&self) -> Result<&Caller> {
+        self.caller
+            .as_deref()
+            .ok_or_else(|| Error::internal("an API call ran outside a request"))
+    }
+
     async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
-        self.controller.call(request).await
+        let scope = self.caller()?.scope();
+        self.controller.call_as(scope, request).await
     }
 }
 

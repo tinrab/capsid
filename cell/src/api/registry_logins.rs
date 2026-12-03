@@ -1,6 +1,5 @@
 use axum::{
     Json, Router,
-    extract::State,
     routing::{get, post},
 };
 use cell_model::{
@@ -23,12 +22,12 @@ fn normalize(registry: &str) -> Result<String> {
     Ok(reference.registry().to_owned())
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<RegistryLogin>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn put(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(mut login): Json<RegistryLogin>,
 ) -> Result<Json<RegistryLogin>> {
     login.registry = normalize(&login.registry)?;
@@ -37,7 +36,7 @@ pub(crate) async fn put(
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<RegistryLogoutRequest>,
 ) -> Result<Json<RegistryLogout>> {
     state

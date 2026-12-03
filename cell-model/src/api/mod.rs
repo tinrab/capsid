@@ -13,6 +13,11 @@ pub const VERSION: u32 = 1;
 
 pub const VERSION_HEADER: &str = "x-cell-api";
 
+// Selects the project a request acts in, by name or ID; `*` selects every project.
+pub const PROJECT_HEADER: &str = "x-cell-project";
+
+pub const ALL_PROJECTS: &str = "*";
+
 pub const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
 
 pub const DELEGATION_HEADER: &str = "x-cell-attachment-route";

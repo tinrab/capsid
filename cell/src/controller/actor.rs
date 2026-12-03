@@ -41,7 +41,10 @@ impl Actor {
         let mut reconciled = Instant::now();
         loop {
             match receiver.recv_timeout(RECONCILE_INTERVAL) {
-                Ok(job) => job(self.core.context()),
+                Ok(job) => {
+                    job(self.core.context());
+                    self.core.store.set_scope(None);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }

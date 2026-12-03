@@ -17,10 +17,12 @@ impl Client {
     pub async fn peer_data(&self, proxy: NodeId, peer: impl Display) -> Result<Attachment> {
         let request = exchange::build(
             exchange::upgrade_request(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(route::peer_data(proxy, peer))
-                    .header(HOST, "cell"),
+                self.identify(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(route::peer_data(proxy, peer))
+                        .header(HOST, "cell"),
+                ),
                 PEER_DATA_PROTOCOL,
             ),
             Full::new(Bytes::new()),

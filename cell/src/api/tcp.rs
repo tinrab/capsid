@@ -1,7 +1,7 @@
 use std::{num::NonZeroU16, sync::Arc};
 
 use axum::{
-    extract::{Path, Request, State},
+    extract::{Path, Request},
     response::Response,
 };
 use cell_host::net::{self, hop};
@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub(crate) async fn attach(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path((target, port)): Path<(String, NonZeroU16)>,
     mut request: Request,
 ) -> Result<Response> {

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_model::{
@@ -15,7 +15,7 @@ use crate::{
     supervisor::snapshot,
 };
 
-pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<CacheUsage>> {
+pub(crate) async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);
     let usage = tokio::task::spawn_blocking(move || {
         let mut usage = cache.lock()?.usage()?;
@@ -32,7 +32,7 @@ pub(crate) struct Released {
 }
 
 pub(crate) async fn release_transfer(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<TransferId>,
 ) -> Result<Json<Released>> {
     tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;

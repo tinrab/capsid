@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Cell builds for Linux only");
 
+mod access;
 mod acquisition;
 pub mod api;
 mod attachment;

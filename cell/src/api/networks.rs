@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_model::{
@@ -13,7 +13,7 @@ use super::{ApiState, control::networks as control};
 use crate::{error::Result, private_network::Route};
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Network>> {
     state
@@ -25,26 +25,26 @@ pub(crate) async fn create(
         .map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Network>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Network>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn status(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Status { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Network>> {
@@ -58,7 +58,7 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn connect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<ConnectRequest>,
 ) -> Result<Json<Route>> {
     state.call(control::Connect { request }).await.map(Json)

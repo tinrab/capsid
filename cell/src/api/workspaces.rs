@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     response::Response,
     routing::{get, post},
 };
@@ -24,25 +24,25 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Workspace>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Workspace>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workspace>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn attach(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<AttachRequest>,
 ) -> Result<Json<Attachment>> {
@@ -53,14 +53,14 @@ pub(crate) async fn attach(
 }
 
 pub(crate) async fn attachment(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<WorkspaceAttachmentId>,
 ) -> Result<Json<Attachment>> {
     state.call(control::GetAttachment { id }).await.map(Json)
 }
 
 pub(crate) async fn detach(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<WorkspaceAttachmentId>,
     Json(request): Json<DetachRequest>,
 ) -> Result<Json<Attachment>> {
@@ -68,7 +68,7 @@ pub(crate) async fn detach(
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Workspace>> {
@@ -82,7 +82,7 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn data(
-    State(state): State<ApiState>,
+    state: ApiState,
     mut request: axum::extract::Request,
 ) -> Result<Response> {
     data::require_upgrade(request.headers())?;

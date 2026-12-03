@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{Path},
     http::{HeaderMap, header},
     routing::{get, post, put},
 };
@@ -30,7 +30,7 @@ use crate::{
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) async fn upload(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<ContentDigest>,
     headers: HeaderMap,
     body: Body,
@@ -117,14 +117,14 @@ async fn stage(
 }
 
 pub(crate) async fn pull_image(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
     state.call(control::Pull { request }).await.map(Json)
 }
 
 pub(crate) async fn pull_status(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<PullOperation>> {
     state
@@ -134,7 +134,7 @@ pub(crate) async fn pull_status(
 }
 
 pub(crate) async fn import_image(
-    State(state): State<ApiState>,
+    state: ApiState,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
 ) -> Result<Json<Preparation>> {
@@ -148,14 +148,14 @@ pub(crate) async fn import_image(
 }
 
 pub(crate) async fn prune(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<PruneRequest>,
 ) -> Result<Json<PruneOperation>> {
     state.call(control::Prune { request }).await.map(Json)
 }
 
 pub(crate) async fn prune_status(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<PruneOperation>> {
     state
@@ -164,19 +164,19 @@ pub(crate) async fn prune_status(
         .map(Json)
 }
 
-pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Vec<CatalogEntry>>> {
+pub(crate) async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn image_inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(name): Path<String>,
 ) -> Result<Json<ImageInspection>> {
     state.call(control::Get { name }).await.map(Json)
 }
 
 pub(crate) async fn preparation(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<PreparationId>,
 ) -> Result<Json<Preparation>> {
     state.call(control::GetPreparation { id }).await.map(Json)
@@ -190,7 +190,7 @@ pub(crate) struct ImportReceipt {
 }
 
 pub(crate) async fn import(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<ContentDigest>,
     headers: HeaderMap,
     body: Bytes,

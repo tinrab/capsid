@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     routing::{get, post},
 };
 use cell_model::{
@@ -23,7 +23,7 @@ use crate::{
 };
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Ledger>> {
     state
@@ -35,19 +35,19 @@ pub(crate) async fn create(
         .map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Ledger>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Ledger>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Ledger>> {
@@ -61,7 +61,7 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn append(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
 ) -> Result<Json<Appended>> {
@@ -82,7 +82,7 @@ pub(crate) struct ReadParams {
 }
 
 pub(crate) async fn read(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
 ) -> Result<Json<Page>> {
@@ -110,7 +110,7 @@ pub(crate) async fn read(
 }
 
 pub(crate) async fn snapshot(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
 ) -> Result<Json<Snapshot>> {
@@ -122,7 +122,7 @@ pub(crate) async fn snapshot(
 }
 
 pub(crate) async fn guest(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<GuestReply>> {
     let reply = decide_waiting(&state.commits, &call, || {

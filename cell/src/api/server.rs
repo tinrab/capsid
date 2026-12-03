@@ -23,8 +23,8 @@ use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
-    ApiState, PeerSocket, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
-    ledgers, networks, pools, registry_logins, relocations, secrets, templates, volumes, workloads,
+    ApiState, PeerSocket, Transport, access, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
+    ledgers, networks, pools, projects, registry_logins, relocations, secrets, templates, volumes, workloads,
     workspaces,
 };
 use crate::{
@@ -76,8 +76,9 @@ pub(crate) async fn serve(
         mode: config.mode,
         cache: config.cache,
         commits: config.commits,
+        caller: None,
     };
-    let app = router(state, config.leadership);
+    let app = router(state, config.leadership, Transport::Unix);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<PeerSocket>(),
@@ -117,7 +118,8 @@ pub(crate) async fn bind(socket: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-fn router(state: ApiState, leadership: Leadership) -> Router {
+fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
+    let authenticating = state.clone();
     Router::new()
         .merge(cluster::routes())
         .merge(workspaces::routes())
@@ -137,6 +139,11 @@ fn router(state: ApiState, leadership: Leadership) -> Router {
         .merge(relocations::routes())
         .merge(templates::routes())
         .merge(pools::routes())
+        .merge(projects::routes())
+        // A route layer sees the matched route, which the permission table keys on.
+        .route_layer(middleware::from_fn(move |request, next| {
+            access::authenticate(authenticating.clone(), transport, request, next)
+        }))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))
         .layer(middleware::from_fn(move |request, next| {

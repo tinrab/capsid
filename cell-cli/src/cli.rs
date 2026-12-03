@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group,
-    ledger, node, output, peer, pool, private_network, proxy, recovery, registry, secret, service,
+    ledger, node, output, peer, pool, private_network, project, proxy, recovery, registry, secret, service,
     ssh, template, volume, workload, workspace,
 };
 
@@ -36,6 +36,14 @@ pub(crate) struct Cli {
 
     #[arg(long, global = true)]
     pub(crate) json: bool,
+
+    // The project a command acts in, by name or ID.
+    #[arg(long, global = true, env = "CELL_PROJECT", conflicts_with = "all_projects")]
+    pub(crate) project: Option<String>,
+
+    // Lists and inspects across every project; cluster admins only.
+    #[arg(long, global = true)]
+    pub(crate) all_projects: bool,
 
     #[command(subcommand)]
     pub(crate) command: Commands,
@@ -87,6 +95,14 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Workspace(workspace::Command),
+
+    #[command(subcommand)]
+    Project(project::Command),
+
+    #[command(subcommand)]
+    Token(project::TokenCommand),
+
+    Whoami,
 
     Up(service::UpArgs),
 
@@ -169,6 +185,9 @@ impl Commands {
             | Self::Registry(_)
             | Self::Egress(_)
             | Self::Workspace(_)
+            | Self::Project(_)
+            | Self::Token(_)
+            | Self::Whoami
             | Self::Cluster(_) => Scope::Daemon,
             Self::Secret(command) => command.scope(),
             Self::Node(command) => command.scope(),

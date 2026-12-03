@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query},
     response::Response,
     routing::{get, post},
 };
@@ -52,7 +52,7 @@ impl AsRef<[u8]> for CredentialBody {
 }
 
 pub(crate) async fn credential(
-    State(state): State<ApiState>,
+    state: ApiState,
     request: axum::extract::Request,
 ) -> Result<Response> {
     let (slot, request) = input::<CredentialRequest>(&state, request).await?;
@@ -70,7 +70,7 @@ pub(crate) async fn credential(
 }
 
 pub(crate) async fn local(
-    State(state): State<ApiState>,
+    state: ApiState,
     request: axum::extract::Request,
 ) -> Result<Json<Granted>> {
     let (_slot, request) = input::<Request>(&state, request).await?;
@@ -78,14 +78,14 @@ pub(crate) async fn local(
 }
 
 pub(crate) async fn grant(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Grant>> {
     state.call(control::GetGrant { id }).await.map(Json)
 }
 
 pub(crate) async fn revoke(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Grant>> {
@@ -93,14 +93,14 @@ pub(crate) async fn revoke(
 }
 
 pub(crate) async fn inspection(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Inspection>> {
     state.call(control::InspectGrant { id }).await.map(Json)
 }
 
 pub(crate) async fn status(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Status { target }).await.map(Json)
@@ -114,7 +114,7 @@ pub(crate) struct OperationsPage {
 }
 
 pub(crate) async fn operations(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
 ) -> Result<Json<OperationPage>> {
@@ -135,7 +135,7 @@ pub(crate) struct Page {
 }
 
 pub(crate) async fn list(
-    State(state): State<ApiState>,
+    state: ApiState,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<Entry>>> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
@@ -148,7 +148,7 @@ pub(crate) async fn list(
 }
 
 pub(crate) async fn put(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<PutRequest>,
 ) -> Result<Json<Entry>> {
     let PutRequest {
@@ -169,21 +169,21 @@ pub(crate) async fn put(
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Entry>> {
     state.call(control::Remove { request }).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(name): Path<String>,
 ) -> Result<Json<Entry>> {
     state.call(control::Named { name }).await.map(Json)
 }
 
 pub(crate) async fn revision(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Entry>> {
     state

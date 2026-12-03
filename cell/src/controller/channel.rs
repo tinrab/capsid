@@ -1,5 +1,6 @@
 use std::sync::{Arc, Weak, mpsc};
 
+use cell_model::ProjectId;
 use cell_store::Commits;
 use tokio::sync::oneshot;
 
@@ -20,14 +21,24 @@ impl Channel {
         (Self(Arc::new(sender)), receiver)
     }
 
+    // Runs a request with every project in view, for the daemon's own callers.
     pub(crate) async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
-        let response = enqueue(&self.0, request)?;
+        self.call_as(None, request).await
+    }
+
+    // Runs a request whose names resolve in `scope`, or in every project with `None`.
+    pub(crate) async fn call_as<R: Request>(
+        &self,
+        scope: Option<ProjectId>,
+        request: R,
+    ) -> Result<R::Reply> {
+        let response = enqueue(&self.0, scope, request)?;
         response.await.map_err(|_| stopped())?
     }
 
     // Enqueues without waiting for the reply, for callers that cannot block, such as `Drop`.
     pub(crate) fn send<R: Request>(&self, request: R) -> Result<()> {
-        enqueue(&self.0, request).map(drop)
+        enqueue(&self.0, None, request).map(drop)
     }
 
     pub(crate) fn execution(&self, commits: Arc<Commits>) -> ExecutionHandle {
@@ -49,7 +60,7 @@ pub(crate) struct ExecutionHandle {
 impl ExecutionHandle {
     pub(crate) fn call_blocking<R: Request>(&self, request: R) -> Result<R::Reply> {
         let sender = self.sender.upgrade().ok_or_else(stopped)?;
-        enqueue(&sender, request)?
+        enqueue(&sender, None, request)?
             .blocking_recv()
             .map_err(|_| stopped())?
     }
@@ -57,11 +68,12 @@ impl ExecutionHandle {
 
 fn enqueue<R: Request>(
     sender: &mpsc::SyncSender<Job>,
+    scope: Option<ProjectId>,
     request: R,
 ) -> Result<oneshot::Receiver<Result<R::Reply>>> {
     let (reply, response): (Reply<R::Reply>, _) = oneshot::channel();
     sender
-        .try_send(request::job(request, reply))
+        .try_send(request::job(scope, request, reply))
         .map_err(|_| Error::busy("control queue is full or the controller is unavailable"))?;
     Ok(response)
 }

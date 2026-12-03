@@ -203,5 +203,7 @@ fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remainin
     Ok(found)
 }
 
+mod usage;
+
 #[cfg(test)]
 mod tests;

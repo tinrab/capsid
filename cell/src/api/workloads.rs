@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post},
 };
 use cell_model::{
@@ -17,25 +17,25 @@ use super::{ApiState, control::workloads as control};
 use crate::error::Result;
 
 pub(crate) async fn deploy(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Deploy { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Workload>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Inspection>> {
@@ -46,28 +46,28 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn revisions(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<RevisionInspection>>> {
     state.call(control::Revisions { target }).await.map(Json)
 }
 
 pub(crate) async fn runs(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<Run>>> {
     state.call(control::JobRuns { target }).await.map(Json)
 }
 
 pub(crate) async fn run(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path((target, run)): Path<(String, JobRunId)>,
 ) -> Result<Json<Run>> {
     state.call(control::JobRun { target, run }).await.map(Json)
 }
 
 pub(crate) async fn retry(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
 ) -> Result<Json<Inspection>> {
@@ -78,7 +78,7 @@ pub(crate) async fn retry(
 }
 
 pub(crate) async fn rollback(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Inspection>> {
@@ -89,7 +89,7 @@ pub(crate) async fn rollback(
 }
 
 pub(crate) async fn scale(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
 ) -> Result<Json<Inspection>> {
@@ -100,7 +100,7 @@ pub(crate) async fn scale(
 }
 
 pub(crate) async fn autoscale(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(mutation): Json<autoscale::Mutation>,
 ) -> Result<Json<Inspection>> {
@@ -111,14 +111,14 @@ pub(crate) async fn autoscale(
 }
 
 pub(crate) async fn queue(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<queue::State>> {
     state.call(control::Queue { target }).await.map(Json)
 }
 
 pub(crate) async fn queue_mutate(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(mutation): Json<queue::Mutation>,
 ) -> Result<Json<queue::State>> {
@@ -129,7 +129,7 @@ pub(crate) async fn queue_mutate(
 }
 
 pub(crate) async fn queue_report(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(report): Json<queue::Report>,
 ) -> Result<Json<queue::State>> {

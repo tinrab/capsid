@@ -1,5 +1,5 @@
 use cell_host::diagnostic;
-use cell_model::RequestId;
+use cell_model::{ProjectId, RequestId};
 use cell_protocol::ErrorReport;
 use cell_store::PoolAccess;
 use tokio::sync::oneshot;
@@ -38,9 +38,18 @@ pub(crate) trait Request: Send + Sized + 'static {
     }
 }
 
-pub(crate) fn job<R: Request>(request: R, reply: Reply<R::Reply>) -> Job {
+// The actor clears the scope after every job, so the controller's own loops see
+// every project.
+pub(crate) fn job<R: Request>(
+    scope: Option<ProjectId>,
+    request: R,
+    reply: Reply<R::Reply>,
+) -> Job {
     Box::new(move |context: Result<Context<'_>>| {
-        match context.and_then(|mut context| admit(&request, &mut context).map(|()| context)) {
+        match context.and_then(|mut context| {
+            context.store.set_scope(scope);
+            admit(&request, &mut context).map(|()| context)
+        }) {
             Ok(context) => request.respond(context, reply),
             Err(error) => {
                 let _ = reply.send(Err(error));

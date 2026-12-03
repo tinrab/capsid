@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{self, Body},
-    extract::{Path, State},
+    extract::{Path},
     routing::{get, post, put},
 };
 use cell_model::{
@@ -24,7 +24,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_STREAM_BYTES: usize = MAX_BYTES as usize + 16 * 1024 * 1024;
 
 pub(crate) async fn push(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<ContentDigest>,
     body: Body,
 ) -> Result<Json<Bundle>> {
@@ -41,13 +41,13 @@ pub(crate) async fn push(
     .await?
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Bundle>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
     state.call(control::List).await.map(Json)
 }
 
 // Other controllers delete their copies when their sweep finds no record.
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(id): Path<ContentDigest>,
 ) -> Result<Json<ContentDigest>> {
     let id = state.call(control::Remove { id }).await?;

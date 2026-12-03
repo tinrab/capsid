@@ -1,7 +1,7 @@
 use std::{
     io::Write,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
 };
 
@@ -104,13 +104,12 @@ impl Command {
 
 pub(crate) async fn run(
     command: Command,
-    context: Option<&str>,
-    socket: Option<&Path>,
+    target: session::Target<'_>,
     json: bool,
 ) -> Result<ExitCode> {
     match command {
         Command::Inspect => {
-            session::run(context, socket, async |client| {
+            session::run(target, async |client| {
                 let node: cell_store::node::Report = client.get(route::NODE).await?;
                 output::describe(json, &node)?;
                 Ok(ExitCode::SUCCESS)

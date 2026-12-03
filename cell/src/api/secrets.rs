@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path},
     http::HeaderMap,
     routing::get,
 };
@@ -14,7 +14,7 @@ use super::{ApiState, control::secrets as control};
 use crate::error::{Error, Result};
 
 pub(crate) async fn put(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -70,12 +70,12 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<SecretMetadata>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(name): Path<String>,
 ) -> Result<Json<SecretMetadata>> {
     cell_model::SECRET_NAME.validate(&name)?;

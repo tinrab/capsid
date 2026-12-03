@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     routing::{get, post},
 };
 use cell_model::{
@@ -18,25 +18,25 @@ use super::{ApiState, control::volumes as control};
 use crate::error::Result;
 
 pub(crate) async fn create(
-    State(state): State<ApiState>,
+    state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Volume>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Volume>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Volume>> {
@@ -50,7 +50,7 @@ pub(crate) async fn remove(
 }
 
 pub(crate) async fn relocate(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
 ) -> Result<Json<Volume>> {
@@ -61,7 +61,7 @@ pub(crate) async fn relocate(
 }
 
 pub(crate) async fn create_backup(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<backup::CreateRequest>,
 ) -> Result<Json<Backup>> {
@@ -78,7 +78,7 @@ pub(crate) struct BackupQuery {
 }
 
 pub(crate) async fn list_backups(
-    State(state): State<ApiState>,
+    state: ApiState,
     Query(query): Query<BackupQuery>,
 ) -> Result<Json<Vec<Backup>>> {
     state
@@ -90,7 +90,7 @@ pub(crate) async fn list_backups(
 }
 
 pub(crate) async fn volume_backups(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<Backup>>> {
     state
@@ -102,14 +102,14 @@ pub(crate) async fn volume_backups(
 }
 
 pub(crate) async fn inspect_backup(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Backup>> {
     state.call(control::GetBackup { target }).await.map(Json)
 }
 
 pub(crate) async fn remove_backup(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Backup>> {
@@ -123,7 +123,7 @@ pub(crate) async fn remove_backup(
 }
 
 pub(crate) async fn restore(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RestoreRequest>,
 ) -> Result<Json<Volume>> {
@@ -134,7 +134,7 @@ pub(crate) async fn restore(
 }
 
 pub(crate) async fn backup_policy(
-    State(state): State<ApiState>,
+    state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<PolicyRequest>,
 ) -> Result<Json<Volume>> {

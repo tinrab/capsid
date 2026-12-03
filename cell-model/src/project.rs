@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, ops::RangeInclusive};
+use std::{collections::BTreeSet, fmt, ops::RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
@@ -273,6 +273,52 @@ pub struct RuntimeChoice {
     pub runtime: Runtime,
 
     pub isolation: Isolation,
+}
+
+// `RUNTIME` or `RUNTIME/ISOLATION`, such as `docker/gvisor`.
+impl std::str::FromStr for RuntimeChoice {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (runtime, isolation) = value.split_once('/').unwrap_or((value, "standard"));
+        Ok(Self {
+            runtime: runtime.parse()?,
+            isolation: isolation.parse()?,
+        })
+    }
+}
+
+impl fmt::Display for RuntimeChoice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.runtime, self.isolation)
+    }
+}
+
+impl std::str::FromStr for EgressMode {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "none" => Ok(Self::None),
+            "policies" => Ok(Self::Policies),
+            "public" => Ok(Self::Public),
+            _ => Err(Error::invalid("project egress is none, policies, or public")),
+        }
+    }
+}
+
+// A quota size: a bare number of MiB, or a number with MiB, GiB, or TiB.
+pub fn parse_mib(value: &str) -> Result<u64> {
+    let invalid = || Error::invalid("a size is an integer with MiB, GiB, or TiB, such as 32GiB");
+    let (number, multiplier) = [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)]
+        .into_iter()
+        .find_map(|(unit, multiplier)| value.strip_suffix(unit).map(|number| (number, multiplier)))
+        .unwrap_or((value, 1));
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(multiplier))
+        .ok_or_else(invalid)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

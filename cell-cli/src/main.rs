@@ -18,6 +18,7 @@ mod output;
 mod peer;
 mod pool;
 mod private_network;
+mod project;
 mod proxy;
 mod recovery;
 mod registry;
@@ -34,7 +35,7 @@ mod wait;
 mod workload;
 mod workspace;
 
-use std::{path::Path, process::ExitCode};
+use std::process::ExitCode;
 
 use cell::{error::Result, internal};
 use cell_client::Client;
@@ -59,10 +60,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
         socket,
         context,
         json,
+        project,
+        all_projects,
         command,
     } = cli;
     let context = context.as_deref();
     let socket = socket.as_deref();
+    let project = if all_projects {
+        Some(cell_model::api::ALL_PROJECTS.to_owned())
+    } else {
+        project
+    };
+    let target = session::Target {
+        context,
+        socket,
+        project: project.as_deref(),
+    };
     // Internal tasks, doctor, and recovery inspection run without a Tokio
     // runtime; some of them build their own.
     match command {
@@ -81,62 +94,68 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Worker(args) => block_on(daemon::worker(*args)),
         Commands::Peer(command) => block_on(peer::run(command, json)),
         Commands::Proxy(command) => block_on(proxy::run(command, json)),
-        Commands::Node(command) => block_on(node::run(command, context, socket, json)),
-        Commands::Secret(command) => block_on(secret::run(command, context, socket, json)),
-        Commands::Instance(command) => connected(context, socket, async |client| {
+        Commands::Node(command) => block_on(node::run(command, target, json)),
+        Commands::Secret(command) => block_on(secret::run(command, target, json)),
+        Commands::Instance(command) => connected(target, async |client| {
             instance::run(command, client, json).await
         }),
-        Commands::Checkpoint(command) => connected(context, socket, async |client| {
+        Commands::Checkpoint(command) => connected(target, async |client| {
             checkpoint::run(command, client, json).await
         }),
-        Commands::Workload(command) => connected(context, socket, async |client| {
+        Commands::Workload(command) => connected(target, async |client| {
             workload::run(command, client, json).await
         }),
-        Commands::JobGroup(command) => connected(context, socket, async |client| {
+        Commands::JobGroup(command) => connected(target, async |client| {
             job_group::run(command, client, json).await
         }),
-        Commands::Template(command) => connected(context, socket, async |client| {
+        Commands::Template(command) => connected(target, async |client| {
             template::run(command, client, json).await
         }),
-        Commands::Pool(command) => connected(context, socket, async |client| {
+        Commands::Pool(command) => connected(target, async |client| {
             pool::run(command, client, json).await
         }),
-        Commands::Image(command) => connected(context, socket, async |client| {
+        Commands::Image(command) => connected(target, async |client| {
             image::run(command, client, json).await
         }),
-        Commands::Volume(command) => connected(context, socket, async |client| {
+        Commands::Volume(command) => connected(target, async |client| {
             volume::run(command, client, json).await
         }),
-        Commands::Bundle(command) => connected(context, socket, async |client| {
+        Commands::Bundle(command) => connected(target, async |client| {
             bundle::run(command, client, json).await
         }),
-        Commands::Network(command) => connected(context, socket, async |client| {
+        Commands::Network(command) => connected(target, async |client| {
             private_network::run(command, client, json).await
         }),
-        Commands::Ledger(command) => connected(context, socket, async |client| {
+        Commands::Ledger(command) => connected(target, async |client| {
             ledger::run(command, client, json).await
         }),
-        Commands::Registry(command) => connected(context, socket, async |client| {
+        Commands::Registry(command) => connected(target, async |client| {
             registry::run(command, client, json).await
         }),
-        Commands::Egress(command) => connected(context, socket, async |client| {
+        Commands::Egress(command) => connected(target, async |client| {
             egress::run(command, client, json).await
         }),
-        Commands::Workspace(command) => connected(context, socket, async |client| {
+        Commands::Workspace(command) => connected(target, async |client| {
             workspace::run(command, client, json).await
         }),
-        Commands::Cluster(command) => connected(context, socket, async |client| {
+        Commands::Cluster(command) => connected(target, async |client| {
             cluster::run(command, client, json).await
         }),
+        Commands::Project(command) => connected(target, async |client| {
+            project::run(command, client, json).await
+        }),
+        Commands::Token(command) => connected(target, async |client| {
+            project::token(command, client, json).await
+        }),
+        Commands::Whoami => connected(target, async |client| project::whoami(client, json).await),
     }
 }
 
 fn connected(
-    context: Option<&str>,
-    socket: Option<&Path>,
+    target: session::Target<'_>,
     command: impl AsyncFnOnce(&Client) -> Result<ExitCode>,
 ) -> Result<ExitCode> {
-    block_on(session::run(context, socket, command))
+    block_on(session::run(target, command))
 }
 
 fn block_on(command: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
