@@ -4,8 +4,8 @@
 One enrolled worker runs every workload. Each fault case pauses the leader at
 a named seam, kills it, and checks that a new leader finishes the work without
 a duplicate launch or lost cleanup, and that the worker follows it. The killed
-controller then restarts as a follower. A bundle pushed through one leader and
-a template captured before the group formed run on the worker from the next.
+controller then restarts as a follower. A bundle that no workload names yet
+and a template captured on the worker run on the worker from the next leader.
 Requires a fault-injection build.
 """
 
@@ -209,35 +209,7 @@ def main():
         first = controllers[0]
         first.start()
         first.command("cluster", "init", "--endpoint", first.address)
-        # A cluster of several controllers runs nothing locally, so the
-        # template is captured while the first controller is still alone.
         image = f"{registry.authority}/test/app:latest"
-        first.command(
-            "run",
-            "-d",
-            "--name",
-            "source",
-            "--user",
-            "0:0",
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            32,
-            "--egress",
-            "none",
-            "--entrypoint",
-            "/bin/sh",
-            image,
-            "--",
-            "-c",
-            "echo prepared > /prepared; sleep 600",
-            timeout=300,
-        )
-        first.command("stop", "source", timeout=120)
-        template = first.json(
-            "template", "create", "prepared", "--from", "source", timeout=300
-        )
-        first.command("rm", "source", timeout=120)
         for controller in controllers[1:]:
             enrollment = root / f"{controller.root.name}.json"
             first.command(
@@ -372,9 +344,44 @@ def main():
         checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
         checked("worker_follows_each_new_leader_with_a_new_session_epoch")
 
-        # A bundle pushed to one controller and the template captured on the
-        # first run on the worker from whichever controller leads next.
+        # A template captured on the worker and a bundle that no workload
+        # names yet run on the worker from whichever controller leads next.
         current = leader()
+        current.command(
+            "run",
+            "-d",
+            "--node",
+            node,
+            "--name",
+            "source",
+            "--user",
+            "0:0",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            "echo prepared > /prepared; sleep 600",
+            timeout=300,
+        )
+        current.wait(
+            lambda: (
+                current.json("inspect", "source")["observed"]["kind"] == "running"
+                or None
+            ),
+            120,
+        )
+        current.command("stop", "source", timeout=120)
+        template = current.json(
+            "template", "create", "prepared", "--from", "source", timeout=300
+        )
+        current.command("rm", "source", timeout=120)
         content = root / "bundle"
         content.mkdir()
         (content / "value").write_text("bundled\n")
@@ -390,11 +397,6 @@ def main():
             return path
 
         reader = "cat /prepared /tmp/bundle/value"
-        # The first run references the bundle, which is what makes followers
-        # copy it; a bundle no workload names stays on the controller it
-        # was pushed to.
-        current.command("deploy", artifacts("artifacts", reader), timeout=300)
-        current.json("workload", "wait", "artifacts", timeout=300)
         held = [controller for controller in controllers if controller is not current]
         current.wait(
             lambda: all(
@@ -422,7 +424,7 @@ def main():
         assert logs.split() == ["prepared", "bundled"], logs
         rejoin(old, current)
         checked(
-            "a_bundle_and_template_from_the_old_leader_run_on_the_worker_from_the_new_one"
+            "an_unnamed_bundle_and_a_template_captured_on_the_worker_run_from_the_new_leader"
         )
 
         port, public = unused_port(), unused_port()

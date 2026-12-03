@@ -542,3 +542,47 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
     assert_eq!(sent[0].export, Some(Export::Requested));
     Ok(())
 }
+
+#[test]
+fn test_a_template_capture_from_a_worker_instance_goes_to_that_worker() -> Result {
+    use cell_model::template::{CreateRequest, State};
+
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let source = store
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .instance;
+    let first = store.worker_command(node, None)?.ok_or("no command")?;
+    let mut accepted = command_receipt(&first)?;
+    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    let record = store.create_template(
+        &CreateRequest {
+            request_id: RequestId::new(),
+            instance: "remote".into(),
+            name: Some("captured".into()),
+        },
+        64 * 1024 * 1024,
+    )?;
+    let mut sent = Vec::new();
+    while let Some(command) = store.worker_command(node, Some(&accepted))? {
+        accepted = command_receipt(&command)?;
+        sent.extend(command.templates.into_iter().map(|template| template.id));
+    }
+    assert_eq!(sent, [record.id]);
+
+    let mut ready = record.clone();
+    ready.state = State::Ready;
+    store.observe_template(&record, &ready)?;
+    let mut later = Vec::new();
+    while let Some(command) = store.worker_command(node, Some(&accepted))? {
+        accepted = command_receipt(&command)?;
+        later.push(command.templates.len());
+    }
+    assert_eq!(later, [0]);
+    Ok(())
+}

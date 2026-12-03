@@ -10,6 +10,7 @@ use cell_model::{
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     logs::LogStream,
     management::Intent,
+    template::Template,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -87,6 +88,7 @@ struct Extras<'a> {
     management: &'a [Intent],
     checkpoints: &'a [Checkpoint],
     restore: Option<&'a RestoreSource>,
+    templates: &'a [Template],
 }
 
 fn fingerprint(
@@ -111,7 +113,11 @@ fn fingerprint(
     ))?)
     .hex()
     .to_owned();
-    if extras.management.is_empty() && extras.checkpoints.is_empty() && extras.restore.is_none() {
+    if extras.management.is_empty()
+        && extras.checkpoints.is_empty()
+        && extras.restore.is_none()
+        && extras.templates.is_empty()
+    {
         Ok(base)
     } else {
         Ok(ContentDigest::of(&serde_json::to_vec(&(
@@ -119,6 +125,7 @@ fn fingerprint(
             extras.management,
             extras.checkpoints,
             extras.restore,
+            extras.templates,
         ))?)
         .hex()
         .to_owned())
@@ -475,6 +482,11 @@ fn next_command(
     let management = super::management::intents(tx, instance.id)?;
     let checkpoints = super::checkpoints::worker_work(tx, instance.id)?;
     let restore = super::checkpoints::restore_source(tx, instance.id, instance.attempt)?;
+    let templates = if instance.worker.is_some() {
+        super::templates::worker_work(tx, instance.id)?
+    } else {
+        Vec::new()
+    };
     let hash = fingerprint(
         &instance,
         &attempts,
@@ -483,6 +495,7 @@ fn next_command(
             management: &management,
             checkpoints: &checkpoints,
             restore: restore.as_ref(),
+            templates: &templates,
         },
     )?;
     if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
@@ -520,6 +533,7 @@ fn next_command(
         management,
         checkpoints,
         restore,
+        templates,
         collect,
         protocol: versions::CLUSTER_PROTOCOL,
         sequence,

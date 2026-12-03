@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fs,
     future::Future,
-    io::{Read as _, Write as _},
+    io::Read as _,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -12,10 +12,11 @@ use cell_model::{
     checkpoint::{Artifact, Manifest},
     versions,
 };
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Part, Staging, advance, pull, read_extent};
+use super::{
+    Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload,
+};
 use crate::{
     error::{Error, Result},
     supervisor::checkpoint::{directory, open_file},
@@ -35,25 +36,6 @@ const FETCHED: &str = "fetched";
 const MANIFEST: &str = "manifest.json";
 
 const FILES: [&str; 3] = ["memory", "machine", "private.ext4"];
-
-// One step of a worker's upload of a checkpoint it captured.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Step {
-    Begin {
-        #[serde(with = "cell_protocol::encoding")]
-        manifest: Vec<u8>,
-    },
-
-    Extent {
-        name: String,
-        offset: u64,
-        #[serde(with = "cell_protocol::encoding")]
-        reply: Vec<u8>,
-    },
-
-    Finish,
-}
 
 fn files(manifest: &Manifest) -> Vec<(String, Artifact)> {
     FILES
@@ -137,41 +119,15 @@ where
     tokio::task::block_in_place(|| staged.publish(&directory(root, id), &extras))
 }
 
-// Sends a checkpoint this worker captured to its controller, one step per
-// request; send answers whether the controller holds the whole copy.
-pub(crate) async fn upload<F, Fut>(root: &Path, id: Uuid, mut send: F) -> Result<()>
+// Sends a checkpoint this worker captured to its controller.
+pub(crate) async fn upload<F, Fut>(root: &Path, id: Uuid, send: F) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    let folder = directory(root, id);
     let bytes = tokio::task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
     let manifest = accept(id, &bytes, None)?;
-    if send(Step::Begin { manifest: bytes }).await? {
-        return Ok(());
-    }
-
-    for (name, artifact) in files(&manifest) {
-        let mut offset = 0;
-        while offset < artifact.size_bytes {
-            let reply = tokio::task::block_in_place(|| read_extent(&folder.join(&name), offset))?;
-            let (next, _) = advance(offset, artifact.size_bytes, &reply)?;
-            send(Step::Extent {
-                name: name.clone(),
-                offset,
-                reply,
-            })
-            .await?;
-            offset = next;
-        }
-    }
-
-    if send(Step::Finish).await? {
-        return Ok(());
-    }
-    Err(Error::internal(
-        "controller did not publish the uploaded checkpoint",
-    ))
+    send_upload(&directory(root, id), bytes, files(&manifest), send).await
 }
 
 // Applies one upload step on the controller and answers whether the
@@ -181,33 +137,13 @@ pub(crate) fn receive(root: &Path, manifest: &Manifest, step: Step) -> Result<bo
         return Ok(true);
     }
 
-    let path = staging(root, manifest.id, "receive");
-    match step {
-        Step::Begin { manifest: bytes } => {
-            accept(manifest.id, &bytes, Some(manifest))?;
-            Staging::create(path.clone(), files(manifest))?;
-            cell_host::atomic_write(&path.join(MANIFEST), |file| file.write_all(&bytes))?;
-            Ok(false)
-        }
-        Step::Extent {
-            name,
-            offset,
-            reply,
-        } => {
-            Staging::open(path, files(manifest))?.write(&name, offset, &reply)?;
-            Ok(false)
-        }
-        Step::Finish => {
-            if !path.join(MANIFEST).is_file() {
-                return Err(Error::conflict(
-                    "checkpoint upload has no manifest; begin the upload again",
-                ));
-            }
-
-            Staging::open(path, files(manifest))?.publish(&directory(root, manifest.id), &[])?;
-            Ok(true)
-        }
-    }
+    let published = receive_upload(
+        staging(root, manifest.id, "receive"),
+        &directory(root, manifest.id),
+        step,
+        |bytes| Ok(files(&accept(manifest.id, bytes, Some(manifest))?)),
+    )?;
+    Ok(published.is_some())
 }
 
 // Removes a controller's copy of a checkpoint that was removed.

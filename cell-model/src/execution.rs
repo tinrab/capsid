@@ -10,6 +10,7 @@ use crate::{
     error::Result,
     logs::RetainedLog,
     management::{self, Intent},
+    template::Template,
     worker::WorkerRecord,
 };
 
@@ -39,6 +40,11 @@ pub struct Command {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreSource>,
+
+    // Templates captured from this stopped instance's private disk on the
+    // worker that ran it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<Template>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collect: Vec<AttemptId>,

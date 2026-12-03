@@ -63,6 +63,11 @@ const OPERATIONS: &str = "
     WHERE state IN ('creating', 'deleting')
     ORDER BY rowid";
 
+const WORKER_CAPTURES: &str = "
+    SELECT record FROM templates
+    WHERE instance = ?1 AND state = 'creating'
+    ORDER BY rowid";
+
 const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)";
 
 const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record)
@@ -182,10 +187,17 @@ fn validate_create_request(request: &CreateRequest) -> Result<(), StoreError> {
     Ok(())
 }
 
+// The captures a worker runs for a stopped instance it ran.
+pub(crate) fn worker_work(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Vec<Template>, StoreError> {
+    records::list(connection, WORKER_CAPTURES, [instance])
+}
+
 fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
     validate_source(&instance.spec)?;
-    if instance.worker.is_some()
-        || instance.desired != DesiredState::Stopped
+    if instance.desired != DesiredState::Stopped
         || !matches!(instance.observed, ObservedState::Stopped { .. })
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -194,7 +206,7 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<(), Stor
         || workloads::owner(connection, instance.id)?.is_some()
     {
         return Err(StoreError::conflict(
-            "template source must be an explicitly stopped local standalone sandbox",
+            "template source must be an explicitly stopped standalone sandbox",
         ));
     }
 

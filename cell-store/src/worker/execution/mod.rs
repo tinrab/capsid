@@ -5,6 +5,7 @@ use cell_model::{
     checkpoint::{Checkpoint, Export, RestoreSource, State},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
+    template::Template,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -60,6 +61,8 @@ pub struct Intent {
     checkpoints: Vec<Checkpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<RestoreSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    templates: Vec<Template>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collected: Vec<WorkerRecord>,
     instance: Instance,
@@ -373,6 +376,15 @@ impl WorkerJournal {
             .filter(|record| {
                 matches!(record.state, State::Ready) && record.export == Some(Export::Requested)
             })
+            .collect())
+    }
+
+    // Templates the controllers asked this worker to capture.
+    pub fn list_template_captures(&self) -> Result<Vec<Template>, StoreError> {
+        Ok(self
+            .execution_intents()?
+            .into_iter()
+            .flat_map(|intent| intent.templates)
             .collect())
     }
 
@@ -722,6 +734,7 @@ fn next_intent(
             collect: command.collect.clone(),
             checkpoints,
             restore: command.restore.clone(),
+            templates: command.templates.clone(),
             collected: Vec::new(),
             instance,
             command: command.sequence,
@@ -738,6 +751,7 @@ fn next_intent(
         collect: command.collect.clone(),
         checkpoints,
         restore: command.restore.clone(),
+        templates: command.templates.clone(),
         collected: previous
             .collected
             .into_iter()

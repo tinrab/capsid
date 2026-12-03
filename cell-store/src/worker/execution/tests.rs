@@ -96,6 +96,7 @@ impl Fixture {
             command: Command {
                 checkpoints: Vec::new(),
                 restore: None,
+                templates: Vec::new(),
                 management: Vec::new(),
                 collect: Vec::new(),
                 protocol: versions::CLUSTER_PROTOCOL,

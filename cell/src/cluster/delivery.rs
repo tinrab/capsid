@@ -11,7 +11,7 @@ use cell_model::{
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
-    template::Disk,
+    template::{Disk, Template},
     time::UnixMillis,
 };
 use cell_protocol::{ContentDigest, ErrorReport, reason};
@@ -21,10 +21,10 @@ use uuid::Uuid;
 
 use super::{
     dispatch::{
-        Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, TemplateChunk,
-        Upload, WorkerPoll,
+        Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, Subject,
+        TemplateChunk, Upload, WorkerPoll,
     },
-    membership::load_membership,
+    membership::{Membership, load_membership},
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
 };
@@ -34,11 +34,8 @@ use crate::{
     image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     supervisor::snapshot,
-    template::transfer,
-    transfer::{
-        Part,
-        checkpoint::{self as checkpoints, Step},
-    },
+    template::{files, transfer},
+    transfer::{Part, Step, checkpoint as checkpoints},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -50,12 +47,12 @@ pub(crate) struct Assignment {
 }
 
 // What the delivery task runs: a download for an instance, which stops once
-// the instance is no longer wanted, or an export of a stopped source's
-// checkpoint.
+// the instance is no longer wanted, or an upload of a checkpoint or template
+// made from a stopped source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     Download(InstanceId, Option<AttemptId>),
-    Export,
+    Upload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,10 +179,17 @@ impl Downloads {
     }
 
     fn export(&mut self, session: WorkerSession, id: Uuid) {
-        self.active = Some(Work::Export);
+        self.active = Some(Work::Upload);
         let root = self.root.clone();
         self.running
             .spawn(async move { export(&root, session, id).await });
+    }
+
+    fn capture(&mut self, session: WorkerSession, record: Template) {
+        self.active = Some(Work::Upload);
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { capture_template(&root, session, &record).await });
     }
 
     fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
@@ -274,6 +278,19 @@ impl SessionWork<Assignment> for Downloads {
                 Ok(exports) => {
                     if let Some(record) = exports.into_iter().next() {
                         self.export(assignment.session, record.id);
+                    }
+                }
+                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
+            }
+        }
+
+        if self.active.is_none() && control_error.is_none() {
+            match WorkerJournal::open(&self.root.worker_db())
+                .and_then(|journal| journal.list_template_captures())
+            {
+                Ok(captures) => {
+                    if let Some(record) = captures.into_iter().next() {
+                        self.capture(assignment.session, record);
                     }
                 }
                 Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
@@ -524,26 +541,53 @@ async fn fetch_checkpoint(
     }
 }
 
+async fn upload(
+    root: &Path,
+    member: &Membership,
+    session: WorkerSession,
+    subject: Subject,
+    step: Step,
+) -> Result<bool> {
+    let request = Upload {
+        session,
+        subject,
+        step,
+    };
+    transport::request(
+        root,
+        &member.cluster,
+        Some(member.credentials()),
+        Route::Upload,
+        &request,
+    )
+    .await
+}
+
 async fn export(root: &Path, session: WorkerSession, id: Uuid) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
-    checkpoints::upload(root, id, |step: Step| {
-        let request = Upload {
-            session,
-            checkpoint: id,
-            step,
-        };
-        async move {
-            transport::request(
-                root,
-                &member.cluster,
-                Some(member.credentials()),
-                Route::Upload,
-                &request,
-            )
+    let subject = Subject::Checkpoint { id };
+    checkpoints::upload(root, id, |step| upload(root, member, session, subject, step)).await
+}
+
+// Captures a template from a stopped instance this worker ran and sends it
+// to the controllers; a capture that cannot succeed fails the template.
+async fn capture_template(root: &Path, session: WorkerSession, record: &Template) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    let subject = Subject::Template { id: record.id };
+    match tokio::task::block_in_place(|| files::capture(root, record)) {
+        Ok(_) => {
+            transfer::upload(root, record.id, |step| {
+                upload(root, member, session, subject, step)
+            })
             .await
         }
-    })
-    .await
+        Err(error) if error.category() == cell_model::Category::Busy => Err(error),
+        Err(error) => {
+            let reason = reason::of(&error);
+            upload(root, member, session, subject, Step::Fail { reason }).await?;
+            Err(error)
+        }
+    }
 }
 
 async fn fetch_bundle(

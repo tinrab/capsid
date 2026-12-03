@@ -9,7 +9,7 @@ use std::{
 use cell_host::IgnoreNotFound;
 use cell_model::{
     TemplateId,
-    template::{Disk, Manifest, STORAGE_BUDGET},
+    template::{Disk, Manifest, STORAGE_BUDGET, Template},
     versions,
 };
 use cell_protocol::ContentDigest;
@@ -18,7 +18,9 @@ use super::files::{Lock, directory};
 use crate::{
     error::{Error, Result},
     supervisor::checkpoint::open_file,
-    transfer::{self, Part, Staging},
+    transfer::{
+        self, Part, Staging, Step, receive as receive_upload, upload as send_upload,
+    },
 };
 
 pub(crate) const DISK: &str = "private.ext4";
@@ -126,6 +128,56 @@ impl Receiver {
     }
 }
 
+// Checks the manifest a worker uploads for a template it captured.
+fn accept(record: &Template, bytes: &[u8]) -> Result<Manifest> {
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
+    if manifest.version != versions::STATE_RECORD
+        || manifest.id != record.id
+        || manifest.image != record.image
+        || manifest.private_disk.size_bytes != u64::from(record.writable_mib) * 1024 * 1024
+    {
+        return Err(Error::invalid(
+            "uploaded template manifest does not match its record",
+        ));
+    }
+    Ok(manifest)
+}
+
+// Applies one step of a worker's upload on the controller and returns the
+// manifest once the template is published there.
+pub(crate) fn receive(root: &Path, record: &Template, step: Step) -> Result<Option<Manifest>> {
+    if present(root, record.id) {
+        let bytes = read(root, record.id, &Part::Manifest, 0)?;
+        return accept(record, &bytes).map(Some);
+    }
+
+    let published = receive_upload(
+        root.join("templates").join(format!(".{}.receive", record.id)),
+        &directory(root, record.id),
+        step,
+        |bytes| Ok(vec![(DISK.to_owned(), accept(record, bytes)?.private_disk)]),
+    )?;
+    published.map(|bytes| accept(record, &bytes)).transpose()
+}
+
+// Sends a template this worker captured to its controller. The worker's
+// copy then counts as fetched, so its sweep removes it once no instance
+// names it.
+pub(crate) async fn upload<F, Fut>(root: &Path, id: TemplateId, send: F) -> Result<()>
+where
+    F: FnMut(Step) -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let bytes = tokio::task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    let files = vec![(DISK.to_owned(), manifest.private_disk)];
+    send_upload(&directory(root, id), bytes, files, send).await?;
+    tokio::task::block_in_place(|| {
+        cell_host::atomic_write(&directory(root, id).join(FETCHED), |_| Ok(()))
+    })?;
+    Ok(())
+}
+
 pub(crate) fn present(root: &Path, id: TemplateId) -> bool {
     directory(root, id).join("manifest.json").is_file()
 }
@@ -152,7 +204,7 @@ pub(crate) fn sweep(root: &Path, referenced: &BTreeSet<TemplateId>) -> Result<us
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with('.') {
-            if name.ends_with(".fetch") && old(&entry.path())? {
+            if (name.ends_with(".fetch") || name.ends_with(".receive")) && old(&entry.path())? {
                 fs::remove_dir_all(entry.path()).ignore_not_found()?;
             }
 

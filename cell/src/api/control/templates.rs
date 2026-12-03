@@ -40,12 +40,11 @@ impl Request for Create {
 
         let instance = store.find_instance(&request.instance)?;
         store.pool_access(instance.id, PoolAccess::Lifecycle)?;
-        if instance.worker.is_some()
-            || instance.desired != DesiredState::Stopped
+        if instance.desired != DesiredState::Stopped
             || !matches!(instance.observed, ObservedState::Stopped { .. })
         {
             return Err(Error::conflict(
-                "template capture requires an explicitly stopped local standalone source",
+                "template capture requires an explicitly stopped standalone source",
             ));
         }
 
@@ -53,6 +52,21 @@ impl Request for Create {
             return Err(Error::busy(
                 "template source still has a file-management owner; wait for its operation to finish",
             ));
+        }
+
+        // A worker captures the source it ran and keeps no reservation here
+        // beyond the copy the controllers receive.
+        if instance.worker.is_some() {
+            if !store.remote_restart_ready(&instance)? {
+                return Err(Error::busy(
+                    "template source application termination is not confirmed; stop it and wait for cleanup",
+                ));
+            }
+
+            let reservation = 2 * u64::from(instance.spec.resources.writable_mib) * 1024 * 1024;
+            files::headroom(root, reservation)?;
+            let record = store.create_template(&request, reservation)?;
+            return Ok(store.inspect_template(record.id)?);
         }
 
         if !worker.restart_ready(&instance)? {

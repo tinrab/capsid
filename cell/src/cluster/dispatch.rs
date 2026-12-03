@@ -19,6 +19,7 @@ use cell_model::{
     execution::{Delivery, Observation, Receipt},
     management::Desired,
     private_network::Network,
+    template,
     time::UnixMillis,
     volume::remote::{self, Snapshot},
 };
@@ -46,7 +47,7 @@ use crate::{
     guest::{self, GuestReply},
     image,
     template::transfer,
-    transfer::{Part, checkpoint as checkpoints},
+    transfer::{Part, Step, checkpoint as checkpoints},
     workspace::data::{self, Source},
 };
 
@@ -124,8 +125,17 @@ pub(crate) struct CheckpointChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Upload {
     pub(crate) session: WorkerSession,
-    pub(crate) checkpoint: Uuid,
-    pub(crate) step: checkpoints::Step,
+    pub(crate) subject: Subject,
+    pub(crate) step: Step,
+}
+
+// What a worker uploads: a checkpoint the controllers asked to export, or a
+// template it captured.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Subject {
+    Checkpoint { id: Uuid },
+    Template { id: TemplateId },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -702,7 +712,8 @@ impl Worker<'_> {
         })
     }
 
-    // Receives a checkpoint that the worker holding it exports.
+    // Receives a checkpoint that the worker holding it exports, or a template
+    // that a worker captured from an instance it ran.
     fn upload(self, request: Upload) -> Result<Vec<u8>> {
         let Self {
             root,
@@ -712,33 +723,85 @@ impl Worker<'_> {
             epoch,
             ..
         } = self;
-        registry.with_execution(peer, request.session, epoch, |_| {
-            let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
-            let instance = store.find_instance(record.instance)?;
-            if instance.worker != Some(request.session.node) || record.state != State::Ready {
-                return Err(Error::denied(
-                    "checkpoint export does not belong to this worker",
-                ));
+        let node = request.session.node;
+        let finished = registry.with_execution(peer, request.session, epoch, |_| {
+            match request.subject {
+                Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
+                Subject::Template { id } => receive_template(root, store, node, id, request.step),
             }
-
-            let finished = match record.export {
-                Some(Export::Ready) => true,
-                Some(Export::Requested) => {
-                    let manifest = record
-                        .manifest
-                        .as_ref()
-                        .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
-                    let finished = checkpoints::receive(root, manifest, request.step)?;
-                    if finished {
-                        store.finish_checkpoint_export(record.id)?;
-                    }
-                    finished
-                }
-                None => return Err(Error::conflict("checkpoint export was not requested")),
-            };
-            Ok(serde_json::to_vec(&finished)?)
-        })
+        })?;
+        Ok(serde_json::to_vec(&finished)?)
     }
+}
+
+fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) -> Result<()> {
+    if store.find_instance(instance)?.worker != Some(node) {
+        return Err(Error::denied(
+            "the upload belongs to an instance of another worker",
+        ));
+    }
+    Ok(())
+}
+
+fn receive_checkpoint(
+    root: &Path,
+    store: &mut ControllerStore,
+    node: NodeId,
+    id: Uuid,
+    step: Step,
+) -> Result<bool> {
+    let record = store.find_checkpoint(CheckpointId::from_uuid(id))?;
+    source_worker(store, record.instance, node)?;
+    if record.state != State::Ready {
+        return Err(Error::conflict("checkpoint is not ready to export"));
+    }
+
+    match record.export {
+        Some(Export::Ready) => Ok(true),
+        Some(Export::Requested) => {
+            let manifest = record
+                .manifest
+                .as_ref()
+                .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
+            let finished = checkpoints::receive(root, manifest, step)?;
+            if finished {
+                store.finish_checkpoint_export(record.id)?;
+            }
+            Ok(finished)
+        }
+        None => Err(Error::conflict("checkpoint export was not requested")),
+    }
+}
+
+fn receive_template(
+    root: &Path,
+    store: &mut ControllerStore,
+    node: NodeId,
+    id: TemplateId,
+    step: Step,
+) -> Result<bool> {
+    let record = store.find_template(id)?;
+    source_worker(store, record.instance, node)?;
+    // A capture the operator removed or that already finished needs no more.
+    if record.state != template::State::Creating {
+        return Ok(true);
+    }
+
+    let mut next = record.clone();
+    next.blocked = None;
+    if let Step::Fail { reason } = step {
+        next.state = template::State::Failed { reason };
+        store.observe_template(&record, &next)?;
+        return Ok(true);
+    }
+
+    let Some(manifest) = transfer::receive(root, &record, step)? else {
+        return Ok(false);
+    };
+    next.manifest = Some(manifest);
+    next.state = template::State::Ready;
+    store.observe_template(&record, &next)?;
+    Ok(true)
 }
 
 fn volume_snapshot(

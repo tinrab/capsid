@@ -139,7 +139,7 @@ pub fn validate_source(spec: &InstanceSpec) -> Result<()> {
         || spec.auto_remove
     {
         return Err(Error::invalid(
-            "template capture requires a local standalone sandbox without managed secrets, external storage, private-network membership, automatic restart, or automatic removal",
+            "template capture requires a standalone sandbox without managed secrets, external storage, private-network membership, automatic restart, or automatic removal",
         ));
     }
     Ok(())

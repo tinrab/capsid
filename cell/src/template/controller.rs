@@ -105,8 +105,13 @@ impl Controller {
     }
 
     fn start_capture(&mut self, context: &mut Context<'_>, record: Template) -> Result<()> {
-        self.last_start = Some(context.now);
         let instance = context.store.find_instance(record.instance)?;
+        // The worker that ran the source captures it and uploads the files.
+        if instance.worker.is_some() {
+            return Ok(());
+        }
+
+        self.last_start = Some(context.now);
         if instance.attempt != record.source_attempt
             || !context.worker.instance_terminated(&instance)?
         {
