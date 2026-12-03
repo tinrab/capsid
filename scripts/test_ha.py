@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Lose the leading controller of three during dispatch, rollout, and cleanup.
 
-One enrolled worker runs every workload. Each case pauses the leader at a named
-seam, kills it, and checks that a new leader finishes the work without a
-duplicate launch or lost cleanup, and that the worker follows it. The killed
-controller then restarts as a follower. Requires a fault-injection build.
+One enrolled worker runs every workload. Each fault case pauses the leader at
+a named seam, kills it, and checks that a new leader finishes the work without
+a duplicate launch or lost cleanup, and that the worker follows it. The killed
+controller then restarts as a follower. A bundle pushed through one leader and
+a template captured before the group formed run on the worker from the next.
+Requires a fault-injection build.
 """
 
 import argparse
@@ -207,6 +209,35 @@ def main():
         first = controllers[0]
         first.start()
         first.command("cluster", "init", "--endpoint", first.address)
+        # A cluster of several controllers runs nothing locally, so the
+        # template is captured while the first controller is still alone.
+        image = f"{registry.authority}/test/app:latest"
+        first.command(
+            "run",
+            "-d",
+            "--name",
+            "source",
+            "--user",
+            "0:0",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            "echo prepared > /prepared; sleep 600",
+            timeout=300,
+        )
+        first.command("stop", "source", timeout=120)
+        template = first.json(
+            "template", "create", "prepared", "--from", "source", timeout=300
+        )
+        first.command("rm", "source", timeout=120)
         for controller in controllers[1:]:
             enrollment = root / f"{controller.root.name}.json"
             first.command(
@@ -340,6 +371,59 @@ def main():
         rejoin(old, current)
         checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
         checked("worker_follows_each_new_leader_with_a_new_session_epoch")
+
+        # A bundle pushed to one controller and the template captured on the
+        # first run on the worker from whichever controller leads next.
+        current = leader()
+        content = root / "bundle"
+        content.mkdir()
+        (content / "value").write_text("bundled\n")
+        pushed = current.json("bundle", "push", content)["id"]
+        mount = f'[[bundles]]\nbundle = "{pushed}"\ntarget = "/tmp/bundle"\n'
+
+        def artifacts(name, command):
+            path = definition(name, command, tables=mount)
+            text = path.read_text().replace(
+                f'image = "{image}"', 'template = "prepared"'
+            )
+            path.write_text(text)
+            return path
+
+        reader = "cat /prepared /tmp/bundle/value"
+        # The first run references the bundle, which is what makes followers
+        # copy it; a bundle no workload names stays on the controller it
+        # was pushed to.
+        current.command("deploy", artifacts("artifacts", reader), timeout=300)
+        current.json("workload", "wait", "artifacts", timeout=300)
+        held = [controller for controller in controllers if controller is not current]
+        current.wait(
+            lambda: all(
+                (controller.root / "bundles" / pushed.split(":", 1)[-1]).is_file()
+                and any(
+                    (path / "manifest.json").is_file()
+                    for path in (controller.root / "templates").glob(
+                        f"{template['id']}*"
+                    )
+                )
+                for controller in held
+            ),
+            180,
+        )
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        current.command("deploy", artifacts("artifacts-after", reader), timeout=300)
+        result = current.json("workload", "wait", "artifacts-after", timeout=300)
+        remember()
+        assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
+        logs = current.command(
+            "logs", inspect(current, "artifacts-after")["instance"]["id"]
+        )
+        assert logs.split() == ["prepared", "bundled"], logs
+        rejoin(old, current)
+        checked(
+            "a_bundle_and_template_from_the_old_leader_run_on_the_worker_from_the_new_one"
+        )
 
         port, public = unused_port(), unused_port()
 
