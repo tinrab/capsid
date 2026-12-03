@@ -69,6 +69,9 @@ MAX_POOL = 16
 CLAIM_WAIT_SECONDS = 20
 LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
+# A package build on a worker runs pip there; the daemon's `run` waits as long.
+BUILD_TIMEOUT = 420
+BUILD_INTERVAL = 1
 PIP_INSTALL = [
     "python3",
     "-m",
@@ -407,9 +410,13 @@ class App:
             command = [*PIP_INSTALL, *options.packages]
         else:
             egress, command = "none", ["python3", "-c", "pass"]
+        # A cluster app's template is built on one of its workers, since the
+        # controllers of a cluster may run nothing themselves.
+        placement = ["-d", "--node", self._builder_node(egress)] if self.cluster else []
         try:
             self.cli.output(
                 "run",
+                *placement,
                 "--name",
                 builder,
                 options.image,
@@ -422,6 +429,8 @@ class App:
                 "--",
                 *command,
             )
+            if self.cluster:
+                self._finish_build(builder)
             self.cli.output("template", "create", name, "--from", builder)
         except CliError as error:
             # Another process may have built the same template meanwhile.
@@ -433,6 +442,46 @@ class App:
         finally:
             with contextlib.suppress(CliError):
                 self.cli.output("rm", builder)
+
+    def _builder_node(self, egress):
+        for node in self.cli.json("cluster", "nodes"):
+            scheduling = (node.get("report") or {}).get("scheduling") or {}
+            labels = scheduling.get("labels") or {}
+            if (
+                node["role"] == "worker"
+                and node["availability"] == "online"
+                and not node.get("draining")
+                and all(labels.get(k) == v for k, v in self.labels.items())
+                and (egress == "none" or scheduling.get("public_egress"))
+            ):
+                return node["id"]
+        raise RemoteError(
+            "cell.TemplateBuild",
+            f"no online worker with labels {self.labels} can build a template",
+        )
+
+    def _finish_build(self, builder):
+        deadline = time.monotonic() + BUILD_TIMEOUT
+        while True:
+            observed = self.cli.json("inspect", builder)["observed"]
+            if observed["kind"] == "failed":
+                raise RemoteError(
+                    "cell.TemplateBuild", f"template build {builder} failed: {observed}"
+                )
+            if observed["kind"] == "stopped" and observed.get("outcome") is not None:
+                if observed["outcome"] != {"kind": "code", "value": 0}:
+                    raise RemoteError(
+                        "cell.TemplateBuild",
+                        f"template build {builder} exited with {observed['outcome']}",
+                    )
+                break
+            if time.monotonic() > deadline:
+                raise RemoteError(
+                    "cell.TemplateBuild", f"template build {builder} did not finish"
+                )
+            time.sleep(BUILD_INTERVAL)
+        # The capture takes only a source that was stopped on purpose.
+        self.cli.output("stop", builder, timeout=STOP_TIMEOUT)
 
     def _pool(self, declared):
         options = declared.options

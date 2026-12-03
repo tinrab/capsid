@@ -6,7 +6,7 @@ daemon, and prints what it saw as JSON; this suite checks that output and that
 no sandbox outlives its call. `--packages` also builds a pip template, which
 needs public egress and so root; run it in the test VM. `--cluster` makes the
 daemon a controller with two workers and places calls on them through job
-groups.
+groups; with `--packages` too, a worker builds the template.
 """
 
 import argparse
@@ -208,8 +208,21 @@ def size(data):
     return len(data)
 
 
+@app.function(image=IMAGE, packages=["six==1.17.0"], memory_mib=256, writable_mib=512)
+def packaged():
+    import six
+
+    return {"version": six.__version__, "instance": cell.identity()["instance"]}
+
+
 if __name__ == "__main__":
     seen = {"workers": [], "attempts": {}}
+    if os.environ.get("TEST_PACKAGES"):
+        with app.run():
+            seen["packaged"] = packaged.remote()
+        print(json.dumps(seen))
+        raise SystemExit(0)
+    del app.functions["packaged"]
     inspect = app.cli.json
 
     def recorded(*argv, **options):
@@ -475,6 +488,20 @@ def main():
             nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
             (root / "project").mkdir()
             (root / "project/main.py").write_text(CLUSTER)
+            if args.packages:
+                seen, _ = project(True)
+                report["seen"] = seen
+                check(
+                    "a cluster app installs pip packages into a template built on a worker",
+                    seen["packaged"]["version"] == "1.17.0",
+                )
+                templates = session.json("template", "ls")
+                check(
+                    "the package template is kept on the controller",
+                    any(t["name"].startswith("py-") for t in templates),
+                )
+                report["ok"] = True
+                return 0
             seen, printed = project(False)
             report["seen"] = seen
             check("a cluster call returns its value", seen["where"]["n"] == 0)
