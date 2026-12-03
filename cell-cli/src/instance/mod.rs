@@ -219,7 +219,12 @@ async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
             let record: Relocation = client.get(&path).await?;
             Ok(record.state.finished().then_some(record))
         },
-        || format!("the move is still running; follow it with `cell moves`, move {}", record.id),
+        || {
+            format!(
+                "the move is still running; follow it with `cell moves`, move {}",
+                record.id
+            )
+        },
     )
     .await
 }

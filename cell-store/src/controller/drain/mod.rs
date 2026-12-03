@@ -3,6 +3,7 @@ use cell_model::{
     drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
     time::UnixMillis,
+    volume::Volume,
     workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
 };
 use cell_protocol::reason;
@@ -31,6 +32,9 @@ const PUT_POLICY: &str = "
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 const ON_WORKER: &str = "SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
+
+const VOLUMES_ON_WORKER: &str = "
+    SELECT record FROM volumes WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LAUNCH_OWNER: &str = "
     SELECT l.workload, l.request FROM workload_launches l
@@ -135,6 +139,25 @@ impl ControllerStore {
         self.put_node_policy(node, request, Mutation::Resume { node }, now)
     }
 
+    // The volumes that draining workers still have to move.
+    pub fn drain_volume_moves(&self) -> Result<Vec<Volume>, StoreError> {
+        let mut moves = Vec::new();
+        for policy in self.list_node_policies()? {
+            if !matches!(policy.mode, Mode::Draining { .. }) {
+                continue;
+            }
+
+            let volumes: Vec<Volume> =
+                records::list(&self.connection, VOLUMES_ON_WORKER, [policy.node])?;
+            for volume in volumes {
+                if volume.move_error.is_none() && self.volume_movable(&volume)? {
+                    moves.push(volume);
+                }
+            }
+        }
+        Ok(moves)
+    }
+
     pub fn list_node_policies(&self) -> Result<Vec<Policy>, StoreError> {
         records::list(
             &self.connection,
@@ -197,12 +220,17 @@ impl ControllerStore {
             blockers.push(self.instance_blocker(drain, &instance)?);
         }
 
-        for volume in self
-            .list_volumes()?
-            .into_iter()
-            .filter(|v| v.worker == Some(drain.node))
-        {
-            blockers.push(Blocker::Volume { volume: volume.id });
+        // A volume that is moving away has no name, but stays until removed.
+        let volumes: Vec<Volume> =
+            records::list(&self.connection, VOLUMES_ON_WORKER, [drain.node])?;
+        for volume in volumes {
+            if volume.moving.is_some()
+                || volume.move_error.is_none() && self.volume_movable(&volume)?
+            {
+                blockers.push(Blocker::MovingVolume { volume: volume.id });
+            } else {
+                blockers.push(Blocker::Volume { volume: volume.id });
+            }
         }
 
         for run in self

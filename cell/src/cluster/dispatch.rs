@@ -13,7 +13,7 @@ use cell_host::{
 };
 use cell_identity::{Identity, PeerDigest};
 use cell_model::{
-    AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
+    AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId, VolumeId,
     checkpoint::{Export, State},
     cluster::{Labels, Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
@@ -21,7 +21,10 @@ use cell_model::{
     private_network::Network,
     template,
     time::UnixMillis,
-    volume::remote::{self, Snapshot},
+    volume::{
+        self,
+        remote::{self, Snapshot},
+    },
 };
 use cell_protocol::ContentDigest;
 use cell_store::{
@@ -47,7 +50,7 @@ use crate::{
     guest::{self, GuestReply},
     image,
     template::transfer,
-    transfer::{Part, Step, checkpoint as checkpoints},
+    transfer::{Part, Step, checkpoint as checkpoints, volume as volumes},
     workspace::data::{self, Source},
 };
 
@@ -109,6 +112,17 @@ pub(crate) enum Artifact {
     Bundle(BundleChunk),
     Template(TemplateChunk),
     Checkpoint(CheckpointChunk),
+    Volume(VolumeChunk),
+}
+
+// A piece of the data of the volume that a worker's new allocation imports.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VolumeChunk {
+    pub(crate) session: WorkerSession,
+    pub(crate) source: VolumeId,
+    pub(crate) part: Part,
+    pub(crate) offset: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,6 +150,7 @@ pub(crate) struct Upload {
 pub(crate) enum Subject {
     Checkpoint { id: Uuid },
     Template { id: TemplateId },
+    Volume { id: VolumeId },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -451,6 +466,7 @@ impl Worker<'_> {
             Call::Asset(Artifact::Checkpoint(request)) => {
                 self.checkpoint(&request).map(Reply::Bytes)
             }
+            Call::Asset(Artifact::Volume(request)) => self.volume(&request).map(Reply::Bytes),
             Call::Upload(request) => self.upload(*request).map(Reply::Bytes),
         }
     }
@@ -728,8 +744,29 @@ impl Worker<'_> {
         })
     }
 
-    // Receives a checkpoint that the worker holding it exports, or a template
-    // that a worker captured from an instance it ran.
+    fn volume(self, request: &VolumeChunk) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            let source = store.volume_import(request.source, request.session.node)?;
+            if source.moving.as_ref().map(|moving| moving.export) != Some(volume::Export::Ready) {
+                return Err(Error::busy(
+                    "the moving volume is still being exported to the controllers",
+                ));
+            }
+            volumes::read(root, source.id, &request.part, request.offset)
+        })
+    }
+
+    // Receives a checkpoint that the worker holding it exports, a template
+    // that a worker captured from an instance it ran, or the data of a
+    // volume that moves.
     fn upload(self, request: Upload) -> Result<Vec<u8>> {
         let Self {
             root,
@@ -740,11 +777,12 @@ impl Worker<'_> {
             ..
         } = self;
         let node = request.session.node;
-        let finished = registry.with_execution(peer, request.session, epoch, |_| {
-            match request.subject {
-                Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
-                Subject::Template { id } => receive_template(root, store, node, id, request.step),
-            }
+        let finished = registry.with_execution(peer, request.session, epoch, |_| match request
+            .subject
+        {
+            Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
+            Subject::Template { id } => receive_template(root, store, node, id, request.step),
+            Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
         })?;
         Ok(serde_json::to_vec(&finished)?)
     }
@@ -818,6 +856,39 @@ fn receive_template(
     next.state = template::State::Ready;
     store.observe_template(&record, &next)?;
     Ok(true)
+}
+
+fn receive_volume(
+    root: &Path,
+    store: &mut ControllerStore,
+    node: NodeId,
+    id: VolumeId,
+    step: Step,
+) -> Result<bool> {
+    let record = store.find_volume(id)?;
+    if record.worker != Some(node) {
+        return Err(Error::denied(
+            "the upload belongs to a volume of another worker",
+        ));
+    }
+
+    match record.moving.as_ref().map(|moving| moving.export) {
+        Some(volume::Export::Ready) => Ok(true),
+        Some(volume::Export::Requested) => {
+            if let Step::Fail { reason } = step {
+                return Err(Error::internal(format!(
+                    "the worker could not export the volume: {reason}"
+                )));
+            }
+
+            let finished = volumes::receive(root, &record, step)?;
+            if finished {
+                store.finish_volume_export(record.id)?;
+            }
+            Ok(finished)
+        }
+        None => Err(Error::conflict("the volume is not moving")),
+    }
 }
 
 fn volume_snapshot(

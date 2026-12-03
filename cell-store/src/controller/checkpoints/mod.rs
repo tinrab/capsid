@@ -9,9 +9,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target, authority::Transaction,
-    find_instance,
-    put_instance, put_operation,
+    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target,
+    authority::Transaction,
+    find_instance, put_instance, put_operation,
     receipts::{self, RequestKind},
     records::{self, Named},
     request_in_transaction, workloads, workspaces,
@@ -131,10 +131,7 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn check_source(
-    connection: &Connection,
-    instance: &Instance,
-) -> Result<(), StoreError> {
+pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()

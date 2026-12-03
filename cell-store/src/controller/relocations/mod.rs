@@ -7,7 +7,9 @@ use cell_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records};
+use super::{
+    ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
+};
 
 const INSERT: &str = "
     INSERT INTO relocations (id, request, instance, state, record)
@@ -42,11 +44,20 @@ const ON_WORKER: &str = "
     SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
 fn find(connection: &Connection, id: Uuid) -> Result<Relocation, StoreError> {
-    records::find(connection, BY_ID, [id.to_string()], Resource::Relocation, id)
+    records::find(
+        connection,
+        BY_ID,
+        [id.to_string()],
+        Resource::Relocation,
+        id,
+    )
 }
 
 fn save(connection: &Connection, record: &Relocation) -> Result<(), StoreError> {
-    connection.execute(UPDATE, params![record.id.to_string(), records::encode(record)?])?;
+    connection.execute(
+        UPDATE,
+        params![record.id.to_string(), records::encode(record)?],
+    )?;
     Ok(())
 }
 
@@ -93,7 +104,8 @@ impl ControllerStore {
                 continue;
             }
 
-            let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [policy.node])?;
+            let instances: Vec<Instance> =
+                records::list(&self.connection, ON_WORKER, [policy.node])?;
             for instance in instances {
                 if moving(&self.connection, &instance)?.is_none()
                     && drain_pending(&self.connection, &instance, policy.request_id)?
@@ -132,7 +144,9 @@ impl ControllerStore {
         };
 
         if request.node == Some(worker) {
-            return Err(StoreError::conflict("the sandbox already runs on that worker"));
+            return Err(StoreError::conflict(
+                "the sandbox already runs on that worker",
+            ));
         }
 
         if moving(&tx, &instance)?.is_some() {
@@ -234,6 +248,7 @@ impl ControllerStore {
             source.replaced_by = None;
             put_instance(&tx, &source)?;
         }
+
         tx.commit()?;
         Ok(source)
     }

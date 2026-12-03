@@ -13,9 +13,9 @@ use uuid::Uuid;
 use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
-    insert_instance,
-    insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance,
-    records, resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
+    insert_instance, insert_operation, job_groups, ledgers, placement, pools, private_network,
+    put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
+    workloads, workspaces,
 };
 use crate::placement::Candidate;
 

@@ -18,9 +18,7 @@ use super::files::{Lock, directory};
 use crate::{
     error::{Error, Result},
     supervisor::checkpoint::open_file,
-    transfer::{
-        self, Part, Staging, Step, receive as receive_upload, upload as send_upload,
-    },
+    transfer::{self, Part, Staging, Step, receive as receive_upload, upload as send_upload},
 };
 
 pub(crate) const DISK: &str = "private.ext4";
@@ -111,7 +109,7 @@ impl Receiver {
     pub(crate) async fn pull<F, Fut>(self, fetch: F) -> Result<()>
     where
         F: FnMut(Part, u64) -> Fut,
-        Fut: std::future::Future<Output = Result<Vec<u8>>>,
+        Fut: Future<Output = Result<Vec<u8>>>,
     {
         transfer::pull(&self.staging, fetch).await?;
         tokio::task::block_in_place(|| {
@@ -152,7 +150,8 @@ pub(crate) fn receive(root: &Path, record: &Template, step: Step) -> Result<Opti
     }
 
     let published = receive_upload(
-        root.join("templates").join(format!(".{}.receive", record.id)),
+        root.join("templates")
+            .join(format!(".{}.receive", record.id)),
         &directory(root, record.id),
         step,
         |bytes| Ok(vec![(DISK.to_owned(), accept(record, bytes)?.private_disk)]),
@@ -166,7 +165,7 @@ pub(crate) fn receive(root: &Path, record: &Template, step: Step) -> Result<Opti
 pub(crate) async fn upload<F, Fut>(root: &Path, id: TemplateId, send: F) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
-    Fut: std::future::Future<Output = Result<bool>>,
+    Fut: Future<Output = Result<bool>>,
 {
     let bytes = tokio::task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;

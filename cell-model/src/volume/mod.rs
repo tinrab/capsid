@@ -125,10 +125,40 @@ pub enum State {
     Removed,
 }
 
+// A move of a volume to another worker: the new allocation imports the old
+// one's data through the controllers, takes over its name, and the old one is
+// deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moving {
+    pub to: VolumeId,
+
+    pub export: Export,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Export {
+    Requested,
+
+    Ready,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Volume {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
+
+    // The allocation this one imports its data from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VolumeId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Moving>,
+
+    // Why the last move failed; a drain leaves such a volume to the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_error: Option<String>,
 
     pub id: VolumeId,
 

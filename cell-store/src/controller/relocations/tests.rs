@@ -35,7 +35,8 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
 }
 
 fn captured(store: &mut ControllerStore, record: &Relocation) -> Result<Checkpoint> {
-    let mut checkpoint = store.find_checkpoint(cell_model::CheckpointId::from_uuid(record.checkpoint))?;
+    let mut checkpoint =
+        store.find_checkpoint(cell_model::CheckpointId::from_uuid(record.checkpoint))?;
     checkpoint.state = checkpoint::State::Captured;
     store.observe_checkpoint(&checkpoint)?;
     store.observe_instance(
@@ -76,7 +77,10 @@ fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() ->
     };
     let record = store.create_relocation("session", &request, None)?;
     assert_eq!(store.create_relocation("session", &request, None)?, record);
-    assert_eq!(store.find_instance("session")?.desired, DesiredState::Stopped);
+    assert_eq!(
+        store.find_instance("session")?.desired,
+        DesiredState::Stopped
+    );
     assert!(
         store
             .create_relocation(
@@ -99,20 +103,25 @@ fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() ->
     assert_eq!(store.find_instance("session")?.id, moved.id);
     assert_eq!(store.find_instance(source.id)?.replaced_by, Some(moved.id));
     assert_eq!(
-        store.find_checkpoint(checkpoint.id.to_string().as_str())?.export,
+        store
+            .find_checkpoint(checkpoint.id.to_string().as_str())?
+            .export,
         Some(checkpoint::Export::Requested)
     );
-    assert!(store.reclaim_relocated_name(&Relocation {
-        replacement: Some(moved.id),
-        ..record.clone()
-    })
-    .is_err());
+    assert!(
+        store
+            .reclaim_relocated_name(&Relocation {
+                replacement: Some(moved.id),
+                ..record.clone()
+            })
+            .is_err()
+    );
     Ok(())
 }
 
 #[test]
-fn test_a_reverted_move_gives_the_source_its_name_back_after_the_replacement_is_removed()
--> Result {
+fn test_a_reverted_move_gives_the_source_its_name_back_after_the_replacement_is_removed() -> Result
+{
     let mut store = testing::store()?;
     let (from, to) = (NodeId::new(), NodeId::new());
     let source = running_on(&mut store, from, "session")?;

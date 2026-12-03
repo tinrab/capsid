@@ -158,3 +158,80 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     assert!(protocol::digest(&oversized).is_err());
     Ok(())
 }
+
+#[test]
+fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it() -> Result {
+    let mut f = Fixture::create()?;
+    let creating = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &creating)?;
+    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
+    f.source
+        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+    let target = NodeId::new();
+    let request = cell_model::relocation::MoveRequest {
+        request_id: RequestId::new(),
+        node: Some(target),
+    };
+    let new = f.source.move_volume("data", &request, target)?;
+    assert_eq!(f.source.move_volume("data", &request, target)?.id, new.id);
+    assert_eq!(new.source, Some(f.volume.id));
+    assert_eq!(f.source.find_volume("data")?.id, new.id);
+    assert!(
+        f.source
+            .move_volume(&f.volume.id.to_string(), &request, NodeId::new())
+            .is_err()
+    );
+
+    let moving = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &moving)?;
+    assert_eq!(f.worker.list_volume_exports()?.len(), 1);
+    assert!(f.source.volume_import(f.volume.id, NodeId::new()).is_err());
+    assert_eq!(f.source.volume_import(f.volume.id, target)?.id, f.volume.id);
+    f.source.finish_volume_export(f.volume.id)?;
+    assert!(f.source.advance_volume_moves()?.is_empty());
+
+    f.source.observe_volume(new.id, State::Ready)?;
+    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
+    f.source.observe_volume(f.volume.id, State::Removed)?;
+    let finished = f.source.advance_volume_moves()?;
+    assert_eq!(finished.len(), 1);
+    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.find_volume("data")?.id, new.id);
+    Ok(())
+}
+
+#[test]
+fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
+    let mut f = Fixture::create()?;
+    let creating = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &creating)?;
+    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
+    f.source
+        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+    let target = NodeId::new();
+    let new = f.source.move_volume(
+        "data",
+        &cell_model::relocation::MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(target),
+        },
+        target,
+    )?;
+    f.source.observe_volume(
+        new.id,
+        State::Failed {
+            reason: "manifest mismatch".into(),
+        },
+    )?;
+    assert!(f.source.advance_volume_moves()?.is_empty());
+    assert_eq!(f.source.find_volume(new.id)?.state, State::Deleting);
+    f.source.observe_volume(new.id, State::Removed)?;
+    assert_eq!(f.source.advance_volume_moves()?.len(), 1);
+    let back = f.source.find_volume("data")?;
+    assert_eq!(back.id, f.volume.id);
+    assert_eq!(back.state, State::Ready);
+    assert_eq!(back.move_error.as_deref(), Some("manifest mismatch"));
+    assert!(!f.source.volume_movable(&back)? || back.move_error.is_some());
+    Ok(())
+}

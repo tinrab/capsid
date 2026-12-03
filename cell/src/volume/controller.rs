@@ -223,6 +223,14 @@ impl Controller {
             return Ok(());
         }
 
+        // The delivery task imports a moved volume's data and publishes it.
+        if volume.source.is_some() {
+            if let Some(state) = self.outcome(volume)? {
+                store.observe(volume.id, state)?;
+            }
+            return Ok(());
+        }
+
         if let Some(state) = self.outcome(volume)? {
             store.observe(volume.id, state)?;
             self.launches.remove(&volume.id);
@@ -363,6 +371,9 @@ mod tests {
     fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> Result {
         let root = tempfile::tempdir()?;
         let mut volume = Volume {
+            source: None,
+            moving: None,
+            move_error: None,
             worker: None,
             id: VolumeId::new(),
             attempt: AttemptId::new(),

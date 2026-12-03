@@ -1,0 +1,184 @@
+use cell_model::{
+    AttemptId, NodeId, Runtime, VolumeId,
+    relocation::MoveRequest,
+    volume::{Export, Moving, State, Volume, remote::CAPACITY},
+};
+
+use super::{
+    ControllerStore, StoreError,
+    catalog::{RETAINED_ON_WORKER, Receipt},
+    drain, failure, find_volume, insert_volume, put_volume,
+    receipts::{self, RequestKind},
+    records,
+};
+
+const MOVING: &str = "
+    SELECT record FROM volumes
+    WHERE json_extract(record, '$.moving') IS NOT NULL ORDER BY rowid";
+
+impl ControllerStore {
+    // Whether a volume can move: ready on a worker, not moving, and named by
+    // nothing that would follow its identifier.
+    pub fn volume_movable(&self, volume: &Volume) -> Result<bool, StoreError> {
+        if volume.worker.is_none()
+            || volume.state != State::Ready
+            || volume.moving.is_some()
+            || volume.spec.runtime == Runtime::Docker
+        {
+            return Ok(false);
+        }
+
+        let references = self.volume_references(volume.id)?;
+        Ok(references.instances.is_empty()
+            && references.runs.is_empty()
+            && self.list_volume_workspaces(volume.id)?.is_empty()
+            && self.list_volume_workloads(volume.id)?.is_empty())
+    }
+
+    // Starts a move: a new allocation on the target that imports this
+    // volume's data takes over its name, and the old worker exports the data.
+    pub fn move_volume(
+        &mut self,
+        target: &str,
+        request: &MoveRequest,
+        node: NodeId,
+    ) -> Result<Volume, StoreError> {
+        if let Some(volume) = receipts::replay(
+            &self.connection,
+            RequestKind::Volume,
+            request.request_id,
+            |old: Receipt| match old {
+                Receipt::Move {
+                    volume,
+                    target: original,
+                } if original == target => Some(volume),
+                _ => None,
+            },
+        )? {
+            return self.find_volume(volume);
+        }
+
+        let mut old = self.find_volume(target)?;
+        if old.worker == Some(node) {
+            return Err(StoreError::conflict("the volume is already on that worker"));
+        }
+
+        if !self.volume_movable(&old)? {
+            return Err(StoreError::conflict(
+                "only a ready Firecracker volume on a worker that nothing references can move",
+            ));
+        }
+
+        let tx = self.connection.write()?;
+        drain::admit(&tx, node)?;
+        failure::admit(&tx, node)?;
+        records::ensure_capacity(
+            &tx,
+            RETAINED_ON_WORKER,
+            [node],
+            CAPACITY as u64,
+            StoreError::busy("worker volume catalogue is full, including retained removal records"),
+        )?;
+        let new = Volume {
+            worker: Some(node),
+            source: Some(old.id),
+            moving: None,
+            move_error: None,
+            id: VolumeId::new(),
+            attempt: AttemptId::new(),
+            request_id: request.request_id,
+            spec: old.spec.clone(),
+            state: State::Creating,
+        };
+        old.moving = Some(Moving {
+            to: new.id,
+            export: Export::Requested,
+        });
+        old.move_error = None;
+        put_volume(&tx, &old)?;
+        insert_volume(&tx, &new)?;
+        receipts::insert(
+            &tx,
+            RequestKind::Volume,
+            request.request_id,
+            &Receipt::Move {
+                volume: new.id,
+                target: target.to_owned(),
+            },
+        )?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+    // The worker that holds a moving volume finished uploading it.
+    pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<(), StoreError> {
+        let tx = self.connection.write()?;
+        let mut volume = find_volume(&tx, id)?;
+        match &mut volume.moving {
+            Some(moving) if moving.export == Export::Requested => {
+                moving.export = Export::Ready;
+            }
+            Some(_) => return Ok(()),
+            None => return Err(StoreError::conflict("the volume is not moving")),
+        }
+
+        put_volume(&tx, &volume)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // The volume whose data a worker imports for the allocation it holds.
+    pub fn volume_import(&self, source: VolumeId, node: NodeId) -> Result<Volume, StoreError> {
+        let old = self.find_volume(source)?;
+        let to = old
+            .moving
+            .as_ref()
+            .ok_or_else(|| StoreError::conflict("the volume is not moving"))?
+            .to;
+        if self.find_volume(to)?.worker != Some(node) {
+            return Err(StoreError::conflict("the volume moves to another worker"));
+        }
+        Ok(old)
+    }
+
+    // Advances every move by what the workers reported: a ready import
+    // deletes the old allocation, and a failed one is deleted and gives the
+    // old one its name back. Returns the old allocations of finished moves.
+    pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>, StoreError> {
+        let tx = self.connection.write()?;
+        let moving: Vec<Volume> = records::list(&tx, MOVING, [])?;
+        let mut finished = Vec::new();
+        for mut old in moving {
+            let Some(target) = &old.moving else {
+                continue;
+            };
+            let mut new = find_volume(&tx, target.to)?;
+            match (&new.state, &old.state) {
+                (State::Ready, State::Ready) => {
+                    old.state = State::Deleting;
+                    put_volume(&tx, &old)?;
+                }
+                (State::Ready, State::Removed) => {
+                    old.moving = None;
+                    put_volume(&tx, &old)?;
+                    finished.push(old);
+                }
+                (State::Failed { reason }, _) => {
+                    old.move_error = Some(reason.clone());
+                    new.state = State::Deleting;
+                    put_volume(&tx, &new)?;
+                    put_volume(&tx, &old)?;
+                }
+                (State::Removed, _) => {
+                    old.moving = None;
+                    put_volume(&tx, &old)?;
+                    finished.push(old);
+                }
+                _ => {}
+            }
+        }
+
+        tx.commit()?;
+        Ok(finished)
+    }
+}

@@ -164,12 +164,14 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     ));
     let status = store.node_drain(node, UnixMillis::from_ms(200))?;
     assert_eq!(status.phase, Phase::Blocked);
+    // Nothing references the ready volume, so the drain moves it.
     assert!(
         status
             .blockers
             .iter()
-            .any(|b| matches!(b, Blocker::Volume { .. }))
+            .any(|b| matches!(b, Blocker::MovingVolume { .. }))
     );
+    assert_eq!(store.drain_volume_moves()?.len(), 1);
     assert!(
         status
             .blockers

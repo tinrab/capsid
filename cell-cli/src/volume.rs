@@ -5,6 +5,7 @@ use cell_client::Client;
 use cell_model::{
     IdempotentRequest, NodeId, Runtime, Validate,
     api::route,
+    relocation::MoveRequest,
     volume::{CreateRequest, Filesystem, Inspection, Ownership, Spec, State, Volume, parse_size},
 };
 use clap::Subcommand;
@@ -49,6 +50,17 @@ pub(crate) enum Command {
 
     Rm {
         target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    // Moves a volume that nothing references to another worker.
+    Move {
+        target: String,
+
+        #[arg(long)]
+        node: Option<NodeId>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -121,6 +133,32 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let volume: Volume = client.post(&path, &request).await?;
             let removed = wait_for(client, &volume, Goal::Removed).await?;
             output::show(json, &removed, |out| writeln!(out, "{}", removed.spec.name))?;
+        }
+        Command::Move {
+            target,
+            node,
+            request,
+        } => {
+            let selector = route::selector(&target)?;
+            let old: Inspection = client.get(&route::volume(selector)).await?;
+            let request = MoveRequest {
+                request_id: request.announce("volume move", json),
+                node,
+            };
+            let new: Volume = client.post(&route::volume_move(selector), &request).await?;
+            // The new allocation imports the data, then the old one is deleted.
+            let moved = wait_for(client, &new, Goal::Ready).await?;
+            wait_for(client, &old.volume, Goal::Removed).await?;
+            output::show(json, &moved, |out| {
+                writeln!(
+                    out,
+                    "{}\t{}",
+                    moved.spec.name,
+                    moved
+                        .worker
+                        .map_or_else(|| "-".to_owned(), |node| node.to_string())
+                )
+            })?;
         }
     }
     Ok(ExitCode::SUCCESS)

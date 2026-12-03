@@ -1,21 +1,25 @@
 use cell_model::{
-    Category, CheckpointId, DesiredState, Instance, ObservedState, OperationKind, RequestId,
+    Category, CheckpointId, DesiredState, Instance, NodeId, ObservedState, OperationKind,
+    RequestId,
     checkpoint::{self, Checkpoint},
     cluster::Labels,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State},
+    volume::Volume,
 };
 use cell_protocol::ErrorReport;
-use cell_store::{ControllerStore, NewInstance};
+use cell_store::{ControllerStore, NewInstance, node::Capability};
 
 use crate::{
-    cluster::restore_candidates,
+    cluster::{placement_candidates, restore_candidates},
     controller::Context,
     error::{Error, Result},
+    transfer::volume as volumes,
 };
 
 // Starts the moves that drains ask for and advances every move by a step.
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    poll_volumes(context)?;
     for (drain, instance) in context.store.drain_moves()? {
         let request = MoveRequest {
             request_id: RequestId::new(),
@@ -95,9 +99,7 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
                     record.state = State::Removing;
                 }
                 ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
-                    return Err(Error::conflict(format!(
-                        "the replacement failed: {reason}"
-                    )));
+                    return Err(Error::conflict(format!("the replacement failed: {reason}")));
                 }
                 ObservedState::Stopped { .. } | ObservedState::Removed => {
                     return Err(Error::conflict("the replacement stopped"));
@@ -230,10 +232,71 @@ fn revert(
             if !store.remote_restart_ready(&source)? {
                 return Ok(false);
             }
+
             store.restore_checkpoint(&checkpoint.id.to_string(), RequestId::new())?;
             Ok(false)
         }
         checkpoint::State::Restoring { .. } => Ok(false),
         _ => remove_checkpoint(store, checkpoint),
     }
+}
+
+// Moves the volumes that drains ask for, deletes the old allocation of each
+// imported volume, and removes the controller's copy of finished moves.
+fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
+    let root = context.root;
+    for volume in context.store.drain_volume_moves()? {
+        let Some(target) = volume_target(context.store, root, &volume)? else {
+            continue;
+        };
+        let request = MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(target),
+        };
+        match context
+            .store
+            .move_volume(&volume.id.to_string(), &request, target)
+        {
+            Err(error) if error.category() == Category::Busy => {}
+            result => {
+                result?;
+            }
+        }
+    }
+
+    for old in context.store.advance_volume_moves()? {
+        volumes::discard(root, old.id)?;
+    }
+    Ok(())
+}
+
+// An online worker other than the volume's, not draining, that stores
+// volumes and has room for this one.
+pub(crate) fn volume_target(
+    store: &ControllerStore,
+    root: &std::path::Path,
+    volume: &Volume,
+) -> Result<Option<NodeId>> {
+    let draining: Vec<_> = store
+        .list_node_policies()?
+        .into_iter()
+        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
+        .map(|policy| policy.node)
+        .collect();
+    for candidate in placement_candidates(store, root, &Labels::default())? {
+        if Some(candidate.node) == volume.worker
+            || draining.contains(&candidate.node)
+            || !candidate.report.has(Capability::RemoteVolumes)
+        {
+            continue;
+        }
+
+        if store
+            .admit_remote_volume(candidate.node, &candidate.report, volume.spec.size_mib)
+            .is_ok()
+        {
+            return Ok(Some(candidate.node));
+        }
+    }
+    Ok(None)
 }

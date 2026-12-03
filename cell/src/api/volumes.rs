@@ -6,6 +6,7 @@ use axum::{
 use cell_model::{
     IdempotentRequest,
     api::route,
+    relocation::MoveRequest,
     volume::{CreateRequest, Inspection, Volume},
 };
 
@@ -44,9 +45,21 @@ pub(crate) async fn remove(
         .map(Json)
 }
 
+pub(crate) async fn relocate(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<MoveRequest>,
+) -> Result<Json<Volume>> {
+    state
+        .call(control::Move { target, request })
+        .await
+        .map(Json)
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::VOLUMES, get(list).post(create))
         .route(route::VOLUME, get(inspect))
         .route(route::VOLUME_REMOVE, post(remove))
+        .route(route::VOLUME_MOVE, post(relocate))
 }

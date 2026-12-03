@@ -90,6 +90,43 @@ pub(crate) fn verify_publication(
     Ok(())
 }
 
+// Publishes a volume whose data.ext4 a worker imported from another worker.
+// The import may be sparse; the publication requires every block allocated.
+pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
+    let path = directory(root, volume.id);
+    let Some(config): Option<Config> = cell_host::read_json_optional(&path.join("config.json"))?
+    else {
+        return Err(Error::busy("the imported volume has no configuration yet"));
+    };
+    let mode = config.mode;
+    let data = path.join("data.ext4");
+    let file = fs::OpenOptions::new().write(true).open(&data)?;
+    let bytes = volume.spec.size_mib * 1024 * 1024;
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes)?;
+    file.sync_all()?;
+    if mode == RuntimeMode::Jailed {
+        cell_host::chown_nobody(&data)?;
+    }
+
+    let metadata = file.metadata()?;
+    let publication = Publication {
+        id: volume.id,
+        attempt: volume.attempt,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        bytes: metadata.len(),
+    };
+    verify_publication(
+        root,
+        volume.id,
+        volume.attempt,
+        volume.spec.size_mib,
+        &publication,
+    )?;
+    cell_host::atomic_json(&path.join("ready.json"), &publication)?;
+    Ok(())
+}
+
 pub(crate) fn run(root: &Path, id: VolumeId) -> Result<()> {
     limit_resources()?;
     let path = directory(root, id);

@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::{Seek, SeekFrom},
-    sync::Mutex,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use cell_model::{
@@ -101,9 +101,9 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     );
     let manifest = captured(worker.path())?;
     let id = manifest.id;
-    let steps = Mutex::new(0);
+    let steps = AtomicUsize::new(0);
     upload(worker.path(), id, |step| {
-        *steps.lock().unwrap() += 1;
+        steps.fetch_add(1, Ordering::Relaxed);
         let result = receive(controller.path(), &manifest, step);
         async move { result }
     })
@@ -112,7 +112,7 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     assert!(same_files(worker.path(), controller.path(), id)?);
     // Begin, a hole, the data, and a hole of the memory file, one extent for
     // each small file, and finish.
-    assert_eq!(*steps.lock().unwrap(), 7);
+    assert_eq!(steps.load(Ordering::Relaxed), 7);
     // Another upload of a published checkpoint stops at its first step.
     upload(worker.path(), id, |step| {
         let result = receive(controller.path(), &manifest, step);

@@ -1,4 +1,5 @@
 mod catalog;
+mod moves;
 mod sync;
 
 use cell_model::{
@@ -35,7 +36,8 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreEr
 }
 
 fn put_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreError> {
-    let name = (volume.state != State::Removed).then_some(&volume.spec.name);
+    let name =
+        (volume.state != State::Removed && volume.moving.is_none()).then_some(&volume.spec.name);
     connection.execute(
         UPDATE_VOLUME,
         params![volume.id, name, records::encode(volume)?],

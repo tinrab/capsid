@@ -389,6 +389,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
                 format!("completed or uncertain job instance {instance} requires operator action")
             }
             Blocker::Volume { volume } => format!("volume {volume} remains on this node"),
+            Blocker::MovingVolume { volume } => {
+                format!("volume {volume} is moving to another worker")
+            }
             Blocker::PendingRun { request } => {
                 format!("run request {request} remains assigned to this node")
             }

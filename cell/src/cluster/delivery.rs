@@ -13,6 +13,7 @@ use cell_model::{
     private_network::Network,
     template::{Disk, Template},
     time::UnixMillis,
+    volume::Volume,
 };
 use cell_protocol::{ContentDigest, ErrorReport, reason};
 use cell_store::WorkerJournal;
@@ -22,7 +23,7 @@ use uuid::Uuid;
 use super::{
     dispatch::{
         Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, Subject,
-        TemplateChunk, Upload, WorkerPoll,
+        TemplateChunk, Upload, VolumeChunk, WorkerPoll,
     },
     membership::{Membership, load_membership},
     polling::{SessionPoller, SessionWork},
@@ -35,7 +36,8 @@ use crate::{
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     supervisor::snapshot,
     template::{files, transfer},
-    transfer::{Part, Step, checkpoint as checkpoints},
+    transfer::{Part, Step, checkpoint as checkpoints, volume as volumes},
+    volume::directory as volume_directory,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -192,6 +194,20 @@ impl Downloads {
             .spawn(async move { capture_template(&root, session, &record).await });
     }
 
+    fn export_volume(&mut self, session: WorkerSession, volume: Volume) {
+        self.active = Some(Work::Upload);
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { export_volume(&root, session, &volume).await });
+    }
+
+    fn import_volume(&mut self, session: WorkerSession, volume: Volume) {
+        self.active = Some(Work::Upload);
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { import_volume(&root, session, &volume).await });
+    }
+
     fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
         self.active = Some(Work::Download(instance, None));
         let root = self.root.clone();
@@ -291,6 +307,24 @@ impl SessionWork<Assignment> for Downloads {
                 Ok(captures) => {
                     if let Some(record) = captures.into_iter().next() {
                         self.capture(assignment.session, record);
+                    }
+                }
+                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
+            }
+        }
+
+        if self.active.is_none() && control_error.is_none() {
+            match WorkerJournal::open(&self.root.worker_db()).and_then(|journal| {
+                Ok((
+                    journal.list_volume_exports()?,
+                    journal.list_volume_imports()?,
+                ))
+            }) {
+                Ok((exports, imports)) => {
+                    if let Some(volume) = exports.into_iter().next() {
+                        self.export_volume(assignment.session, volume);
+                    } else if let Some(volume) = imports.into_iter().next() {
+                        self.import_volume(assignment.session, volume);
                     }
                 }
                 Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
@@ -566,7 +600,10 @@ async fn upload(
 async fn export(root: &Path, session: WorkerSession, id: Uuid) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Checkpoint { id };
-    checkpoints::upload(root, id, |step| upload(root, member, session, subject, step)).await
+    checkpoints::upload(root, id, |step| {
+        upload(root, member, session, subject, step)
+    })
+    .await
 }
 
 // Captures a template from a stopped instance this worker ran and sends it
@@ -587,6 +624,53 @@ async fn capture_template(root: &Path, session: WorkerSession, record: &Template
             upload(root, member, session, subject, Step::Fail { reason }).await?;
             Err(error)
         }
+    }
+}
+
+async fn export_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    let subject = Subject::Volume { id: volume.id };
+    volumes::upload(root, volume, |step| {
+        upload(root, member, session, subject, step)
+    })
+    .await
+}
+
+// Copies the data of the volume a new allocation moves from. The controller
+// answers Busy until the old worker exported it; data that cannot match
+// fails the allocation.
+async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    let source = volume
+        .source
+        .ok_or_else(|| Error::internal("an imported volume names no source"))?;
+    let imported = volumes::import(root, volume, |part, offset| {
+        let request = Artifact::Volume(VolumeChunk {
+            session,
+            source,
+            part,
+            offset,
+        });
+        async move {
+            transport::request_bytes(
+                root,
+                &member.cluster,
+                Some(member.credentials()),
+                Route::Artifact,
+                &request,
+            )
+            .await
+        }
+    })
+    .await;
+    match imported {
+        Err(error) if error.category() == cell_model::Category::Busy => Ok(()),
+        Err(error) if error.category() == cell_model::Category::InvalidInput => {
+            let failed = volume_directory(root, volume.id).join("failed.json");
+            tokio::task::block_in_place(|| cell_host::atomic_json(&failed, &reason::of(&error)))?;
+            Err(error)
+        }
+        result => result,
     }
 }
 

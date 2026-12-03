@@ -43,7 +43,8 @@ pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };
 pub(crate) use dispatch::{
-    ConfigurePeer, placement_candidates, require_online_worker, restore_candidates, require_worker, worker_inventory,
+    ConfigurePeer, placement_candidates, require_online_worker, require_worker, restore_candidates,
+    worker_inventory,
 };
 pub use membership::{join, probe, renew};
 pub(crate) use p2p::{

@@ -5,9 +5,7 @@ use cell_model::{
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
     cluster::Labels,
 };
-use cell_store::{
-    NewInstance, Placement, PoolAccess, node::Capability,
-};
+use cell_store::{NewInstance, Placement, PoolAccess, node::Capability};
 
 use crate::{
     cluster,
@@ -226,7 +224,8 @@ impl Request for Fork {
                 })?
             }
             (Some(node), _) => {
-                let candidates = cluster::restore_candidates(store, root, &Labels::default(), manifest)?;
+                let candidates =
+                    cluster::restore_candidates(store, root, &Labels::default(), manifest)?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"

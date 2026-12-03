@@ -1,5 +1,6 @@
 use cell_model::{
     RequestId, Valid,
+    relocation::MoveRequest,
     volume::{CreateRequest, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume},
 };
 use cell_store::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
@@ -9,7 +10,7 @@ use crate::{
     controller::{Context, Request},
     disk::{Disk, DiskLease},
     error::{Error, Result},
-    volume,
+    relocation, volume,
 };
 
 pub(crate) struct Create {
@@ -126,5 +127,42 @@ impl Request for Remove {
             volume::check_backend(root)?;
         }
         Ok(store.remove_volume(&self.target, self.request_id)?)
+    }
+}
+
+pub(crate) struct Move {
+    pub(crate) target: String,
+
+    pub(crate) request: MoveRequest,
+}
+
+impl Request for Move {
+    type Reply = Volume;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Volume> {
+        let volume = store.find_volume(&self.target)?;
+        let node = match self.request.node {
+            Some(node) => {
+                let candidate = cluster::placement_candidates(store, root, &Default::default())?
+                    .into_iter()
+                    .find(|candidate| {
+                        candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+                    })
+                    .ok_or_else(|| {
+                        Error::busy("a volume moves only to an online worker with volume support")
+                    })?;
+                if volume.moving.is_none() {
+                    store.admit_remote_volume(node, &candidate.report, volume.spec.size_mib)?;
+                }
+                node
+            }
+            None => relocation::volume_target(store, root, &volume)?
+                .ok_or_else(|| Error::busy("no other online worker has room for the volume"))?,
+        };
+        Ok(store.move_volume(&self.target, &self.request, node)?)
     }
 }

@@ -5,7 +5,7 @@ use cell_model::{
     cluster::WorkerSession,
     versions,
     volume::{
-        State, Volume,
+        Export, State, Volume,
         remote::{self as protocol, Report, Snapshot},
     },
 };
@@ -200,6 +200,35 @@ impl WorkerJournal {
 
     pub fn list_worker_volumes(&self) -> Result<Vec<Volume>, StoreError> {
         worker_volumes(&self.connection)
+    }
+
+    // Ready volumes the controllers asked this worker to upload for a move.
+    pub fn list_volume_exports(&self) -> Result<Vec<Volume>, StoreError> {
+        let Some(head) = head(&self.connection)? else {
+            return Ok(Vec::new());
+        };
+        let local = worker_volumes(&self.connection)?;
+        Ok(head
+            .volumes
+            .into_iter()
+            .filter(|volume| {
+                volume
+                    .moving
+                    .as_ref()
+                    .is_some_and(|moving| moving.export == Export::Requested)
+                    && local
+                        .iter()
+                        .any(|held| held.id == volume.id && held.state == State::Ready)
+            })
+            .collect())
+    }
+
+    // Volumes this worker creates by importing another worker's data.
+    pub fn list_volume_imports(&self) -> Result<Vec<Volume>, StoreError> {
+        Ok(worker_volumes(&self.connection)?
+            .into_iter()
+            .filter(|volume| volume.source.is_some() && volume.state == State::Creating)
+            .collect())
     }
 
     pub fn observe_worker_volume(

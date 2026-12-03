@@ -134,6 +134,7 @@ routes! {
 
     VOLUME, volume = "/v1/volumes/{target}" (target);
     VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
+    VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
 
     NETWORK, network = "/v1/networks/{target}" (target);
     NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);

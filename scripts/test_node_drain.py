@@ -181,12 +181,12 @@ def main():
         )
         return path
 
-    def direct(name, expected=0, mount=False):
+    def direct(name, expected=0, mount=False, node=None):
         return session.execute(
             "run",
             "-d",
             "--node",
-            nodes[0],
+            node or nodes[0],
             "--name",
             name,
             "--memory-mib",
@@ -372,17 +372,42 @@ def main():
         session.command("workload", "rm", "job")
         session.command("stop", "held")
         session.command("rm", "held")
-        session.command("volume", "rm", volume["id"])
-        wait(lambda: status()["phase"] == "drained")
+
+        # Nothing mounts the volume now, so the drain moves it to the other
+        # worker: a new allocation imports the data and takes the name.
+        def volume_moved():
+            moved = session.json("volume", "inspect", "data")["volume"]
+            return (
+                moved
+                if moved["worker"] == nodes[1] and moved["state"]["kind"] == "ready"
+                else None
+            )
+
+        moved_volume = wait(volume_moved, timeout=300)
+        assert moved_volume["id"] != volume["id"]
+        wait(lambda: status()["phase"] == "drained", timeout=120)
+        # The target worker has two CPUs and both services hold one each.
+        session.command("workload", "rm", "waiting")
+        direct("reader", mount=True, node=nodes[1])
+        assert "retained-data" in shell("reader", "/bin/busybox cat /data/marker")
+        session.command("stop", "reader")
+        session.command("rm", "reader")
+        checked("drain_moves_a_detached_volume_with_its_data_to_the_other_worker")
         listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["draining"]
         assert "draining" in direct("still-refused", expected=1).stderr
         session.command("cluster", "resume", nodes[0])
-        direct("resumed")
+        returned = session.json(
+            "volume", "move", "data", "--node", nodes[0], timeout=300
+        )
+        assert returned["worker"] == nodes[0]
+        assert returned["id"] not in (volume["id"], moved_volume["id"])
+        direct("resumed", mount=True)
+        assert "retained-data" in shell("resumed", "/bin/busybox cat /data/marker")
         session.command("stop", "resumed")
         session.command("rm", "resumed")
-        for name in ("waiting", "web"):
-            session.command("workload", "rm", name)
+        session.command("volume", "rm", "data")
+        session.command("workload", "rm", "web")
         checked(
             "drained_requires_worker_removal_proof_and_only_explicit_resume_reenables_admission"
         )

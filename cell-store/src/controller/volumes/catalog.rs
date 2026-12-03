@@ -12,7 +12,7 @@ use super::{
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Receipt {
+pub(crate) enum Receipt {
     Create {
         spec: Spec,
         volume: VolumeId,
@@ -23,11 +23,15 @@ enum Receipt {
         volume: VolumeId,
         target: String,
     },
+    Move {
+        volume: VolumeId,
+        target: String,
+    },
 }
 
 const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker IS ?1";
 
-const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
+pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
 fn created(
     connection: &Connection,
@@ -131,6 +135,9 @@ impl ControllerStore {
 
         let volume = Volume {
             worker,
+            source: None,
+            moving: None,
+            move_error: None,
             id: VolumeId::new(),
             attempt: AttemptId::new(),
             request_id: request,

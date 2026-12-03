@@ -1,4 +1,5 @@
 pub(crate) mod checkpoint;
+pub(crate) mod volume;
 
 use std::{
     fs::{self, OpenOptions},
@@ -16,7 +17,6 @@ use crate::{
     error::{Error, Result},
     supervisor::checkpoint::{open_file, verify_artifact},
 };
-
 
 // A reply is a marker byte and its extent, within the 1 MiB that the cluster
 // artifact route allows a response (dispatch::CHUNK_BYTES).
@@ -196,7 +196,9 @@ pub(crate) enum Step {
     Finish,
 
     // The sender could not make the files; the receiver records why.
-    Fail { reason: String },
+    Fail {
+        reason: String,
+    },
 }
 
 const MANIFEST: &str = "manifest.json";
@@ -247,9 +249,8 @@ pub(crate) fn receive(
     files: impl Fn(&[u8]) -> Result<Vec<(String, Artifact)>>,
 ) -> Result<Option<Vec<u8>>> {
     let staged = || -> Result<(Vec<u8>, Staging)> {
-        let bytes = fs::read(staging.join(MANIFEST)).map_err(|_| {
-            Error::conflict("upload has no manifest; begin the upload again")
-        })?;
+        let bytes = fs::read(staging.join(MANIFEST))
+            .map_err(|_| Error::conflict("upload has no manifest; begin the upload again"))?;
         let named = files(&bytes)?;
         Ok((bytes, Staging::open(staging.clone(), named)?))
     };

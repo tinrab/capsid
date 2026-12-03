@@ -55,6 +55,11 @@ pub enum Blocker {
         volume: VolumeId,
     },
 
+    // A volume the drain moves to another worker.
+    MovingVolume {
+        volume: VolumeId,
+    },
+
     PendingRun {
         request: RequestId,
     },
