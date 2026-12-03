@@ -104,6 +104,7 @@ impl ControllerStore {
         if let Some(target) = moved {
             super::dispatch::rehome(&tx, id, target)?;
         }
+
         tx.commit()?;
         Ok(true)
     }

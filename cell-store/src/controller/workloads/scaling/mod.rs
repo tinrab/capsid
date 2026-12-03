@@ -162,7 +162,8 @@ pub(crate) fn retire_unavailable(
             Some(
                 "worker unavailable: workspace writer requires confirmed fencing before replacement",
             )
-        } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)? {
+        } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)?
+        {
             Some("worker unavailable: manually stopped or retained execution is not replaced")
         } else if !matches!(definition.spec.placement, Placement::Cluster { .. }) {
             Some("worker unavailable: explicit placement requires operator action")

@@ -441,7 +441,10 @@ def main():
         )
         session.command("deploy", definition("stateful", volume="state"))
         first = wait(lambda: serving_on(nodes[0], "stateful"))
-        shell(first["instance"]["id"], "echo service-data > /data/marker; /bin/busybox sync")
+        shell(
+            first["instance"]["id"],
+            "echo service-data > /data/marker; /bin/busybox sync",
+        )
         session.command(
             "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d", "--json"
         )
@@ -450,12 +453,12 @@ def main():
         assert "service-data" in shell(
             second["instance"]["id"], "/bin/busybox cat /data/marker"
         )
-        assert session.json("volume", "inspect", "state")["volume"]["worker"] == nodes[1]
+        assert (
+            session.json("volume", "inspect", "state")["volume"]["worker"] == nodes[1]
+        )
         wait(lambda: status()["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", nodes[0])
-        session.command(
-            "workload", "move", "stateful", "--node", nodes[0], timeout=700
-        )
+        session.command("workload", "move", "stateful", "--node", nodes[0], timeout=700)
         third = wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
         assert "service-data" in shell(
             third["instance"]["id"], "/bin/busybox cat /data/marker"

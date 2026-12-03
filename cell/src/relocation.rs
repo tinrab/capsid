@@ -175,6 +175,7 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
                     let replacement = start(store, root, record, &source)?;
                     record.replacement = Some(replacement.id);
                 }
+
                 record.state = State::Starting;
             }
         }

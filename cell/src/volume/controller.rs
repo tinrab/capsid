@@ -227,10 +227,9 @@ impl Controller {
             && volume.worker.is_none()
             && volumes::backup_present(&self.root, id)
             && self.outcome(volume)?.is_none()
+            && let Err(error) = volumes::restore_local(&self.root, volume, id)
         {
-            if let Err(error) = volumes::restore_local(&self.root, volume, id) {
-                cell_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
-            }
+            cell_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
         }
 
         if volume.source.is_some() {

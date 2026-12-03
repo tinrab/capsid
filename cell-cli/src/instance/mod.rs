@@ -14,8 +14,8 @@ use cell_model::{
     OperationKind, OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
     relocation::{MoveRequest, Relocation, State, VolumeMove},
-    time::UnixMillis,
     run::{RunIntent, RunResponse},
+    time::UnixMillis,
 };
 use clap::Subcommand;
 

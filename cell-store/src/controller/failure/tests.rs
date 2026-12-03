@@ -211,9 +211,9 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
     let id = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        Valid::create(cell_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: cell_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -221,7 +221,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         })?,
         Some(id),
     )?;
-    store.observe_volume(volume.id, cell_model::volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let mut owners = Vec::new();
     for (name, kind, mounts) in [
         (
@@ -411,9 +411,9 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     let running = running_on(&mut store, node, "running")?;
     let volume = store.create_volume_on(
         RequestId::new(),
-        Valid::create(cell_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: cell_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -453,7 +453,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
         store
             .create_volume_on(
                 RequestId::new(),
-                Valid::create(cell_model::volume::Spec {
+                Valid::create(volume::Spec {
                     name: valid_name("more"),
                     ..volume.spec.clone()
                 })?,
@@ -480,9 +480,9 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     let (lost, other) = (NodeId::new(), NodeId::new());
     let data = store.create_volume_on(
         RequestId::new(),
-        Valid::create(cell_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: cell_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -593,9 +593,9 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
     let (from, to) = (NodeId::new(), NodeId::new());
     let data = store.create_volume_on(
         RequestId::new(),
-        Valid::create(cell_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: cell_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,

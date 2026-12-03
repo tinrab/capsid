@@ -6,8 +6,9 @@ use cell_model::{
 use rusqlite::Connection;
 
 use super::{
-    ControllerStore, StoreError, created, deploy::insert_revision, find_by_id, records, revision,
-    save,
+    ControllerStore, StoreError, created,
+    deploy::insert_revision,
+    find_by_id, records, revision, save,
     scaling::{add_replica, increment, retire},
 };
 
@@ -61,11 +62,12 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if !workload
-        .replicas
-        .iter()
-        .any(|replica| replica.state == State::Bound { instance: instance.id })
-    {
+    if !workload.replicas.iter().any(|replica| {
+        replica.state
+            == State::Bound {
+                instance: instance.id,
+            }
+    }) {
         return Err(StoreError::conflict(
             "the instance is not the service's serving replica",
         ));

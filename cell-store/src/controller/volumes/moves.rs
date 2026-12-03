@@ -87,7 +87,9 @@ impl ControllerStore {
             let instance = find_instance(&self.connection, *id)?;
             let ended = matches!(
                 instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
+                ObservedState::Stopped { .. }
+                    | ObservedState::Failed { .. }
+                    | ObservedState::Removed
             );
             if service.is_none()
                 || !ended

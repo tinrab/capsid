@@ -144,9 +144,11 @@ def main():
             if process(identity):
                 os.kill(identity["pid"], signal.SIGKILL)
         wait(
-            lambda: not any(
-                process(identity)
-                for identity in observers[index + 1].identities.values()
+            lambda: (
+                not any(
+                    process(identity)
+                    for identity in observers[index + 1].identities.values()
+                )
             ),
             timeout=30,
         )
@@ -240,7 +242,9 @@ def main():
         )
         wait(lambda: serving_on(nodes[0], "batch"))
         start_agent(1)
-        checked("first_worker_runs_a_sandbox_and_service_with_backed_up_volumes_and_a_job")
+        checked(
+            "first_worker_runs_a_sandbox_and_service_with_backed_up_volumes_and_a_job"
+        )
 
         originals = {
             name: session.json("volume", "inspect", name)["volume"]["id"]

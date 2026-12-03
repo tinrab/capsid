@@ -1,6 +1,6 @@
 use cell_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, StartupStage,
-    failure::{self, LostWorker, Loss, Phase, WORKER_LOST},
+    failure::{self, Loss, LostWorker, Phase, WORKER_LOST},
     time::{BootTime, UnixMillis},
     volume::{self, Volume, backup},
 };
@@ -148,6 +148,7 @@ impl ControllerStore {
                 params![pending.id, records::encode(&pending)?],
             )?;
         }
+
         tx.commit()?;
         self.settle_lost_workers()?;
         Ok(record)
@@ -158,7 +159,8 @@ impl ControllerStore {
     pub fn settle_lost_workers(&mut self) -> Result<(), StoreError> {
         let lost = self.list_lost_workers()?;
         for worker in lost {
-            let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [worker.node])?;
+            let instances: Vec<Instance> =
+                records::list(&self.connection, ON_WORKER, [worker.node])?;
             for instance in instances {
                 let observed = if instance.desired == DesiredState::Absent {
                     ObservedState::Removed
@@ -195,6 +197,7 @@ impl ControllerStore {
                 volume.state = volume::State::Removed;
                 put_volume(&tx, &volume)?;
             }
+
             tx.commit()?;
         }
         Ok(())
