@@ -2,7 +2,7 @@ use cell_model::{
     Instance, ObservedState, RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
-    relocation::{MoveRequest, Relocation, State},
+    relocation::{MoveRequest, Relocation, State, VolumeMove},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -72,11 +72,12 @@ pub(crate) fn moving(
     value.as_deref().map(records::decode).transpose()
 }
 
-// A running standalone sandbox on a worker that a checkpoint can capture.
+// A running standalone sandbox on a worker: a checkpoint captures one
+// without volumes, and one with volumes moves cold.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     Ok(instance.worker.is_some()
         && instance.replaced_by.is_none()
-        && checkpoints::check_source(connection, instance).is_ok())
+        && checkpoints::check_standalone(connection, instance).is_ok())
 }
 
 // Whether a drain still has to move this instance: it is movable and the
@@ -157,15 +158,33 @@ impl ControllerStore {
             return Err(StoreError::conflict("the sandbox was already replaced"));
         }
 
-        let checkpoint = checkpoints::insert(
-            &tx,
-            &CreateRequest {
-                request_id: RequestId::new(),
-                instance: instance.id.to_string(),
-                name: None,
-            },
-            &instance,
-        )?;
+        // A sandbox that mounts volumes cannot be checkpointed; it stops,
+        // its volumes move, and it starts again on the target.
+        let (checkpoint, volumes, state) = if instance.spec.mounts.is_empty() {
+            let checkpoint = checkpoints::insert(
+                &tx,
+                &CreateRequest {
+                    request_id: RequestId::new(),
+                    instance: instance.id.to_string(),
+                    name: None,
+                },
+                &instance,
+            )?;
+            (Some(checkpoint.id), Vec::new(), State::Checkpointing)
+        } else {
+            checkpoints::check_standalone(&tx, &instance)?;
+            let volumes = instance
+                .spec
+                .mounts
+                .iter()
+                .map(|mount| VolumeMove {
+                    from: mount.volume,
+                    request_id: RequestId::new(),
+                    to: None,
+                })
+                .collect();
+            (None, volumes, State::Stopping)
+        };
         let record = Relocation {
             id: Uuid::new_v4(),
             request_id: request.request_id,
@@ -173,10 +192,11 @@ impl ControllerStore {
             name: instance.spec.name.to_string(),
             node: request.node,
             drain,
-            checkpoint: checkpoint.id,
+            checkpoint,
+            volumes,
             replacement_request: RequestId::new(),
             replacement: None,
-            state: State::Checkpointing,
+            state,
             blocked: None,
         };
         tx.execute(
@@ -219,6 +239,12 @@ impl ControllerStore {
             || next.instance != expected.instance
             || next.checkpoint != expected.checkpoint
             || next.replacement_request != expected.replacement_request
+            || next.volumes.len() != expected.volumes.len()
+            || next
+                .volumes
+                .iter()
+                .zip(&expected.volumes)
+                .any(|(next, old)| next.from != old.from || next.request_id != old.request_id)
         {
             return Err(StoreError::conflict(
                 "relocation step changed its accepted identity",

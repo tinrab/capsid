@@ -163,6 +163,6 @@ impl Request for Move {
             None => relocation::volume_target(store, root, &volume)?
                 .ok_or_else(|| Error::busy("no other online worker has room for the volume"))?,
         };
-        Ok(store.move_volume(&self.target, &self.request, node)?)
+        Ok(store.move_volume(&self.target, &self.request, node, None)?)
     }
 }

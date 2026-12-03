@@ -172,13 +172,16 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
         request_id: RequestId::new(),
         node: Some(target),
     };
-    let new = f.source.move_volume("data", &request, target)?;
-    assert_eq!(f.source.move_volume("data", &request, target)?.id, new.id);
+    let new = f.source.move_volume("data", &request, target, None)?;
+    assert_eq!(
+        f.source.move_volume("data", &request, target, None)?.id,
+        new.id
+    );
     assert_eq!(new.source, Some(f.volume.id));
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     assert!(
         f.source
-            .move_volume(&f.volume.id.to_string(), &request, NodeId::new())
+            .move_volume(&f.volume.id.to_string(), &request, NodeId::new(), None)
             .is_err()
     );
 
@@ -217,6 +220,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
             node: Some(target),
         },
         target,
+        None,
     )?;
     f.source.observe_volume(
         new.id,
@@ -232,6 +236,6 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
     assert_eq!(back.id, f.volume.id);
     assert_eq!(back.state, State::Ready);
     assert_eq!(back.move_error.as_deref(), Some("manifest mismatch"));
-    assert!(!f.source.volume_movable(&back)? || back.move_error.is_some());
+    assert!(!f.source.volume_movable(&back, None)? || back.move_error.is_some());
     Ok(())
 }

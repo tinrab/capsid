@@ -1,5 +1,5 @@
 use cell_model::{
-    AttemptId, NodeId, Runtime, VolumeId,
+    AttemptId, DesiredState, InstanceId, NodeId, ObservedState, Runtime, VolumeId,
     relocation::MoveRequest,
     volume::{Export, Moving, State, Volume, remote::CAPACITY},
 };
@@ -11,6 +11,7 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
+use crate::controller::find_instance;
 
 const MOVING: &str = "
     SELECT record FROM volumes
@@ -18,8 +19,13 @@ const MOVING: &str = "
 
 impl ControllerStore {
     // Whether a volume can move: ready on a worker, not moving, and named by
-    // nothing that would follow its identifier.
-    pub fn volume_movable(&self, volume: &Volume) -> Result<bool, StoreError> {
+    // nothing that would follow its identifier, except the stopped sandbox
+    // that moves with it.
+    pub fn volume_movable(
+        &self,
+        volume: &Volume,
+        mounted_by: Option<InstanceId>,
+    ) -> Result<bool, StoreError> {
         if volume.worker.is_none()
             || volume.state != State::Ready
             || volume.moving.is_some()
@@ -28,8 +34,23 @@ impl ControllerStore {
             return Ok(false);
         }
 
+        if let Some(id) = mounted_by {
+            let instance = find_instance(&self.connection, id)?;
+            if instance.desired == DesiredState::Running
+                || !matches!(
+                    instance.observed,
+                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                )
+            {
+                return Ok(false);
+            }
+        }
+
         let references = self.volume_references(volume.id)?;
-        Ok(references.instances.is_empty()
+        Ok(references
+            .instances
+            .iter()
+            .all(|instance| Some(*instance) == mounted_by)
             && references.runs.is_empty()
             && self.list_volume_workspaces(volume.id)?.is_empty()
             && self.list_volume_workloads(volume.id)?.is_empty())
@@ -42,6 +63,7 @@ impl ControllerStore {
         target: &str,
         request: &MoveRequest,
         node: NodeId,
+        mounted_by: Option<InstanceId>,
     ) -> Result<Volume, StoreError> {
         if let Some(volume) = receipts::replay(
             &self.connection,
@@ -63,7 +85,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("the volume is already on that worker"));
         }
 
-        if !self.volume_movable(&old)? {
+        if !self.volume_movable(&old, mounted_by)? {
             return Err(StoreError::conflict(
                 "only a ready Firecracker volume on a worker that nothing references can move",
             ));

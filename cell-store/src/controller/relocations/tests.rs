@@ -35,8 +35,10 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
 }
 
 fn captured(store: &mut ControllerStore, record: &Relocation) -> Result<Checkpoint> {
-    let mut checkpoint =
-        store.find_checkpoint(cell_model::CheckpointId::from_uuid(record.checkpoint))?;
+    let id = record
+        .checkpoint
+        .ok_or("a checkpoint move has a checkpoint")?;
+    let mut checkpoint = store.find_checkpoint(cell_model::CheckpointId::from_uuid(id))?;
     checkpoint.state = checkpoint::State::Captured;
     store.observe_checkpoint(&checkpoint)?;
     store.observe_instance(
@@ -196,5 +198,95 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     };
     assert!(store.advance_relocation(&record, &failed)?);
     assert!(store.drain_moves()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
+    let mut store = testing::store()?;
+    let (from, to) = (NodeId::new(), NodeId::new());
+    let volume = store.create_volume_on(
+        RequestId::new(),
+        cell_model::Valid::create(cell_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: cell_model::volume::Filesystem::Ext4,
+            name: testing::valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+        Some(from),
+    )?;
+    store.observe_volume(volume.id, cell_model::volume::State::Ready)?;
+    let volume = store.find_volume(volume.id)?;
+    let spec = InstanceSpec {
+        argv: vec!["/app/session".into()],
+        restart: Policy::UnlessStopped,
+        mounts: vec![cell_model::VolumeMount {
+            volume: volume.id,
+            target: "/data".into(),
+            read_only: false,
+        }],
+        ..spec("session")
+    };
+    let source = store
+        .create_instance(NewInstance {
+            placement: Placement::Worker(from),
+            ..NewInstance::new(RequestId::new(), spec)
+        })?
+        .instance;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+
+    let record = store.create_relocation(
+        "session",
+        &MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(to),
+        },
+        None,
+    )?;
+    assert_eq!(record.state, State::Stopping);
+    assert_eq!(record.checkpoint, None);
+    assert_eq!(record.volumes.len(), 1);
+    assert_eq!(record.volumes[0].from, volume.id);
+    assert_eq!(
+        store.find_instance("session")?.desired,
+        DesiredState::Running
+    );
+    assert!(!store.volume_movable(&volume, Some(source.id))?);
+    assert!(!store.volume_movable(&volume, None)?);
+
+    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    assert!(store.volume_movable(&volume, Some(source.id))?);
+    assert!(!store.volume_movable(&volume, None)?);
+    let request = MoveRequest {
+        request_id: record.volumes[0].request_id,
+        node: Some(to),
+    };
+    let new = store.move_volume("data", &request, to, Some(source.id))?;
+    store.observe_volume(new.id, cell_model::volume::State::Ready)?;
+
+    let mut spec = store.find_instance(source.id)?.spec;
+    spec.mounts[0].volume = new.id;
+    let moved = store
+        .create_instance(NewInstance {
+            placement: Placement::Worker(to),
+            ..NewInstance::new(record.replacement_request, spec).replaces(source.id)
+        })?
+        .instance;
+    assert_eq!(store.find_instance("session")?.id, moved.id);
+    assert_eq!(moved.spec.mounts[0].volume, new.id);
     Ok(())
 }

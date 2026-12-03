@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{InstanceId, NodeId, RequestId};
+use crate::{InstanceId, NodeId, RequestId, VolumeId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +17,16 @@ pub struct MoveRequest {
 pub enum State {
     // The source is pausing into a checkpoint.
     Checkpointing,
+
+    // A sandbox that mounts volumes stops once a target worker has room for
+    // the sandbox and its volumes.
+    Stopping,
+
+    // The stopped sandbox's volumes move to the target worker.
+    MovingVolumes,
+
+    // The replacement starts cold on the target with the moved volumes.
+    Starting,
 
     // The replacement restores the checkpoint on another worker under the
     // source's name.
@@ -40,9 +50,21 @@ impl State {
     }
 }
 
-// Moves a standalone sandbox to another worker: a checkpoint of the source
-// restores as a replacement instance with the same name, and the source is
-// removed.
+// One volume that a sandbox mounts and that moves with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeMove {
+    pub from: VolumeId,
+
+    pub request_id: RequestId,
+
+    pub to: Option<VolumeId>,
+}
+
+// Moves a standalone sandbox to another worker under the same name, and
+// removes the source. A checkpoint of a sandbox without volumes restores as
+// the replacement; a sandbox that mounts volumes stops, its volumes move,
+// and the replacement starts cold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relocation {
@@ -59,7 +81,10 @@ pub struct Relocation {
     // The drain that asked for the move, if any.
     pub drain: Option<RequestId>,
 
-    pub checkpoint: Uuid,
+    pub checkpoint: Option<Uuid>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeMove>,
 
     // The replacement's creation request, so a retried step finds it.
     pub replacement_request: RequestId,

@@ -132,6 +132,20 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
 }
 
 pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+    check_standalone(connection, instance)?;
+    if !instance.spec.mounts.is_empty() {
+        return Err(StoreError::conflict(
+            "checkpoints with named volumes are not supported",
+        ));
+    }
+    Ok(())
+}
+
+// A running standalone sandbox without shared state other than volumes.
+pub(crate) fn check_standalone(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<(), StoreError> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -150,12 +164,6 @@ pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Resu
     if workspaces::protects_instance(connection, instance.id)? {
         return Err(StoreError::conflict(
             "checkpoint requires shared workspace attachments and their cleanup to be released",
-        ));
-    }
-
-    if !instance.spec.mounts.is_empty() {
-        return Err(StoreError::conflict(
-            "checkpoints with named volumes are not supported",
         ));
     }
 

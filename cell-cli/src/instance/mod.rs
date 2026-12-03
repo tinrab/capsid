@@ -90,6 +90,8 @@ pub(crate) enum Command {
 
     // Moves a running standalone sandbox to another worker: it pauses into
     // a checkpoint and a replacement with the same name restores it there.
+    // A sandbox that mounts volumes stops instead, its volumes move, and the
+    // replacement starts cold.
     Move {
         target: String,
 
@@ -209,8 +211,8 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-// A move checkpoints the sandbox, copies the checkpoint through the
-// controllers, and restores it on the target worker.
+// A move checkpoints the sandbox, or stops it and moves its volumes, copies
+// the data through the controllers, and starts it on the target worker.
 async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
     let path = route::relocation(record.id);
     wait::until(
@@ -232,6 +234,9 @@ async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
 fn relocation_state(state: &State) -> String {
     match state {
         State::Checkpointing => "checkpointing".into(),
+        State::Stopping => "stopping".into(),
+        State::MovingVolumes => "moving volumes".into(),
+        State::Starting => "starting".into(),
         State::Restoring => "restoring".into(),
         State::Reverting { reason } => format!("reverting: {reason}"),
         State::Removing => "removing".into(),

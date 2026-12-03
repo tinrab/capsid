@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use cell_model::{
     Category, CheckpointId, DesiredState, Instance, NodeId, ObservedState, OperationKind,
     RequestId,
@@ -5,7 +7,7 @@ use cell_model::{
     cluster::Labels,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State},
-    volume::Volume,
+    volume::{self, Volume},
 };
 use cell_protocol::ErrorReport;
 use cell_store::{ControllerStore, NewInstance, node::Capability};
@@ -65,13 +67,18 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
+    let root = context.root;
     let store = &mut *context.store;
-    let checkpoint = store.find_checkpoint(CheckpointId::from_uuid(record.checkpoint))?;
+    let checkpoint = record
+        .checkpoint
+        .map(|id| store.find_checkpoint(CheckpointId::from_uuid(id)))
+        .transpose()?;
     let source = store.find_instance(record.instance)?;
     match record.state.clone() {
-        State::Checkpointing => match &checkpoint.state {
+        State::Checkpointing => match &with_checkpoint(checkpoint.as_ref())?.state {
             checkpoint::State::Ready => {
-                let replacement = replace(store, context.root, record, &checkpoint, &source)?;
+                let checkpoint = with_checkpoint(checkpoint.as_ref())?;
+                let replacement = replace(store, root, record, checkpoint, &source)?;
                 record.replacement = Some(replacement.id);
                 record.state = State::Restoring;
             }
@@ -87,7 +94,57 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
             }
             _ => {}
         },
-        State::Restoring => {
+        State::Stopping => {
+            // The target is chosen before the source stops, so a sandbox
+            // that has nowhere to go keeps running.
+            let node = cold_target(store, root, record, &source)?;
+            record.node = Some(node);
+            if source.desired == DesiredState::Running {
+                store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+            } else if stopped(&source) {
+                record.state = State::MovingVolumes;
+            }
+        }
+        State::MovingVolumes => {
+            let node = record
+                .node
+                .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
+            let mut ready = true;
+            for volume in &mut record.volumes {
+                let to = match volume.to {
+                    Some(to) => to,
+                    None => {
+                        let request = MoveRequest {
+                            request_id: volume.request_id,
+                            node: Some(node),
+                        };
+                        let new = store.move_volume(
+                            &volume.from.to_string(),
+                            &request,
+                            node,
+                            Some(source.id),
+                        )?;
+                        volume.to = Some(new.id);
+                        new.id
+                    }
+                };
+                match store.find_volume(to)?.state {
+                    volume::State::Ready => {}
+                    volume::State::Creating => ready = false,
+                    volume::State::Failed { reason } => {
+                        return Err(Error::conflict(format!("a volume did not move: {reason}")));
+                    }
+                    _ => return Err(Error::conflict("a moved volume was removed")),
+                }
+            }
+
+            if ready {
+                let replacement = start(store, root, record, &source)?;
+                record.replacement = Some(replacement.id);
+                record.state = State::Starting;
+            }
+        }
+        State::Restoring | State::Starting => {
             let id = record
                 .replacement
                 .ok_or_else(|| Error::internal("a restoring move has no replacement"))?;
@@ -108,7 +165,11 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
             }
         }
         State::Removing => {
-            if remove_checkpoint(store, &checkpoint)? {
+            let removed = match &checkpoint {
+                Some(checkpoint) => remove_checkpoint(store, checkpoint)?,
+                None => true,
+            };
+            if removed {
                 if source.desired != DesiredState::Absent {
                     store.request_operation(source.id, RequestId::new(), OperationKind::Remove)?;
                 } else if source.observed == ObservedState::Removed {
@@ -117,7 +178,11 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
             }
         }
         State::Reverting { reason } => {
-            if revert(store, record, &checkpoint, &source)? {
+            let reverted = match &checkpoint {
+                Some(checkpoint) => revert(store, record, checkpoint, &source)?,
+                None => revert_cold(store, record, &source)?,
+            };
+            if reverted {
                 record.state = State::Failed { reason };
             }
         }
@@ -130,7 +195,7 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
 // the source's name; a retried step finds it by its creation request.
 fn replace(
     store: &mut ControllerStore,
-    root: &std::path::Path,
+    root: &Path,
     record: &Relocation,
     checkpoint: &Checkpoint,
     source: &Instance,
@@ -139,12 +204,7 @@ fn replace(
         .manifest
         .as_ref()
         .ok_or_else(|| Error::conflict("the checkpoint has no complete manifest"))?;
-    let draining: Vec<_> = store
-        .list_node_policies()?
-        .into_iter()
-        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
-        .map(|policy| policy.node)
-        .collect();
+    let draining = draining(store)?;
     let candidates: Vec<_> = restore_candidates(store, root, &Labels::default(), manifest)?
         .into_iter()
         .filter(|candidate| {
@@ -198,25 +258,8 @@ fn revert(
     checkpoint: &Checkpoint,
     source: &Instance,
 ) -> Result<bool> {
-    if let Some(id) = record.replacement {
-        let replacement = store.find_instance(id)?;
-        let stopped = matches!(
-            replacement.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        );
-        match replacement.desired {
-            DesiredState::Absent if replacement.observed == ObservedState::Removed => {}
-            DesiredState::Absent => return Ok(false),
-            _ if stopped => {
-                store.request_operation(id, RequestId::new(), OperationKind::Remove)?;
-                return Ok(false);
-            }
-            DesiredState::Running => {
-                store.request_operation(id, RequestId::new(), OperationKind::Stop)?;
-                return Ok(false);
-            }
-            DesiredState::Stopped => return Ok(false),
-        }
+    if !remove_replacement(store, record)? {
+        return Ok(false);
     }
 
     let source = if source.replaced_by.is_some() {
@@ -241,6 +284,152 @@ fn revert(
     }
 }
 
+fn with_checkpoint(checkpoint: Option<&Checkpoint>) -> Result<&Checkpoint> {
+    checkpoint.ok_or_else(|| Error::internal("a checkpoint move has no checkpoint"))
+}
+
+fn stopped(instance: &Instance) -> bool {
+    instance.desired != DesiredState::Running
+        && matches!(
+            instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        )
+}
+
+// Stops and removes a move's replacement, and answers whether it is gone.
+fn remove_replacement(store: &mut ControllerStore, record: &Relocation) -> Result<bool> {
+    let Some(id) = record.replacement else {
+        return Ok(true);
+    };
+    let replacement = store.find_instance(id)?;
+    let stopped = matches!(
+        replacement.observed,
+        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+    );
+    match replacement.desired {
+        DesiredState::Absent => Ok(replacement.observed == ObservedState::Removed),
+        _ if stopped => {
+            store.request_operation(id, RequestId::new(), OperationKind::Remove)?;
+            Ok(false)
+        }
+        DesiredState::Running => {
+            store.request_operation(id, RequestId::new(), OperationKind::Stop)?;
+            Ok(false)
+        }
+        DesiredState::Stopped => Ok(false),
+    }
+}
+
+// An online worker other than the source's, not draining, that runs
+// instances and has room for every volume the sandbox mounts; the
+// requested worker if the move names one.
+fn cold_target(
+    store: &ControllerStore,
+    root: &Path,
+    record: &Relocation,
+    source: &Instance,
+) -> Result<NodeId> {
+    let mut size_mib = 0;
+    for volume in &record.volumes {
+        size_mib += store.find_volume(volume.from)?.spec.size_mib;
+    }
+
+    let draining = draining(store)?;
+    for candidate in placement_candidates(store, root, &Labels::default())? {
+        if Some(candidate.node) == source.worker
+            || record.node.is_some_and(|node| node != candidate.node)
+            || draining.contains(&candidate.node)
+            || !candidate.report.has(Capability::RemoteVolumes)
+            || !candidate.report.has(Capability::Execution)
+        {
+            continue;
+        }
+
+        if store
+            .admit_remote_volume(candidate.node, &candidate.report, size_mib)
+            .is_ok()
+        {
+            return Ok(candidate.node);
+        }
+    }
+    Err(Error::busy(
+        "no other online worker has room for the sandbox and its volumes",
+    ))
+}
+
+// Creates the replacement that starts cold on the target with the moved
+// volumes under the source's name; a retried step finds it by its creation
+// request.
+fn start(
+    store: &mut ControllerStore,
+    root: &Path,
+    record: &Relocation,
+    source: &Instance,
+) -> Result<Instance> {
+    let node = record
+        .node
+        .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
+    let mut spec = source.spec.clone();
+    for mount in &mut spec.mounts {
+        mount.volume = record
+            .volumes
+            .iter()
+            .find(|volume| volume.from == mount.volume)
+            .and_then(|volume| volume.to)
+            .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
+    }
+
+    let candidates = placement_candidates(store, root, &Labels::default())?;
+    let new = NewInstance::new(record.replacement_request, spec)
+        .replaces(source.id)
+        .targeted(node, &candidates);
+    Ok(store.create_instance(new)?.instance)
+}
+
+// Removes a replacement, gives the source its name back, and starts the
+// source again where its volumes still are. A volume that already moved
+// stays moved, and the source stays stopped. Answers whether every step is
+// done.
+fn revert_cold(
+    store: &mut ControllerStore,
+    record: &Relocation,
+    source: &Instance,
+) -> Result<bool> {
+    if !remove_replacement(store, record)? {
+        return Ok(false);
+    }
+
+    let source = if source.replaced_by.is_some() {
+        store.reclaim_relocated_name(record)?
+    } else {
+        source.clone()
+    };
+    for volume in &record.volumes {
+        let old = store.find_volume(volume.from)?;
+        if old.moving.is_some() {
+            return Ok(false);
+        }
+
+        if old.state != volume::State::Ready {
+            return Ok(true);
+        }
+    }
+
+    if stopped(&source) {
+        store.request_operation(source.id, RequestId::new(), OperationKind::Start)?;
+    }
+    Ok(true)
+}
+
+fn draining(store: &ControllerStore) -> Result<Vec<NodeId>> {
+    Ok(store
+        .list_node_policies()?
+        .into_iter()
+        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
+        .map(|policy| policy.node)
+        .collect())
+}
+
 // Moves the volumes that drains ask for, deletes the old allocation of each
 // imported volume, and removes the controller's copy of finished moves.
 fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
@@ -255,7 +444,7 @@ fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
         };
         match context
             .store
-            .move_volume(&volume.id.to_string(), &request, target)
+            .move_volume(&volume.id.to_string(), &request, target, None)
         {
             Err(error) if error.category() == Category::Busy => {}
             result => {
@@ -274,15 +463,10 @@ fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
 // volumes and has room for this one.
 pub(crate) fn volume_target(
     store: &ControllerStore,
-    root: &std::path::Path,
+    root: &Path,
     volume: &Volume,
 ) -> Result<Option<NodeId>> {
-    let draining: Vec<_> = store
-        .list_node_policies()?
-        .into_iter()
-        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
-        .map(|policy| policy.node)
-        .collect();
+    let draining = draining(store)?;
     for candidate in placement_candidates(store, root, &Labels::default())? {
         if Some(candidate.node) == volume.worker
             || draining.contains(&candidate.node)
