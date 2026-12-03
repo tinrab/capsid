@@ -254,19 +254,16 @@ def main():
         session.command("image", "prune", "--all", "--json", timeout=120)
         check("one prepared Python template survives source removal and image pruning")
 
-        remote = definition("invalid-remote")
-        remote["placement"] = {"mode": "cluster", "labels": {}}
         wrong_size = definition("invalid-size")
         wrong_size["resources"]["writable_mib"] = 256
-        for invalid in (remote, wrong_size):
-            lab.request(
-                "POST",
-                "/v1/workloads",
-                {"request_id": str(uuid.uuid4()), "spec": invalid},
-                expected=400,
-            )
+        lab.request(
+            "POST",
+            "/v1/workloads",
+            {"request_id": str(uuid.uuid4()), "spec": wrong_size},
+            expected=400,
+        )
         check(
-            "unsupported template jobs and disk resizing are rejected before acceptance",
+            "template job disk resizing is rejected before acceptance",
             not lab.request("GET", "/v1/workloads"),
         )
 

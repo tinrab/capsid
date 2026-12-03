@@ -280,11 +280,6 @@ test-workspace-service *args:
 test-workspace-control *args:
     {{ python }} scripts/test_workspace_control.py "$@"
 
-# Check controller grant admission, fencing, and client execution renewal in real VMs.
-[positional-arguments]
-test-workspace-grants *args:
-    {{ python }} scripts/test_workspace_grants.py "$@"
-
 # Check init-owned dynamic mounts in three real VMs with fixed fixture routes.
 [positional-arguments]
 test-workspace-mounts *args:

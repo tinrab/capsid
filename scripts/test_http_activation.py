@@ -166,6 +166,13 @@ def main():
             and entry["instance"]["observed"].get("application_ready")
         ]
 
+    # A ready replica takes requests once the publisher applies a route naming it.
+    def routed(value):
+        targets = {
+            target["attempt"] for target in value["publication"].get("targets", [])
+        }
+        return [instance for instance in ready(value) if instance["attempt"] in targets]
+
     def metrics(value):
         return value["publication"]["http"]
 
@@ -477,7 +484,7 @@ def main():
             first_result["request"] == "/first",
         )
         held = [pool.submit(request, f"/hold/{index}") for index in range(4)]
-        scaled = wait(lambda value: value if len(ready(value)) == 2 else None)
+        scaled = wait(lambda value: value if len(routed(value)) == 2 else None)
         held.extend(pool.submit(request, f"/hold/{index}") for index in range(4, 8))
         wait(lambda value: sum(metrics(value)["active"].values()) == 8)
         report["scaled"] = inspect()
