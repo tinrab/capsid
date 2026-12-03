@@ -6,6 +6,7 @@ mod cache;
 mod checkpoints;
 mod cluster;
 mod control;
+mod delegations;
 mod egress;
 mod files;
 mod groups;
@@ -120,6 +121,8 @@ struct ApiState {
     open_sessions: Arc<sessions::Sessions>,
 
     transfers: Arc<transfers::Transfers>,
+
+    delegations: Arc<delegations::Delegations>,
 
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,

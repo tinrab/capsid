@@ -14,7 +14,10 @@ use cell_host::{StateLayout, net::hop};
 use cell_model::{
     AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER, logs::LogStream,
 };
-use cell_store::{ControllerStore, PoolAccess, node::Capability};
+use cell_store::{
+    ControllerStore, PoolAccess,
+    node::{Capability, NodeAddress},
+};
 use cell_vmm::Channel;
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
@@ -309,6 +312,10 @@ impl ApiState {
             .cluster
             .delegate_attachment(plan, target, operation, held)
             .await?;
+        if let NodeAddress::Libp2p { peer } = delegation.destination {
+            self.delegations
+                .issue(&self.caller()?.principal, delegation.proxy, peer)?;
+        }
         Ok(delegated(delegation))
     }
 }

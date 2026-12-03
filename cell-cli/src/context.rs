@@ -306,6 +306,17 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
     })
 }
 
+// The private copy of a credentials file that a context keeps, which
+// `whoami` refreshes when the cluster's API endpoints change. A file named
+// by `CELL_CREDENTIALS` belongs to its owner and is left alone.
+pub(crate) fn kept_credentials(explicit: Option<&str>, socket: Option<&Path>) -> Option<PathBuf> {
+    let selected = select(explicit, socket).ok()?;
+    match selected.endpoint {
+        Endpoint::Https { credentials } if selected.name != CREDENTIALS_ENV => Some(credentials),
+        _ => None,
+    }
+}
+
 pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
     let directory = directory()?;
     match command {

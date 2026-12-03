@@ -25,7 +25,7 @@ use std::{
 
 use cell_image::{MAX_SOURCE_BYTES, pack_layout};
 use cell_model::{
-    Category, InstanceId, RequestId, TransferId,
+    Category, InstanceId, NodeId, RequestId, TransferId,
     api::{self, CopyRequest, SecretMetadata, route},
 };
 use cell_protocol::{ContentDigest, copy::Receipt};
@@ -447,7 +447,13 @@ impl Client {
                     if follower.is_some()
                         && let Endpoint::Https(https) = &self.endpoint
                     {
-                        https.rotate();
+                        let leader = reply
+                            .response
+                            .headers()
+                            .get(api::LEADER_NODE_HEADER)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse::<NodeId>().ok());
+                        https.follow(leader);
                         self.refused_by_follower.store(true, Ordering::Relaxed);
                     }
                     return Err(reply.rejection().await);

@@ -118,7 +118,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
         let grant = registry.token(Role::Controller, 900, UnixMillis::now())?;
-        registry.join_controller(&grant.token, NodeId::new(), joined, UnixMillis::now())?;
+        registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
     assert_eq!(enrolled.len(), 1);

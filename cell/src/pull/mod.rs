@@ -179,3 +179,6 @@ pub(crate) fn cache_roots(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

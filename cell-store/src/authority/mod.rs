@@ -214,6 +214,11 @@ impl Replica {
         }
     }
 
+    fn leader_member(&self) -> Option<NodeId> {
+        let leader = self.group.raft.metrics().borrow().current_leader?;
+        (leader != self.member).then_some(leader)
+    }
+
     fn leader_address(&self) -> Option<String> {
         let metrics = self.group.raft.metrics().borrow().clone();
         let leader = metrics.current_leader?;
@@ -239,6 +244,10 @@ impl Leadership {
 
     pub fn leader_address(&self) -> Option<String> {
         self.0.leader_address()
+    }
+
+    pub fn leader_member(&self) -> Option<NodeId> {
+        self.0.leader_member()
     }
 
     pub fn changes(&self) -> watch::Receiver<bool> {

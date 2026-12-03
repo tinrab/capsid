@@ -207,12 +207,17 @@ pub(crate) async fn cluster_initialize(
     if let Some(config) = request.libp2p {
         state.cluster.configure_peer(config).await?;
     }
-    Ok(Json(
+
+    let info = state
+        .cluster
+        .initialize(node.id, request.endpoint, request.control_transport)
+        .await?;
+    if let Some(api) = request.api_listen.or(state.api_listen) {
         state
-            .cluster
-            .initialize(node.id, request.endpoint, request.control_transport)
-            .await?,
-    ))
+            .call(control::RecordApi { node: node.id, api })
+            .await?;
+    }
+    Ok(Json(info))
 }
 
 pub(crate) async fn cluster_token(

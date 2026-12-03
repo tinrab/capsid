@@ -82,6 +82,12 @@ pub(crate) enum HostCommand {
 
         #[arg(long)]
         address: SocketAddr,
+
+        // Where this controller's daemon will serve the network API; it is
+        // stored with the membership, and the daemon listens there unless
+        // its own `--api-listen` names another address.
+        #[arg(long)]
+        api_listen: Option<SocketAddr>,
     },
 
     #[command(flatten)]
@@ -155,8 +161,10 @@ async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
             state_dir,
             enrollment_file,
             address,
+            api_listen,
         } => {
-            let member = cluster::join_controller(&state_dir, &enrollment_file, address).await?;
+            let member =
+                cluster::join_controller(&state_dir, &enrollment_file, address, api_listen).await?;
             writeln!(output::stdout(), "joined as controller member {member}")?;
         }
         HostCommand::Membership(command) => {

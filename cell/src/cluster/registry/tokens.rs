@@ -60,6 +60,7 @@ impl Registry {
         token: &str,
         node: NodeId,
         address: SocketAddr,
+        api: Option<SocketAddr>,
         current: UnixMillis,
     ) -> Result<u64> {
         let hash = digest(token.as_bytes());
@@ -107,8 +108,14 @@ impl Registry {
             |r| r.get(0),
         )?;
         tx.execute(
-            "INSERT INTO controllers(member,node,address,join_token) VALUES(?1,?2,?3,?4)",
-            params![member, node, address.to_string(), hash],
+            "INSERT INTO controllers(member,node,address,api,join_token) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                member,
+                node,
+                address.to_string(),
+                api.map(|api| api.to_string()),
+                hash
+            ],
         )?;
         tx.commit()?;
         Ok(member as u64)

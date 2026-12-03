@@ -24,6 +24,10 @@ pub const DELEGATION_HEADER: &str = "x-cell-attachment-route";
 
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
+// The node of the leader a follower knows, which clients holding API
+// endpoints by node move to.
+pub const LEADER_NODE_HEADER: &str = "x-cell-leader-node";
+
 pub const TRANSFER_HEADER: &str = "x-cell-transfer";
 
 pub const SECRET_REQUEST_HEADER: &str = "x-cell-secret-request";

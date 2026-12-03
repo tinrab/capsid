@@ -16,7 +16,7 @@ pub mod peers;
 mod polling;
 pub(crate) mod private_services;
 pub mod proxy;
-mod registry;
+pub(crate) mod registry;
 pub(crate) mod secret_environment;
 pub(crate) mod sessions;
 mod transport;
@@ -24,6 +24,7 @@ pub(crate) mod workspaces;
 
 use std::{
     fs::{self, File},
+    net::SocketAddr,
     path::Path,
 };
 
@@ -81,6 +82,9 @@ pub struct InitRequest {
 
     #[serde(default)]
     pub control_transport: ControlTransport,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_listen: Option<SocketAddr>,
 }
 
 #[derive(Serialize, Deserialize)]

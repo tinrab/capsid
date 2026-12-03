@@ -5,12 +5,15 @@ use axum::{
 };
 use cell_identity::Identity;
 use cell_model::{
-    access::{ApiEndpoint, CreateTokenRequest, Created, Token, Whoami},
+    access::{CreateTokenRequest, Created, Token, Whoami},
     api::route,
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
-use super::{ApiState, control::projects as control};
+use super::{
+    ApiState,
+    control::{cluster, projects as control},
+};
 use crate::{
     access::{CreateToken, InspectToken, ListTokens, RevokeToken},
     error::Result,
@@ -51,17 +54,9 @@ async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Proj
 async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
     let caller = state.caller()?.clone();
     let mut whoami = state.call(control::Identify { caller }).await?;
-    // This controller's own network API; credentials list the others.
     if let Some(identity) = Identity::load_if_present(&state.root)? {
         whoami.controller = Some(identity.node);
-        whoami.api_endpoints = state
-            .api_listen
-            .map(|address| ApiEndpoint {
-                node: identity.node,
-                address: address.to_string(),
-            })
-            .into_iter()
-            .collect();
+        whoami.api_endpoints = state.call(cluster::ApiEndpoints).await?;
     }
     Ok(Json(whoami))
 }

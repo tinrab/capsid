@@ -73,12 +73,10 @@ def main():
             report,
             args.diagnostic_unjailed,
             args.assets,
-            daemon_args=(
-                "--registry-http-loopback",
-                registry.authority,
-                "--api-listen",
-                api,
-            ),
+            # No `--api-listen`: each daemon serves the network API at the
+            # address its membership stores, from `cluster init` or
+            # `node join-controller`.
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
         controller.address = free_endpoint()
         controller.api = api
@@ -221,7 +219,9 @@ def main():
     try:
         first = controllers[0]
         first.start()
-        first.command("cluster", "init", "--endpoint", first.address)
+        first.command(
+            "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
+        )
         image = f"{registry.authority}/test/app:latest"
         for controller in controllers[1:]:
             enrollment = root / f"{controller.root.name}.json"
@@ -239,6 +239,8 @@ def main():
                     enrollment,
                     "--address",
                     controller.address,
+                    "--api-listen",
+                    controller.api,
                 ],
                 capture_output=True,
                 check=True,
@@ -291,6 +293,48 @@ def main():
         with_token("project", "create", "before-failover")
         assert "before-failover" in projects(current)
         checked("a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader")
+
+        # A context made from credentials that name one controller learns
+        # the others from `whoami`.
+        single = root / "single-credentials.json"
+        current.command(
+            "token",
+            "create",
+            "single",
+            "--cluster",
+            "--credentials",
+            single,
+            *servers[:2],
+        )
+        config = root / "client-config"
+        config.mkdir(mode=0o700)
+        context_env = {**current.environment, "CELL_CONFIG_DIR": str(config)}
+        context_env.pop("CELL_CREDENTIALS", None)
+
+        def in_context(*argv):
+            return subprocess.run(
+                [current.cell, "--context", "ha", *map(str, argv)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+                env=context_env,
+            )
+
+        subprocess.run(
+            [current.cell, "context", "add", "ha", "--credentials", single],
+            capture_output=True,
+            check=True,
+            timeout=30,
+            env=context_env,
+        )
+        endpoints = json.loads(in_context("--json", "whoami").stdout)["api_endpoints"]
+        assert sorted(endpoint["address"] for endpoint in endpoints) == sorted(
+            controller.api for controller in controllers
+        ), endpoints
+        kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
+        assert len(kept["servers"]) == 3, kept["servers"]
+        checked("controllers_store_their_api_addresses_and_whoami_refreshes_a_context")
 
         worker, node = enroll(
             first,

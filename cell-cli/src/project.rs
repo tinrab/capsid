@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, io::Write, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use cell::error::{Error, Result};
 use cell_client::{Client, Credentials, Server};
@@ -517,8 +523,101 @@ pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) ->
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn whoami(client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn whoami(client: &Client, kept: Option<&Path>, json: bool) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
+    if let Some(path) = kept
+        && refresh_servers(path, &whoami)?
+    {
+        eprintln!("updated the context's controller endpoints");
+    }
+
     output::describe(json, &whoami)?;
     Ok(ExitCode::SUCCESS)
+}
+
+// Rewrites the servers of kept credentials to the controllers' current API
+// endpoints; returns whether they changed.
+fn refresh_servers(path: &Path, whoami: &Whoami) -> Result<bool> {
+    if whoami.api_endpoints.is_empty() {
+        return Ok(false);
+    }
+
+    let mut credentials = Credentials::read(path)?;
+    let servers: Vec<Server> = whoami
+        .api_endpoints
+        .iter()
+        .map(|endpoint| Server {
+            node: endpoint.node,
+            address: endpoint.address.clone(),
+        })
+        .collect();
+    if credentials.servers == servers {
+        return Ok(false);
+    }
+
+    credentials.servers = servers;
+    // Replaced whole, with the same owner-only mode the first copy has.
+    cell_host::atomic_json(path, &credentials)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use cell_client::{Credentials, Server};
+    use cell_model::{
+        NodeId,
+        access::{ApiEndpoint, Principal, Whoami},
+    };
+
+    use super::refresh_servers;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_whoami_rewrites_kept_credentials_when_the_controllers_change() -> Result {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("team.json");
+        let old = Server {
+            node: NodeId::new(),
+            address: "192.0.2.10:7443".into(),
+        };
+        Credentials::create("certificate".into(), vec![old], "cell_secret".into(), None)
+            .write(&path)?;
+        let endpoints = vec![
+            ApiEndpoint {
+                node: NodeId::new(),
+                address: "192.0.2.11:7443".into(),
+            },
+            ApiEndpoint {
+                node: NodeId::new(),
+                address: "192.0.2.12:7443".into(),
+            },
+        ];
+        let whoami = Whoami {
+            principal: Principal::Root,
+            project: None,
+            role: None,
+            cluster_admin: true,
+            expires_at: None,
+            controller: None,
+            api_endpoints: endpoints.clone(),
+        };
+        assert!(refresh_servers(&path, &whoami)?);
+        let kept = Credentials::read(&path)?;
+        assert_eq!(kept.token, "cell_secret");
+        assert_eq!(
+            kept.servers
+                .iter()
+                .map(|server| (server.node, server.address.as_str()))
+                .collect::<Vec<_>>(),
+            endpoints
+                .iter()
+                .map(|endpoint| (endpoint.node, endpoint.address.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert!(!refresh_servers(&path, &whoami)?);
+        Ok(())
+    }
 }

@@ -1,10 +1,11 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -16,8 +17,8 @@ use axum::{
 };
 use cell_host::diagnostic;
 use cell_model::{
-    RuntimeMode,
-    api::{FOLLOWER_HEADER, VERSION, VERSION_HEADER},
+    NodeId, RuntimeMode,
+    api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
 use cell_protocol::ErrorReport;
 use cell_store::{Commits, Leadership};
@@ -27,6 +28,7 @@ use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
+    control::cluster::{ApiEndpoints, MemberNode},
     egress, groups, images, instances, ledgers, network, networks, pools, projects,
     registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
@@ -84,13 +86,13 @@ pub(crate) async fn serve(
         api_listen: config.api_listen,
         open_sessions: Arc::default(),
         transfers: Arc::default(),
+        delegations: Arc::default(),
         caller: None,
     };
-    let network = config.api_listen.map(|address| {
+    let network = {
         let app = router(state.clone(), config.leadership.clone(), Transport::Network);
-        let root = Arc::clone(&state.root);
-        tokio::spawn(serve_network(address, root, app))
-    });
+        tokio::spawn(serve_network(config.api_listen, state.clone(), app))
+    };
     let app = router(state, config.leadership, Transport::Unix);
     let result = axum::serve(
         listener,
@@ -98,14 +100,19 @@ pub(crate) async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
-    if let Some(network) = network {
-        network.abort();
-    }
+    network.abort();
     Ok(result?)
 }
 
-async fn serve_network(address: SocketAddr, root: Arc<PathBuf>, app: Router) {
-    let identity = network::identity(&root).await;
+// Serves the network API once the cluster identity exists, on the daemon's
+// `--api-listen` address or else the one stored with its membership by
+// `cluster init` or `node join-controller`.
+async fn serve_network(flag: Option<SocketAddr>, state: ApiState, app: Router) {
+    let identity = network::identity(&state.root).await;
+    let address = match flag {
+        Some(address) => address,
+        None => stored_api(&state, identity.node).await,
+    };
     let listener = match network::Listener::bind(address, &identity).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -120,6 +127,26 @@ async fn serve_network(address: SocketAddr, root: Arc<PathBuf>, app: Router) {
     .await
     {
         diagnostic::error!("network API on {address}: {error}");
+    }
+}
+
+// Waits for this controller's membership to name its API address; a daemon
+// whose membership names none never serves the network API.
+async fn stored_api(state: &ApiState, node: NodeId) -> SocketAddr {
+    loop {
+        let stored = state.controller.call(ApiEndpoints).await.map(|endpoints| {
+            endpoints
+                .into_iter()
+                .find(|endpoint| endpoint.node == node)
+                .and_then(|endpoint| endpoint.address.parse().ok())
+        });
+        match stored {
+            Ok(Some(address)) => return address,
+            Ok(None) => {}
+            Err(error) => diagnostic::warning!("network API address: {}", error.report()),
+        }
+
+        tokio::time::sleep(API_ADDRESS_POLL).await;
     }
 }
 
@@ -156,6 +183,8 @@ pub(crate) async fn bind(socket: &Path) -> Result<UnixListener> {
 fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
     let authenticating = state.clone();
     let recording = state.clone();
+    let following = state.clone();
+    let leaders = Arc::new(Leaders::default());
     Router::new()
         .merge(cluster::routes())
         .merge(workspaces::routes())
@@ -188,17 +217,64 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))
         .layer(middleware::from_fn(move |request, next| {
-            mark_follower(leadership.clone(), request, next)
+            mark_follower(
+                following.clone(),
+                leadership.clone(),
+                Arc::clone(&leaders),
+                request,
+                next,
+            )
         }))
         .with_state(state)
 }
 
-async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> Response {
+// A controller without a stored API address checks again this often, for an
+// address `cluster init` records just after the identity appears.
+const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
+
+// Consensus members keep their node for as long as they are members, so the
+// lookup is cached.
+#[derive(Default)]
+struct Leaders(Mutex<HashMap<u64, NodeId>>);
+
+impl Leaders {
+    async fn node(&self, state: &ApiState, member: u64) -> Option<NodeId> {
+        if let Some(node) = cell_host::lock(&self.0).get(&member) {
+            return Some(*node);
+        }
+
+        let node = state
+            .controller
+            .call(MemberNode { member })
+            .await
+            .ok()
+            .flatten()?;
+        cell_host::lock(&self.0).insert(member, node);
+        Some(node)
+    }
+}
+
+async fn mark_follower(
+    state: ApiState,
+    leadership: Leadership,
+    leaders: Arc<Leaders>,
+    request: Request,
+    next: Next,
+) -> Response {
     let mut response = next.run(request).await;
-    if leadership.follows()
-        && let Ok(value) = HeaderValue::from_str(&leadership.leader_address().unwrap_or_default())
-    {
+    if !leadership.follows() {
+        return response;
+    }
+
+    if let Ok(value) = HeaderValue::from_str(&leadership.leader_address().unwrap_or_default()) {
         response.headers_mut().insert(FOLLOWER_HEADER, value);
+    }
+
+    if let Some(member) = leadership.leader_member()
+        && let Some(node) = leaders.node(&state, member).await
+        && let Ok(value) = HeaderValue::from_str(&node.to_string())
+    {
+        response.headers_mut().insert(LEADER_NODE_HEADER, value);
     }
     response
 }

@@ -9,7 +9,7 @@ use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 pub(crate) use bindings::authorize_peer;
 use cell_host::StateLayout;
 use cell_identity::Identity;
-use cell_model::{NodeId, cluster::Endpoint};
+use cell_model::{NodeId, access::ApiEndpoint, cluster::Endpoint};
 use cell_store::{Authority, ControllerStore, FIRST_MEMBER, ReplicatedConnection, registry_path};
 pub(crate) use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
@@ -21,6 +21,31 @@ use crate::error::{Error, Result};
 pub(crate) struct Registry {
     pub(crate) connection: ReplicatedConnection,
     pub(crate) identity: Arc<Identity>,
+}
+
+// The network API of each controller that serves one, in member order.
+pub(crate) fn api_endpoints(connection: &Connection) -> Result<Vec<ApiEndpoint>> {
+    let mut statement = connection
+        .prepare("SELECT node, api FROM controllers WHERE api IS NOT NULL ORDER BY member")?;
+    let endpoints = statement
+        .query_map([], |row| {
+            Ok(ApiEndpoint {
+                node: row.get(0)?,
+                address: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(endpoints)
+}
+
+pub(crate) fn controller_node(connection: &Connection, member: u64) -> Result<Option<NodeId>> {
+    Ok(connection
+        .query_row(
+            "SELECT node FROM controllers WHERE member=?1",
+            [member as i64],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
@@ -105,6 +130,24 @@ impl Registry {
             tx.commit()?;
         }
         Self::open(authority, identity.clone()).map(|_| ())
+    }
+
+    // Records where a controller serves the network API, so that clients
+    // and followers can name it.
+    pub(crate) fn record_api(&mut self, node: NodeId, api: SocketAddr) -> Result<()> {
+        let tx = self.connection.write()?;
+        let changed = tx.execute(
+            "UPDATE controllers SET api=?2 WHERE node=?1",
+            params![node, api.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(Error::not_found(
+                "controller is not a member of this cluster",
+            ));
+        }
+
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn initialized(root: &Path) -> Result<bool> {

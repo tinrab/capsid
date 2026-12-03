@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -45,6 +46,11 @@ pub(crate) enum Command {
 
         #[arg(long)]
         control_transport: Option<ControlTransport>,
+
+        // The network API address to record for this controller; the
+        // daemon's `--api-listen` is used when this is absent.
+        #[arg(long)]
+        api_listen: Option<SocketAddr>,
     },
 
     Inspect,
@@ -173,7 +179,18 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             endpoint,
             peer_config,
             control_transport,
-        } => init(client, endpoint, peer_config, control_transport, json).await?,
+            api_listen,
+        } => {
+            init(
+                client,
+                endpoint,
+                peer_config,
+                control_transport,
+                api_listen,
+                json,
+            )
+            .await?
+        }
         Command::Relays => {
             let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
             output::describe(json, &relays)?;
@@ -296,6 +313,7 @@ async fn init(
     endpoint: Endpoint,
     peer_config: Option<PathBuf>,
     control_transport: Option<ControlTransport>,
+    api_listen: Option<SocketAddr>,
     json: bool,
 ) -> Result<()> {
     let libp2p = match peer_config {
@@ -311,6 +329,7 @@ async fn init(
         endpoint,
         libp2p,
         control_transport,
+        api_listen,
     };
     let info: Info = client.post(route::CLUSTER, &request).await?;
     output::describe(json, &info)?;

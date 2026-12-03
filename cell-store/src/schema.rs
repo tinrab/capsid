@@ -465,6 +465,7 @@ const REGISTRY: &str = "
         member INTEGER PRIMARY KEY CHECK(member > 0),
         node TEXT UNIQUE NOT NULL,
         address TEXT NOT NULL,
+        api TEXT,
         join_token TEXT UNIQUE
     );";
 

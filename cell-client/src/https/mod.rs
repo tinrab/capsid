@@ -147,9 +147,13 @@ impl Https {
         self.servers.len()
     }
 
-    // Moves to the next controller after a follower refused a request.
-    pub(crate) fn rotate(&self) {
-        let next = (self.current.load(Ordering::Relaxed) + 1) % self.servers.len();
+    // After a follower refused a request: moves to the leader it named when
+    // the credentials list that node, otherwise to the next controller. The
+    // client keeps using that controller for its later requests.
+    pub(crate) fn follow(&self, leader: Option<NodeId>) {
+        let next = leader
+            .and_then(|node| self.servers.iter().position(|server| server.node == node))
+            .unwrap_or_else(|| (self.current.load(Ordering::Relaxed) + 1) % self.servers.len());
         self.current.store(next, Ordering::Relaxed);
     }
 

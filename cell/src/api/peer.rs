@@ -18,6 +18,9 @@ pub(crate) async fn data(
         ));
     }
 
+    state
+        .delegations
+        .admit(&state.caller()?.principal, node, peer)?;
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;

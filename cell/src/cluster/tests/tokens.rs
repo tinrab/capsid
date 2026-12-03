@@ -197,3 +197,49 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     );
     Ok(())
 }
+
+#[test]
+fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> Result {
+    let root = tempfile::tempdir()?;
+    let authority = Authority::isolated(&root.path().controller_db())?;
+    let identity = initialize(
+        root.path(),
+        &authority,
+        NodeId::new(),
+        endpoint()?,
+        ControlTransport::Tcp,
+    )?;
+    let mut registry = Registry::open(&authority, identity.clone())?;
+    assert!(registry::api_endpoints(&registry.connection)?.is_empty());
+    let first_api: SocketAddr = "127.0.0.1:7443".parse()?;
+    registry.record_api(identity.node, first_api)?;
+    assert!(registry.record_api(NodeId::new(), first_api).is_err());
+
+    let current = UnixMillis::now();
+    let grant = registry.token(Role::Controller, 60, current)?;
+    let joined = NodeId::new();
+    let second_api: SocketAddr = "127.0.0.2:7443".parse()?;
+    let member = registry.join_controller(
+        &grant.token,
+        joined,
+        "127.0.0.2:7000".parse()?,
+        Some(second_api),
+        current,
+    )?;
+    let endpoints = registry::api_endpoints(&registry.connection)?;
+    assert_eq!(
+        endpoints
+            .iter()
+            .map(|endpoint| (endpoint.node, endpoint.address.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (identity.node, "127.0.0.1:7443"),
+            (joined, "127.0.0.2:7443")
+        ]
+    );
+    assert_eq!(
+        registry::controller_node(&registry.connection, member)?,
+        Some(joined)
+    );
+    Ok(())
+}

@@ -147,7 +147,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Token(command) => connected(target, async |client| {
             project::token(command, client, json).await
         }),
-        Commands::Whoami => connected(target, async |client| project::whoami(client, json).await),
+        Commands::Whoami => {
+            let kept = context::kept_credentials(target.context, target.socket);
+            connected(target, async |client| {
+                project::whoami(client, kept.as_deref(), json).await
+            })
+        }
         Commands::Activity(args) => connected(target, async |client| {
             project::activity(args, client, json).await
         }),

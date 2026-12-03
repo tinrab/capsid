@@ -1,12 +1,19 @@
+use std::{net::SocketAddr, sync::Arc};
+
+use cell_identity::Identity;
 use cell_model::{
     IdempotentRequest, NodeId, RequestId,
+    access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
     failure::{Loss, LostWorker},
 };
-use cell_store::{ControllerStatus, node::Report};
+use cell_store::{ControllerStatus, ReplicatedConnection, node::Report};
 
 use crate::{
-    cluster::controllers,
+    cluster::{
+        controllers,
+        registry::{self, Registry},
+    },
     controller::{Context, Request},
     error::Result,
 };
@@ -31,6 +38,57 @@ impl Request for RemoveController {
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<ControllerStatus> {
         controllers::remove(root, store, self.member)?;
         Ok(store.controllers())
+    }
+}
+
+// Stores where a controller serves the network API, with its membership.
+pub(crate) struct RecordApi {
+    pub(crate) node: NodeId,
+
+    pub(crate) api: SocketAddr,
+}
+
+impl Request for RecordApi {
+    type Reply = ();
+
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<()> {
+        let identity = Arc::new(Identity::load(root)?);
+        Registry::open(&store.authority(), identity)?.record_api(self.node, self.api)
+    }
+}
+
+// The network API endpoints of every controller, for `whoami` and clients
+// that follow the leader; empty before the cluster exists.
+pub(crate) struct ApiEndpoints;
+
+impl Request for ApiEndpoints {
+    type Reply = Vec<ApiEndpoint>;
+
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Vec<ApiEndpoint>> {
+        if Identity::load_if_present(root)?.is_none() {
+            return Ok(Vec::new());
+        }
+
+        let connection = ReplicatedConnection::open_registry(&store.authority())?;
+        registry::api_endpoints(&connection)
+    }
+}
+
+// The node of a consensus member, so a follower can name its leader.
+pub(crate) struct MemberNode {
+    pub(crate) member: u64,
+}
+
+impl Request for MemberNode {
+    type Reply = Option<NodeId>;
+
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Option<NodeId>> {
+        if Identity::load_if_present(root)?.is_none() {
+            return Ok(None);
+        }
+
+        let connection = ReplicatedConnection::open_registry(&store.authority())?;
+        registry::controller_node(&connection, self.member)
     }
 }
 

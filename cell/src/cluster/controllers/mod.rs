@@ -31,6 +31,8 @@ pub(crate) struct JoinRequest {
     token: String,
     node: NodeId,
     address: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api: Option<SocketAddr>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +111,7 @@ pub(crate) fn join(
         &request.token,
         request.node,
         request.address,
+        request.api,
         UnixMillis::now(),
     )?;
     registry
@@ -128,11 +131,12 @@ pub async fn join_controller(
     root: &Path,
     enrollment_file: &Path,
     address: SocketAddr,
+    api: Option<SocketAddr>,
 ) -> Result<u64> {
     let grant: super::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
     let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
-    join_cluster(root, &grant, node, address).await
+    join_cluster(root, &grant, node, address, api).await
 }
 
 async fn join_cluster(
@@ -140,6 +144,7 @@ async fn join_cluster(
     grant: &super::Grant,
     node: NodeId,
     address: SocketAddr,
+    api: Option<SocketAddr>,
 ) -> Result<u64> {
     if grant.role != Role::Controller {
         return Err(Error::invalid("joining requires a controller credential"));
@@ -158,6 +163,7 @@ async fn join_cluster(
             token: grant.token.clone(),
             node,
             address,
+            api,
         },
     )
     .await?;

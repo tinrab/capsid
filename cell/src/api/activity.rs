@@ -56,6 +56,17 @@ fn entry(caller: &Caller, method: &Method, route: String, path: String, status: 
 // Records a mutating request once it is answered. Recording goes through the
 // control queue without waiting, so it never delays or fails the request.
 pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Response {
+    observe(request, next, |entry| {
+        if let Err(error) = state.controller.send(control::Record { entry }) {
+            cell_host::diagnostic_warning!("API activity was not recorded: {error}");
+        }
+    })
+    .await
+}
+
+// Builds the entry from the request line, the matched route, the caller, and
+// the status; it never reads the body or the query, which can carry secrets.
+async fn observe(request: Request, next: Next, sink: impl FnOnce(Entry)) -> Response {
     let method = request.method().clone();
     let pattern = request
         .extensions()
@@ -71,20 +82,83 @@ pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Res
         return response;
     }
 
-    let entry = entry(&caller, &method, route, path, response.status().as_u16());
-    if let Err(error) = state.controller.send(control::Record { entry }) {
-        cell_host::diagnostic_warning!("API activity was not recorded: {error}");
-    }
+    sink(entry(
+        &caller,
+        &method,
+        route,
+        path,
+        response.status().as_u16(),
+    ));
     response
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::http::Method;
-    use cell_model::{Category, api::route};
+    use std::sync::{Arc, Mutex};
 
-    use super::{entry, recorded};
-    use crate::access::Caller;
+    use axum::{
+        Json, Router,
+        extract::Request,
+        http::Method,
+        middleware::{self, Next},
+        routing::post,
+    };
+    use cell_model::{Category, activity::Entry, api::route};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    use super::{entry, observe, recorded};
+    use crate::{access::Caller, testing::Result};
+
+    #[tokio::test]
+    async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {
+        let entries = Arc::new(Mutex::new(Vec::<Entry>::new()));
+        let recorded = Arc::clone(&entries);
+        let app = Router::new()
+            .route(
+                route::VOLUMES,
+                post(|Json(body): Json<serde_json::Value>| async move { Json(body) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let recorded = Arc::clone(&recorded);
+                observe(request, next, move |entry| {
+                    cell_host::lock(&recorded).push(entry);
+                })
+            }))
+            .route_layer(middleware::from_fn(
+                |mut request: Request, next: Next| async move {
+                    request.extensions_mut().insert(Arc::new(Caller::root()));
+                    next.run(request).await
+                },
+            ));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let body = r#"{"secret":"body-secret-value"}"#;
+        let mut stream = TcpStream::connect(address).await?;
+        stream
+            .write_all(
+                format!(
+                    "POST {}?token=query-secret-value HTTP/1.1\r\nhost: cell\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    route::VOLUMES,
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await?;
+        assert!(reply.contains("body-secret-value"), "{reply}");
+
+        let stored = serde_json::to_string(&*cell_host::lock(&entries))?;
+        assert_eq!(cell_host::lock(&entries).len(), 1);
+        assert!(stored.contains(route::VOLUMES), "{stored}");
+        assert!(!stored.contains("secret-value"), "{stored}");
+        Ok(())
+    }
 
     #[test]
     fn test_only_mutating_requests_outside_internal_routes_are_recorded() {
