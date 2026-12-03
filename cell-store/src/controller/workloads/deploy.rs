@@ -227,6 +227,7 @@ fn declare(tx: &Transaction<'_>, spec: &Spec) -> Result<Workload, StoreError> {
         revision: RevisionId::new(),
         state: Lifecycle::Active,
         job: (spec.template.kind == Kind::Job).then(JobRunId::new),
+        schedule: None,
         replicas: Vec::new(),
         desired_replicas: spec.replicas,
     };

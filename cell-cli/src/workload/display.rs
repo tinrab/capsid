@@ -62,6 +62,26 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
         inspection.workload.id,
         workload_state_name(&inspection.workload)
     )?;
+    if let Some(job) = &inspection.revision.spec.job
+        && let Some(pattern) = &job.schedule
+        && let Some(state) = &inspection.workload.schedule
+    {
+        let next = state
+            .next_slot
+            .map_or_else(|| "-".to_owned(), |slot| slot.as_ms().to_string());
+        writeln!(
+            out,
+            "schedule	{pattern}	timezone={}	last_slot_ms={}	next_slot_ms={next}	started={}	skipped={}	pending={}",
+            job.timezone.as_deref().unwrap_or("UTC"),
+            state.last_slot.as_ms(),
+            state.started,
+            state.skipped,
+            state.pending,
+        )?;
+        if let Some(blocked) = &state.blocked {
+            writeln!(out, "schedule_blocked	{blocked}")?;
+        }
+    }
     if let Some(http) = inspection
         .publication
         .as_ref()

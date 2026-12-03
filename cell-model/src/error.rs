@@ -140,6 +140,12 @@ pub enum Error {
 
     #[error("invalid OCI value")]
     Oci(#[from] cell_oci_spec::ValidationError),
+
+    #[error("invalid job schedule: {0}")]
+    Schedule(#[from] croner::CronError),
+
+    #[error("invalid job time zone: {0}")]
+    TimeZone(#[from] jiff::Error),
 }
 
 impl Error {
@@ -161,7 +167,11 @@ impl Error {
             Self::Unsupported(_) => Category::Unsupported,
             Self::Internal(_) | Self::Encoding(_) => Category::Internal,
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) | Self::Digest(_) | Self::Oci(_) => Category::InvalidInput,
+            Self::Protocol(_)
+            | Self::Digest(_)
+            | Self::Oci(_)
+            | Self::Schedule(_)
+            | Self::TimeZone(_) => Category::InvalidInput,
         }
     }
 }

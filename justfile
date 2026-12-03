@@ -145,6 +145,11 @@ test-sandboxes *args:
 test-web *args:
     {{ python }} scripts/test_web.py "$@"
 
+# Run scheduled jobs from the Python SDK: repeated slots, skipped overlaps, retry now, and redeploys.
+[positional-arguments]
+test-schedules *args:
+    {{ python }} scripts/test_schedules.py "$@"
+
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
 test-snapshots *args:

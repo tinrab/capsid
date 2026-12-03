@@ -432,11 +432,13 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         max_attempts: 3,
         backoff_ms: 100,
         timeout_ms: Some(100),
+        ..Settings::default()
     };
     let step = Step {
         run: &current,
         instance: &instance,
         settings: &settings,
+        replaced: false,
     };
     step.finish(
         &mut fixture.context(1000)?,

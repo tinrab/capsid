@@ -423,6 +423,9 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobRunId>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<crate::job::schedule::State>,
+
     pub replicas: Vec<Replica>,
 
     pub desired_replicas: u16,

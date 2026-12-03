@@ -267,6 +267,7 @@ mod tests {
             template_generation: 1,
             update: Default::default(),
             job: Some(id),
+            schedule: None,
             replicas: vec![Replica {
                 failure: None,
                 generation: 1,

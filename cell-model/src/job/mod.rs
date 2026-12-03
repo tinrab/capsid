@@ -1,4 +1,5 @@
 pub mod group;
+pub mod schedule;
 
 use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,15 @@ pub struct Settings {
     pub backoff_ms: u64,
 
     pub timeout_ms: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+
+    #[serde(skip_serializing_if = "schedule::Concurrency::is_skip")]
+    pub concurrency: schedule::Concurrency,
 }
 
 impl Default for Settings {
@@ -41,6 +51,9 @@ impl Default for Settings {
             max_attempts: 1,
             backoff_ms: 1000,
             timeout_ms: None,
+            schedule: None,
+            timezone: None,
+            concurrency: schedule::Concurrency::Skip,
         }
     }
 }
@@ -58,7 +71,22 @@ impl Settings {
                 "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
             ));
         }
+        if self.schedule.is_none()
+            && (self.timezone.is_some() || !self.concurrency.is_skip())
+        {
+            return Err(Error::invalid(
+                "job timezone and concurrency apply only with a schedule",
+            ));
+        }
+        self.scheduled()?;
         Ok(())
+    }
+
+    pub fn scheduled(&self) -> Result<Option<schedule::Schedule>> {
+        self.schedule
+            .as_deref()
+            .map(|pattern| schedule::Schedule::create(pattern, self.timezone.as_deref()))
+            .transpose()
     }
 
     pub fn permits_retry(&self, result: &Outcome, attempts: u16) -> bool {

@@ -164,6 +164,9 @@ class App:
         env=None,
         secrets=None,
         warm=0,
+        schedule=None,
+        timezone=None,
+        concurrency="skip",
     ):
         """Declare a remote function.
 
@@ -173,7 +176,15 @@ class App:
         `timeout` (seconds) stops a call that runs longer. `secrets` maps
         environment names to `cell secret` references (`UUID:REVISION`).
         `warm` keeps that many sandboxes booted while `app.run()` is open.
+
+        `schedule` is a cron pattern, with an optional leading seconds field;
+        `app.deploy()` deploys the function as a job that the controller runs
+        with no arguments at each slot in `timezone` (UTC by default). Deploying
+        runs it once. `concurrency` says what a slot does while the last run
+        is still going: `skip` it, `queue` one run after it, or `replace` it.
         """
+        if schedule is None and (timezone or concurrency != "skip"):
+            raise ValueError("timezone and concurrency apply only with a schedule")
         if not 0 <= warm <= MAX_POOL:
             raise ValueError(f"warm takes 0 to {MAX_POOL} sandboxes")
         if warm and secrets:
@@ -198,8 +209,10 @@ class App:
             warm=warm,
         )
 
+        scheduled = schedule and Schedule(schedule, timezone, concurrency)
+
         def declare(function):
-            declared = Function(self, function, options)
+            declared = Function(self, function, options, scheduled)
             self.functions[function.__qualname__] = declared
             return declared
 
@@ -253,13 +266,17 @@ class App:
         return declare
 
     def deploy(self):
-        """Push the code and deploy the web endpoints, which keep running after this process.
+        """Push the code and deploy the web endpoints and scheduled functions.
 
-        Returns the endpoint URLs by function name.
+        Both keep running after this process. Returns the endpoint URLs by
+        function name.
         """
         self._prepare_code()
         for endpoint in self.endpoints.values():
             endpoint._deploy()
+        for function in self.functions.values():
+            if function.schedule:
+                function._deploy_schedule()
         return {name: endpoint.url for name, endpoint in self.endpoints.items()}
 
     @classmethod
@@ -446,11 +463,35 @@ class App:
 class Function:
     """A declared function: call it locally, or with `.remote`, `.spawn`, or `.map`."""
 
-    def __init__(self, app, function, options):
+    def __init__(self, app, function, options, schedule=None):
         self.app = app
         self.function = function
         self.options = options
+        self.schedule = schedule
         functools.update_wrapper(self, function)
+
+    @property
+    def workload(self):
+        return _workload_stem(self.app.name, self.__name__)
+
+    def _deploy_schedule(self):
+        import tempfile
+
+        bundles, environment = self._prepare((), {})
+        # A job's instance keeps the definition it was created with, so new
+        # code takes a new workload; its schedule starts again from now.
+        if _exists(self.app.cli, self.workload):
+            self.app.cli.output("workload", "rm", self.workload, timeout=STOP_TIMEOUT)
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="cell-schedule-", suffix=".toml"
+        ) as file:
+            file.write(
+                _job_definition(
+                    self, self.workload, bundles, environment, self.schedule
+                )
+            )
+            file.flush()
+            self.app.cli.json("deploy", "--detach", file.name, timeout=DEPLOY_TIMEOUT)
 
     def __call__(self, *args, **kwargs):
         return self.function(*args, **kwargs)
@@ -756,50 +797,73 @@ class _Group:
         )
 
     def _definition(self, member, bundles, environment):
-        options = self.function.options
-        app = self.function.app
-        source = app._source(options)
-        if source[0] == "--template":
-            source_line = f"template = {json.dumps(source[1])}"
-        else:
-            source_line = f"image = {json.dumps(source[0])}"
-        lines = [
-            f"name = {json.dumps(member)}",
-            'kind = "job"',
-            source_line,
-            f"egress = {json.dumps(options.egress)}",
-            f"argv = {json.dumps(RUNNER)}",
-            f"working_directory = {json.dumps(CODE)}",
-            "[environment]",
-            *(
-                f"{json.dumps(k)} = {json.dumps(v)}"
-                for k, v in {**options.environment, **environment}.items()
-            ),
-        ]
-        for mount in bundles:
-            identity, target = mount.rsplit(":", 1)
-            lines += [
-                "[[bundles]]",
-                f"bundle = {json.dumps(identity)}",
-                f"target = {json.dumps(target)}",
-            ]
+        return _job_definition(self.function, member, bundles, environment)
+
+
+def _job_definition(function, name, bundles, environment, schedule=None):
+    options = function.options
+    app = function.app
+    source = app._source(options)
+    if source[0] == "--template":
+        source_line = f"template = {json.dumps(source[1])}"
+    else:
+        source_line = f"image = {json.dumps(source[0])}"
+    lines = [
+        f"name = {json.dumps(name)}",
+        'kind = "job"',
+        source_line,
+        f"egress = {json.dumps(options.egress)}",
+        f"argv = {json.dumps(RUNNER)}",
+        f"working_directory = {json.dumps(CODE)}",
+        "[environment]",
+        *(
+            f"{json.dumps(k)} = {json.dumps(v)}"
+            for k, v in {**options.environment, **environment}.items()
+        ),
+    ]
+    for mount in bundles:
+        identity, target = mount.rsplit(":", 1)
         lines += [
-            "[resources]",
-            f"vcpus = {options.cpus}",
-            f"memory_mib = {options.memory_mib}",
-            f"writable_mib = {options.writable_mib}",
+            "[[bundles]]",
+            f"bundle = {json.dumps(identity)}",
+            f"target = {json.dumps(target)}",
+        ]
+    lines += [
+        "[resources]",
+        f"vcpus = {options.cpus}",
+        f"memory_mib = {options.memory_mib}",
+        f"writable_mib = {options.writable_mib}",
+    ]
+    if app.cluster:
+        lines += [
             "[placement]",
             'mode = "cluster"',
             "[placement.labels]",
             *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
-            "[job]",
-            f'retry = "{"on_failure" if options.retries else "never"}"',
-            f"max_attempts = {options.retries + 1}",
-            "backoff_ms = 100",
         ]
-        if options.timeout:
-            lines.append(f"timeout_ms = {int(options.timeout * 1000)}")
-        return "\n".join(lines) + "\n"
+    lines += [
+        "[job]",
+        f'retry = "{"on_failure" if options.retries else "never"}"',
+        f"max_attempts = {options.retries + 1}",
+        "backoff_ms = 100",
+    ]
+    if options.timeout:
+        lines.append(f"timeout_ms = {int(options.timeout * 1000)}")
+    if schedule:
+        lines.append(f"schedule = {json.dumps(schedule.pattern)}")
+        lines.append(f"concurrency = {json.dumps(schedule.concurrency)}")
+        if schedule.timezone:
+            lines.append(f"timezone = {json.dumps(schedule.timezone)}")
+    return "\n".join(lines) + "\n"
+
+
+class Schedule:
+    def __init__(self, pattern, timezone, concurrency):
+        if concurrency not in ("skip", "queue", "replace"):
+            raise ValueError("concurrency takes 'skip', 'queue', or 'replace'")
+        self.pattern = pattern
+        self.timezone = timezone
+        self.concurrency = concurrency
 
 
 class Endpoint:
@@ -894,6 +958,14 @@ class Endpoint:
 def _workload_stem(app, function):
     stem = re.sub(r"[^a-z0-9-]+", "-", f"{app}-{function}".lower()).strip("-")
     return f"{stem[:63]}-" if not function else stem[:63]
+
+
+def _exists(cli, workload):
+    try:
+        inspection = cli.json("workload", "inspect", workload)
+    except CliError:
+        return False
+    return inspection["workload"]["state"]["kind"] == "active"
 
 
 def _published_url(cli, workload):

@@ -1,11 +1,15 @@
 use cell_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId,
-    job::{Outcome, RetryPlan, RetryRequest, Run, State},
+    OperationKind, RequestId, WorkloadId,
+    job::{
+        Outcome, RetryPlan, RetryRequest, Run, State,
+        schedule::{self, Concurrency},
+    },
     restart::Origin,
-    time::BootTime,
+    time::{BootTime, UnixMillis},
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
+use cell_protocol::reason;
 use rusqlite::{Connection, params};
 
 use super::{
@@ -254,6 +258,20 @@ fn retry_instance(
     Ok(instance)
 }
 
+fn start_next(
+    connection: &Connection,
+    workload: &mut Workload,
+    current: &Run,
+    instance: &Instance,
+    now: &BootTime,
+) -> Result<JobRunId, StoreError> {
+    let next = retry_run(workload, current, instance, now);
+    insert(connection, &next)?;
+    super::job_groups::retry_member(connection, workload.id, next.id)?;
+    workload.job = Some(next.id);
+    Ok(next.id)
+}
+
 fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: &BootTime) -> Run {
     let previous = match &current.state {
         State::Unknown { reason, .. } => ObservedState::Unknown {
@@ -361,10 +379,7 @@ impl ControllerStore {
             ));
         }
 
-        let next = retry_run(&workload, &current, &instance, now);
-        insert(&tx, &next)?;
-        super::job_groups::retry_member(&tx, workload.id, next.id)?;
-        workload.job = Some(next.id);
+        let next = start_next(&tx, &mut workload, &current, &instance, now)?;
         workloads::save(&tx, &workload)?;
         receipts::insert(
             &tx,
@@ -373,12 +388,70 @@ impl ControllerStore {
             &workloads::Request::RetryJob {
                 target: target.into(),
                 workload: workload.id,
-                job: next.id,
+                job: next,
                 allow_unknown: request.allow_unknown,
             },
         )?;
         tx.commit()?;
         Ok(workload)
+    }
+
+    // Starts the run a schedule makes due, once: the slot is recorded in the
+    // same transaction, so a controller that takes over sees it handled.
+    pub fn schedule_job(
+        &mut self,
+        workload: WorkloadId,
+        now: UnixMillis,
+        boot: &BootTime,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.write()?;
+        let mut workload = workloads::find_by_id(&tx, workload)?;
+        let settings = workloads::revision(&tx, workload.revision)?.spec.job;
+        let (Some(settings), Some(id), Lifecycle::Active) = (settings, workload.job, workload.state)
+        else {
+            return Ok(());
+        };
+        let Some(schedule) = settings.scheduled()? else {
+            if workload.schedule.take().is_some() {
+                workloads::save(&tx, &workload)?;
+                tx.commit()?;
+            }
+            return Ok(());
+        };
+
+        let before = workload.schedule.clone();
+        let mut state = before.clone().unwrap_or(schedule::State {
+            last_slot: now,
+            ..Default::default()
+        });
+        let current = find(&tx, id)?;
+        let finished = matches!(current.state, State::Finished { .. });
+        if let Some(slot) = schedule.due(state.last_slot, now) {
+            state.last_slot = slot;
+            if finished || settings.concurrency != Concurrency::Skip {
+                state.pending = true;
+            } else {
+                state.skipped += 1;
+            }
+        }
+        if state.pending && finished {
+            match retry_instance(&tx, &workload, &current) {
+                Ok(instance) => {
+                    start_next(&tx, &mut workload, &current, &instance, boot)?;
+                    state.pending = false;
+                    state.started += 1;
+                    state.blocked = None;
+                }
+                Err(error) => state.blocked = Some(reason::of(&error)),
+            }
+        }
+        state.next_slot = schedule.next_after(state.last_slot.max(now));
+        if before.as_ref() != Some(&state) {
+            workload.schedule = Some(state);
+            workloads::save(&tx, &workload)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     pub fn stop_job(

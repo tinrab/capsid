@@ -2,7 +2,7 @@ use cell_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
     cluster::Labels,
     failure::{Retirement, Uncertainty},
-    job::{Outcome, RetryPlan, Run, Settings, State},
+    job::{Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
@@ -20,6 +20,8 @@ struct Step<'a> {
     run: &'a Run,
     instance: &'a Instance,
     settings: &'a Settings,
+    // A due run of a schedule with `concurrency = "replace"` waits for this one.
+    replaced: bool,
 }
 
 impl Step<'_> {
@@ -126,6 +128,10 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
+            context
+                .store
+                .schedule_job(workload.id, context.wall, &context.boot)?;
+            let workload = context.store.find_workload(workload.id)?;
             poll_workload(context, &workload)?;
         }
     }
@@ -164,6 +170,11 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
         run: &run,
         instance: &creation.instance,
         settings: &settings,
+        replaced: settings.concurrency == Concurrency::Replace
+            && workload
+                .schedule
+                .as_ref()
+                .is_some_and(|schedule| schedule.pending),
     };
     match &run.state {
         State::Pending => {
@@ -304,7 +315,7 @@ fn watch(
         instance,
         "finite job attempt changed outside its managed retry",
     )?;
-    if step.stop_requested(context.store)? {
+    if step.replaced || step.stop_requested(context.store)? {
         return step.stop(context.store, attempt);
     }
 

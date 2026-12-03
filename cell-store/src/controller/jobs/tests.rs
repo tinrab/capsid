@@ -167,9 +167,17 @@ fn setup_on(
     grouped: bool,
     worker: Option<cell_model::NodeId>,
 ) -> Result<(RequestId, Workload, Instance)> {
-    let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"batch","kind":"job","image":"hello","egress":"none"}),
-    )?;
+    let spec = serde_json::json!({"name":"batch","kind":"job","image":"hello","egress":"none"});
+    setup_spec(store, grouped, worker, spec)
+}
+
+fn setup_spec(
+    store: &mut ControllerStore,
+    grouped: bool,
+    worker: Option<cell_model::NodeId>,
+    spec: serde_json::Value,
+) -> Result<(RequestId, Workload, Instance)> {
+    let spec: Spec = serde_json::from_value(spec)?;
     let request = RequestId::new();
     let workload = if grouped {
         store.create_job_group(
@@ -594,5 +602,76 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
         store.find_job_run("batch", id)?.state,
         State::Unknown { started, .. } if started == deleted
     ));
+    Ok(())
+}
+
+fn scheduled(store: &mut ControllerStore, concurrency: &str) -> Result<Workload> {
+    let spec = serde_json::json!({
+        "name":"batch","kind":"job","image":"hello","egress":"none",
+        "job":{"schedule":"* * * * *","concurrency":concurrency},
+    });
+    Ok(setup_spec(store, false, None, spec)?.1)
+}
+
+const MINUTE: u64 = 60_000;
+
+fn minute(index: u64) -> UnixMillis {
+    UnixMillis::from_ms(1_800_000_000_000 - 1_800_000_000_000 % MINUTE + index * MINUTE + 1)
+}
+
+fn runs(store: &ControllerStore) -> Result<usize> {
+    Ok(store.list_job_runs("batch")?.len())
+}
+
+#[test]
+fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not_repeat_it()
+-> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&crate::Authority::isolated(&path)?)?;
+    let workload = scheduled(&mut store, "skip")?;
+    let boot = cell_host::boot_time()?;
+    store.schedule_job(workload.id, minute(0), &boot)?;
+    assert_eq!(runs(&store)?, 1);
+
+    store.schedule_job(workload.id, minute(5), &boot)?;
+    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    assert_eq!((runs(&store)?, state.started), (2, 1));
+    assert_eq!(state.next_slot, Some(UnixMillis::from_ms(minute(6).as_ms() - 1)));
+
+    // A controller that takes over at the same moment sees the slot handled.
+    drop(store);
+    let mut store = ControllerStore::open(&crate::Authority::isolated(&path)?)?;
+    store.schedule_job(workload.id, minute(5), &boot)?;
+    assert_eq!(runs(&store)?, 2);
+
+    // The new run has not finished, so `skip` drops the next slot.
+    store.schedule_job(workload.id, minute(6), &boot)?;
+    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    assert_eq!((runs(&store)?, state.skipped, state.pending), (2, 1, false));
+    Ok(())
+}
+
+#[test]
+fn test_a_queued_slot_starts_when_the_running_job_finishes() -> Result {
+    let mut store = testing::store()?;
+    let workload = scheduled(&mut store, "queue")?;
+    let boot = cell_host::boot_time()?;
+    store.schedule_job(workload.id, minute(0), &boot)?;
+    store.schedule_job(workload.id, minute(1), &boot)?;
+    store.schedule_job(workload.id, minute(2), &boot)?;
+    let current = store.find_workload(workload.id)?;
+    assert!(current.schedule.as_ref().is_some_and(|state| state.pending));
+    assert_eq!(runs(&store)?, 2);
+
+    let run = store.find_job_run("batch", current.job.ok_or("no run")?)?;
+    let mut finished = run.clone();
+    finished.state = State::Finished {
+        result: Outcome::Cancelled { attempt: None },
+    };
+    store.observe_job(&run, &finished)?;
+    store.schedule_job(workload.id, minute(2), &boot)?;
+    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    assert_eq!((runs(&store)?, state.started, state.pending), (3, 2, false));
     Ok(())
 }

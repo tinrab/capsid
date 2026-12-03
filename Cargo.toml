@@ -81,6 +81,7 @@ axum = "0.8"
 base64 = "0.22"
 bollard = { version = "0.21", default-features = false, features = ["pipe"] }
 clap = { version = "4.5", features = ["derive", "env"] }
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 flate2 = "1"
 fluent-uri = "0.4"
 futures-util = "0.3"
@@ -92,6 +93,7 @@ httparse = "1.10.1"
 hyper = "1"
 hyper-util = "0.1"
 ipnet = "2.12.2"
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"] }
 jsonschema = { version = "0.59", default-features = false }
 kvm-ioctls = "0.25.1"
 libp2p = { version = "=0.57.1", default-features = false }
