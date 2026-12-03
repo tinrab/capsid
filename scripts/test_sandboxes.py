@@ -16,8 +16,10 @@ import tempfile
 import time
 from pathlib import Path
 
+from acceptance_network import stop
 from cli_session import CliSession
 from smoke import prerequisites
+from test_functions import start_cluster
 from test_templates import terminal
 
 REPO = Path(__file__).resolve().parent.parent
@@ -31,6 +33,68 @@ SERVER_PROBE = (
 )
 
 
+def cluster(cli, nodes, image, check, report):
+    """Run a sandbox on a worker: commands, files, background processes, and its lifetime."""
+    box = cell.Sandbox.create(
+        image,
+        memory_mib=256,
+        writable_mib=256,
+        workdir="/root",
+        node=nodes[0],
+        cli=cli,
+    )
+    check(
+        "a sandbox starts on the worker it names", box.inspect()["worker"] == nodes[0]
+    )
+    box.exec("sh", "-c", "echo remote > note.txt", check=True)
+    mixed = box.exec("sh", "-c", "cat note.txt; echo err >&2; exit 4")
+    check(
+        "commands on a worker share files and keep their streams apart",
+        mixed.stdout == b"remote\n"
+        and mixed.stderr == b"err\n"
+        and mixed.returncode == 4,
+    )
+    check(
+        "standard input reaches a command on a worker",
+        box.exec("cat", input="piped\n").text == "piped\n",
+    )
+    box.write("served.txt", "served\n")
+    server = box.spawn("python3", "-m", "http.server", "8000")
+    answer = None
+    for _ in range(50):
+        probe = box.exec("python3", "-c", SERVER_PROBE)
+        if probe.returncode == 0:
+            answer = probe.text.strip()
+            break
+        time.sleep(0.2)
+    check("a background server on a worker answers a later command", answer == "served")
+    server.kill()
+    check(
+        "files copy in and out of a sandbox on a worker",
+        box.read("served.txt") == b"served\n",
+    )
+    box.remove()
+
+    short = cell.Sandbox.create(
+        image,
+        memory_mib=256,
+        writable_mib=256,
+        node=nodes[1],
+        lifetime=5,
+        cli=cli,
+    )
+    started = time.monotonic()
+    while short.inspect()["observed"]["kind"] == "running":
+        assert time.monotonic() - started < 60, "lifetime did not stop the sandbox"
+        time.sleep(0.5)
+    report["cluster_lifetime_seconds"] = round(time.monotonic() - started, 3)
+    check(
+        "a lifetime stops a sandbox on a worker",
+        short.inspect()["observed"]["kind"] == "stopped",
+    )
+    short.remove()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, required=True)
@@ -38,6 +102,11 @@ def main():
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default="docker.io/library/python:3.13-slim")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser.add_argument(
+        "--cluster",
+        action="store_true",
+        help="make the daemon a controller with two workers and run sandboxes on one",
+    )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         print("BLOCKED: " + reason, file=sys.stderr)
@@ -54,6 +123,7 @@ def main():
     )
     checks = []
     report = {"ok": False, "checks": checks, "image": args.image}
+    workers = []
 
     def check(name, condition=True):
         assert condition, name
@@ -64,6 +134,14 @@ def main():
         session.start()
         session.command("pull", args.image, timeout=900)
         cli = cell.Cli(binary=str(session.cell), socket=str(session.socket_path))
+        if args.cluster:
+            nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
+            cluster(cli, nodes, args.image, check, report)
+            session.wait(lambda: session.json("ps") == [], 120)
+            session.wait(lambda: terminal(root), 60)
+            check("no sandbox outlives the suite")
+            report["ok"] = True
+            return 0
 
         def create(**options):
             return cell.Sandbox.create(
@@ -268,6 +346,8 @@ def main():
         check("no sandbox outlives the suite")
         report["ok"] = True
     finally:
+        for worker in workers:
+            stop(worker)
         session.stop_daemon()
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         if report["ok"]:
