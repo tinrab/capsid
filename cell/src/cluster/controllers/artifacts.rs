@@ -10,11 +10,12 @@ use cell_host::{StateLayout, diagnostic};
 use cell_identity::Identity;
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
-use cell_store::{Authority, ReplicatedConnection, referenced_images};
+use cell_store::{Authority, ControllerStore, ReplicatedConnection, referenced_images};
 use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
 use crate::{
+    bundle,
     cluster::{dispatch::CHUNK_BYTES, transport::Route},
     error::{Error, Result},
     image::{file_digest, import_manifest, transfer_objects},
@@ -24,28 +25,44 @@ use crate::{
 const INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Fetch {
-    image: ContentDigest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    object: Option<ContentDigest>,
-    offset: u64,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Fetch {
+    Image {
+        image: ContentDigest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<ContentDigest>,
+        offset: u64,
+    },
+    Bundle {
+        bundle: ContentDigest,
+        offset: u64,
+    },
 }
 
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     let fetch: Fetch =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
-    let directory = root.image(&fetch.image);
+    let (image, object, offset) = match fetch {
+        Fetch::Image {
+            image,
+            object,
+            offset,
+        } => (image, object, offset),
+        Fetch::Bundle { bundle, offset } => {
+            return bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES);
+        }
+    };
+    let directory = root.image(&image);
     let manifest = std::fs::read(directory.manifest())?;
-    let Some(object) = fetch.object else {
+    let Some(object) = object else {
         return Ok(manifest);
     };
-    let objects = transfer_objects(&fetch.image, &manifest)?;
+    let objects = transfer_objects(&image, &manifest)?;
     let spec = objects
         .iter()
         .find(|spec| spec.digest == object)
         .ok_or_else(|| Error::denied("object is outside the requested image"))?;
-    if fetch.offset >= spec.bytes {
+    if offset >= spec.bytes {
         return Err(Error::invalid("artifact offset exceeds content"));
     }
 
@@ -56,7 +73,7 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
         ));
     }
 
-    file.seek(SeekFrom::Start(fetch.offset))?;
+    file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(CHUNK_BYTES);
     file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -90,7 +107,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, peers) = {
+    let (missing, bundles, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let controller = ReplicatedConnection::open_controller(&authority)?;
@@ -98,11 +115,16 @@ async fn replicate(
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
-            Ok((missing, controller.peer_addresses()))
+            let bundles: Vec<_> =
+                bundle::controller_references(&ControllerStore::open(&authority)?)?
+                    .into_iter()
+                    .filter(|id| !root.bundle(id).is_file())
+                    .collect();
+            Ok((missing, bundles, controller.peer_addresses()))
         })
         .await??
     };
-    if missing.is_empty() || peers.is_empty() {
+    if (missing.is_empty() && bundles.is_empty()) || peers.is_empty() {
         return Ok(());
     }
 
@@ -130,6 +152,67 @@ async fn replicate(
             )));
         }
     }
+
+    // A bundle that no peer holds does not hold back the others.
+    let mut unavailable = Vec::new();
+    for id in bundles {
+        let mut reports = Vec::new();
+        for peer in &peers {
+            match fetch_bundle(root, connections, &identity, peer, &id).await {
+                Ok(()) => {
+                    reports.clear();
+                    break;
+                }
+                Err(error) => reports.push(format!("{peer}: {}", error.report())),
+            }
+        }
+
+        if !reports.is_empty() {
+            unavailable.push(format!("bundle {id} ({})", reports.join("; ")));
+        }
+    }
+
+    if !unavailable.is_empty() {
+        return Err(Error::not_found(format!(
+            "unavailable from every peer: {}",
+            unavailable.join("; ")
+        )));
+    }
+    Ok(())
+}
+
+async fn fetch_bundle(
+    root: &Path,
+    connections: &ControllerConnections,
+    identity: &Identity,
+    peer: &str,
+    id: &ContentDigest,
+) -> Result<()> {
+    let mut stream = Vec::new();
+    loop {
+        let bytes = request(
+            connections,
+            identity,
+            peer,
+            &Fetch::Bundle {
+                bundle: id.clone(),
+                offset: stream.len() as u64,
+            },
+        )
+        .await?;
+        let last = bytes.len() < CHUNK_BYTES;
+        stream.extend_from_slice(&bytes);
+        if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
+            return Err(Error::quota("bundle stream exceeds its bound"));
+        }
+
+        if last {
+            break;
+        }
+    }
+
+    // Storing checks the stream against its identity.
+    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
     Ok(())
 }
 
@@ -156,7 +239,7 @@ async fn fetch(
         connections,
         identity,
         peer,
-        &Fetch {
+        &Fetch::Image {
             image: image.clone(),
             object: None,
             offset: 0,
@@ -198,7 +281,7 @@ async fn fetch(
                 connections,
                 identity,
                 peer,
-                &Fetch {
+                &Fetch::Image {
                     image: image.clone(),
                     object: Some(object.digest.clone()),
                     offset,
@@ -228,4 +311,41 @@ async fn fetch(
         cache.lock()?.consume(transfer)?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::ffi::OsStrExt};
+
+    use cell_files::{Root, Snapshot};
+
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_a_controller_serves_a_stored_bundle_stream_in_chunks() -> Result {
+        let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        fs::write(source.path().join("main.py"), "print('hello')\n")?;
+        let selected = source.path().join(".");
+        let snapshot = Snapshot::capture(
+            &Root::open(Path::new("/"))?,
+            selected.as_os_str().as_bytes(),
+            root.path(),
+        )?;
+        let mut stream = Vec::new();
+        snapshot.send(&mut stream)?;
+        let id = snapshot.tree().identity()?;
+        bundle::store(root.path(), &id, &mut stream.as_slice())?;
+
+        let request = |offset| {
+            serde_json::to_vec(&Fetch::Bundle {
+                bundle: id.clone(),
+                offset,
+            })
+        };
+        assert_eq!(serve(root.path(), &request(0)?)?, stream);
+        assert!(serve(root.path(), &request(stream.len() as u64)?)?.is_empty());
+        assert!(serve(root.path(), &request(stream.len() as u64 + 1)?).is_err());
+        Ok(())
+    }
 }
