@@ -12,6 +12,7 @@ use cell_model::{
     api::{Revocation, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
+    failure::{ForgetRequest, LostWorker},
 };
 use cell_store::{
     ControllerStatus,
@@ -141,9 +142,11 @@ pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<I
 pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>> {
     let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
+    let lost = state.call(control::LostWorkers).await?;
     let policies = state.call(control::Policies).await?;
     for node in &mut nodes {
         node.loss = losses.iter().find(|l| l.node == node.id).cloned();
+        node.lost = lost.iter().any(|worker| worker.node == node.id);
         node.draining = policies
             .iter()
             .any(|p| p.node == node.id && matches!(p.mode, Mode::Draining { .. }));
@@ -255,6 +258,23 @@ pub(crate) async fn cluster_revoke(
     Ok(Json(Revocation { revoked: node }))
 }
 
+// Declares a worker lost: the registry refuses it from now on, and the
+// controllers stop waiting for its executions and volumes.
+pub(crate) async fn cluster_forget(
+    State(state): State<ApiState>,
+    Path(node): Path<NodeId>,
+    Json(request): Json<ForgetRequest>,
+) -> Result<Json<LostWorker>> {
+    state.cluster.forget(node).await?;
+    state
+        .call(control::Forget {
+            node,
+            request_id: request.request_id,
+        })
+        .await
+        .map(Json)
+}
+
 pub(crate) async fn cluster_recover(
     State(state): State<ApiState>,
     Json(request): Json<RecoveryRequest>,
@@ -285,6 +305,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         )
         .route(route::CLUSTER_NODE_RESUME, post(cluster_resume_node))
         .route(route::CLUSTER_NODE_REVOKE, post(cluster_revoke))
+        .route(route::CLUSTER_NODE_FORGET, post(cluster_forget))
         .route(
             route::CLUSTER_NODE_PROXY_OWNERSHIP,
             get(cluster_proxy_ownership),

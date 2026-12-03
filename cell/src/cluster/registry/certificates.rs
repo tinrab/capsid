@@ -46,13 +46,33 @@ pub(crate) fn authorize(
             |r| r.get(0),
         )
         .optional()?;
-    let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
+    let Some(record) = record else {
+        return Err(denial(connection, peer, role)?);
+    };
+    let certificate: Certificate = serde_json::from_str(&record)?;
+    Ok(certificate.member)
+}
+
+// A worker the operator forgot keeps its old state; it learns that it must be
+// wiped rather than wait for a revocation that will not be lifted.
+fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Error> {
+    let forgotten: Option<bool> = connection
+        .query_row(
+            "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id=c.node WHERE c.hash=?1",
+            [peer],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(if forgotten == Some(true) {
+        Error::denied(
+            "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
+        )
+    } else {
         Error::denied(format!(
             "{} identity is unknown, expired, or revoked",
             role.as_str()
         ))
-    })?)?;
-    Ok(certificate.member)
+    })
 }
 
 impl Registry {

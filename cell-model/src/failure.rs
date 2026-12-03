@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, NodeId, RequestId, time::BootTime};
+use crate::{
+    AttemptId, InstanceId, NodeId, RequestId, VolumeId,
+    time::{BootTime, UnixMillis},
+};
 
 pub const GRACE_MS: u64 = 30_000;
 
@@ -37,4 +40,28 @@ pub struct Uncertainty {
     pub attempt: AttemptId,
 
     pub loss: Retirement,
+}
+
+pub const WORKER_LOST: &str = "worker lost: the operator declared its host gone";
+
+// A worker the operator declared gone for good. Its executions count as
+// terminated, its volumes as lost, and it never rejoins with this identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LostWorker {
+    pub node: NodeId,
+
+    pub request_id: RequestId,
+
+    pub forgotten_at: UnixMillis,
+
+    pub instances: Vec<InstanceId>,
+
+    pub volumes: Vec<VolumeId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetRequest {
+    pub request_id: RequestId,
 }

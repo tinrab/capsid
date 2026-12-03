@@ -1,5 +1,5 @@
 use cell_model::{
-    Instance, ObservedState, RequestId,
+    DesiredState, Instance, ObservedState, RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
@@ -43,6 +43,8 @@ const DRAIN_TRIED: &str = "
 const ON_WORKER: &str = "
     SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
+const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
+
 fn find(connection: &Connection, id: Uuid) -> Result<Relocation, StoreError> {
     records::find(
         connection,
@@ -75,9 +77,15 @@ pub(crate) fn moving(
 // A running standalone sandbox on a worker: a checkpoint captures one
 // without volumes, and one with volumes moves cold.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
-    Ok(instance.worker.is_some()
-        && instance.replaced_by.is_none()
-        && checkpoints::check_standalone(connection, instance).is_ok())
+    let Some(worker) = instance.worker else {
+        return Ok(false);
+    };
+    let checked = if super::failure::lost(connection, worker)? {
+        checkpoints::check_standalone_shape(connection, instance)
+    } else {
+        checkpoints::check_standalone(connection, instance)
+    };
+    Ok(instance.replaced_by.is_none() && checked.is_ok())
 }
 
 // Whether a drain still has to move this instance: it is movable and the
@@ -158,9 +166,12 @@ impl ControllerStore {
             return Err(StoreError::conflict("the sandbox was already replaced"));
         }
 
-        // A sandbox that mounts volumes cannot be checkpointed; it stops,
-        // its volumes move, and it starts again on the target.
-        let (checkpoint, volumes, state) = if instance.spec.mounts.is_empty() {
+        // A sandbox whose worker was lost starts cold elsewhere, its volumes
+        // restored from their newest backups. A sandbox that mounts volumes
+        // cannot be checkpointed; it stops, its volumes move, and it starts
+        // again on the target.
+        let lost = super::failure::lost(&tx, worker)?;
+        let (checkpoint, volumes, state) = if instance.spec.mounts.is_empty() && !lost {
             let checkpoint = checkpoints::insert(
                 &tx,
                 &CreateRequest {
@@ -172,7 +183,11 @@ impl ControllerStore {
             )?;
             (Some(checkpoint.id), Vec::new(), State::Checkpointing)
         } else {
-            checkpoints::check_standalone(&tx, &instance)?;
+            if lost {
+                checkpoints::check_standalone_shape(&tx, &instance)?;
+            } else {
+                checkpoints::check_standalone(&tx, &instance)?;
+            }
             let volumes = instance
                 .spec
                 .mounts
@@ -210,6 +225,30 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+
+    // Standalone sandboxes with volumes and a restart policy whose worker was
+    // lost and that no move has tried to bring back.
+    pub fn recovery_moves(&self) -> Result<Vec<Instance>, StoreError> {
+        let mut found = Vec::new();
+        for worker in self.list_lost_workers()? {
+            let instances: Vec<Instance> =
+                records::list(&self.connection, ON_WORKER, [worker.node])?;
+            for instance in instances {
+                if instance.spec.mounts.is_empty()
+                    || instance.spec.restart.is_never()
+                    || instance.desired == DesiredState::Absent
+                    || !matches!(instance.observed, ObservedState::Failed { .. })
+                    || !movable(&self.connection, &instance)?
+                    || records::exists(&self.connection, TRIED, [instance.id])?
+                {
+                    continue;
+                }
+
+                found.push(instance);
+            }
+        }
+        Ok(found)
     }
 
     pub fn list_relocations(&self) -> Result<Vec<Relocation>, StoreError> {

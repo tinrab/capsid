@@ -1,7 +1,7 @@
 use cell_model::{
-    IdempotentRequest, NodeId,
+    IdempotentRequest, NodeId, RequestId,
     drain::{DrainRequest, Inspection as Drain, Policy},
-    failure::Loss,
+    failure::{Loss, LostWorker},
 };
 use cell_store::{ControllerStatus, node::Report};
 
@@ -51,6 +51,34 @@ impl Request for Policies {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Policy>> {
         Ok(context.store.list_node_policies()?)
+    }
+}
+
+pub(crate) struct Forget {
+    pub(crate) node: NodeId,
+
+    pub(crate) request_id: RequestId,
+}
+
+impl Request for Forget {
+    type Reply = LostWorker;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<LostWorker> {
+        Ok(store.forget_worker(self.node, self.request_id, wall)?)
+    }
+}
+
+pub(crate) struct LostWorkers;
+
+impl Request for LostWorkers {
+    type Reply = Vec<LostWorker>;
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<LostWorker>> {
+        Ok(store.list_lost_workers()?)
     }
 }
 

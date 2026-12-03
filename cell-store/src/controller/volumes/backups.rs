@@ -369,6 +369,14 @@ impl ControllerStore {
         Ok(started)
     }
 
+    pub fn newest_backup(&self, volume: VolumeId) -> Result<Option<Backup>, StoreError> {
+        Ok(self
+            .list_backups(Some(volume))?
+            .into_iter()
+            .filter(|backup| backup.state == backup::State::Ready)
+            .max_by_key(|backup| backup.taken_at))
+    }
+
     // The backup that a worker's new volume imports.
     pub fn backup_import(&self, volume: VolumeId, node: NodeId) -> Result<Backup, StoreError> {
         let volume = self.find_volume(volume)?;

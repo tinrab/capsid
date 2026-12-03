@@ -171,6 +171,30 @@ impl Registry {
         Ok(tx.commit()?)
     }
 
+    // Revokes a worker the operator declared lost; controllers leave through
+    // their own removal, which keeps the consensus group's membership.
+    pub(crate) fn forget(&mut self, node: NodeId) -> Result<()> {
+        let tx = self.connection.write()?;
+        let role: Option<String> = tx
+            .query_row("SELECT role FROM nodes WHERE id=?1", [node], |r| r.get(0))
+            .optional()?;
+        match role.as_deref() {
+            None => return Err(Error::not_found("cluster node is unknown")),
+            Some("worker") => {}
+            Some(_) => {
+                return Err(Error::conflict(
+                    "only a worker can be forgotten; remove a controller with its member ID",
+                ));
+            }
+        }
+
+        tx.execute(
+            "UPDATE nodes SET revoked=1, forgotten=1 WHERE id=?1",
+            [node],
+        )?;
+        Ok(tx.commit()?)
+    }
+
     pub(crate) fn remove_controller(&mut self, member: u64) -> Result<()> {
         let tx = self.connection.write()?;
         let member = i64::try_from(member)?;

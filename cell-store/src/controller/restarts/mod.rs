@@ -63,7 +63,7 @@ impl ControllerStore {
         candidates: &[Candidate],
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let instance = super::find_instance(&tx, id)?;
+        let mut instance = super::find_instance(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
             return Err(StoreError::conflict(
                 "restart policy does not permit this recorded outcome",
@@ -85,9 +85,12 @@ impl ControllerStore {
                 return Ok(false);
             }
 
-            super::drain::admit(&tx, node)?;
-            super::failure::admit(&tx, node)?;
-            placement::admit_restart(&tx, &instance, candidates)?;
+            let target = placement::admit_restart(&tx, &instance, candidates)?;
+            super::drain::admit(&tx, target)?;
+            super::failure::admit(&tx, target)?;
+            if target != node {
+                super::dispatch::rehome(&tx, &mut instance, target)?;
+            }
         }
 
         request_in_transaction(

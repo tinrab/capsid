@@ -280,6 +280,10 @@ impl Service {
         self.registry(move |registry| registry.revoke(node)).await
     }
 
+    pub(crate) async fn forget(&self, node: NodeId) -> Result<()> {
+        self.registry(move |registry| registry.forget(node)).await
+    }
+
     pub(crate) async fn attachment_plan(&self, worker: NodeId) -> Result<Option<relay::Plan>> {
         self.registry(move |registry| relay::select(registry, worker))
             .await

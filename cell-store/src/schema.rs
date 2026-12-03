@@ -192,6 +192,7 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS worker_losses (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS lost_workers (node TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS job_groups (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
@@ -339,7 +340,8 @@ const REGISTRY: &str = "
     CREATE TABLE IF NOT EXISTS nodes (
         id TEXT PRIMARY KEY,
         role TEXT NOT NULL,
-        revoked INTEGER NOT NULL DEFAULT 0
+        revoked INTEGER NOT NULL DEFAULT 0,
+        forgotten INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS certificates (
         hash TEXT PRIMARY KEY,

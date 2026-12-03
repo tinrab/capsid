@@ -216,6 +216,7 @@ routes! {
     CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
     CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
     CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);
+    CLUSTER_NODE_FORGET, cluster_node_forget = "/v1/cluster/nodes/{node}/forget" (node);
     CLUSTER_NODE_PROXY_OWNERSHIP, cluster_node_proxy_ownership = "/v1/cluster/nodes/{node}/proxy-ownership" (node);
     CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
 }

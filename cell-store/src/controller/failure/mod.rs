@@ -1,11 +1,23 @@
 use cell_model::{
-    NodeId, RequestId,
-    failure::{self, Loss, Phase},
-    time::BootTime,
+    DesiredState, Instance, NodeId, ObservedState, RequestId, StartupStage,
+    failure::{self, LostWorker, Loss, Phase, WORKER_LOST},
+    time::{BootTime, UnixMillis},
+    volume::{self, Volume, backup},
 };
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, records};
+use super::{ControllerStore, StoreError, records, volumes::put_volume};
+
+const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
+
+const ON_WORKER: &str = "SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
+
+const VOLUMES_ON_WORKER: &str =
+    "SELECT record FROM volumes WHERE worker = ?1 AND state != 'removed' ORDER BY rowid";
+
+const BACKUPS_ON_WORKER: &str = "
+    SELECT record FROM volume_backups
+    WHERE state = 'creating' AND json_extract(record, '$.worker') = ?1";
 
 const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
@@ -38,7 +50,21 @@ pub fn unavailable(
         }))
 }
 
+pub fn lost(connection: &Connection, node: NodeId) -> Result<bool, StoreError> {
+    records::exists(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM lost_workers WHERE node = ?1)",
+        [node],
+    )
+}
+
 pub fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
+    if lost(connection, node)? {
+        return Err(StoreError::conflict(
+            "the worker was declared lost and takes no work",
+        ));
+    }
+
     if unavailable(connection, node)?.is_some() {
         return Err(StoreError::busy(
             "worker is unavailable; wait for its fresh online report before assigning work",
@@ -48,6 +74,123 @@ pub fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
 }
 
 impl ControllerStore {
+    pub fn worker_lost(&self, node: NodeId) -> Result<bool, StoreError> {
+        lost(&self.connection, node)
+    }
+
+    pub fn list_lost_workers(&self) -> Result<Vec<LostWorker>, StoreError> {
+        records::list(
+            &self.connection,
+            "SELECT record FROM lost_workers ORDER BY node",
+            [],
+        )
+    }
+
+    // Declares a worker gone: its executions count as terminated, its volumes
+    // as lost, and its pending backups as failed. Forgetting a lost worker
+    // again answers the first record.
+    pub fn forget_worker(
+        &mut self,
+        node: NodeId,
+        request: RequestId,
+        now: UnixMillis,
+    ) -> Result<LostWorker, StoreError> {
+        let tx = self.connection.write()?;
+        if let Some(record) = records::get::<LostWorker>(&tx, LOST, [node])? {
+            return Ok(record);
+        }
+
+        let instances: Vec<Instance> = records::list(&tx, ON_WORKER, [node])?;
+        let volumes: Vec<Volume> = records::list(&tx, VOLUMES_ON_WORKER, [node])?;
+        let record = LostWorker {
+            node,
+            request_id: request,
+            forgotten_at: now,
+            instances: instances
+                .iter()
+                .filter(|instance| instance.observed != ObservedState::Removed)
+                .map(|instance| instance.id)
+                .collect(),
+            volumes: volumes.iter().map(|volume| volume.id).collect(),
+        };
+        tx.execute(
+            "INSERT INTO lost_workers (node, record) VALUES (?1, ?2)",
+            params![node, records::encode(&record)?],
+        )?;
+        // A lost worker is not merely unavailable; nothing waits for it to
+        // come back.
+        tx.execute("DELETE FROM worker_losses WHERE node = ?1", [node])?;
+        for mut volume in volumes {
+            volume.state = match volume.state {
+                volume::State::Deleting => volume::State::Removed,
+                _ => volume::State::Lost,
+            };
+            volume.backup = None;
+            put_volume(&tx, &volume)?;
+        }
+
+        let backups: Vec<backup::Backup> = records::list(&tx, BACKUPS_ON_WORKER, [node])?;
+        for mut pending in backups {
+            pending.state = backup::State::Failed {
+                reason: WORKER_LOST.into(),
+            };
+            tx.execute(
+                "UPDATE volume_backups SET state = 'failed', record = ?2 WHERE id = ?1",
+                params![pending.id, records::encode(&pending)?],
+            )?;
+        }
+        tx.commit()?;
+        self.settle_lost_workers()?;
+        Ok(record)
+    }
+
+    // Records what a lost worker can no longer report: its executions
+    // failed, its removals finished, and its volumes' deletions done.
+    pub fn settle_lost_workers(&mut self) -> Result<(), StoreError> {
+        let lost = self.list_lost_workers()?;
+        for worker in lost {
+            let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [worker.node])?;
+            for instance in instances {
+                let observed = if instance.desired == DesiredState::Absent {
+                    ObservedState::Removed
+                } else if matches!(
+                    instance.observed,
+                    ObservedState::Stopped { .. }
+                        | ObservedState::Failed { .. }
+                        | ObservedState::Removed
+                ) {
+                    continue;
+                } else {
+                    ObservedState::Failed {
+                        stage: StartupStage::Application,
+                        code: None,
+                        reason: WORKER_LOST.into(),
+                    }
+                };
+                if instance.observed != observed {
+                    self.observe_instance(instance.id, instance.attempt, observed)?;
+                }
+            }
+
+            let deleting: Vec<Volume> = records::list(
+                &self.connection,
+                "SELECT record FROM volumes WHERE worker = ?1 AND state = 'deleting'",
+                [worker.node],
+            )?;
+            if deleting.is_empty() {
+                continue;
+            }
+
+            let tx = self.connection.write()?;
+            for mut volume in deleting {
+                volume.state = volume::State::Removed;
+                put_volume(&tx, &volume)?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     pub fn list_worker_losses(&self) -> Result<Vec<Loss>, StoreError> {
         records::list(
             &self.connection,

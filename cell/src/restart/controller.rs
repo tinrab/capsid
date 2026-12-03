@@ -39,6 +39,15 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
 
+        // A move brings back an instance whose volumes were lost with its
+        // worker (`relocation::poll`).
+        if !instance.spec.mounts.is_empty()
+            && let Some(node) = instance.worker
+            && store.worker_lost(node)?
+        {
+            continue;
+        }
+
         advance(root, worker, store, management, instance, now)?;
     }
     Ok(())
@@ -59,6 +68,11 @@ fn admit(
     instance: &Instance,
 ) -> Result<Vec<Candidate>> {
     match instance.worker {
+        // Placement picks another worker for an instance whose worker was
+        // lost.
+        Some(node) if store.worker_lost(node)? => {
+            Ok(placement_candidates(store, root, &Labels::default())?)
+        }
         Some(node) => {
             require_worker(store, root, node, &[Capability::Execution])?;
             let candidates = placement_candidates(store, root, &Labels::default())?;

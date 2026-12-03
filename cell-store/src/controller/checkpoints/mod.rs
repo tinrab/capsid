@@ -146,6 +146,23 @@ pub(crate) fn check_standalone(
     connection: &Connection,
     instance: &Instance,
 ) -> Result<(), StoreError> {
+    check_standalone_shape(connection, instance)?;
+    if instance.desired != DesiredState::Running
+        || !matches!(instance.observed, ObservedState::Running { .. })
+    {
+        return Err(StoreError::conflict(
+            "checkpoint requires a running instance",
+        ));
+    }
+    Ok(())
+}
+
+// A standalone sandbox in any state: no owner, shared workspaces, private
+// network, or managed secrets.
+pub(crate) fn check_standalone_shape(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<(), StoreError> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -182,14 +199,6 @@ pub(crate) fn check_standalone(
     if !instance.spec.secret_environment.is_empty() {
         return Err(StoreError::conflict(
             "checkpoints with managed-secret references are not supported",
-        ));
-    }
-
-    if instance.desired != DesiredState::Running
-        || !matches!(instance.observed, ObservedState::Running { .. })
-    {
-        return Err(StoreError::conflict(
-            "checkpoint requires a running instance",
         ));
     }
     Ok(())

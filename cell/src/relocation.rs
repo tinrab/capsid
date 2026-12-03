@@ -6,8 +6,8 @@ use cell_model::{
     checkpoint::{self, Checkpoint},
     cluster::Labels,
     drain::Mode,
-    relocation::{MoveRequest, Relocation, State},
-    volume::{self, Volume},
+    relocation::{MoveRequest, Relocation, State, VolumeMove},
+    volume::{self, Volume, backup::RestoreRequest},
 };
 use cell_protocol::{ErrorReport, reason};
 use cell_store::{ControllerStore, NewInstance, node::Capability};
@@ -22,6 +22,7 @@ use crate::{
 
 // Starts the moves that drains ask for and advances every move by a step.
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    context.store.settle_lost_workers()?;
     poll_volumes(context)?;
     for (drain, instance) in context.store.drain_moves()? {
         let request = MoveRequest {
@@ -34,6 +35,24 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
         {
             // Checkpoints run one at a time; the next poll starts the next move.
             Err(error) if error.category() == Category::Busy => break,
+            result => {
+                result?;
+            }
+        }
+    }
+
+    // A sandbox with volumes and a restart policy on a lost worker comes back
+    // through a move that restores its volumes; one try each.
+    for instance in context.store.recovery_moves()? {
+        let request = MoveRequest {
+            request_id: RequestId::new(),
+            node: None,
+        };
+        match context
+            .store
+            .create_relocation(&instance.id.to_string(), &request, None)
+        {
+            Err(error) if error.category() == Category::Busy => {}
             result => {
                 result?;
             }
@@ -100,7 +119,13 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
             // that has nowhere to go keeps running.
             let node = cold_target(store, root, record, &source)?;
             record.node = Some(node);
-            if source.desired == DesiredState::Running {
+            let lost = match source.worker {
+                Some(worker) => store.worker_lost(worker)?,
+                None => false,
+            };
+            if lost {
+                record.state = State::MovingVolumes;
+            } else if source.desired == DesiredState::Running {
                 store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
             } else if stopped(&source) {
                 record.state = State::MovingVolumes;
@@ -115,16 +140,20 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
                 let to = match volume.to {
                     Some(to) => to,
                     None => {
-                        let request = MoveRequest {
-                            request_id: volume.request_id,
-                            node: Some(node),
+                        let new = if store.find_volume(volume.from)?.state == volume::State::Lost {
+                            restore_lost(store, volume, node, &source)?
+                        } else {
+                            let request = MoveRequest {
+                                request_id: volume.request_id,
+                                node: Some(node),
+                            };
+                            store.move_volume(
+                                &volume.from.to_string(),
+                                &request,
+                                node,
+                                Some(source.id),
+                            )?
                         };
-                        let new = store.move_volume(
-                            &volume.from.to_string(),
-                            &request,
-                            node,
-                            Some(source.id),
-                        )?;
                         volume.to = Some(new.id);
                         new.id
                     }
@@ -358,6 +387,33 @@ fn cold_target(
     ))
 }
 
+// Fills a new volume on the target from the newest backup of a volume that
+// was lost with its worker.
+fn restore_lost(
+    store: &mut ControllerStore,
+    volume: &VolumeMove,
+    node: NodeId,
+    source: &Instance,
+) -> Result<Volume> {
+    let backup = store.newest_backup(volume.from)?.ok_or_else(|| {
+        Error::conflict(format!(
+            "volume {} was lost with its worker and has no backup",
+            volume.from
+        ))
+    })?;
+    let request = RestoreRequest {
+        request_id: volume.request_id,
+        backup: backup.id.to_string(),
+        node: Some(node),
+    };
+    Ok(store.restore_volume(
+        &volume.from.to_string(),
+        &request,
+        Some(node),
+        Some(source.id),
+    )?)
+}
+
 // Creates the replacement that starts cold on the target with the moved
 // volumes under the source's name; a retried step finds it by its creation
 // request.
@@ -371,11 +427,12 @@ fn start(
         .node
         .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
     let mut spec = source.spec.clone();
+    // A restore already remapped the source's mounts to the new volumes.
     for mount in &mut spec.mounts {
         mount.volume = record
             .volumes
             .iter()
-            .find(|volume| volume.from == mount.volume)
+            .find(|volume| volume.from == mount.volume || volume.to == Some(mount.volume))
             .and_then(|volume| volume.to)
             .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
     }

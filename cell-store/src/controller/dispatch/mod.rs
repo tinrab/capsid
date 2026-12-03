@@ -18,7 +18,9 @@ use cell_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, authority::Transaction, find_instance, records};
+use super::{
+    ControllerStore, StoreError, authority::Transaction, find_instance, put_instance, records,
+};
 use crate::worker::COLLECTION_BATCH;
 
 const REFERENCED_IMAGES: &str = "
@@ -436,6 +438,13 @@ impl ControllerStore {
     }
 
     pub fn remote_completion_ready(&self, instance: &Instance) -> Result<bool, StoreError> {
+        // A lost worker never reports the completion logs.
+        if let Some(node) = instance.worker
+            && super::failure::lost(&self.connection, node)?
+        {
+            return Ok(true);
+        }
+
         Ok(self.remote_restart_ready(instance)?
             && assignment(&self.connection, instance.id)?
                 .and_then(|a| a.observation)
@@ -443,7 +452,34 @@ impl ControllerStore {
     }
 }
 
+// Moves an instance whose worker was lost to another worker; its next
+// attempt starts there from its image. The old worker's attempts are gone
+// with it.
+pub(crate) fn rehome(
+    connection: &Connection,
+    instance: &mut Instance,
+    node: NodeId,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM execution_assignments WHERE instance = ?1",
+        [instance.id],
+    )?;
+    connection.execute(
+        "DELETE FROM attempt_history WHERE instance = ?1",
+        [instance.id],
+    )?;
+    instance.worker = Some(node);
+    put_instance(connection, instance)?;
+    Ok(())
+}
+
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
+    if let Some(node) = instance.worker
+        && super::failure::lost(connection, node)?
+    {
+        return Ok(true);
+    }
+
     Ok(assignment(connection, instance.id)?
         .and_then(|a| a.observation)
         .is_some_and(|Observed { observation: o, .. }| {

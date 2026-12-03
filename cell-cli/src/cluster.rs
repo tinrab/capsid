@@ -21,6 +21,7 @@ use cell_model::{
     api::{Revocation, route},
     cluster::{Endpoint, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
+    failure::{ForgetRequest, LostWorker},
 };
 use cell_store::ControllerStatus;
 use clap::Subcommand;
@@ -83,6 +84,16 @@ pub(crate) enum Command {
 
     Revoke {
         node: NodeId,
+    },
+
+    // Declares a worker gone for good: it is revoked, its executions count
+    // as failed, and its volumes as lost, so that sandboxes, services, and
+    // jobs can come back elsewhere.
+    Forget {
+        node: NodeId,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     ProxyOwnership {
@@ -194,6 +205,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let path = route::cluster_node_revoke(node);
             let revocation: Revocation = client.post(&path, &()).await?;
             output::describe(json, &revocation)?;
+        }
+        Command::Forget { node, request } => {
+            let request = ForgetRequest {
+                request_id: request.announce("worker loss", json),
+            };
+            let lost: LostWorker = client
+                .post(&route::cluster_node_forget(node), &request)
+                .await?;
+            output::describe(json, &lost)?;
         }
         Command::DrainStatus { node } => {
             let drain: Drain = client.get(&route::cluster_node_drain(node)).await?;
@@ -432,6 +452,7 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
     writeln!(out, "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS")?;
     for node in nodes {
         let state = match node.availability {
+            _ if node.lost => "lost",
             Availability::NeverConnected => "never_connected",
             Availability::Online => "online",
             Availability::Offline => "offline",

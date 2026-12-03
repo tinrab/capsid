@@ -261,3 +261,34 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     assert_eq!(next.desired, DesiredState::Running);
     Ok(())
 }
+
+#[test]
+fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
+    use cell_model::{NodeId, time::UnixMillis};
+
+    let mut store = testing::store()?;
+    let (lost, other) = (NodeId::new(), NodeId::new());
+    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
+    }))?;
+    let first = store
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(lost))?
+        .instance;
+    store.worker_command(lost, None)?;
+    store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(1))?;
+    let failed = store.find_instance("remote")?;
+    assert!(matches!(failed.observed, ObservedState::Failed { .. }));
+    let plan = schedule(&mut store, &failed)?;
+    assert!(
+        store
+            .start_restart(first.id, &plan, &plan.not_before, &[worker(lost)])
+            .is_err()
+    );
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(other)])?);
+    let next = store.find_instance("remote")?;
+    assert_eq!(next.worker, Some(other));
+    assert_ne!(next.attempt, first.attempt);
+    assert!(store.worker_command(other, None)?.is_some());
+    Ok(())
+}

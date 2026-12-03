@@ -210,6 +210,11 @@ impl ControllerStore {
     }
 
     fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>, StoreError> {
+        // A lost worker holds nothing that waiting would bring back.
+        if super::failure::lost(&self.connection, drain.node)? {
+            return Ok(Vec::new());
+        }
+
         let mut blockers = Vec::new();
         // A sandbox a move replaced has no name, but stays until it is removed.
         let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [drain.node])?;

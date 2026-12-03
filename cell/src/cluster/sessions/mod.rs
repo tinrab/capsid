@@ -102,6 +102,9 @@ pub struct Node {
     #[serde(default)]
     pub draining: bool,
 
+    #[serde(default)]
+    pub lost: bool,
+
     pub id: NodeId,
 
     pub(crate) role: Role,

@@ -24,22 +24,34 @@ pub fn select<'a>(
     )
 }
 
+// The worker a restart runs on: the instance's own, or, when that worker was
+// declared lost, any other that has room. An instance with volumes recovers
+// through a move instead, which restores them from backups.
 pub fn admit_restart(
     connection: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
-) -> Result<(), StoreError> {
+) -> Result<NodeId, StoreError> {
+    let lost = match instance.worker {
+        Some(node) => failure::lost(connection, node)?,
+        None => false,
+    };
+    if lost && !instance.spec.mounts.is_empty() {
+        return Err(StoreError::conflict(
+            "the instance's worker was lost with its volumes; move it to restore them from backups",
+        ));
+    }
+
     let candidates = candidates
         .iter()
-        .filter(|candidate| Some(candidate.node) == instance.worker);
+        .filter(|candidate| lost || Some(candidate.node) == instance.worker);
     select_for(
         connection,
         instance.publisher,
         &instance.spec,
         candidates,
         Some(instance.id),
-    )?;
-    Ok(())
+    )
 }
 
 fn select_for<'a>(

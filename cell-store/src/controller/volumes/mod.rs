@@ -36,7 +36,7 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreEr
     Ok(())
 }
 
-fn put_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreError> {
+pub(crate) fn put_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreError> {
     let name =
         (volume.state != State::Removed && volume.moving.is_none()).then_some(&volume.spec.name);
     connection.execute(

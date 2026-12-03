@@ -496,14 +496,9 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let previous = find_instance(&tx, instance)?;
+        let mut previous = find_instance(&tx, instance)?;
         if previous.attempt != plan.attempt || previous.desired == DesiredState::Absent {
             return Ok(false);
-        }
-
-        if let Some(node) = previous.worker {
-            super::drain::admit(&tx, node)?;
-            super::failure::admit(&tx, node)?;
         }
 
         if previous.operation != plan.accepted_operation && {
@@ -517,8 +512,13 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if previous.worker.is_some() {
-            placement::admit_restart(&tx, &previous, candidates)?;
+        if let Some(node) = previous.worker {
+            let target = placement::admit_restart(&tx, &previous, candidates)?;
+            super::drain::admit(&tx, target)?;
+            super::failure::admit(&tx, target)?;
+            if target != node {
+                super::dispatch::rehome(&tx, &mut previous, target)?;
+            }
         }
 
         super::request_in_transaction(

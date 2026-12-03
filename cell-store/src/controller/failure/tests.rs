@@ -385,3 +385,86 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     );
     Ok(())
 }
+
+fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
+    let instance = store
+        .create_instance(NewInstance {
+            placement: crate::Placement::Worker(node),
+            ..NewInstance::new(RequestId::new(), testing::spec(name))
+        })?
+        .instance;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    Ok(store.find_instance(instance.id)?)
+}
+
+#[test]
+fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_work() -> Result {
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let running = running_on(&mut store, node, "running")?;
+    let volume = store.create_volume_on(
+        RequestId::new(),
+        Valid::create(cell_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: cell_model::volume::Filesystem::Ext4,
+            name: valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+        Some(node),
+    )?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
+    assert!(!store.remote_restart_ready(&running)?);
+
+    let request = RequestId::new();
+    let lost = store.forget_worker(node, request, UnixMillis::from_ms(1))?;
+    assert_eq!(lost.instances, vec![running.id]);
+    assert_eq!(lost.volumes, vec![volume.id]);
+    assert_eq!(
+        store.forget_worker(node, RequestId::new(), UnixMillis::from_ms(2))?,
+        lost
+    );
+
+    let failed = store.find_instance(running.id)?;
+    assert!(matches!(
+        &failed.observed,
+        ObservedState::Failed { reason, .. } if reason == WORKER_LOST
+    ));
+    assert!(store.remote_restart_ready(&failed)?);
+    assert!(store.remote_completion_ready(&failed)?);
+    // Removal finishes without the worker's cleanup proof.
+    store.request_operation(running.id, RequestId::new(), OperationKind::Remove)?;
+    store.settle_lost_workers()?;
+    assert_eq!(
+        store.find_instance(running.id)?.observed,
+        ObservedState::Removed
+    );
+    assert_eq!(store.find_volume("data")?.state, volume::State::Lost);
+    assert!(admit(&store.connection, node).is_err());
+    assert!(
+        store
+            .create_volume_on(
+                RequestId::new(),
+                Valid::create(cell_model::volume::Spec {
+                    name: valid_name("more"),
+                    ..volume.spec.clone()
+                })?,
+                Some(node),
+            )
+            .is_err()
+    );
+
+    // Removing a lost volume finishes without its worker.
+    store.remove_volume("data", RequestId::new())?;
+    store.settle_lost_workers()?;
+    assert_eq!(store.find_volume(volume.id)?.state, volume::State::Removed);
+    Ok(())
+}

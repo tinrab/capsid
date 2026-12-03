@@ -459,6 +459,7 @@ impl Registry {
             let mut node = Node {
                 loss: None,
                 draining: false,
+                lost: false,
                 id,
                 role,
                 availability: Availability::NeverConnected,
