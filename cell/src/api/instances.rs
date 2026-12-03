@@ -44,6 +44,12 @@ const REMOTE_LOG_TIMEOUT: Duration = Duration::from_secs(3);
 
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+// A status request with `wait_ms` asks the guest again at this interval until
+// the command exits, so a waiting client sends one request instead of many.
+const STATUS_INTERVAL: Duration = Duration::from_millis(20);
+
+const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Health> {
     Json(Health {
         api_version: VERSION,
@@ -330,15 +336,25 @@ pub(crate) async fn copy_files(
     attachments::open_copy(state, target, request, client, permit).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatusQuery {
+    attempt: Option<AttemptId>,
+    #[serde(default)]
+    wait_ms: u64,
+}
+
 pub(crate) async fn exec_status(
     State(state): State<ApiState>,
     Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
-    Query(query): Query<SessionQuery>,
+    Query(query): Query<StatusQuery>,
 ) -> Result<Response> {
     let action = cell_protocol::GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(query.wait_ms).min(MAX_STATUS_WAIT);
     match state
         .attachment_target(target, query.attempt, Purpose::Command)
         .await?
@@ -347,7 +363,8 @@ pub(crate) async fn exec_status(
             channel: Some(channel),
             attempt,
             ..
-        } => {
+        } => loop {
+            let (channel, action) = (channel.clone(), action.clone());
             // A status lookup reports an unreachable guest as an unknown outcome.
             let result = tokio::task::spawn_blocking(move || {
                 channel.request(attempt, label::EXEC_STATUS, action)
@@ -356,8 +373,18 @@ pub(crate) async fn exec_status(
             .unwrap_or(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
             });
-            Ok(Json(result).into_response())
-        }
+            let running = matches!(
+                result,
+                cell_protocol::GuestResult::Exec {
+                    state: cell_protocol::ExecState::Running
+                }
+            );
+            if !running || tokio::time::Instant::now() + STATUS_INTERVAL > deadline {
+                return Ok(Json(result).into_response());
+            }
+
+            tokio::time::sleep(STATUS_INTERVAL).await;
+        },
         Selection::Local { channel: None, .. } => Ok(Json(cell_protocol::GuestResult::Exec {
             state: cell_protocol::ExecState::Unknown,
         })

@@ -23,6 +23,9 @@ use crate::{cli::RequestArgs, exit, output, wait};
 
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
 
+// The daemon holds a status request this long while the command runs.
+const STATUS_WAIT: Duration = Duration::from_secs(5);
+
 #[derive(Args)]
 pub(crate) struct ExecArgs {
     target: String,
@@ -230,16 +233,26 @@ async fn captured(
         .post(&route::instance_exec(selected.instance), &request)
         .await?;
     let status = format!(
-        "{}?attempt={}",
+        "{}?attempt={}&wait_ms={}",
         route::instance_exec_status(selected.instance, selected.request),
-        selected.attempt
+        selected.attempt,
+        STATUS_WAIT.as_millis()
     );
     let mut observed = wait::Observed::new(client, status, first);
+    let mut asked = tokio::time::Instant::now();
     loop {
-        match observed.next().await? {
+        let result = observed.next().await?;
+        // A daemon that answers at once, such as one relaying to a worker,
+        // is asked again only after the interval.
+        let pause =
+            (asked + STATUS_INTERVAL).saturating_duration_since(tokio::time::Instant::now());
+        match result {
             GuestResult::Exec {
                 state: ExecState::Running,
-            } => tokio::time::sleep(STATUS_INTERVAL).await,
+            } => {
+                tokio::time::sleep(pause).await;
+                asked = tokio::time::Instant::now();
+            }
             GuestResult::Exec {
                 state:
                     ExecState::Exited {
