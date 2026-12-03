@@ -10,6 +10,7 @@ groups.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -525,8 +526,12 @@ def main():
                 "pip packages are installed into a reusable template",
                 seen["packaged"] == "1.17.0",
             )
-            templates = session.json("template", "ls")
-            check("the package template is kept", len(templates) == 1)
+            # The warm pool has a template of its own, so find the packaged
+            # function's by the name the SDK derives from its source.
+            key = json.dumps([args.image, PYTHON, ["six==1.17.0"]])
+            packaged = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+            templates = [t["name"] for t in session.json("template", "ls")]
+            check("the package template is kept", packaged in templates)
         else:
             seen, stdout = project(False)
             report["seen"] = seen
