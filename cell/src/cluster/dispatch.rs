@@ -397,6 +397,22 @@ pub(crate) fn placement_candidates(
         .collect())
 }
 
+// The placement candidates that can restore a checkpoint with this manifest.
+pub(crate) fn restore_candidates(
+    store: &ControllerStore,
+    root: &Path,
+    labels: &Labels,
+    manifest: &cell_model::checkpoint::Manifest,
+) -> Result<Vec<Candidate>> {
+    Ok(placement_candidates(store, root, labels)?
+        .into_iter()
+        .filter(|candidate| {
+            candidate.report.has(Capability::Execution)
+                && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
+        })
+        .collect())
+}
+
 pub(crate) struct Worker<'a> {
     pub(crate) root: &'a Path,
     pub(crate) registry: &'a mut Registry,

@@ -24,7 +24,8 @@ use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
     ApiState, PeerSocket, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
-    ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
+    ledgers, networks, pools, registry_logins, relocations, secrets, templates, volumes, workloads,
+    workspaces,
 };
 use crate::{
     cluster::Service,
@@ -133,6 +134,7 @@ fn router(state: ApiState, leadership: Leadership) -> Router {
         .merge(instances::routes())
         .merge(cache::routes())
         .merge(checkpoints::routes())
+        .merge(relocations::routes())
         .merge(templates::routes())
         .merge(pools::routes())
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))

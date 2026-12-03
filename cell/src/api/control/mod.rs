@@ -9,6 +9,7 @@ pub(crate) mod ledgers;
 pub(crate) mod networks;
 pub(crate) mod pools;
 pub(crate) mod registry_logins;
+pub(crate) mod relocations;
 pub(crate) mod secrets;
 pub(crate) mod templates;
 pub(crate) mod volumes;

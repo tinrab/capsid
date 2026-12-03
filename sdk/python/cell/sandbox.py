@@ -25,6 +25,8 @@ STOP_TIMEOUT = 60
 CHECKPOINT_TIMEOUT = 300
 
 EXPORT_TIMEOUT = 660
+# Matches the CLI's wait for a move, plus the time the command takes to start.
+MOVE_TIMEOUT = 660
 
 MAX_PARALLEL_FORKS = 8
 
@@ -356,6 +358,18 @@ class Sandbox:
             checkpoint.restore()
         checkpoint.remove()
         return forks
+
+    def move(self, node=None):
+        """Move this sandbox to another cluster worker, or to `node`.
+
+        It keeps its name, processes, memory, and files, and pauses while
+        the move runs; open connections are lost. The instance behind the
+        name changes, and with it the guest's machine ID.
+        """
+        command = ["move", self.name]
+        if node is not None:
+            command += ["--node", node]
+        self.cli.output(*command, timeout=MOVE_TIMEOUT)
 
     def _worker(self):
         return self.cli.json("inspect", self.name).get("worker")

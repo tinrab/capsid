@@ -43,7 +43,13 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
                 } else {
                     worker.instance_terminated(&instance)?
                 };
-                if instance.attempt == record.source_attempt && terminated {
+                // A restore starts only an instance observed stopped, which
+                // can trail the worker's termination proof by a command.
+                let stopped = matches!(
+                    instance.observed,
+                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                );
+                if instance.attempt == record.source_attempt && terminated && stopped {
                     record.state = State::Ready;
                 }
             }

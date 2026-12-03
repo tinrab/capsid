@@ -40,6 +40,11 @@ pub enum Blocker {
         instance: InstanceId,
     },
 
+    // A standalone sandbox the drain moves to another worker.
+    Moving {
+        instance: InstanceId,
+    },
+
     Job {
         instance: InstanceId,
 

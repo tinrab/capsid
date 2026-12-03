@@ -28,6 +28,7 @@ pub mod pruning;
 pub(crate) mod publication;
 pub mod pull;
 pub mod recovery;
+mod relocation;
 mod restart;
 pub mod runs;
 pub mod storage;

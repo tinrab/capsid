@@ -378,6 +378,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::RemovingInstance { instance } => {
                 format!("instance {instance} is waiting for worker removal proof")
             }
+            Blocker::Moving { instance } => {
+                format!("sandbox {instance} is moving to another worker")
+            }
             Blocker::Job {
                 instance,
                 active: true,

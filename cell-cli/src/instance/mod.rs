@@ -10,9 +10,10 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
-    Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
-    OperationState, RequestId, StartupStage,
+    Attempt, AttemptId, Category, Instance, Isolation, NodeId, ObservedState, Operation,
+    OperationKind, OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
+    relocation::{MoveRequest, Relocation, State},
     run::{RunIntent, RunResponse},
 };
 use clap::Subcommand;
@@ -23,6 +24,8 @@ use crate::{
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
+
+const MOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -84,6 +87,23 @@ pub(crate) enum Command {
         #[command(flatten)]
         request: RequestArgs,
     },
+
+    // Moves a running standalone sandbox to another worker: it pauses into
+    // a checkpoint and a replacement with the same name restores it there.
+    Move {
+        target: String,
+
+        #[arg(long)]
+        node: Option<NodeId>,
+
+        #[arg(short = 'd', long)]
+        detach: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Moves,
 }
 
 #[derive(Clone, Copy)]
@@ -142,8 +162,77 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let request_id = request.announce("removal", json);
             change(client, &target, Change::Remove, request_id, None).await?;
         }
+        Command::Move {
+            target,
+            node,
+            detach,
+            request,
+        } => {
+            let request = MoveRequest {
+                request_id: request.announce("move", json),
+                node,
+            };
+            let path = route::instance_move(route::selector(&target)?);
+            let record: Relocation = client.post(&path, &request).await?;
+            let record = if detach {
+                record
+            } else {
+                wait_moved(client, record).await?
+            };
+            output::show(json, &record, |out| {
+                writeln!(out, "{}\t{}", record.name, relocation_state(&record.state))
+            })?;
+            if let State::Failed { reason } = record.state {
+                return Err(Error::conflict(reason));
+            }
+        }
+        Command::Moves => {
+            let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
+            output::show(json, &records, |out| {
+                writeln!(out, "ID\tNAME\tSTATE\tREPLACEMENT")?;
+                for record in &records {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}",
+                        record.id,
+                        record.name,
+                        relocation_state(&record.state),
+                        record
+                            .replacement
+                            .map_or_else(|| "-".to_owned(), |id| id.to_string())
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// A move checkpoints the sandbox, copies the checkpoint through the
+// controllers, and restores it on the target worker.
+async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
+    let path = route::relocation(record.id);
+    wait::until(
+        MOVE_TIMEOUT,
+        async || {
+            let record: Relocation = client.get(&path).await?;
+            Ok(record.state.finished().then_some(record))
+        },
+        || format!("the move is still running; follow it with `cell moves`, move {}", record.id),
+    )
+    .await
+}
+
+fn relocation_state(state: &State) -> String {
+    match state {
+        State::Checkpointing => "checkpointing".into(),
+        State::Restoring => "restoring".into(),
+        State::Reverting { reason } => format!("reverting: {reason}"),
+        State::Removing => "removing".into(),
+        State::Moved => "moved".into(),
+        State::Failed { reason } => format!("failed: {reason}"),
+    }
 }
 
 async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {

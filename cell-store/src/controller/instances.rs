@@ -109,7 +109,8 @@ const TRIM_COMPLETION_LOGS: &str = "
     )";
 
 fn live_name(instance: &Instance) -> Option<&str> {
-    (instance.observed != ObservedState::Removed).then_some(instance.spec.name.as_str())
+    (instance.observed != ObservedState::Removed && instance.replaced_by.is_none())
+        .then_some(instance.spec.name.as_str())
 }
 
 pub(crate) fn insert_instance(

@@ -14,6 +14,7 @@ mod networks;
 mod peer;
 mod pools;
 mod registry_logins;
+mod relocations;
 mod secrets;
 mod server;
 mod tcp;

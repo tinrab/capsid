@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{
     ControllerStore, StoreError,
     receipts::{self, RequestKind},
-    records,
+    records, relocations,
 };
 
 struct Drain {
@@ -29,6 +29,8 @@ enum Mutation {
 const PUT_POLICY: &str = "
     INSERT INTO node_policies (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
+
+const ON_WORKER: &str = "SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
 
 const LAUNCH_OWNER: &str = "
     SELECT l.workload, l.request FROM workload_launches l
@@ -186,10 +188,11 @@ impl ControllerStore {
 
     fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>, StoreError> {
         let mut blockers = Vec::new();
-        for instance in self
-            .list_instances()?
+        // A sandbox a move replaced has no name, but stays until it is removed.
+        let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [drain.node])?;
+        for instance in instances
             .into_iter()
-            .filter(|i| i.worker == Some(drain.node) && i.observed != ObservedState::Removed)
+            .filter(|i| i.observed != ObservedState::Removed)
         {
             blockers.push(self.instance_blocker(drain, &instance)?);
         }
@@ -228,6 +231,11 @@ impl ControllerStore {
             })
             .optional()?;
         let Some((id, launch)) = owner else {
+            if relocations::drain_pending(&self.connection, instance, drain.request)? {
+                return Ok(Blocker::Moving {
+                    instance: instance.id,
+                });
+            }
             return Ok(Blocker::DirectInstance {
                 instance: instance.id,
             });

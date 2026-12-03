@@ -9,7 +9,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target, find_instance,
+    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target, authority::Transaction,
+    find_instance,
     put_instance, put_operation,
     receipts::{self, RequestKind},
     records::{self, Named},
@@ -130,7 +131,10 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+pub(crate) fn check_source(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<(), StoreError> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -336,6 +340,68 @@ pub(crate) fn observe_worker(
     Ok(())
 }
 
+// Records a checkpoint of a running instance and the stop that captures it.
+pub(crate) fn insert(
+    tx: &Transaction<'_>,
+    request: &CreateRequest,
+    instance: &Instance,
+) -> Result<Checkpoint, StoreError> {
+    if records::exists(tx, OPERATION_EXISTS, [request.request_id])? {
+        return Err(StoreError::conflict(
+            "request ID belongs to an existing instance operation",
+        ));
+    }
+
+    validate_name(request.name.as_deref())?;
+    check_source(tx, instance)?;
+    if records::exists(tx, CATALOG_BUSY, [])? {
+        return Err(StoreError::busy(
+            "another checkpoint operation is still in progress",
+        ));
+    }
+
+    request_in_transaction(
+        tx,
+        instance.id,
+        request.request_id,
+        OperationKind::Stop,
+        Origin::Operator,
+    )?;
+    let record = Checkpoint {
+        last_error: None,
+        id: Uuid::new_v4(),
+        name: request.name.clone(),
+        instance: instance.id,
+        source_attempt: instance.attempt,
+        create_request: request.request_id,
+        state: State::Creating,
+        manifest: None,
+        restores: Vec::new(),
+        export: None,
+    };
+    tx.execute(
+        INSERT_CHECKPOINT,
+        params![
+            record.id.to_string(),
+            record.name,
+            record.instance,
+            records::encode(&record)?
+        ],
+    )?;
+    receipts::insert(
+        tx,
+        RequestKind::Checkpoint,
+        request.request_id,
+        &Receipt::Create {
+            selector: request.instance.clone(),
+            checkpoint: record.id,
+            instance: record.instance,
+            name: record.name.clone(),
+        },
+    )?;
+    Ok(record)
+}
+
 pub(crate) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
@@ -437,59 +503,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        if records::exists(&tx, OPERATION_EXISTS, [request.request_id])? {
-            return Err(StoreError::conflict(
-                "request ID belongs to an existing instance operation",
-            ));
-        }
-
-        validate_name(request.name.as_deref())?;
-        check_source(&tx, &instance)?;
-        if records::exists(&tx, CATALOG_BUSY, [])? {
-            return Err(StoreError::busy(
-                "another checkpoint operation is still in progress",
-            ));
-        }
-
-        request_in_transaction(
-            &tx,
-            instance.id,
-            request.request_id,
-            OperationKind::Stop,
-            Origin::Operator,
-        )?;
-        let record = Checkpoint {
-            last_error: None,
-            id: Uuid::new_v4(),
-            name: request.name.clone(),
-            instance: instance.id,
-            source_attempt: instance.attempt,
-            create_request: request.request_id,
-            state: State::Creating,
-            manifest: None,
-            restores: Vec::new(),
-            export: None,
-        };
-        tx.execute(
-            INSERT_CHECKPOINT,
-            params![
-                record.id.to_string(),
-                record.name,
-                record.instance,
-                records::encode(&record)?
-            ],
-        )?;
-        receipts::insert(
-            &tx,
-            RequestKind::Checkpoint,
-            request.request_id,
-            &Receipt::Create {
-                selector: request.instance.clone(),
-                checkpoint: record.id,
-                instance: record.instance,
-                name: record.name.clone(),
-            },
-        )?;
+        let record = insert(&tx, request, &instance)?;
         tx.commit()?;
         Ok(record)
     }

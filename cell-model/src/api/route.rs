@@ -56,6 +56,8 @@ pub const CACHE_PRUNES: &str = "/v1/cache/prunes";
 
 pub const CHECKPOINTS: &str = "/v1/checkpoints";
 
+pub const RELOCATIONS: &str = "/v1/relocations";
+
 pub const TEMPLATES: &str = "/v1/templates";
 
 pub const POOLS: &str = "/v1/pools";
@@ -117,6 +119,7 @@ routes! {
     INSTANCE_STOP, instance_stop = "/v1/instances/{target}/stop" (target);
     INSTANCE_START, instance_start = "/v1/instances/{target}/start" (target);
     INSTANCE_REMOVE, instance_remove = "/v1/instances/{target}/remove" (target);
+    INSTANCE_MOVE, instance_move = "/v1/instances/{target}/move" (target);
     INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);
     INSTANCE_ATTEMPT, instance_attempt = "/v1/instances/{target}/attempts/{attempt}" (target, attempt);
     INSTANCE_EXEC, instance_exec = "/v1/instances/{target}/exec" (target);
@@ -150,6 +153,8 @@ routes! {
     CHECKPOINT_FORK, checkpoint_fork = "/v1/checkpoints/{target}/fork" (target);
     CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
     CHECKPOINT_EXPORT, checkpoint_export = "/v1/checkpoints/{target}/export" (target);
+
+    RELOCATION, relocation = "/v1/relocations/{id}" (id);
 
     TEMPLATE, template = "/v1/templates/{target}" (target);
     TEMPLATE_REMOVE, template_remove = "/v1/templates/{target}/remove" (target);

@@ -179,6 +179,11 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Completion>,
 
+    // A replacement on another worker holds this instance's name while the
+    // move that started it removes this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<InstanceId>,
+
     pub id: InstanceId,
 
     pub attempt: AttemptId,

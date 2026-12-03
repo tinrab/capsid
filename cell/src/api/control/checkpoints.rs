@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use cell_host::StateLayout;
 use cell_model::{
     DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
@@ -8,7 +6,7 @@ use cell_model::{
     cluster::Labels,
 };
 use cell_store::{
-    ControllerStore, NewInstance, Placement, PoolAccess, node::Capability, placement::Candidate,
+    NewInstance, Placement, PoolAccess, node::Capability,
 };
 
 use crate::{
@@ -228,7 +226,7 @@ impl Request for Fork {
                 })?
             }
             (Some(node), _) => {
-                let candidates = compatible(store, root, &Labels::default(), manifest)?;
+                let candidates = cluster::restore_candidates(store, root, &Labels::default(), manifest)?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"
@@ -237,7 +235,7 @@ impl Request for Fork {
                 store.create_instance(new.targeted(node, &candidates))?
             }
             (None, Some(labels)) => {
-                let candidates = compatible(store, root, labels, manifest)?;
+                let candidates = cluster::restore_candidates(store, root, labels, manifest)?;
                 if candidates.is_empty() {
                     return Err(Error::busy(
                         "no online worker with these labels can restore this checkpoint",
@@ -252,21 +250,6 @@ impl Request for Fork {
 
 // The workers that serve these labels and report the CPU, kernel, and VMM the
 // checkpoint was captured with.
-fn compatible(
-    store: &ControllerStore,
-    root: &Path,
-    labels: &Labels,
-    manifest: &checkpoint::Manifest,
-) -> Result<Vec<Candidate>> {
-    Ok(cluster::placement_candidates(store, root, labels)?
-        .into_iter()
-        .filter(|candidate| {
-            candidate.report.has(Capability::Execution)
-                && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
-        })
-        .collect())
-}
-
 pub(crate) struct Export {
     pub(crate) target: String,
 }

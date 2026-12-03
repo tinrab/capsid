@@ -6,9 +6,12 @@ disposable daemon: commands that share files and a working directory, separate
 output streams and exit statuses, standard input, timeouts, background
 processes, file copies, more commands than the guest retains, reattaching by
 name, a lifetime that stops a forgotten sandbox, and forks of a running one.
+With `--cluster`, sandboxes also fork onto the other worker, move there and
+back, and move off a draining worker.
 """
 
 import argparse
+import contextlib
 import json
 import shutil
 import subprocess
@@ -121,9 +124,33 @@ def cluster(
         "each fork has its own machine identity on either worker",
         len(machines) == 3 and "" not in machines,
     )
-    ticker.kill()
     for fork in [*forks, away]:
         fork.remove()
+
+    started = time.monotonic()
+    box.move()
+    report["cluster_move_seconds"] = round(time.monotonic() - started, 3)
+    check(
+        "a moved sandbox runs on the other worker under its name, with its files and a running process",
+        box.inspect()["worker"] == nodes[1]
+        and ticking(box)
+        and box.read("before.txt") == b"written before the fork\n",
+    )
+    box.move(node=nodes[0])
+    check(
+        "a sandbox moves back to the worker a move names",
+        box.inspect()["worker"] == nodes[0] and ticking(box),
+    )
+    moves = cli.json("moves")
+    check(
+        "both moves finished and removed their checkpoints",
+        len(moves) == 2
+        and all(move["state"]["kind"] == "moved" for move in moves)
+        and cli.json("checkpoint", "ls") == [],
+    )
+    # The command's session lives in the guest, which the moves carried along.
+    with contextlib.suppress(cell.SandboxError, cell.ExecError, cell.CliError):
+        ticker.kill()
 
     checkpoint = box.checkpoint()
     started = time.monotonic()
@@ -170,6 +197,26 @@ def cluster(
     check(
         "removing the checkpoint removes the copy on the controller", not copy.exists()
     )
+
+    drained = cell.Sandbox.create(
+        image,
+        memory_mib=256,
+        writable_mib=256,
+        workdir="/root",
+        node=nodes[1],
+        cli=cli,
+    )
+    drained.write("kept.txt", "kept\n")
+    started = time.monotonic()
+    cli.output("cluster", "drain", nodes[1], "--timeout-seconds", 600, timeout=660)
+    report["cluster_drain_seconds"] = round(time.monotonic() - started, 3)
+    check(
+        "a drain moves a sandbox to the other worker",
+        drained.inspect()["worker"] == nodes[0]
+        and drained.read("kept.txt") == b"kept\n",
+    )
+    cli.output("cluster", "resume", nodes[1])
+    drained.remove()
 
     short = cell.Sandbox.create(
         image,

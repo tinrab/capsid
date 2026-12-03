@@ -21,6 +21,7 @@ mod ports;
 pub mod private_network;
 pub mod publication;
 mod reference;
+pub mod relocation;
 pub mod restart;
 pub mod run;
 mod runtime;

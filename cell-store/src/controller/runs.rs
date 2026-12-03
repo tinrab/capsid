@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
-    StoreError, checkpoints, drain, egress, failure, find_creation, find_intent, insert_instance,
+    StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
+    insert_instance,
     insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance,
     records, resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
@@ -30,6 +31,9 @@ pub struct NewInstance<'a> {
     pub placement: Placement<'a>,
 
     pub fork: Option<Uuid>,
+
+    // The instance a relocation replaces; the new instance takes its name.
+    pub replaces: Option<InstanceId>,
 }
 
 impl<'a> NewInstance<'a> {
@@ -40,7 +44,13 @@ impl<'a> NewInstance<'a> {
             run: None,
             placement: Placement::Local,
             fork: None,
+            replaces: None,
         }
+    }
+
+    pub fn replaces(mut self, instance: InstanceId) -> Self {
+        self.replaces = Some(instance);
+        self
     }
 
     pub fn fork(mut self, checkpoint: Uuid) -> Self {
@@ -290,6 +300,7 @@ impl ControllerStore {
             run: input,
             placement,
             fork,
+            replaces,
         } = new;
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
@@ -321,6 +332,19 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, spec.egress)?;
+        let id = InstanceId::new();
+        if let Some(source) = replaces {
+            let mut source = find_instance(&tx, source)?;
+            if source.spec.name != spec.name || source.replaced_by.is_some() {
+                return Err(StoreError::conflict(
+                    "a replacement takes the name of an instance nothing replaced yet",
+                ));
+            }
+
+            source.replaced_by = Some(id);
+            put_instance(&tx, &source)?;
+        }
+
         let worker = place(&tx, request, &spec, placement, several)?;
         let intent = admit_creation(&tx, request, &spec, placement.target(), worker)?;
         let mut instance = Instance {
@@ -331,7 +355,8 @@ impl ControllerStore {
             pruned_attempts: 0,
             restart: Control::new(spec.restart),
             completion: None,
-            id: InstanceId::new(),
+            replaced_by: None,
+            id,
             attempt: AttemptId::new(),
             previous_attempt: None,
             spec,

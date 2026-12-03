@@ -17,6 +17,7 @@ mod pools;
 mod private_network;
 mod publications;
 mod registry_logins;
+mod relocations;
 mod remote_logs;
 mod restarts;
 mod retention;

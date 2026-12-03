@@ -10,7 +10,7 @@ use cell_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
 use crate::{
-    checkpoint,
+    checkpoint, relocation,
     error::{Error, Result},
     guest::children,
     job, management, pool, pruning, pull, restart, runs, template, volume, workload, workspace,
@@ -184,6 +184,7 @@ fn reconcile_controllers(
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));
     report("checkpoint reconciliation", checkpoint::poll(context));
+    report("sandbox moves", relocation::poll(context));
     report("filesystem templates", templates.poll(context));
 }
 

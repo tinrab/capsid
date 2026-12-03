@@ -13,7 +13,7 @@ use crate::{
 const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp forward start stop
-                       cancel rm checkpoint restore
+                       cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale job-group
   Templates            template pool image pull bundle
   Resources            volume network secret egress workspace ledger
