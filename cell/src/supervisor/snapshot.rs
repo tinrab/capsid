@@ -148,7 +148,11 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         writable_mib: spec.resources.writable_mib,
         template,
         network: launch.network,
-        tcp_ports: spec.tcp_ports()?.into_iter().map(|port| port.get()).collect(),
+        tcp_ports: spec
+            .tcp_ports()?
+            .into_iter()
+            .map(|port| port.get())
+            .collect(),
     };
     Ok(Some(Plan {
         key: ContentDigest::of(&serde_json::to_vec(&key)?),
@@ -281,7 +285,11 @@ pub(crate) fn capture(
 
         let memory_bytes = u64::from(config.spec.resources.memory_mib) * 1024 * 1024;
         make_room(state, memory_bytes)?;
-        let firecracker = &config.runtime.firecracker().map_err(Error::from)?.firecracker;
+        let firecracker = &config
+            .runtime
+            .firecracker()
+            .map_err(Error::from)?
+            .firecracker;
         let compatibility = compatibility(firecracker)?;
         let stage = vm.join(STAGE);
         fs::remove_dir_all(&stage).ignore_not_found()?;
@@ -310,7 +318,9 @@ pub(crate) fn capture(
     })();
     match result {
         Ok(captured) => {
-            fs::remove_dir_all(&staging).ignore_not_found().map_err(Failure::skipped)?;
+            fs::remove_dir_all(&staging)
+                .ignore_not_found()
+                .map_err(Failure::skipped)?;
             Ok(captured)
         }
         Err(failure) => {

@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Instance, InstanceId, InstanceSpec, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId,
-    RevisionId, RunSpec, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount,
-    autoscale,
+    RevisionId, RunSpec, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount, autoscale,
     cluster::Labels,
     error::{Error, Result},
     failure::Retirement,

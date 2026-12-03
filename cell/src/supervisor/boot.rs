@@ -578,7 +578,10 @@ impl Attempt<'_> {
         }
 
         if let Some(clone) = &self.clone {
-            let key = self.snapshot.as_ref().map(|plan| snapshot::key(plan).clone());
+            let key = self
+                .snapshot
+                .as_ref()
+                .map(|plan| snapshot::key(plan).clone());
             if let Err(error) = snapshot::resume(self.config, root, clone) {
                 // A snapshot that does not restore is not offered to the next attempt.
                 if let Some(plan) = &self.snapshot {

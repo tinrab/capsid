@@ -406,10 +406,9 @@ async fn fetch_template(
         &request(Part::Manifest, 0),
     )
     .await?;
-    let mut receiver =
-        tokio::task::block_in_place(|| {
-            transfer::Receiver::create(root, &transfer::Expected::Instance(disk), manifest)
-        })?;
+    let mut receiver = tokio::task::block_in_place(|| {
+        transfer::Receiver::create(root, &transfer::Expected::Instance(disk), manifest)
+    })?;
     let mut offset = 0;
     while offset < receiver.size() {
         let reply = transport::request_bytes(

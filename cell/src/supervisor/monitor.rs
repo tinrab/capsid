@@ -563,6 +563,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if self.capture_snapshot()?.is_break() {
             return Ok(ControlFlow::Break(()));
         }
+
         if let Err(error) = configure_volumes(&self.channel, config)
             .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
         {

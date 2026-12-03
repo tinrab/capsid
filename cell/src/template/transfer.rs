@@ -129,7 +129,9 @@ impl Receiver {
             || manifest.id != id
             || manifest.private_disk.size_bytes > STORAGE_BUDGET
         {
-            return Err(Error::invalid("fetched template manifest is not acceptable"));
+            return Err(Error::invalid(
+                "fetched template manifest is not acceptable",
+            ));
         }
 
         let templates = root.join("templates");
@@ -256,6 +258,7 @@ pub(crate) fn sweep(root: &Path, referenced: &BTreeSet<TemplateId>) -> Result<us
             if name.ends_with(".fetch") && old(&entry.path())? {
                 fs::remove_dir_all(entry.path()).ignore_not_found()?;
             }
+
             continue;
         }
 
@@ -342,14 +345,17 @@ mod tests {
             manifest: ContentDigest::of(b"another manifest"),
         };
         assert!(
-            Receiver::create(target.path(), &Expected::Instance(&wrong), manifest_bytes.clone())
-                .is_err()
+            Receiver::create(
+                target.path(),
+                &Expected::Instance(&wrong),
+                manifest_bytes.clone()
+            )
+            .is_err()
         );
         let mut other = manifest.clone();
         other.image = ContentDigest::of(b"another image");
         assert!(
-            Receiver::create(target.path(), &Expected::Record(id, &other), manifest_bytes)
-                .is_err()
+            Receiver::create(target.path(), &Expected::Record(id, &other), manifest_bytes).is_err()
         );
         assert_eq!(sweep(target.path(), &BTreeSet::from([id]))?, 0);
         Ok(())
