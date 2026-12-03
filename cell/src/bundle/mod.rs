@@ -1,9 +1,11 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, SeekFrom},
     net::Shutdown,
     path::{Path, PathBuf},
     thread,
+    time::{Duration, SystemTime},
 };
 
 use cell_files::Snapshot;
@@ -17,9 +19,15 @@ use cell_protocol::{
     copy::{self, Ack, Action, Response},
     ports, read_frame, write_frame,
 };
+use cell_store::ControllerStore;
 use cell_vmm::Channel;
 
 use crate::error::{Error, Result};
+
+// A pushed bundle is unreferenced until the run that names it is created.
+pub(crate) const SWEEP_GRACE: Duration = Duration::from_secs(600);
+
+pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
     let directory = root.bundles();
@@ -41,6 +49,12 @@ pub(crate) fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> R
         snapshot.send(staged.as_file_mut())?;
         staged.as_file().sync_all()?;
         staged.persist(&path).map_err(|error| error.error)?;
+    } else {
+        // A repeated push restarts the grace period before a sweep.
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(SystemTime::now())?;
     }
 
     describe(id, &path)
@@ -88,6 +102,65 @@ pub(crate) fn read_chunk(
     let mut bytes = Vec::with_capacity(limit);
     file.take(limit as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+pub(crate) fn controller_references(store: &ControllerStore) -> Result<BTreeSet<ContentDigest>> {
+    let mut referenced = BTreeSet::new();
+    for instance in store.list_instances()? {
+        referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
+    }
+
+    for run in store.list_pending_runs()? {
+        referenced.extend(run.run.launch.bundles.into_iter().map(|mount| mount.bundle));
+    }
+
+    for workload in store.list_workloads()? {
+        for revision in store.list_workload_revisions(&workload.id.to_string())? {
+            referenced.extend(
+                revision
+                    .spec
+                    .launch
+                    .bundles
+                    .into_iter()
+                    .map(|mount| mount.bundle),
+            );
+        }
+    }
+    Ok(referenced)
+}
+
+// Removes stored bundles that nothing references and that are older than the
+// grace period, and returns how many it removed.
+pub(crate) fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
+    let entries = match fs::read_dir(root.bundles()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(SWEEP_GRACE)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| ContentDigest::from_hex(name).ok())
+        else {
+            continue;
+        };
+        if referenced.contains(&id) || entry.metadata()?.modified()? > cutoff {
+            continue;
+        }
+
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(removed)
 }
 
 pub(crate) fn remove(root: &Path, id: &ContentDigest) -> Result<()> {

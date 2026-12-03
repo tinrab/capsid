@@ -48,6 +48,34 @@ fn test_bundles_are_stored_once_listed_checked_and_removed() -> Result {
 }
 
 #[test]
+fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().bundles())?;
+    let old = SystemTime::now() - SWEEP_GRACE - Duration::from_secs(1);
+    let digest = |byte: char| ContentDigest::from_hex(&byte.to_string().repeat(64));
+    let (kept, swept, fresh) = (digest('a')?, digest('b')?, digest('c')?);
+    for id in [&kept, &swept, &fresh] {
+        fs::write(root.path().bundle(id), b"stream")?;
+    }
+    fs::write(root.path().bundles().join("staging"), b"partial")?;
+    for path in [
+        root.path().bundle(&kept),
+        root.path().bundle(&swept),
+        root.path().bundles().join("staging"),
+    ] {
+        File::options().write(true).open(path)?.set_modified(old)?;
+    }
+
+    let referenced = BTreeSet::from([kept.clone()]);
+    assert_eq!(sweep(root.path(), &referenced)?, 1);
+    assert!(root.path().bundle(&kept).is_file());
+    assert!(!root.path().bundle(&swept).exists());
+    assert!(root.path().bundle(&fresh).is_file());
+    assert!(root.path().bundles().join("staging").is_file());
+    Ok(())
+}
+
+#[test]
 fn test_a_bundle_whose_content_differs_from_its_identity_is_rejected() -> Result {
     let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
     fs::write(source.path().join("main.py"), "print('hello')\n")?;

@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Instant,
 };
 
 use cell_host::{IgnoreNotFound, StateLayout};
@@ -15,7 +16,7 @@ use cell_vmm::docker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    acquisition,
+    acquisition, bundle,
     controller::Context,
     error::{Error, Result},
     fault, image,
@@ -25,7 +26,16 @@ use crate::{
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    context.pruner.poll(context.images)
+    context.pruner.poll(context.images)?;
+    if context
+        .pruner
+        .bundles_swept
+        .is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL)
+    {
+        context.pruner.bundles_swept = Some(Instant::now());
+        bundle::sweep(context.root, &bundle::controller_references(context.store)?)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +108,7 @@ pub(crate) struct Controller {
     root: PathBuf,
     journal: PruneJournal,
     work: Option<Work>,
+    bundles_swept: Option<Instant>,
 }
 
 impl Controller {
@@ -106,6 +117,7 @@ impl Controller {
             root: root.to_owned(),
             journal: PruneJournal::open(root)?,
             work: None,
+            bundles_swept: None,
         })
     }
 

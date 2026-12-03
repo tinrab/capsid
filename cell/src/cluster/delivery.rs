@@ -2,7 +2,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cell_host::{StateLayout, diagnostic};
@@ -56,6 +56,7 @@ impl Delivery {
         let error = Arc::new(Mutex::new(None));
         let work = Downloads {
             root,
+            bundles_swept: None,
             running: JoinSet::new(),
             active: None,
             prefer: ImageRequest::Application,
@@ -81,6 +82,7 @@ impl Delivery {
 
 struct Downloads {
     root: PathBuf,
+    bundles_swept: Option<Instant>,
     running: JoinSet<Result<()>>,
     active: Option<(InstanceId, Option<AttemptId>)>,
     prefer: ImageRequest,
@@ -110,6 +112,26 @@ impl Downloads {
         let root = self.root.clone();
         self.running
             .spawn(async move { install(&root, session, &image).await });
+    }
+
+    fn sweep_bundles(&mut self) -> Result<()> {
+        if self
+            .bundles_swept
+            .is_some_and(|swept| swept.elapsed() < bundle::SWEEP_INTERVAL)
+        {
+            return Ok(());
+        }
+
+        self.bundles_swept = Some(Instant::now());
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        let referenced = journal
+            .list_execution_instances()?
+            .into_iter()
+            .flat_map(|instance| instance.spec.bundles)
+            .map(|mount| mount.bundle)
+            .collect();
+        bundle::sweep(&self.root, &referenced)?;
+        Ok(())
     }
 
     fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
@@ -174,6 +196,10 @@ impl SessionWork<Assignment> for Downloads {
         }
 
         self.prune().await;
+        if let Err(error) = self.sweep_bundles() {
+            self.download_error = Some(error.report().to_string());
+        }
+
         self.report(control_error);
     }
 
