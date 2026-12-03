@@ -295,7 +295,9 @@ def main():
             )
         )
         failed = deploy(missing, expected=125)
-        assert failed["job_submission"]["state"]["result"]["kind"] == "failed"
+        assert failed["job_submission"]["state"].get("result", {}).get("kind") == "failed", (
+            failed["job_submission"]["state"]
+        )
         wait("startup", expected=125)
         remove("startup")
         checked(
@@ -355,7 +357,15 @@ def main():
         )
         assert process(snapshot["runtime"]["process"])
         os.kill(snapshot["supervisor"]["pid"], signal.SIGKILL)
-        uncertain = session.wait(lambda: state("uncertain", "unknown"))
+        try:
+            uncertain = session.wait(lambda: state("uncertain", "unknown"))
+        except TimeoutError as error:
+            settled = inspect("uncertain")
+            raise AssertionError(
+                json.dumps(
+                    {"job": settled["job"]["state"], "instance": settled.get("instance")}
+                )
+            ) from error
         # Nothing enforces the network lifetime of a VMM without its supervisor,
         # so the worker stops it while the application result stays unknown.
         session.wait(lambda: not process(snapshot["runtime"]["process"]))

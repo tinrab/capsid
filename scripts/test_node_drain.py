@@ -20,8 +20,8 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process
 from cli_session import CliSession
-from node_observer import NodeObserver
 from guest_images import digest
+from node_observer import NodeObserver
 from test_updates import SERVER
 
 REPO = Path(__file__).resolve().parent.parent

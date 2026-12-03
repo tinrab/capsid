@@ -79,7 +79,9 @@ def replace(output, build):
 
 
 def fixtures(cell):
-    agent = digest(build_guest_packages(REPO, ["cell-agent", "cell-builder"]) / "cell-agent")
+    agent = digest(
+        build_guest_packages(REPO, ["cell-agent", "cell-builder"]) / "cell-agent"
+    )
     builder = FIXTURES / "builder/builder.json"
     hello = FIXTURES / "hello/prepared.json"
 
@@ -87,7 +89,16 @@ def fixtures(cell):
         def build(staging):
             # The builder writes its archive beside the layout as `<mode>.oci.tar`,
             # since it replaces the `.new` suffix.
-            run([*PYTHON, "scripts/build_oci_fixture.py", "--mode", mode, "--output", staging])
+            run(
+                [
+                    *PYTHON,
+                    "scripts/build_oci_fixture.py",
+                    "--mode",
+                    mode,
+                    "--output",
+                    staging,
+                ]
+            )
 
         return Fixture(
             f"oci-{mode}",
@@ -108,7 +119,13 @@ def fixtures(cell):
                 "flags": list(map(str, flags)),
             },
             lambda staging: run(
-                [*PYTHON, "scripts/build_workspace_fixture.py", "--output", staging, *flags]
+                [
+                    *PYTHON,
+                    "scripts/build_workspace_fixture.py",
+                    "--output",
+                    staging,
+                    *flags,
+                ]
             ),
         )
 
@@ -117,7 +134,9 @@ def fixtures(cell):
         return Fixture(
             f"{name}-image",
             output,
-            lambda: {"tree": tree_digest(REPO / "examples" / source, REPO / "sdk/python")},
+            lambda: {
+                "tree": tree_digest(REPO / "examples" / source, REPO / "sdk/python")
+            },
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
@@ -150,13 +169,17 @@ def fixtures(cell):
             "builder",
             FIXTURES / "builder",
             lambda: {"script": script("build_builder.py"), "agent": agent},
-            lambda staging: run([*PYTHON, "scripts/build_builder.py", "--output", staging]),
+            lambda staging: run(
+                [*PYTHON, "scripts/build_builder.py", "--output", staging]
+            ),
         ),
         Fixture(
             "hello",
             FIXTURES / "hello",
             lambda: {"script": script("build_fixture.py"), "agent": agent},
-            lambda staging: run([*PYTHON, "scripts/build_fixture.py", "--output", staging]),
+            lambda staging: run(
+                [*PYTHON, "scripts/build_fixture.py", "--output", staging]
+            ),
         ),
         oci("hello"),
         oci("identity"),

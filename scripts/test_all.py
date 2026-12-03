@@ -64,11 +64,21 @@ HOST = [
         "test_p2p_cell.py",
         ["--assets", ASSETS, UNJAILED, "--proxy", "--files"],
     ),
-    ("p2p-cell-relay", "cluster", "test_p2p_cell.py", ["--assets", ASSETS, UNJAILED, "--relay"]),
+    (
+        "p2p-cell-relay",
+        "cluster",
+        "test_p2p_cell.py",
+        ["--assets", ASSETS, UNJAILED, "--relay"],
+    ),
     ("autoscale", "cluster", "test_autoscale.py", [UNJAILED]),
     ("queue-autoscale", "cluster", "test_queue_autoscale.py", [UNJAILED]),
     ("scaling", "cluster", "test_scaling.py", ["--assets", ASSETS, UNJAILED]),
-    ("node-drain", "cluster", "test_node_drain.py", [*BUILT, "--layout", LAYOUT, UNJAILED]),
+    (
+        "node-drain",
+        "cluster",
+        "test_node_drain.py",
+        [*BUILT, "--layout", LAYOUT, UNJAILED],
+    ),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     (
         "worker-intent",
@@ -76,38 +86,78 @@ HOST = [
         "test_worker_intent.py",
         [*BUILT, "--probe", "target/debug/examples/worker_intent_probe", UNJAILED],
     ),
-    ("job-groups", "cluster", "test_job_groups.py", ["--assets", ASSETS, "--layout", LAYOUT]),
+    (
+        "job-groups",
+        "cluster",
+        "test_job_groups.py",
+        ["--assets", ASSETS, "--layout", LAYOUT],
+    ),
     (
         "job-groups-injected",
         "cluster",
         "test_job_groups.py",
         ["--assets", ASSETS, "--layout", LAYOUT, "--case", "core", "--inject-failure"],
     ),
-    ("workspace-backend", "workspaces", "test_workspace_backend.py", ["--prepared", SSHFS, UNJAILED]),
-    ("workspace-service", "workspaces", "test_workspace_service.py", ["--prepared", SSHFS, UNJAILED]),
-    ("workspace-control", "workspaces", "test_workspace_control.py", ["--prepared", WORKSPACE, UNJAILED]),
+    (
+        "workspace-backend",
+        "workspaces",
+        "test_workspace_backend.py",
+        ["--prepared", SSHFS, UNJAILED],
+    ),
+    (
+        "workspace-service",
+        "workspaces",
+        "test_workspace_service.py",
+        ["--prepared", SSHFS, UNJAILED],
+    ),
+    (
+        "workspace-control",
+        "workspaces",
+        "test_workspace_control.py",
+        ["--prepared", WORKSPACE, UNJAILED],
+    ),
     (
         "workspace-catalogue",
         "workspaces",
         "test_workspace_catalogue.py",
         ["--prepared", WORKSPACE, UNJAILED],
     ),
-    ("workspace-mounts", "workspaces", "test_workspace_mounts.py", ["--prepared", WORKSPACE, UNJAILED]),
+    (
+        "workspace-mounts",
+        "workspaces",
+        "test_workspace_mounts.py",
+        ["--prepared", WORKSPACE, UNJAILED],
+    ),
     (
         "workspace-workflow",
         "workspaces",
         "test_workspace_workflow.py",
         ["--prepared", WORKSPACE, UNJAILED],
     ),
-    ("private-network", "network", "test_private_network.py", ["--cell", CELL, *PRIVATE]),
+    (
+        "private-network",
+        "network",
+        "test_private_network.py",
+        ["--cell", CELL, *PRIVATE],
+    ),
     (
         "private-network-faults",
         "network",
         "test_private_network.py",
         ["--cell", CELL, *PRIVATE, "--fault-injection"],
     ),
-    ("private-workers", "network", "test_private_workers.py", ["--cell", CELL, *PRIVATE]),
-    ("capabilities", "network", "test_private_network_capabilities.py", ["--cell", CELL]),
+    (
+        "private-workers",
+        "network",
+        "test_private_workers.py",
+        ["--cell", CELL, *PRIVATE],
+    ),
+    (
+        "capabilities",
+        "network",
+        "test_private_network_capabilities.py",
+        ["--cell", CELL],
+    ),
     ("egress", "network", "test_egress.py", BUILT),
     ("egress-faults", "network", "test_egress_faults.py", [*BUILT, "--layout", LAYOUT]),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
@@ -140,7 +190,14 @@ ROOT = [
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
-        ["--jailed", "--kill-worker", "--assets", ASSETS, "--image", "fixtures/oci/crawler.oci.tar"],
+        [
+            "--jailed",
+            "--kill-worker",
+            "--assets",
+            ASSETS,
+            "--image",
+            "fixtures/oci/crawler.oci.tar",
+        ],
     ),
     # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
     ("ha-jailed", "jailed", "test_ha.py", ["--assets", ASSETS, "--cell", CELL]),
@@ -169,8 +226,23 @@ def firecrackers():
 
 def build():
     for command in (
-        ["cargo", "build", "--workspace", "--locked", "--features", "cell-cli/fault-injection"],
-        ["cargo", "build", "--locked", "-p", "cell", "--example", "worker_intent_probe"],
+        [
+            "cargo",
+            "build",
+            "--workspace",
+            "--locked",
+            "--features",
+            "cell-cli/fault-injection",
+        ],
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "cell",
+            "--example",
+            "worker_intent_probe",
+        ],
         [sys.executable, "scripts/build_fixtures.py", "--cell", CELL],
     ):
         print("+", " ".join(command), flush=True)
@@ -181,7 +253,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument(
-        "--root", action="store_true", help="run the suites that need root, in the test VM"
+        "--root",
+        action="store_true",
+        help="run the suites that need root, in the test VM",
     )
     parser.add_argument(
         "--only", action="append", default=[], help="a suite or group name; repeatable"
@@ -218,7 +292,9 @@ def main():
         subprocess.check_output([str(REPO / CELL), "version", "--json"], text=True)
     )
     if not version.get("fault_injection"):
-        parser.error(f"{CELL} lacks fault injection; build with --features cell-cli/fault-injection")
+        parser.error(
+            f"{CELL} lacks fault injection; build with --features cell-cli/fault-injection"
+        )
     summary = output / "summary.json"
     results = []
     for name, group, script, arguments in selected:
@@ -248,9 +324,14 @@ def main():
         status = "PASS" if exit_code == 0 else "FAIL"
         print(f"{status} {name} ({result['seconds']} s)", flush=True)
         if result["firecracker_after"]:
-            print(f"  {result['firecracker_after']} Firecracker processes left running", flush=True)
+            print(
+                f"  {result['firecracker_after']} Firecracker processes left running",
+                flush=True,
+            )
     failed = [result["name"] for result in results if result["exit_code"]]
-    print(f"{len(results) - len(failed)} of {len(results)} suites passed; summary in {summary}")
+    print(
+        f"{len(results) - len(failed)} of {len(results)} suites passed; summary in {summary}"
+    )
     if failed:
         print("failed: " + ", ".join(failed))
     return 1 if failed else 0

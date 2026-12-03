@@ -197,7 +197,9 @@ def main():
                 size_bytes=(args.output / "runtime.ext4").stat().st_size,
             )
             continue
-        source = kernel if key == "kernel" else args.prepared.parent / manifest[key]["path"]
+        source = (
+            kernel if key == "kernel" else args.prepared.parent / manifest[key]["path"]
+        )
         if key == "kernel":
             manifest[key].update(
                 digest=f"sha256:{digest(source)}", size_bytes=source.stat().st_size

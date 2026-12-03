@@ -322,7 +322,7 @@ impl Worker {
         Ok(())
     }
 
-    fn adopt(
+    pub(crate) fn adopt(
         &mut self,
         instance: &Instance,
         directory: &AttemptDir,
@@ -330,6 +330,22 @@ impl Worker {
         journal: Option<&WorkerRecord>,
         store: &mut impl IntentStore,
     ) -> Result<()> {
+        // A supervisor writes its final status before it exits. When it exited
+        // after `snapshot` was read, such as a launch that failed at once, the
+        // status it left is the outcome; reading the older one would report an
+        // unknown result for a run that finished.
+        let reread;
+        let snapshot = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
+            && !cell_host::process_is_live(&snapshot.supervisor)?
+        {
+            reread = self.recovered_snapshot(instance, directory)?;
+            reread
+                .as_ref()
+                .filter(|current| current.host_boot_id == self.boot)
+                .unwrap_or(snapshot)
+        } else {
+            snapshot
+        };
         if !cell_host::process_is_live(&snapshot.supervisor)?
             && matches!(snapshot.runtime, ProcessState::Running { .. })
         {
@@ -636,14 +652,18 @@ impl Worker {
             return Ok(false);
         }
 
-        if let ProcessState::Running { process } = &snapshot.runtime {
+        // A VMM that has exited cannot be outside the unit. A launch that fails
+        // at once leaves the supervisor running in its unit for a moment after
+        // its VMM exits, before it writes the final status.
+        if let ProcessState::Running { process } = &snapshot.runtime
+            && cell_host::process_is_live(process)?
+        {
             let Some(membership) =
                 fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).ignore_not_found()?
             else {
-                return Ok(false);
+                return Ok(true);
             };
-            if !cell_host::process_is_live(process)?
-                || !membership.lines().any(|line| {
+            if !membership.lines().any(|line| {
                     line.strip_prefix("0::").is_some_and(|path| {
                         path == cgroup
                             || path

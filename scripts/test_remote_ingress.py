@@ -23,8 +23,8 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process
 from cli_session import CliSession
-from node_observer import NodeObserver
 from guest_images import digest
+from node_observer import NodeObserver
 from test_updates import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
@@ -43,7 +43,7 @@ def main():
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-ingress-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="cell-ri-", default_dir="/var/tmp"))
     cell = root / "candidate-cell"
     shutil.copyfile(args.cell.resolve(), cell)
     cell.chmod(0o700)

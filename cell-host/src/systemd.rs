@@ -85,11 +85,14 @@ pub fn is_stopped(attempt: AttemptId) -> io::Result<bool> {
 }
 
 pub fn stop(attempt: AttemptId) -> Result<()> {
+    // A transient unit whose main process died is already gone, and stopping
+    // it fails with "not loaded"; that is the state a stop asks for.
     if Command::new("systemctl")
         .arg("stop")
         .arg(unit_name(attempt))
         .status()?
         .success()
+        || is_stopped(attempt)?
     {
         Ok(())
     } else {

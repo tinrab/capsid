@@ -192,6 +192,34 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
     Ok(())
 }
 
+// A launch that fails at once writes its final status and exits between the
+// worker reading the status and checking the supervisor.
+#[test]
+fn test_a_supervisor_that_exited_after_the_status_was_read_keeps_its_final_outcome() -> Result {
+    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::None)?;
+    let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+        &worker.root.controller_db(),
+    )?)?;
+    let stale = Snapshot {
+        runtime: ProcessState::Starting,
+        ..snapshot.clone()
+    };
+    snapshot.runtime = ProcessState::Exited { code: Some(1) };
+    snapshot.observed = ObservedState::Failed {
+        stage: StartupStage::Application,
+        code: None,
+        reason: "launch failed".into(),
+    };
+    let directory = worker.root.attempt(instance.attempt);
+    cell_host::atomic_json(&directory.status(), &snapshot)?;
+    worker.adopt(&instance, &directory, &stale, None, &mut store)?;
+    assert_eq!(
+        store.find_instance(instance.id)?.observed,
+        snapshot.observed
+    );
+    Ok(())
+}
+
 #[test]
 fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Result {
     let (_files, mut worker, mut instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;

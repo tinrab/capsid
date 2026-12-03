@@ -411,7 +411,9 @@ def qualify_batch(lab):
         "forty_durable_jobs_queue_behind_four_application_slots_across_two_workers"
     )
     if lab.args.inject_failure:
-        raise InjectedFailure("injected driver failure with four live and 36 queued jobs")
+        raise InjectedFailure(
+            "injected driver failure with four live and 36 queued jobs"
+        )
     assert (
         lab.session.execute(
             "job-group", "wait", group, "--timeout-seconds", 1, "--json", expected=124
@@ -592,7 +594,9 @@ def lab(args):
         assert observations["error"] is None, observations["error"]
         assert max(observations["peak_application_vms"].values()) == 4
         fixture.report["result"] = "pass"
-        fixture.checked("an_injected_driver_failure_with_four_live_vms_cleans_up_without_force")
+        fixture.checked(
+            "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
+        )
         fixture.save()
     assert fixture.report["result"] == "pass", fixture.report["cleanup"]
     return 0

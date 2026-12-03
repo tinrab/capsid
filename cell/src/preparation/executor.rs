@@ -867,8 +867,10 @@ mod tests {
 
     #[test]
     fn test_a_larger_builder_input_gets_a_longer_deadline() {
-        let small = preparation_timeout(Disks::for_archive(17 * 1024 * 1024).input_mib * 1024 * 1024);
-        let postgres = preparation_timeout(Disks::for_archive(110 * 1024 * 1024).input_mib * 1024 * 1024);
+        let small =
+            preparation_timeout(Disks::for_archive(17 * 1024 * 1024).input_mib * 1024 * 1024);
+        let postgres =
+            preparation_timeout(Disks::for_archive(110 * 1024 * 1024).input_mib * 1024 * 1024);
         assert!(small >= PREPARATION_TIMEOUT);
         assert!(postgres > small);
     }
