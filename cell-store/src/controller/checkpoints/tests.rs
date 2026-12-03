@@ -1,9 +1,9 @@
 use cell_host::StateLayout;
-use cell_model::{Instance, InstanceSpec, restart::Policy};
+use cell_model::{Instance, InstanceSpec, NodeId, restart::Policy};
 
 use super::*;
 use crate::{
-    Authority, NewInstance,
+    Authority, NewInstance, Placement,
     testing::{self, Result, spec},
 };
 
@@ -191,5 +191,88 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
             .create_instance(NewInstance::new(RequestId::new(), spec("late")).fork(removing.id))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() -> Result {
+    let mut store = testing::store()?;
+    let (holder, other) = (NodeId::new(), NodeId::new());
+    let on = |node, name| NewInstance {
+        placement: Placement::Worker(node),
+        ..NewInstance::new(RequestId::new(), spec(name))
+    };
+    let source = store
+        .create_instance(NewInstance {
+            placement: Placement::Worker(holder),
+            ..NewInstance::new(
+                RequestId::new(),
+                InstanceSpec {
+                    argv: vec!["/app/session".into()],
+                    restart: Policy::UnlessStopped,
+                    ..spec("session")
+                },
+            )
+        })?
+        .instance;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let created = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "session".into(),
+        name: Some("parked".into()),
+    })?;
+    let record = complete_capture(&mut store, created)?;
+    let exports = |store: &ControllerStore| -> Result<Vec<Checkpoint>> {
+        let tx = store.connection.snapshot()?;
+        Ok(worker_work(&tx, source.id)?)
+    };
+
+    store.create_instance(on(holder, "beside").fork(record.id))?;
+    assert_eq!(store.find_checkpoint("parked")?.export, None);
+    assert!(exports(&store)?.is_empty());
+
+    store.create_instance(on(other, "away").fork(record.id))?;
+    store.create_instance(on(other, "again").fork(record.id))?;
+    assert_eq!(
+        store.find_checkpoint("parked")?.export,
+        Some(Export::Requested)
+    );
+    assert_eq!(exports(&store)?.len(), 1);
+
+    store.finish_checkpoint_export(record.id)?;
+    assert_eq!(store.find_checkpoint("parked")?.export, Some(Export::Ready));
+    assert!(exports(&store)?.is_empty());
+    assert!(store.finish_checkpoint_export(record.id).is_err());
+    assert_eq!(
+        store.export_checkpoint("parked")?.export,
+        Some(Export::Ready)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_checkpoint_on_the_controller_host_is_never_exported() -> Result {
+    let mut store = testing::store()?;
+    running(&mut store, "local")?;
+    let created = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "local".into(),
+        name: Some("here".into()),
+    })?;
+    let record = complete_capture(&mut store, created)?;
+    assert!(store.export_checkpoint("here").is_err());
+    let away = NewInstance {
+        placement: Placement::Worker(NodeId::new()),
+        ..NewInstance::new(RequestId::new(), spec("away")).fork(record.id)
+    };
+    assert!(store.create_instance(away).is_err());
+    assert_eq!(store.find_checkpoint("here")?.export, None);
     Ok(())
 }

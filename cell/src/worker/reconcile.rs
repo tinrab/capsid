@@ -22,6 +22,7 @@ use crate::{
     fault, netns,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig, checkpoint::restore},
     template::transfer,
+    transfer::checkpoint as checkpoints,
     worker::IntentStore,
 };
 
@@ -489,6 +490,15 @@ impl Worker {
                 .template
                 .as_ref()
                 .is_some_and(|disk| !transfer::present(&self.root, disk.id))
+            {
+                return Ok(());
+            }
+
+            // And a checkpoint that another worker captured, once the
+            // controllers hold its export.
+            if store
+                .checkpoint_restore_source(instance.id, instance.attempt)?
+                .is_some_and(|source| !checkpoints::present(&self.root, source.checkpoint))
             {
                 return Ok(());
             }

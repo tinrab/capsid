@@ -10,11 +10,13 @@ use cell_host::{StateLayout, diagnostic};
 use cell_identity::Identity;
 use cell_model::{
     TemplateId, TransferId,
+    checkpoint::{self, Export},
     template::{self, Manifest},
 };
 use cell_protocol::{ContentDigest, ErrorReport};
 use cell_store::{Authority, ControllerStore, ReplicatedConnection, referenced_images};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::ControllerConnections;
 use crate::{
@@ -23,7 +25,8 @@ use crate::{
     error::{Error, Result},
     image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
-    template::transfer::{self, Part},
+    template::transfer,
+    transfer::{Part, checkpoint as checkpoints},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -46,6 +49,11 @@ pub(crate) enum Fetch {
         part: Part,
         offset: u64,
     },
+    Checkpoint {
+        checkpoint: Uuid,
+        part: Part,
+        offset: u64,
+    },
 }
 
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
@@ -62,14 +70,14 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
         }
         Fetch::Template {
             template,
-            part: Part::Manifest,
-            ..
-        } => return transfer::read_manifest(root, template),
-        Fetch::Template {
-            template,
-            part: Part::Disk,
+            part,
             offset,
-        } => return transfer::read_extent(root, template, offset),
+        } => return transfer::read(root, template, &part, offset),
+        Fetch::Checkpoint {
+            checkpoint,
+            part,
+            offset,
+        } => return checkpoints::read(root, checkpoint, &part, offset),
     };
     let directory = root.image(&image);
     let manifest = std::fs::read(directory.manifest())?;
@@ -126,7 +134,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, bundles, templates, peers) = {
+    let (missing, bundles, templates, exported, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let controller = ReplicatedConnection::open_controller(&authority)?;
@@ -135,10 +143,32 @@ async fn replicate(
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
             let store = ControllerStore::open(&authority)?;
-            let bundles: Vec<_> = bundle::controller_references(&store)?
+            let references = bundle::controller_references(&store)?;
+            // The leader's pruning sweeps its own bundles; this sweeps the
+            // copies a follower kept of removed ones.
+            bundle::sweep(&root, &references)?;
+            let bundles: Vec<_> = references
                 .into_iter()
                 .filter(|id| !root.bundle(id).is_file())
                 .collect();
+            // A worker exports a checkpoint to the leader; the others copy
+            // it, and every controller drops its copy once it is removed.
+            let mut exported = Vec::new();
+            for record in store.list_checkpoints()? {
+                let Some(Export::Ready) = record.export else {
+                    continue;
+                };
+                match (&record.state, record.manifest) {
+                    (checkpoint::State::Deleting | checkpoint::State::Deleted, _) => {
+                        checkpoints::discard(&root, record.id)?;
+                    }
+                    (_, Some(manifest)) if !checkpoints::present(&root, record.id) => {
+                        exported.push(manifest);
+                    }
+                    _ => {}
+                }
+            }
+
             // A template is captured on one controller; the others copy it so
             // that whichever leads can start instances from it.
             let templates: Vec<_> = store
@@ -148,11 +178,19 @@ async fn replicate(
                 .filter_map(|record| record.manifest.map(|manifest| (record.id, manifest)))
                 .filter(|(id, _)| !transfer::present(&root, *id))
                 .collect();
-            Ok((missing, bundles, templates, controller.peer_addresses()))
+            Ok((
+                missing,
+                bundles,
+                templates,
+                exported,
+                controller.peer_addresses(),
+            ))
         })
         .await??
     };
-    if (missing.is_empty() && bundles.is_empty() && templates.is_empty()) || peers.is_empty() {
+    if (missing.is_empty() && bundles.is_empty() && templates.is_empty() && exported.is_empty())
+        || peers.is_empty()
+    {
         return Ok(());
     }
 
@@ -217,6 +255,38 @@ async fn replicate(
         }
     }
 
+    let identity = &identity;
+    for manifest in exported {
+        let mut reports = Vec::new();
+        for peer in &peers {
+            let fetched =
+                checkpoints::fetch(root, manifest.id, Some(&manifest), false, |part, offset| {
+                    let fetch = Fetch::Checkpoint {
+                        checkpoint: manifest.id,
+                        part,
+                        offset,
+                    };
+                    async move { request(connections, identity, peer, &fetch).await }
+                })
+                .await;
+            match fetched {
+                Ok(()) => {
+                    reports.clear();
+                    break;
+                }
+                Err(error) => reports.push(format!("{peer}: {}", error.report())),
+            }
+        }
+
+        if !reports.is_empty() {
+            unavailable.push(format!(
+                "checkpoint {} ({})",
+                manifest.id,
+                reports.join("; ")
+            ));
+        }
+    }
+
     if !unavailable.is_empty() {
         return Err(Error::not_found(format!(
             "unavailable from every peer: {}",
@@ -275,16 +345,15 @@ async fn fetch_template(
         offset,
     };
     let bytes = request(connections, identity, peer, &fetch(Part::Manifest, 0)).await?;
-    let mut receiver = tokio::task::block_in_place(|| {
+    let receiver = tokio::task::block_in_place(|| {
         transfer::Receiver::create(root, &transfer::Expected::Record(id, manifest), bytes)
     })?;
-    let mut offset = 0;
-    while offset < receiver.size() {
-        let reply = request(connections, identity, peer, &fetch(Part::Disk, offset)).await?;
-        offset = tokio::task::block_in_place(|| receiver.write(offset, &reply))?;
-    }
-
-    tokio::task::block_in_place(|| receiver.finish())
+    receiver
+        .pull(|part, offset| {
+            let fetch = fetch(part, offset);
+            async move { request(connections, identity, peer, &fetch).await }
+        })
+        .await
 }
 
 async fn request(

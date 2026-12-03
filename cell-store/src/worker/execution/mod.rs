@@ -2,7 +2,7 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState,
-    checkpoint::{Checkpoint, RestoreSource, State},
+    checkpoint::{Checkpoint, Export, RestoreSource, State},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
     versions,
@@ -344,12 +344,8 @@ impl WorkerJournal {
     }
 
     pub fn list_checkpoint_work(&self) -> Result<Vec<Checkpoint>, StoreError> {
-        let intents: Vec<Intent> = records::list(
-            &self.connection,
-            "SELECT record FROM execution_intents ORDER BY instance",
-            [],
-        )?;
-        Ok(intents
+        Ok(self
+            .execution_intents()?
             .into_iter()
             .flat_map(|intent| intent.checkpoints)
             .filter(|record| matches!(record.state, State::Creating | State::Deleting))
@@ -366,6 +362,35 @@ impl WorkerJournal {
         value.observation = next(value.observation)?;
         save(&tx, &value)?;
         Ok(tx.commit()?)
+    }
+
+    // Checkpoints this worker captured whose copy the controllers asked for.
+    pub fn list_checkpoint_exports(&self) -> Result<Vec<Checkpoint>, StoreError> {
+        Ok(self
+            .execution_intents()?
+            .into_iter()
+            .flat_map(|intent| intent.checkpoints)
+            .filter(|record| {
+                matches!(record.state, State::Ready) && record.export == Some(Export::Requested)
+            })
+            .collect())
+    }
+
+    // The checkpoint each current attempt restores from.
+    pub fn list_restore_sources(&self) -> Result<Vec<(Instance, RestoreSource)>, StoreError> {
+        Ok(self
+            .execution_intents()?
+            .into_iter()
+            .filter_map(|intent| intent.restore.map(|restore| (intent.instance, restore)))
+            .collect())
+    }
+
+    fn execution_intents(&self) -> Result<Vec<Intent>, StoreError> {
+        records::list(
+            &self.connection,
+            "SELECT record FROM execution_intents ORDER BY instance",
+            [],
+        )
     }
 
     pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool, StoreError> {
@@ -676,8 +701,10 @@ fn next_intent(
         .map(|p| next(p.observation))
         .transpose()?
         .unwrap_or(NonZeroU64::MIN);
-    // The worker's copy of a checkpoint carries its progress; a record the
-    // controller no longer sends is finished.
+    // The worker's copy of a checkpoint carries its progress on the work the
+    // controller sends; a record the controller no longer sends is finished.
+    // A copy from earlier work, such as a capture the controller has since
+    // accepted, gives way to the record that asks for the next step.
     let checkpoints = command
         .checkpoints
         .iter()
@@ -685,6 +712,7 @@ fn next_intent(
             previous
                 .as_ref()
                 .and_then(|p| p.checkpoints.iter().find(|old| old.id == incoming.id))
+                .filter(|old| continues(incoming, old))
                 .unwrap_or(incoming)
                 .clone()
         })
@@ -729,6 +757,14 @@ fn next_intent(
             None
         },
     })
+}
+
+fn continues(incoming: &Checkpoint, old: &Checkpoint) -> bool {
+    match incoming.state {
+        State::Creating => true,
+        State::Deleting => matches!(old.state, State::Deleting | State::Deleted),
+        _ => false,
+    }
 }
 
 pub fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> Result<(), StoreError> {

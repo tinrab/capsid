@@ -92,6 +92,7 @@ impl Fixture {
             sequence: NonZeroU64::new(sequence)
                 .ok_or_else(|| Error::invalid("test sequence is zero"))?,
             report: Report {
+                restore: None,
                 peer_network: None,
                 ingress: None,
                 scheduling: None,

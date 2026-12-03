@@ -1,7 +1,7 @@
 use cell_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
     OperationKind, OperationState, RequestId,
-    checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
+    checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
 };
 use rusqlite::{Connection, params};
@@ -46,7 +46,10 @@ const ALL: &str = "SELECT record FROM checkpoints ORDER BY rowid";
 
 const WORKER_WORK: &str = "
     SELECT record FROM checkpoints
-    WHERE instance = ?1 AND state IN ('creating', 'deleting')
+    WHERE instance = ?1 AND (
+        state IN ('creating', 'deleting')
+        OR (state = 'ready' AND json_extract(record, '$.export') = 'requested')
+    )
     ORDER BY rowid";
 
 const PINS_INSTANCE: &str = "
@@ -224,19 +227,41 @@ fn mutation_target(
 }
 
 // Records the first attempt of a fork as a restore of a ready checkpoint, in
-// the transaction that creates the forked instance.
+// the transaction that creates the forked instance. A fork placed on another
+// worker than the source's requests an export of the checkpoint, which that
+// worker fetches from the controllers.
 pub(crate) fn admit_fork(
     connection: &Connection,
     checkpoint: Uuid,
-    attempt: AttemptId,
+    fork: &Instance,
 ) -> Result<(), StoreError> {
     let mut record = find(connection, checkpoint)?;
     if !matches!(record.state, State::Ready) {
         return Err(StoreError::conflict("checkpoint is not ready to fork"));
     }
 
-    record.restores.push(attempt);
+    let source = find_instance(connection, record.instance)?;
+    if source.worker != fork.worker && record.export.is_none() {
+        request_export(&mut record, &source)?;
+    }
+
+    record.restores.push(fork.attempt);
     save(connection, &record)
+}
+
+fn request_export(record: &mut Checkpoint, source: &Instance) -> Result<(), StoreError> {
+    if source.worker.is_none() {
+        return Err(StoreError::conflict(
+            "a checkpoint captured on the controller host is restored only there",
+        ));
+    }
+
+    if !matches!(record.state, State::Ready) {
+        return Err(StoreError::conflict("checkpoint is not ready to export"));
+    }
+
+    record.export = Some(Export::Requested);
+    Ok(())
 }
 
 pub(crate) fn restore_source(
@@ -443,6 +468,7 @@ impl ControllerStore {
             state: State::Creating,
             manifest: None,
             restores: Vec::new(),
+            export: None,
         };
         tx.execute(
             INSERT_CHECKPOINT,
@@ -568,6 +594,33 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+
+    // Asks the worker that holds the checkpoint to copy it to the controllers.
+    pub fn export_checkpoint(&mut self, target: &str) -> Result<Checkpoint, StoreError> {
+        let tx = self.connection.write()?;
+        let mut record: Checkpoint = records::find_named(&tx, target)?;
+        if record.export.is_none() {
+            let source = find_instance(&tx, record.instance)?;
+            request_export(&mut record, &source)?;
+            save(&tx, &record)?;
+        }
+
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn finish_checkpoint_export(&mut self, id: Uuid) -> Result<(), StoreError> {
+        let tx = self.connection.write()?;
+        let mut record = find(&tx, id)?;
+        if record.export != Some(Export::Requested) {
+            return Err(StoreError::conflict("checkpoint export was not requested"));
+        }
+
+        record.export = Some(Export::Ready);
+        save(&tx, &record)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn observe_checkpoint(&mut self, record: &Checkpoint) -> Result<(), StoreError> {

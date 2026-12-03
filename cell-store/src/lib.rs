@@ -205,6 +205,8 @@ pub enum Resource {
 
     Template,
 
+    Bundle,
+
     Volume,
 
     Checkpoint,
@@ -240,6 +242,7 @@ impl fmt::Display for Resource {
             Self::Instance => "instance",
             Self::Attempt => "attempt",
             Self::Template => "template",
+            Self::Bundle => "bundle",
             Self::Volume => "volume",
             Self::Checkpoint => "checkpoint",
             Self::Workspace => "workspace",

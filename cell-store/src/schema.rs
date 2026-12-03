@@ -241,6 +241,10 @@ const CONTROLLER: &str = "
         envelope BLOB NOT NULL,
         PRIMARY KEY(secret, revision)
     );
+    CREATE TABLE IF NOT EXISTS bundles (
+        id TEXT PRIMARY KEY,
+        record TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS registry_logins (
         registry TEXT PRIMARY KEY,
         username TEXT NOT NULL,

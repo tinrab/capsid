@@ -13,7 +13,8 @@ use cell_host::{
 };
 use cell_identity::{Identity, PeerDigest};
 use cell_model::{
-    AttemptId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
+    AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
+    checkpoint::{Export, State},
     cluster::{Labels, Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
     management::Desired,
@@ -28,6 +29,7 @@ use cell_store::{
     placement::{self, Candidate},
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{
     attachments::direct,
@@ -43,12 +45,16 @@ use crate::{
     error::{Error, Result},
     guest::{self, GuestReply},
     image,
-    template::transfer::{self, Part},
+    template::transfer,
+    transfer::{Part, checkpoint as checkpoints},
     workspace::data::{self, Source},
 };
 
 pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
 pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
+
+// An upload step carries one extent of at most CHUNK_BYTES in base64.
+pub(crate) const UPLOAD_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +107,25 @@ pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
     Template(TemplateChunk),
+    Checkpoint(CheckpointChunk),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointChunk {
+    pub(crate) session: WorkerSession,
+    pub(crate) instance: InstanceId,
+    pub(crate) checkpoint: Uuid,
+    pub(crate) part: Part,
+    pub(crate) offset: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Upload {
+    pub(crate) session: WorkerSession,
+    pub(crate) checkpoint: Uuid,
+    pub(crate) step: checkpoints::Step,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,6 +181,7 @@ pub(crate) enum Call {
     ProxyClose(proxy_routes::Close),
     Poll(Box<WorkerPoll>),
     Asset(Artifact),
+    Upload(Box<Upload>),
 }
 
 impl Call {
@@ -396,6 +422,10 @@ impl Worker<'_> {
             Call::Asset(Artifact::Image(request)) => self.asset(&request).map(Reply::Bytes),
             Call::Asset(Artifact::Bundle(request)) => self.bundle(&request).map(Reply::Bytes),
             Call::Asset(Artifact::Template(request)) => self.template(&request).map(Reply::Bytes),
+            Call::Asset(Artifact::Checkpoint(request)) => {
+                self.checkpoint(&request).map(Reply::Bytes)
+            }
+            Call::Upload(request) => self.upload(*request).map(Reply::Bytes),
         }
     }
 
@@ -636,10 +666,77 @@ impl Worker<'_> {
                     "template does not belong to an assigned worker instance",
                 ));
             }
-            match request.part {
-                Part::Manifest => transfer::read_manifest(root, request.template),
-                Part::Disk => transfer::read_extent(root, request.template, request.offset),
+            transfer::read(root, request.template, &request.part, request.offset)
+        })
+    }
+
+    // Serves a checkpoint exported to the controllers to a worker that
+    // restores it.
+    fn checkpoint(self, request: &CheckpointChunk) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            let instance = store.find_instance(request.instance)?;
+            let source = store.checkpoint_restore(instance.id, instance.attempt)?;
+            if instance.worker != Some(request.session.node)
+                || source.map(|source| source.checkpoint) != Some(request.checkpoint)
+            {
+                return Err(Error::denied(
+                    "checkpoint does not belong to an assigned worker restore",
+                ));
             }
+
+            let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
+            if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
+                return Err(Error::busy(
+                    "checkpoint is still being exported to the controllers",
+                ));
+            }
+            checkpoints::read(root, record.id, &request.part, request.offset)
+        })
+    }
+
+    // Receives a checkpoint that the worker holding it exports.
+    fn upload(self, request: Upload) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
+            let instance = store.find_instance(record.instance)?;
+            if instance.worker != Some(request.session.node) || record.state != State::Ready {
+                return Err(Error::denied(
+                    "checkpoint export does not belong to this worker",
+                ));
+            }
+
+            let finished = match record.export {
+                Some(Export::Ready) => true,
+                Some(Export::Requested) => {
+                    let manifest = record
+                        .manifest
+                        .as_ref()
+                        .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
+                    let finished = checkpoints::receive(root, manifest, request.step)?;
+                    if finished {
+                        store.finish_checkpoint_export(record.id)?;
+                    }
+                    finished
+                }
+                None => return Err(Error::conflict("checkpoint export was not requested")),
+            };
+            Ok(serde_json::to_vec(&finished)?)
         })
     }
 }

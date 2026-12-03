@@ -178,6 +178,7 @@ async fn execute(
     let call = match route {
         Route::Execution => Call::Poll(Box::new(parse(&body, "invalid execution poll")?)),
         Route::Artifact => Call::Asset(parse(&body, "invalid artifact request")?),
+        Route::Upload => Call::Upload(Box::new(parse(&body, "invalid upload request")?)),
         Route::SecretEnvironment => {
             Call::SecretEnvironment(parse(&body, "invalid secret environment request")?)
         }

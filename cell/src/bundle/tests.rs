@@ -20,7 +20,7 @@ fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
 }
 
 #[test]
-fn test_bundles_are_stored_once_listed_checked_and_removed() -> Result {
+fn test_bundles_are_stored_once_checked_and_removed() -> Result {
     let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
     fs::write(source.path().join("main.py"), "print('hello')\n")?;
     fs::create_dir(source.path().join("lib"))?;
@@ -31,14 +31,14 @@ fn test_bundles_are_stored_once_listed_checked_and_removed() -> Result {
     assert_eq!(stored.size_bytes, bytes.len() as u64);
     // A second push of the same content keeps the stored stream.
     assert_eq!(store(root.path(), &id, &mut Cursor::new(&bytes))?, stored);
-    assert_eq!(list(root.path())?, vec![stored]);
     let mount = Mount {
         bundle: id.clone(),
         target: "/app".into(),
     };
     check(root.path(), std::slice::from_ref(&mount))?;
     remove(root.path(), &id)?;
-    assert!(list(root.path())?.is_empty());
+    // Removing a bundle this node no longer holds is not an error.
+    remove(root.path(), &id)?;
     let error = check(root.path(), &[mount])
         .err()
         .ok_or("missing bundle was accepted")?;
@@ -85,6 +85,6 @@ fn test_a_bundle_whose_content_differs_from_its_identity_is_rejected() -> Result
         .err()
         .ok_or("mismatched bundle was stored")?;
     assert_eq!(error.category(), Category::InvalidInput);
-    assert!(list(root.path())?.is_empty());
+    assert!(!root.path().bundle(&other).exists());
     Ok(())
 }

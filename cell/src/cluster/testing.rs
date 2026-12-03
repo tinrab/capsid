@@ -56,6 +56,7 @@ pub(crate) fn enroll(
 
 pub(crate) fn reporting(capabilities: &[Capability]) -> Report {
     Report {
+        restore: None,
         peer_network: None,
         capabilities: capabilities.iter().copied().collect(),
         ingress: None,

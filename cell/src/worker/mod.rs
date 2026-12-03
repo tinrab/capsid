@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Child,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     thread,
     time::Instant,
 };
@@ -22,8 +22,8 @@ use cell_host::{
     secret::{HostKey, LaunchEnvironment},
 };
 use cell_model::{
-    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, RuntimeMode,
-    private_network::Network, time::BootId,
+    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, Runtime, RuntimeMode,
+    checkpoint::Compatibility, private_network::Network, time::BootId,
 };
 use cell_protocol::ErrorReport;
 use cell_store::{
@@ -42,6 +42,7 @@ use crate::{
     guest,
     netns::{self, Budget, NetworkOptions, protection},
     private_network::GatewayKind,
+    supervisor::checkpoint,
     workspace,
 };
 
@@ -139,6 +140,9 @@ pub struct Worker {
     history_cursor: Option<InstanceId>,
     admission: Admission,
     network: NetworkOptions,
+    // Hashing the Firecracker binary on every node report would cost a read of
+    // it per poll.
+    compatibility: OnceLock<Option<Compatibility>>,
 }
 
 impl Worker {
@@ -180,10 +184,20 @@ impl Worker {
         capabilities
     }
 
+    fn restore_compatibility(&self) -> Option<Compatibility> {
+        self.compatibility
+            .get_or_init(|| {
+                let runtime = self.drivers.runtime(Runtime::Firecracker).ok()?;
+                checkpoint::compatibility(&runtime.firecracker().ok()?.firecracker).ok()
+            })
+            .clone()
+    }
+
     pub(crate) fn inspect_node(&self) -> Result<Report> {
         let memory = admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Report {
+            restore: self.restore_compatibility(),
             peer_network: self.admission.peer_network,
             capabilities: self.capabilities(),
             ingress: None,
@@ -280,6 +294,7 @@ impl Worker {
             history_cursor: None,
             admission: Admission::default(),
             network,
+            compatibility: OnceLock::new(),
         };
         worker.update_private_networks(private_networks);
         worker.reserve_peer_network(peer_network)?;

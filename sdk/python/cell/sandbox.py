@@ -24,6 +24,8 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
+EXPORT_TIMEOUT = 660
+
 MAX_PARALLEL_FORKS = 8
 
 POLL_SECONDS = 0.2
@@ -114,18 +116,34 @@ class Checkpoint:
     def __repr__(self):
         return f"Checkpoint({self.id!r})"
 
-    def fork(self, n=1, *, names=None):
-        """Start `n` new sandboxes from this checkpoint and return them running."""
+    def fork(self, n=1, *, names=None, node=None, spread=None):
+        """Start `n` new sandboxes from this checkpoint and return them running.
+
+        When the source runs on a cluster worker, the forks spread over every
+        worker that can restore the checkpoint, unless `spread=False` keeps
+        them beside the source or `node` names one worker.
+        """
         names = list(
             names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
         )
         if len(names) != n:
             raise ValueError("pass one name per fork")
+        placement = []
+        if node is not None:
+            placement = ["--node", node]
+        elif spread or (spread is None and self.source._worker() is not None):
+            placement = ["--anywhere"]
         from concurrent.futures import ThreadPoolExecutor
 
         def start(name):
             self.cli.json(
-                "checkpoint", "fork", self.id, "--name", name, timeout=START_TIMEOUT
+                "checkpoint",
+                "fork",
+                self.id,
+                "--name",
+                name,
+                *placement,
+                timeout=START_TIMEOUT,
             )
             sandbox = Sandbox(self.cli, name, self.source.workdir)
             sandbox._wait_running()
@@ -133,6 +151,10 @@ class Checkpoint:
 
         with ThreadPoolExecutor(min(len(names), MAX_PARALLEL_FORKS)) as pool:
             return list(pool.map(start, names))
+
+    def export(self):
+        """Copy the checkpoint to the controllers, so it outlives its worker."""
+        self.cli.json("checkpoint", "export", self.id, timeout=EXPORT_TIMEOUT)
 
     def restore(self):
         """Roll the source sandbox back to this checkpoint and run it from there."""
@@ -320,19 +342,23 @@ class Sandbox:
             checkpoint.restore()
         return checkpoint
 
-    def fork(self, n=1, *, names=None):
+    def fork(self, n=1, *, names=None, node=None, spread=None):
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
         Each fork has the processes, memory, and files this sandbox had, and
-        its own name and identity; connections do not carry over.
+        its own name and identity; connections do not carry over. Placement
+        follows `Checkpoint.fork`.
         """
         checkpoint = self.checkpoint(resume=False)
         try:
-            forks = checkpoint.fork(n, names=names)
+            forks = checkpoint.fork(n, names=names, node=node, spread=spread)
         finally:
             checkpoint.restore()
         checkpoint.remove()
         return forks
+
+    def _worker(self):
+        return self.cli.json("inspect", self.name).get("worker")
 
     def stop(self):
         """Stop the sandbox; its files stay until `remove`."""

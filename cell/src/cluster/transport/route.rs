@@ -2,7 +2,11 @@ use cell_egress::grants::MAX_CREDENTIAL_BYTES;
 use cell_model::cluster::Role;
 use hyper::http::Method;
 
-use crate::cluster::{BODY_LIMIT, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority};
+use crate::cluster::{
+    BODY_LIMIT, controllers,
+    dispatch::{EXECUTION_BODY_LIMIT, UPLOAD_BODY_LIMIT},
+    egress_authority,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Traffic {
@@ -36,6 +40,7 @@ pub(crate) enum Route {
     Disconnect,
     Execution,
     Artifact,
+    Upload,
     SecretEnvironment,
     Egress,
     EgressCredential,
@@ -125,6 +130,7 @@ impl Route {
             "/worker/v1/disconnect" => Self::Disconnect,
             "/worker/v1/execution" => Self::Execution,
             "/worker/v1/artifact" => Self::Artifact,
+            "/worker/v1/upload" => Self::Upload,
             "/worker/v1/secret-environment" => Self::SecretEnvironment,
             "/worker/v1/egress" => Self::Egress,
             "/worker/v1/egress-credential" => Self::EgressCredential,
@@ -174,6 +180,10 @@ impl Route {
             Self::Artifact => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,
                 ..post("/worker/v1/artifact", Leader, Bulk, BODY_LIMIT)
+            },
+            Self::Upload => Attributes {
+                request_limit: UPLOAD_BODY_LIMIT,
+                ..post("/worker/v1/upload", Leader, Bulk, BODY_LIMIT)
             },
             Self::SecretEnvironment => execution("/worker/v1/secret-environment"),
             Self::Egress => Attributes {
@@ -264,6 +274,7 @@ mod tests {
             Route::Disconnect,
             Route::Execution,
             Route::Artifact,
+            Route::Upload,
             Route::SecretEnvironment,
             Route::Egress,
             Route::EgressCredential,

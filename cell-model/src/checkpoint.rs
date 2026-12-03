@@ -2,7 +2,10 @@ use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AttemptId, InstanceId, InstanceSpec, Name, Operation, RequestId, RuntimeMode};
+use crate::{
+    AttemptId, InstanceId, InstanceSpec, Name, NodeId, Operation, RequestId, RuntimeMode,
+    cluster::Labels,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,8 +20,6 @@ pub struct Artifact {
 pub struct Compatibility {
     pub uid: u32,
 
-    pub machine: String,
-
     pub architecture: String,
 
     pub kernel: String,
@@ -28,7 +29,7 @@ pub struct Compatibility {
     pub firecracker: Artifact,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub mode: RuntimeMode,
@@ -122,6 +123,19 @@ pub struct Checkpoint {
     pub manifest: Option<Manifest>,
 
     pub restores: Vec<AttemptId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<Export>,
+}
+
+// A copy of a worker's checkpoint on the controllers, from which any
+// compatible worker can restore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Export {
+    Requested,
+
+    Ready,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +156,14 @@ pub struct ForkRequest {
     pub request_id: RequestId,
 
     pub name: Name,
+
+    // A fork goes to this worker, or to any compatible worker with these
+    // labels; without either it starts beside its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Labels>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

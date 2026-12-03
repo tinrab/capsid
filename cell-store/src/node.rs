@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, net::SocketAddr};
 
 use cell_model::{
     ARCHITECTURE, Error, Isolation, NodeId, OPERATING_SYSTEM, Result, Runtime,
+    checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
     time::BootId,
     versions,
@@ -46,6 +47,10 @@ pub enum Capability {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
+    // What a checkpoint must have been captured with to restore here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<Compatibility>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_network: Option<cell_p2p::MemoryReservation>,
 

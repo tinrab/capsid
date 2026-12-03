@@ -60,30 +60,6 @@ pub(crate) fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> R
     describe(id, &path)
 }
 
-pub(crate) fn list(root: &Path) -> Result<Vec<Bundle>> {
-    let entries = match fs::read_dir(root.bundles()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut bundles = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        // Staging files and receive scratch directories share the directory.
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| ContentDigest::from_hex(name).ok())
-        else {
-            continue;
-        };
-        bundles.push(describe(&id, &entry.path())?);
-    }
-
-    bundles.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(bundles)
-}
-
 // The stored stream frames every entry, so it is longer than the content.
 pub(crate) const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
 
@@ -105,7 +81,11 @@ pub(crate) fn read_chunk(
 }
 
 pub(crate) fn controller_references(store: &ControllerStore) -> Result<BTreeSet<ContentDigest>> {
-    let mut referenced = BTreeSet::new();
+    let mut referenced: BTreeSet<_> = store
+        .list_bundles()?
+        .into_iter()
+        .map(|bundle| bundle.id)
+        .collect();
     for instance in store.list_instances()? {
         referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
     }
@@ -164,7 +144,10 @@ pub(crate) fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result
 }
 
 pub(crate) fn remove(root: &Path, id: &ContentDigest) -> Result<()> {
-    fs::remove_file(root.bundle(id)).map_err(|error| missing(id, error))
+    match fs::remove_file(root.bundle(id)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn check(root: &Path, mounts: &[Mount]) -> Result<()> {

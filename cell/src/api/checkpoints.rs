@@ -63,6 +63,13 @@ pub(crate) async fn remove(
         .map(Json)
 }
 
+pub(crate) async fn export(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+) -> Result<Json<Checkpoint>> {
+    state.call(control::Export { target }).await.map(Json)
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::CHECKPOINTS, get(list).post(create))
@@ -70,4 +77,5 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::CHECKPOINT_RESTORE, post(restore))
         .route(route::CHECKPOINT_FORK, post(fork))
         .route(route::CHECKPOINT_REMOVE, post(remove))
+        .route(route::CHECKPOINT_EXPORT, post(export))
 }

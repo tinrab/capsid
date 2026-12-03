@@ -1,10 +1,15 @@
+use std::path::Path;
+
 use cell_host::StateLayout;
 use cell_model::{
     DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
+    cluster::Labels,
 };
-use cell_store::{NewInstance, Placement, PoolAccess, node::Capability};
+use cell_store::{
+    ControllerStore, NewInstance, Placement, PoolAccess, node::Capability, placement::Candidate,
+};
 
 use crate::{
     cluster,
@@ -195,23 +200,82 @@ impl Request for Fork {
             return Err(Error::conflict("checkpoint is not ready to fork"));
         }
 
-        // A fork starts on the host that holds the checkpoint's files.
-        let node = store.find_instance(record.instance)?.worker;
-        if let Some(node) = node {
-            cluster::require_worker(store, root, node, &[Capability::Execution])?;
-            worker.validate_image(&spec)?;
-        } else {
-            worker.validate(&spec)?;
-        }
+        let source = store.find_instance(record.instance)?;
+        let Some(source_worker) = source.worker else {
+            if self.request.node.is_some() || self.request.labels.is_some() {
+                return Err(Error::conflict(
+                    "a checkpoint captured on the controller host is restored only there",
+                ));
+            }
 
-        let creation = store.create_instance(NewInstance {
-            placement: Placement::from_worker(node),
-            ..NewInstance::new(self.request.request_id, spec).fork(record.id)
-        })?;
-        if node.is_none() {
+            worker.validate(&spec)?;
+            let creation = store
+                .create_instance(NewInstance::new(self.request.request_id, spec).fork(record.id))?;
             worker.reserve_attempt(&creation.instance)?;
-        }
+            return Ok(creation);
+        };
+
+        worker.validate_image(&spec)?;
+        let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
+        let creation = match (self.request.node, &self.request.labels) {
+            // Without a placement the fork starts beside its source, which
+            // holds the checkpoint's files.
+            (None, None) => {
+                cluster::require_worker(store, root, source_worker, &[Capability::Execution])?;
+                store.create_instance(NewInstance {
+                    placement: Placement::Worker(source_worker),
+                    ..new
+                })?
+            }
+            (Some(node), _) => {
+                let candidates = compatible(store, root, &Labels::default(), manifest)?;
+                if !candidates.iter().any(|candidate| candidate.node == node) {
+                    return Err(Error::conflict(format!(
+                        "worker {node} is not an online worker that can restore this checkpoint"
+                    )));
+                }
+                store.create_instance(new.targeted(node, &candidates))?
+            }
+            (None, Some(labels)) => {
+                let candidates = compatible(store, root, labels, manifest)?;
+                if candidates.is_empty() {
+                    return Err(Error::busy(
+                        "no online worker with these labels can restore this checkpoint",
+                    ));
+                }
+                store.create_instance(new.scheduled(&candidates))?
+            }
+        };
         Ok(creation)
+    }
+}
+
+// The workers that serve these labels and report the CPU, kernel, and VMM the
+// checkpoint was captured with.
+fn compatible(
+    store: &ControllerStore,
+    root: &Path,
+    labels: &Labels,
+    manifest: &checkpoint::Manifest,
+) -> Result<Vec<Candidate>> {
+    Ok(cluster::placement_candidates(store, root, labels)?
+        .into_iter()
+        .filter(|candidate| {
+            candidate.report.has(Capability::Execution)
+                && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
+        })
+        .collect())
+}
+
+pub(crate) struct Export {
+    pub(crate) target: String,
+}
+
+impl Request for Export {
+    type Reply = Checkpoint;
+
+    fn run(self, context: Context<'_>) -> Result<Checkpoint> {
+        Ok(context.store.export_checkpoint(&self.target)?)
     }
 }
 

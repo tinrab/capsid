@@ -1,9 +1,8 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
-    io::{Read as _, Write as _},
-    os::unix::fs::{FileExt as _, OpenOptionsExt as _, PermissionsExt as _},
-    path::{Path, PathBuf},
+    fs,
+    io::Read as _,
+    path::Path,
     time::{Duration, SystemTime},
 };
 
@@ -13,18 +12,16 @@ use cell_model::{
     template::{Disk, Manifest, STORAGE_BUDGET},
     versions,
 };
-use cell_protocol::{ContentDigest, Hasher};
-use serde::{Deserialize, Serialize};
+use cell_protocol::ContentDigest;
 
 use super::files::{Lock, directory};
 use crate::{
     error::{Error, Result},
     supervisor::checkpoint::open_file,
+    transfer::{self, Part, Staging},
 };
 
-// A reply is a marker byte and its extent, within the 1 MiB that the cluster
-// artifact route allows a response (dispatch::CHUNK_BYTES).
-pub(crate) const EXTENT_BYTES: usize = 1024 * 1024 - 1;
+pub(crate) const DISK: &str = "private.ext4";
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
@@ -35,58 +32,24 @@ const SWEEP_GRACE: Duration = Duration::from_secs(10 * 60);
 // only the worker's sweep may remove.
 const FETCHED: &str = "fetched";
 
-const DATA: u8 = 0;
-
-const HOLE: u8 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Part {
-    Manifest,
-    Disk,
-}
-
-pub(crate) fn read_manifest(root: &Path, id: TemplateId) -> Result<Vec<u8>> {
+// Answers one transfer request for a template held under root.
+pub(crate) fn read(root: &Path, id: TemplateId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     let _lock = Lock::read(root, id)?;
-    let mut bytes = Vec::new();
-    open_file(&directory(root, id).join("manifest.json"))?
-        .take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(Error::invalid("template manifest exceeds its bound"));
+    let folder = directory(root, id);
+    match part {
+        Part::Manifest => {
+            let mut bytes = Vec::new();
+            open_file(&folder.join("manifest.json"))?
+                .take(MAX_MANIFEST_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+                return Err(Error::invalid("template manifest exceeds its bound"));
+            }
+            Ok(bytes)
+        }
+        Part::File { name } if name == DISK => transfer::read_extent(&folder.join(DISK), offset),
+        Part::File { .. } => Err(Error::invalid("a template has no such file")),
     }
-    Ok(bytes)
-}
-
-// Answers a disk request at offset with one data extent of at most
-// EXTENT_BYTES, or with the length of the hole there, so a sparse disk
-// travels as its data.
-pub(crate) fn read_extent(root: &Path, id: TemplateId, offset: u64) -> Result<Vec<u8>> {
-    let _lock = Lock::read(root, id)?;
-    let file = open_file(&directory(root, id).join("private.ext4"))?;
-    let size = file.metadata()?.len();
-    if offset >= size {
-        return Err(Error::invalid("template disk offset is past its end"));
-    }
-
-    let data = match rustix::fs::seek(&file, rustix::fs::SeekFrom::Data(offset)) {
-        Ok(data) => data.min(size),
-        Err(rustix::io::Errno::NXIO) => size,
-        Err(error) => return Err(std::io::Error::from(error).into()),
-    };
-    if data > offset {
-        let mut reply = vec![HOLE];
-        reply.extend_from_slice(&(data - offset).to_le_bytes());
-        return Ok(reply);
-    }
-
-    let end = rustix::fs::seek(&file, rustix::fs::SeekFrom::Hole(offset))
-        .map_err(std::io::Error::from)?
-        .min(size)
-        .min(offset + EXTENT_BYTES as u64);
-    let mut reply = vec![DATA; 1 + usize::try_from(end - offset)?];
-    file.read_exact_at(&mut reply[1..], offset)?;
-    Ok(reply)
 }
 
 // What a fetched manifest must match: the digest an instance's spec names on
@@ -100,11 +63,9 @@ pub(crate) enum Expected<'a> {
 // Writes a fetched template into a staging directory and publishes it once
 // its disk matches the expected manifest.
 pub(crate) struct Receiver {
-    staging: PathBuf,
-    published: PathBuf,
-    manifest: Manifest,
+    staging: Staging,
+    published: std::path::PathBuf,
     manifest_bytes: Vec<u8>,
-    disk: File,
 }
 
 impl Receiver {
@@ -134,98 +95,34 @@ impl Receiver {
             ));
         }
 
-        let templates = root.join("templates");
-        cell_host::private_directory(&templates)?;
-        let staging = templates.join(format!(".{id}.fetch"));
-        fs::remove_dir_all(&staging).ignore_not_found()?;
-
-        cell_host::private_directory(&staging)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(staging.join("private.ext4"))?;
-        file.set_len(manifest.private_disk.size_bytes)?;
+        let staging = Staging::create(
+            root.join("templates").join(format!(".{id}.fetch")),
+            vec![(DISK.to_owned(), manifest.private_disk)],
+        )?;
         Ok(Self {
             published: directory(root, id),
             staging,
-            manifest,
             manifest_bytes,
-            disk: file,
         })
     }
 
-    pub(crate) fn size(&self) -> u64 {
-        self.manifest.private_disk.size_bytes
+    pub(crate) async fn pull<F, Fut>(self, fetch: F) -> Result<()>
+    where
+        F: FnMut(Part, u64) -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<u8>>>,
+    {
+        transfer::pull(&self.staging, fetch).await?;
+        tokio::task::block_in_place(|| {
+            self.staging.publish(
+                &self.published,
+                &[("manifest.json", &self.manifest_bytes), (FETCHED, b"")],
+            )
+        })
     }
 
-    // Applies one reply from read_extent and returns the next offset.
-    pub(crate) fn write(&mut self, offset: u64, reply: &[u8]) -> Result<u64> {
-        let (next, data) = match reply.split_first() {
-            Some((&DATA, data)) if !data.is_empty() && data.len() <= EXTENT_BYTES => {
-                (offset + data.len() as u64, Some(data))
-            }
-            Some((&HOLE, length)) => {
-                let length = u64::from_le_bytes(
-                    length
-                        .try_into()
-                        .map_err(|_| Error::invalid("invalid template hole reply"))?,
-                );
-                if length == 0 {
-                    return Err(Error::invalid("invalid template hole reply"));
-                }
-                (offset.saturating_add(length), None)
-            }
-            _ => return Err(Error::invalid("invalid template disk reply")),
-        };
-        if next > self.size() {
-            return Err(Error::invalid("template disk reply runs past its end"));
-        }
-
-        if let Some(data) = data {
-            self.disk.write_all_at(data, offset)?;
-        }
-        Ok(next)
-    }
-
-    pub(crate) fn finish(self) -> Result<()> {
-        let mut hasher = Hasher::default();
-        let mut buffer = vec![0; EXTENT_BYTES];
-        let mut offset = 0;
-        let size = self.size();
-        while offset < size {
-            let count = usize::try_from((size - offset).min(EXTENT_BYTES as u64))?;
-            self.disk.read_exact_at(&mut buffer[..count], offset)?;
-            hasher.update(&buffer[..count]);
-            offset += count as u64;
-        }
-
-        if hasher.digest() != self.manifest.private_disk.digest {
-            return Err(Error::invalid(
-                "fetched template disk does not match its manifest",
-            ));
-        }
-
-        self.disk.sync_all()?;
-        fs::set_permissions(
-            self.staging.join("private.ext4"),
-            fs::Permissions::from_mode(0o400),
-        )?;
-        let bytes = &self.manifest_bytes;
-        cell_host::atomic_write(&self.staging.join("manifest.json"), |file| {
-            file.write_all(bytes)
-        })?;
-        cell_host::atomic_write(&self.staging.join(FETCHED), |_| Ok(()))?;
-        cell_host::sync_directory(&self.staging)?;
-        if self.published.try_exists()? {
-            fs::remove_dir_all(&self.staging)?;
-            return Ok(());
-        }
-
-        fs::rename(&self.staging, &self.published)?;
-        cell_host::sync_parent(&self.published)?;
-        Ok(())
+    #[cfg(test)]
+    fn staging(&self) -> &Staging {
+        &self.staging
     }
 }
 
@@ -282,12 +179,15 @@ pub(crate) fn sweep(root: &Path, referenced: &BTreeSet<TemplateId>) -> Result<us
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Seek, SeekFrom};
+    use std::{
+        fs::File,
+        io::{Seek, SeekFrom, Write as _},
+    };
 
     use cell_model::checkpoint::Artifact;
 
     use super::*;
-    use crate::testing::Result;
+    use crate::{testing::Result, transfer::EXTENT_BYTES};
 
     #[test]
     fn test_a_template_disk_travels_as_its_data_extents_and_is_verified() -> Result {
@@ -296,12 +196,12 @@ mod tests {
         let folder = directory(source.path(), id);
         fs::create_dir_all(&folder)?;
         let size = 8 * EXTENT_BYTES as u64;
-        let mut disk = File::create(folder.join("private.ext4"))?;
+        let mut disk = File::create(folder.join(DISK))?;
         disk.write_all(b"superblock")?;
         disk.seek(SeekFrom::Start(5 * EXTENT_BYTES as u64))?;
         disk.write_all(b"inode table")?;
         disk.set_len(size)?;
-        let bytes = fs::read(folder.join("private.ext4"))?;
+        let bytes = fs::read(folder.join(DISK))?;
         let artifact = |bytes: &[u8]| Artifact {
             size_bytes: bytes.len() as u64,
             digest: ContentDigest::of(bytes),
@@ -322,22 +222,20 @@ mod tests {
             manifest: ContentDigest::of(&manifest_bytes),
         };
 
-        let fetched = read_manifest(source.path(), id)?;
-        let mut receiver =
-            Receiver::create(target.path(), &Expected::Instance(&reference), fetched)?;
-        let (mut offset, mut requests, mut carried) = (0, 0, 0);
-        while offset < receiver.size() {
-            let reply = read_extent(source.path(), id, offset)?;
-            carried += reply.len();
-            offset = receiver.write(offset, &reply)?;
-            requests += 1;
+        let fetched = read(source.path(), id, &Part::Manifest, 0)?;
+        let receiver = Receiver::create(target.path(), &Expected::Instance(&reference), fetched)?;
+        let mut offset = 0;
+        while offset < size {
+            let part = Part::File {
+                name: DISK.to_owned(),
+            };
+            let reply = read(source.path(), id, &part, offset)?;
+            offset = receiver.staging().write(DISK, offset, &reply)?;
         }
-        receiver.finish()?;
-        assert!(requests <= 8 && carried < 3 * EXTENT_BYTES);
-        assert_eq!(
-            fs::read(directory(target.path(), id).join("private.ext4"))?,
-            bytes
-        );
+        receiver
+            .staging
+            .publish(&receiver.published, &[("manifest.json", &manifest_bytes)])?;
+        assert_eq!(fs::read(directory(target.path(), id).join(DISK))?, bytes);
         assert!(present(target.path(), id));
 
         let wrong = Disk {

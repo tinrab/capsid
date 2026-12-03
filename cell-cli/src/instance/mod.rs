@@ -281,12 +281,20 @@ pub(crate) async fn change(
 }
 
 pub(crate) async fn wait_operation(client: &Client, operation: Operation) -> Result<Operation> {
+    wait_operation_for(client, operation, OPERATION_TIMEOUT).await
+}
+
+pub(crate) async fn wait_operation_for(
+    client: &Client,
+    operation: Operation,
+    timeout: Duration,
+) -> Result<Operation> {
     let id = operation.id;
     let path = route::operation(id);
     let mut observed = wait::Observed::new(client, path, operation);
     let mut previous = None;
     wait::until(
-        OPERATION_TIMEOUT,
+        timeout,
         async || {
             let operation: Operation = observed.next().await?;
             let launching = matches!(

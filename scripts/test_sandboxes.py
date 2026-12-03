@@ -11,6 +11,7 @@ name, a lifetime that stops a forgotten sandbox, and forks of a running one.
 import argparse
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -43,8 +44,10 @@ def machine(sandbox):
     return sandbox.exec("sh", "-c", "cat /etc/machine-id 2>/dev/null").text.strip()
 
 
-def cluster(cli, nodes, image, check, report):
-    """Run a sandbox on a worker: commands, files, background processes, and its lifetime."""
+def cluster(
+    cli, nodes, image, check, report, *, workers, wait_online, root, output, environment
+):
+    """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
     box = cell.Sandbox.create(
         image,
         memory_mib=256,
@@ -89,10 +92,10 @@ def cluster(cli, nodes, image, check, report):
         "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
     )
     started = time.monotonic()
-    forks = box.fork(2)
+    forks = box.fork(2, spread=False)
     report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
     check(
-        "forks of a sandbox on a worker start on the same worker",
+        "forks of a sandbox kept beside it start on the same worker",
         all(fork.inspect()["worker"] == nodes[0] for fork in forks),
     )
     check(
@@ -103,19 +106,70 @@ def cluster(cli, nodes, image, check, report):
         "a file written before the fork is in every fork on the worker",
         all(fork.read("before.txt") == b"written before the fork\n" for fork in forks),
     )
-    machines = {machine(fork) for fork in forks}
+
+    started = time.monotonic()
+    [away] = box.fork(1, node=nodes[1])
+    report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)
     check(
-        "each fork on the worker has its own machine identity",
-        len(machines) == 2 and "" not in machines,
+        "a fork starts on the other worker from a checkpoint exported to the controller",
+        away.inspect()["worker"] == nodes[1]
+        and ticking(away)
+        and away.read("before.txt") == b"written before the fork\n",
+    )
+    machines = {machine(fork) for fork in [*forks, away]}
+    check(
+        "each fork has its own machine identity on either worker",
+        len(machines) == 3 and "" not in machines,
     )
     ticker.kill()
-    box.remove()
-    check(
-        "forks on the worker keep working after the source is removed",
-        all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
-    )
-    for fork in forks:
+    for fork in [*forks, away]:
         fork.remove()
+
+    checkpoint = box.checkpoint()
+    started = time.monotonic()
+    spread = checkpoint.fork(4)
+    report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
+    placed = [fork.inspect()["worker"] for fork in spread]
+    report["cluster_spread_workers"] = placed
+    check(
+        "forks of a sandbox on a worker spread over both workers by default",
+        set(placed) == set(nodes),
+    )
+    for fork in spread:
+        fork.remove()
+
+    checkpoint.export()
+    record = cli.json("checkpoint", "inspect", checkpoint.id)
+    check(
+        "an exported checkpoint is held by the controllers",
+        record.get("export") == "ready",
+    )
+    box.stop()
+    source = workers[0]
+    stop(source)
+    try:
+        [orphan] = checkpoint.fork(1, node=nodes[1])
+        check(
+            "an exported checkpoint forks while its source worker is stopped",
+            orphan.inspect()["worker"] == nodes[1]
+            and orphan.read("before.txt") == b"written before the fork\n",
+        )
+        orphan.remove()
+    finally:
+        with (output / "worker0-restarted.log").open("wb") as log:
+            workers[0] = subprocess.Popen(
+                source.args, stdout=log, stderr=subprocess.STDOUT, env=environment
+            )
+    wait_online(nodes[0])
+    checkpoint.remove()
+    box.remove()
+    copy = root / "checkpoints" / checkpoint.id
+    deadline = time.monotonic() + 30
+    while copy.exists() and time.monotonic() < deadline:
+        time.sleep(0.5)
+    check(
+        "removing the checkpoint removes the copy on the controller", not copy.exists()
+    )
 
     short = cell.Sandbox.create(
         image,
@@ -178,7 +232,28 @@ def main():
         cli = cell.Cli(binary=str(session.cell), socket=str(session.socket_path))
         if args.cluster:
             nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
-            cluster(cli, nodes, args.image, check, report)
+
+            def wait_online(node):
+                session.wait(
+                    lambda: any(
+                        entry["id"] == node and entry["availability"] == "online"
+                        for entry in session.json("cluster", "nodes")
+                    ),
+                    120,
+                )
+
+            cluster(
+                cli,
+                nodes,
+                args.image,
+                check,
+                report,
+                workers=workers,
+                wait_online=wait_online,
+                root=root,
+                output=output,
+                environment=session.environment,
+            )
             session.wait(lambda: session.json("ps") == [], 120)
             session.wait(lambda: terminal(root), 60)
             check("no sandbox outlives the suite")

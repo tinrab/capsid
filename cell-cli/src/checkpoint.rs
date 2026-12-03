@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     process::ExitCode,
     time::Duration,
@@ -7,15 +8,16 @@ use std::{
 use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
-    Category, IdempotentRequest, Name, OperationState, RequestId,
+    Category, IdempotentRequest, Name, NodeId, OperationState, RequestId,
     api::{Creation, route},
-    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply, State},
+    checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, RestoreReply, State},
+    cluster::Labels,
 };
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    instance, output, wait,
+    daemon, instance, output, wait,
 };
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -23,6 +25,8 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
+
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -57,9 +61,21 @@ pub(crate) enum CheckpointCommand {
         #[arg(long)]
         name: Name,
 
+        #[arg(long = "node", conflicts_with_all = ["labels", "anywhere"])]
+        node: Option<NodeId>,
+
+        #[arg(long = "label", value_parser = daemon::label)]
+        labels: Vec<(String, String)>,
+
+        // Any online worker that can restore the checkpoint.
+        #[arg(long)]
+        anywhere: bool,
+
         #[command(flatten)]
         request: RequestArgs,
     },
+
+    Export(TargetArgs),
 
     Rm {
         target: String,
@@ -132,19 +148,44 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
         CheckpointCommand::Fork {
             target,
             name,
+            node,
+            labels,
+            anywhere,
             request,
         } => {
+            let labels = (anywhere || !labels.is_empty())
+                .then(|| Labels::try_from(labels.into_iter().collect::<BTreeMap<_, _>>()))
+                .transpose()?;
             let request = ForkRequest {
                 request_id: request.announce("fork", json),
                 name,
+                node,
+                labels,
             };
             let creation: Creation = client
                 .post(&route::checkpoint_fork(route::selector(&target)?), &request)
                 .await?;
-            instance::wait_operation(client, creation.operation.clone()).await?;
+            // A fork on another worker waits while the checkpoint travels
+            // there through the controllers.
+            instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT)
+                .await?;
             output::show(json, &creation, |out| {
                 writeln!(out, "{}", creation.instance.spec.name)
             })?;
+        }
+        CheckpointCommand::Export(args) => {
+            let path = route::checkpoint_export(route::selector(&args.target)?);
+            let record: Checkpoint = client.post(&path, &()).await?;
+            let record = wait::until(
+                EXPORT_TIMEOUT,
+                async || {
+                    let record: Checkpoint = client.get(&route::checkpoint(record.id)).await?;
+                    Ok((record.export == Some(Export::Ready)).then_some(record))
+                },
+                || "the checkpoint is still being exported; run the export again to wait".into(),
+            )
+            .await?;
+            show(&record, json)?;
         }
         CheckpointCommand::Rm { target, request } => {
             let request = IdempotentRequest {
@@ -269,9 +310,14 @@ fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
         State::Deleting => "deleting",
         State::Deleted => "deleted",
     };
+    let export = match record.export {
+        None => "",
+        Some(Export::Requested) => " export=requested",
+        Some(Export::Ready) => " export=controllers",
+    };
     writeln!(
         out,
-        "{} {} {} instance={} bytes={}{}",
+        "{} {} {} instance={} bytes={}{export}{}",
         record.id,
         record.name.as_deref().unwrap_or("-"),
         state,

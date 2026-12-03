@@ -550,7 +550,6 @@ mod tests {
             host_boot: cell_host::boot_id()?,
             compatibility: Compatibility {
                 uid: 0,
-                machine: String::new(),
                 architecture: String::new(),
                 kernel: String::new(),
                 cpu_digest: ContentDigest::of(b"cpu"),

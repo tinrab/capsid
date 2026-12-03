@@ -193,7 +193,7 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn label(assignment: &str) -> Result<(String, String)> {
+pub(crate) fn label(assignment: &str) -> Result<(String, String)> {
     let (key, value) = assignment
         .split_once('=')
         .ok_or_else(|| Error::invalid("expected KEY=VALUE"))?;

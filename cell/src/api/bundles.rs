@@ -12,7 +12,7 @@ use cell_model::{
 };
 use cell_protocol::ContentDigest;
 
-use super::ApiState;
+use super::{ApiState, control::bundles as control};
 use crate::{
     bundle,
     error::{Error, Result},
@@ -33,28 +33,28 @@ pub(crate) async fn push(
             .await
             .map_err(|_| Error::quota("a bundle upload exceeds 64 MiB"))?;
         let root = Arc::clone(&state.root);
-        tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
-            .await?
-            .map(Json)
+        let bundle =
+            tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
+                .await??;
+        state.call(control::Record { bundle }).await.map(Json)
     })
     .await?
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Bundle>>> {
-    let root = Arc::clone(&state.root);
-    tokio::task::spawn_blocking(move || bundle::list(&root))
-        .await?
-        .map(Json)
+    state.call(control::List).await.map(Json)
 }
 
+// Other controllers delete their copies when their sweep finds no record.
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(id): Path<ContentDigest>,
 ) -> Result<Json<ContentDigest>> {
+    let id = state.call(control::Remove { id }).await?;
     let root = Arc::clone(&state.root);
-    tokio::task::spawn_blocking(move || bundle::remove(&root, &id).map(|()| id))
-        .await?
-        .map(Json)
+    let removed = id.clone();
+    tokio::task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+    Ok(Json(id))
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

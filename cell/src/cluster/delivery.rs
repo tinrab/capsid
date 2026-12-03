@@ -7,7 +7,7 @@ use std::{
 
 use cell_host::{StateLayout, diagnostic};
 use cell_model::{
-    AttemptId, DesiredState, InstanceId, TransferId,
+    AttemptId, DesiredState, InstanceId, ObservedState, TransferId,
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
@@ -17,10 +17,12 @@ use cell_model::{
 use cell_protocol::{ContentDigest, ErrorReport, reason};
 use cell_store::WorkerJournal;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::{
     dispatch::{
-        Artifact, Asset, BundleChunk, CHUNK_BYTES, Image, Polled, TemplateChunk, WorkerPoll,
+        Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, TemplateChunk,
+        Upload, WorkerPoll,
     },
     membership::load_membership,
     polling::{SessionPoller, SessionWork},
@@ -32,7 +34,11 @@ use crate::{
     image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     supervisor::snapshot,
-    template::transfer::{self, Part},
+    template::transfer,
+    transfer::{
+        Part,
+        checkpoint::{self as checkpoints, Step},
+    },
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -41,6 +47,15 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 pub(crate) struct Assignment {
     pub(crate) session: WorkerSession,
     pub(crate) volumes: bool,
+}
+
+// What the delivery task runs: a download for an instance, which stops once
+// the instance is no longer wanted, or an export of a stopped source's
+// checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Download(InstanceId, Option<AttemptId>),
+    Export,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +104,7 @@ struct Downloads {
     root: PathBuf,
     bundles_swept: Option<Instant>,
     running: JoinSet<Result<()>>,
-    active: Option<(InstanceId, Option<AttemptId>)>,
+    active: Option<Work>,
     prefer: ImageRequest,
     download_error: Option<String>,
     error: Arc<Mutex<Option<String>>>,
@@ -108,7 +123,7 @@ impl Downloads {
     }
 
     fn start(&mut self, session: WorkerSession, image: Image) {
-        self.active = Some((image.instance, image.management));
+        self.active = Some(Work::Download(image.instance, image.management));
         self.prefer = if image.management.is_none() {
             ImageRequest::Management
         } else {
@@ -142,19 +157,39 @@ impl Downloads {
             .filter_map(|instance| instance.spec.template.map(|disk| disk.id))
             .collect();
         transfer::sweep(&self.root, &templates)?;
+        let restores = journal
+            .list_restore_sources()?
+            .into_iter()
+            .map(|(_, source)| source.checkpoint)
+            .collect();
+        checkpoints::sweep(&self.root, &restores)?;
         snapshot::sweep(&self.root)?;
         Ok(())
     }
 
     fn fetch_template(&mut self, session: WorkerSession, instance: InstanceId, disk: Disk) {
-        self.active = Some((instance, None));
+        self.active = Some(Work::Download(instance, None));
         let root = self.root.clone();
         self.running
             .spawn(async move { fetch_template(&root, session, instance, &disk).await });
     }
 
+    fn fetch_checkpoint(&mut self, session: WorkerSession, instance: InstanceId, id: Uuid) {
+        self.active = Some(Work::Download(instance, None));
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { fetch_checkpoint(&root, session, instance, id).await });
+    }
+
+    fn export(&mut self, session: WorkerSession, id: Uuid) {
+        self.active = Some(Work::Export);
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { export(&root, session, id).await });
+    }
+
     fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
-        self.active = Some((instance, None));
+        self.active = Some(Work::Download(instance, None));
         let root = self.root.clone();
         self.running
             .spawn(async move { fetch_bundle(&root, session, instance, &id).await });
@@ -162,7 +197,7 @@ impl Downloads {
 
     // Stops a download whose instance or management grant is no longer wanted.
     async fn prune(&mut self) {
-        let Some((id, management)) = self.active else {
+        let Some(Work::Download(id, management)) = self.active else {
             return;
         };
         let wanted = WorkerJournal::open(&self.root.worker_db())
@@ -221,6 +256,27 @@ impl SessionWork<Assignment> for Downloads {
                 }
                 Ok(None) => {}
                 Err(error) => self.download_error = Some(error.report().to_string()),
+            }
+        }
+
+        if self.active.is_none() && control_error.is_none() {
+            match missing_checkpoint(&self.root) {
+                Ok(Some((instance, id))) => self.fetch_checkpoint(assignment.session, instance, id),
+                Ok(None) => {}
+                Err(error) => self.download_error = Some(error.report().to_string()),
+            }
+        }
+
+        if self.active.is_none() && control_error.is_none() {
+            match WorkerJournal::open(&self.root.worker_db())
+                .and_then(|journal| journal.list_checkpoint_exports())
+            {
+                Ok(exports) => {
+                    if let Some(record) = exports.into_iter().next() {
+                        self.export(assignment.session, record.id);
+                    }
+                }
+                Err(error) => self.download_error = Some(Error::from(error).report().to_string()),
             }
         }
 
@@ -388,7 +444,7 @@ async fn fetch_template(
     instance: InstanceId,
     disk: &Disk,
 ) -> Result<()> {
-    let member = load_membership(root, Role::Worker)?;
+    let member = &load_membership(root, Role::Worker)?;
     let request = |part, offset| {
         Artifact::Template(TemplateChunk {
             session,
@@ -398,31 +454,96 @@ async fn fetch_template(
             offset,
         })
     };
-    let manifest = transport::request_bytes(
-        root,
-        &member.cluster,
-        Some(member.credentials()),
-        Route::Artifact,
-        &request(Part::Manifest, 0),
-    )
-    .await?;
-    let mut receiver = tokio::task::block_in_place(|| {
+    let fetch = |part, offset| {
+        let request = request(part, offset);
+        async move {
+            transport::request_bytes(
+                root,
+                &member.cluster,
+                Some(member.credentials()),
+                Route::Artifact,
+                &request,
+            )
+            .await
+        }
+    };
+    let manifest = fetch(Part::Manifest, 0).await?;
+    let receiver = tokio::task::block_in_place(|| {
         transfer::Receiver::create(root, &transfer::Expected::Instance(disk), manifest)
     })?;
-    let mut offset = 0;
-    while offset < receiver.size() {
-        let reply = transport::request_bytes(
-            root,
-            &member.cluster,
-            Some(member.credentials()),
-            Route::Artifact,
-            &request(Part::Disk, offset),
-        )
-        .await?;
-        offset = tokio::task::block_in_place(|| receiver.write(offset, &reply))?;
-    }
+    receiver.pull(fetch).await
+}
 
-    tokio::task::block_in_place(|| receiver.finish())
+fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, Uuid)>> {
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    Ok(journal
+        .list_restore_sources()?
+        .into_iter()
+        // An attempt that has launched no longer reads its restore source,
+        // which may since have been removed.
+        .find(|(instance, source)| {
+            instance.desired == DesiredState::Running
+                && matches!(instance.observed, ObservedState::Pending { .. })
+                && !checkpoints::present(root, source.checkpoint)
+        })
+        .map(|(instance, source)| (instance.id, source.checkpoint)))
+}
+
+// A restore on another worker than the checkpoint's source waits here until
+// the controllers hold the export.
+async fn fetch_checkpoint(
+    root: &Path,
+    session: WorkerSession,
+    instance: InstanceId,
+    id: Uuid,
+) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    let fetched = checkpoints::fetch(root, id, None, true, |part, offset| {
+        let request = Artifact::Checkpoint(CheckpointChunk {
+            session,
+            instance,
+            checkpoint: id,
+            part,
+            offset,
+        });
+        async move {
+            transport::request_bytes(
+                root,
+                &member.cluster,
+                Some(member.credentials()),
+                Route::Artifact,
+                &request,
+            )
+            .await
+        }
+    })
+    .await;
+    match fetched {
+        Err(error) if error.category() == cell_model::Category::Busy => Ok(()),
+        result => result,
+    }
+}
+
+async fn export(root: &Path, session: WorkerSession, id: Uuid) -> Result<()> {
+    let member = &load_membership(root, Role::Worker)?;
+    checkpoints::upload(root, id, |step: Step| {
+        let request = Upload {
+            session,
+            checkpoint: id,
+            step,
+        };
+        async move {
+            transport::request(
+                root,
+                &member.cluster,
+                Some(member.credentials()),
+                Route::Upload,
+                &request,
+            )
+            .await
+        }
+    })
+    .await
 }
 
 async fn fetch_bundle(

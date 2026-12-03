@@ -357,7 +357,7 @@ impl ControllerStore {
         workspaces::declarations::create(&tx, &mut instance)?;
         put_instance(&tx, &instance)?;
         if let Some(checkpoint) = fork {
-            checkpoints::admit_fork(&tx, checkpoint, instance.attempt)?;
+            checkpoints::admit_fork(&tx, checkpoint, &instance)?;
         }
 
         if let Some(mut intent) = intent {

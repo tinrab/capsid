@@ -1,5 +1,6 @@
 mod autoscale;
 mod autoscale_queue;
+mod bundles;
 mod checkpoints;
 mod children;
 mod dispatch;

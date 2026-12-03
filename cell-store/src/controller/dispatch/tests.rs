@@ -489,3 +489,56 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
     assert!(restore.fork && restore.checkpoint == record.id);
     Ok(())
 }
+
+#[test]
+fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
+    use cell_model::checkpoint::{CreateRequest, Export, State};
+
+    let mut store = testing::store()?;
+    let (node, other) = (NodeId::new(), NodeId::new());
+    let source = store
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .instance;
+    let first = store.worker_command(node, None)?.ok_or("no command")?;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let record = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "remote".into(),
+        name: Some("parked".into()),
+    })?;
+    let mut accepted = command_receipt(&first)?;
+    let mut drain = |store: &mut ControllerStore| -> Result<Vec<Command>> {
+        let mut commands = Vec::new();
+        while let Some(command) = store.worker_command(node, Some(&accepted))? {
+            accepted = command_receipt(&command)?;
+            commands.push(command);
+        }
+        Ok(commands)
+    };
+    drain(&mut store)?;
+    let mut ready = store.find_checkpoint("parked")?;
+    ready.state = State::Ready;
+    store.observe_checkpoint(&ready)?;
+    drain(&mut store)?;
+
+    store.create_instance(
+        NewInstance::new(RequestId::new(), small_spec("fork"))
+            .on(other)
+            .fork(record.id),
+    )?;
+    let sent: Vec<_> = drain(&mut store)?
+        .into_iter()
+        .filter(|command| command.instance.id == source.id)
+        .flat_map(|command| command.checkpoints)
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].export, Some(Export::Requested));
+    Ok(())
+}

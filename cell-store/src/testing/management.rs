@@ -62,6 +62,7 @@ impl Fixture {
             },
         )?;
         let report = Report {
+            restore: None,
             peer_network: None,
             ingress: None,
             capabilities: [

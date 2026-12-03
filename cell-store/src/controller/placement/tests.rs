@@ -602,6 +602,7 @@ fn candidate(cpu: usize) -> Candidate {
     Candidate {
         node,
         report: Report {
+            restore: None,
             peer_network: None,
             ingress: None,
             capabilities: [Capability::RemoteVolumes, Capability::Execution].into(),

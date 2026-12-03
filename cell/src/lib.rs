@@ -35,6 +35,7 @@ pub mod supervisor;
 pub mod template;
 #[cfg(test)]
 mod testing;
+mod transfer;
 mod volume;
 pub mod worker;
 pub mod workload;

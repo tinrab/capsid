@@ -161,6 +161,7 @@ fn worker(node: cell_model::NodeId) -> Candidate {
     Candidate {
         node,
         report: Report {
+            restore: None,
             peer_network: None,
             ingress: None,
             capabilities: [Capability::Execution].into(),

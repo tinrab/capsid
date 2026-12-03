@@ -187,7 +187,6 @@ pub(crate) fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         .join("\n");
     Ok(Compatibility {
         uid: rustix::process::geteuid().as_raw(),
-        machine: fs::read_to_string("/etc/machine-id")?.trim().into(),
         architecture: ARCH.into(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()

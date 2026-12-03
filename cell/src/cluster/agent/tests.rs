@@ -65,6 +65,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         },
     )?;
     let report = Report {
+        restore: None,
         peer_network: None,
         ingress: None,
         scheduling: None,
