@@ -73,6 +73,9 @@ PIP_INSTALL = [
 ]
 # Matches `cell_model::job::group::MAX_CONCURRENCY`.
 MAX_GROUP_CONCURRENCY = 16
+# Matches the CLI's service replica bound.
+MAX_REPLICAS = 16
+DEPLOY_TIMEOUT = 600
 GROUP_POLL_SECONDS = 0.5
 
 
@@ -140,6 +143,7 @@ class App:
         self.labels = dict(labels or {})
         self.cli = cli or Cli()
         self.functions = {}
+        self.endpoints = {}
         self._code = None
         self._templates = {}
         self._pools = {}
@@ -201,12 +205,106 @@ class App:
 
         return declare
 
-    @contextlib.contextmanager
-    def run(self):
-        """Push the code, build templates, fill warm pools, and allow remote calls."""
+    def web(
+        self,
+        *,
+        port=8000,
+        path="/",
+        replicas=1,
+        host_port=None,
+        image=None,
+        packages=(),
+        cpus=1,
+        memory_mib=512,
+        writable_mib=1024,
+        egress="none",
+        env=None,
+    ):
+        """Declare a web endpoint: a function that serves HTTP on `port` and does not return.
+
+        `app.run()` deploys it as a service of `replicas` sandboxes behind one
+        host port, ready once `path` answers, and removes it on exit;
+        `app.deploy()` keeps it. `host_port` defaults to a free port on this
+        host, so pass one when the daemon runs elsewhere.
+        """
+        if not 1 <= replicas <= MAX_REPLICAS:
+            raise ValueError(f"replicas takes 1 to {MAX_REPLICAS}")
+        options = Options(
+            image=image or self.image,
+            packages=tuple(sorted({*self.packages, *packages})),
+            cpus=cpus,
+            memory_mib=memory_mib,
+            writable_mib=writable_mib,
+            timeout=None,
+            retries=0,
+            egress=egress,
+            environment=dict(env or {}),
+            secrets={},
+            warm=0,
+        )
+
+        def declare(function):
+            endpoint = Endpoint(
+                self, function, options, port, path, replicas, host_port
+            )
+            self.endpoints[function.__qualname__] = endpoint
+            return endpoint
+
+        return declare
+
+    def deploy(self):
+        """Push the code and deploy the web endpoints, which keep running after this process.
+
+        Returns the endpoint URLs by function name.
+        """
+        self._prepare_code()
+        for endpoint in self.endpoints.values():
+            endpoint._deploy()
+        return {name: endpoint.url for name, endpoint in self.endpoints.items()}
+
+    @classmethod
+    def lookup(cls, name, *, cli=None):
+        """The URLs of a deployed app's web endpoints, by function name."""
+        cli = cli or Cli()
+        prefix = _workload_stem(name, "")
+        urls = {}
+        for workload in cli.json("workload", "ls"):
+            if workload["state"]["kind"] != "active" or not workload["name"].startswith(
+                prefix
+            ):
+                continue
+            url = _published_url(cli, workload["name"])
+            if url:
+                urls[workload["name"][len(prefix) :]] = url
+        return urls
+
+    def _prepare_code(self):
         from cell import bundle
 
-        roots = {bundle.reference(f.function)[0] for f in self.functions.values()}
+        declared = [*self.functions.values(), *self.endpoints.values()]
+        roots = {bundle.reference(f.function)[0] for f in declared}
+        if len(roots) > 1:
+            raise bundle.BundleError(
+                "an app's functions must share one import root, found "
+                + ", ".join(sorted(map(str, roots)))
+            )
+        if roots:
+            root = roots.pop()
+            self._code = self._push(lambda target: bundle.stage(root, target))
+        for item in declared:
+            options = item.options
+            if options.packages and options.source not in self._templates:
+                self._templates[options.source] = self._template(options)
+
+    @contextlib.contextmanager
+    def run(self):
+        """Push the code, build templates, deploy endpoints, fill warm pools, and allow remote calls."""
+        from cell import bundle
+
+        roots = {
+            bundle.reference(f.function)[0]
+            for f in [*self.functions.values(), *self.endpoints.values()]
+        }
         if len(roots) > 1:
             raise bundle.BundleError(
                 "an app's functions must share one import root, found "
@@ -224,8 +322,15 @@ class App:
                     self._templates[options.source] = self._template(options)
                 if options.warm:
                     self._pools[declared.__qualname__] = self._pool(declared)
+            for endpoint in self.endpoints.values():
+                options = endpoint.options
+                if options.packages and options.source not in self._templates:
+                    self._templates[options.source] = self._template(options)
+                endpoint._deploy()
             yield self
         finally:
+            for endpoint in self.endpoints.values():
+                endpoint._remove()
             for group in self._groups:
                 group.close()
             self._groups = []
@@ -695,6 +800,122 @@ class _Group:
         if options.timeout:
             lines.append(f"timeout_ms = {int(options.timeout * 1000)}")
         return "\n".join(lines) + "\n"
+
+
+class Endpoint:
+    """A web endpoint declared with `@app.web`; `.url` is set once it is deployed."""
+
+    def __init__(self, app, function, options, port, path, replicas, host_port):
+        self.app = app
+        self.function = function
+        self.options = options
+        self.port = port
+        self.path = path
+        self.replicas = replicas
+        self.host_port = host_port
+        self.url = None
+        functools.update_wrapper(self, function)
+
+    def __call__(self, *args, **kwargs):
+        return self.function(*args, **kwargs)
+
+    @property
+    def workload(self):
+        return _workload_stem(self.app.name, self.__name__)
+
+    def _deploy(self):
+        import tempfile
+
+        # A redeploy keeps the port it published, so the URL stays the same.
+        current = _published_url(self.app.cli, self.workload)
+        host_port = (
+            self.host_port
+            or (current and int(current.rsplit(":", 1)[1]))
+            or _free_port()
+        )
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="cell-web-", suffix=".toml"
+        ) as file:
+            file.write(self._definition(host_port))
+            file.flush()
+            self.app.cli.json("deploy", file.name, timeout=DEPLOY_TIMEOUT)
+        self.url = f"http://127.0.0.1:{host_port}"
+
+    def _remove(self):
+        if self.url is None:
+            return
+        with contextlib.suppress(CliError):
+            self.app.cli.output("workload", "rm", self.workload, timeout=STOP_TIMEOUT)
+        self.url = None
+
+    def _definition(self, host_port):
+        from cell import bundle
+
+        app, options = self.app, self.options
+        source = app._source(options)
+        if source[0] == "--template":
+            source_line = f"template = {json.dumps(source[1])}"
+        else:
+            source_line = f"image = {json.dumps(source[0])}"
+        _, reference = bundle.reference(self.function)
+        environment = {
+            **options.environment,
+            "CELL_FUNCTION": reference,
+            "CELL_SERVE": "1",
+            "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
+            "PYTHONUNBUFFERED": "1",
+        }
+        lines = [
+            f"name = {json.dumps(self.workload)}",
+            'kind = "service"',
+            source_line,
+            f"replicas = {self.replicas}",
+            f"egress = {json.dumps(options.egress)}",
+            f"argv = {json.dumps(RUNNER)}",
+            f"working_directory = {json.dumps(CODE)}",
+            f"published_ports = {json.dumps([f'127.0.0.1:{host_port}:{self.port}'])}",
+            "[environment]",
+            *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in environment.items()),
+            "[[bundles]]",
+            f"bundle = {json.dumps(app._code)}",
+            f"target = {json.dumps(CODE)}",
+            "[resources]",
+            f"vcpus = {options.cpus}",
+            f"memory_mib = {options.memory_mib}",
+            f"writable_mib = {options.writable_mib}",
+            "[readiness]",
+            'kind = "http"',
+            f"port = {self.port}",
+            f"path = {json.dumps(self.path)}",
+        ]
+        return "\n".join(lines) + "\n"
+
+
+def _workload_stem(app, function):
+    stem = re.sub(r"[^a-z0-9-]+", "-", f"{app}-{function}".lower()).strip("-")
+    return f"{stem[:63]}-" if not function else stem[:63]
+
+
+def _published_url(cli, workload):
+    try:
+        inspection = cli.json("workload", "inspect", workload)
+    except CliError:
+        return None
+    if inspection["workload"]["state"]["kind"] != "active":
+        return None
+    ports = inspection["revision"]["spec"].get("published_ports", [])
+    if not ports:
+        return None
+    address, host, _ = ports[0].split(":")
+    return f"http://{address}:{host}"
+
+
+def _free_port():
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 class ClusterCall:

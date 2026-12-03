@@ -140,6 +140,11 @@ test-functions *args:
 test-sandboxes *args:
     {{ python }} scripts/test_sandboxes.py "$@"
 
+# Serve web endpoints from the Python SDK: replicas, app.run() cleanup, app.deploy(), lookup, and redeploys.
+[positional-arguments]
+test-web *args:
+    {{ python }} scripts/test_web.py "$@"
+
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
 test-snapshots *args:

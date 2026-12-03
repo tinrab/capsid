@@ -93,7 +93,17 @@ def _post(envelope):
             time.sleep(POST_INTERVAL)
 
 
+def serve():
+    # A web endpoint runs its server until the sandbox stops; it takes no
+    # arguments and posts no result.
+    function, _ = _load(os.environ["CELL_FUNCTION"])
+    function()
+    return 0
+
+
 def main():
+    if os.environ.get("CELL_SERVE"):
+        return serve()
     version = f"{sys.version_info.major}.{sys.version_info.minor}"
     expected = os.environ.get("CELL_PYTHON")
     if expected != version:

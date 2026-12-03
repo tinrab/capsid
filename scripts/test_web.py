@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Serve web endpoints declared with `@app.web` in real Firecracker guests.
+
+The suite writes a small project that imports the SDK from `sdk/python` and
+drives it against a disposable daemon: `app.run()` deploys an endpoint as a
+service with two replicas, the endpoint keeps answering after one replica
+stops, the service is gone when the block exits, `app.deploy()` leaves it
+running after the script ends, `App.lookup` finds its URL from another
+process, and a redeploy with changed code serves the new code at the same URL.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from cli_session import CliSession
+from smoke import prerequisites
+from test_templates import terminal
+
+REPO = Path(__file__).resolve().parent.parent
+PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+SITE = """
+import http.server
+import json
+import os
+
+import cell
+
+# The sandbox imports this module too, where neither variable is set.
+app = cell.App("site", cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")))
+IMAGE = os.environ.get("TEST_IMAGE", "")
+VERSION = "{version}"
+
+
+@app.web(image=IMAGE, port=8000, path="/health", replicas=2, memory_mib=256, writable_mib=256)
+def serve():
+    instance = cell.identity()["instance"]
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({{"version": VERSION, "instance": instance}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+"""
+
+RUN = """
+import json
+import os
+import subprocess
+import time
+import urllib.request
+
+import site_app
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=5) as reply:
+        return json.loads(reply.read())
+
+
+with site_app.app.run():
+    url = site_app.serve.url
+    seen = {get(url)["instance"] for _ in range(30)}
+    workload = site_app.app.cli.json("workload", "inspect", site_app.serve.workload)
+    replicas = [entry["instance"]["id"] for entry in workload["replicas"] if entry["instance"]]
+    site_app.app.cli.output("stop", replicas[0], timeout=60)
+    after = []
+    for _ in range(20):
+        try:
+            after.append(get(url)["version"])
+        except OSError:
+            after.append(None)
+        time.sleep(0.1)
+print(json.dumps({"url": url, "seen": sorted(seen), "replicas": replicas, "after": after}))
+"""
+
+DEPLOY = """
+import json
+
+import site_app
+
+print(json.dumps(site_app.app.deploy()))
+"""
+
+LOOKUP = """
+import json
+import os
+
+import cell
+
+cli = cell.Cli(socket=os.environ["TEST_CELL_SOCKET"])
+print(json.dumps(cell.App.lookup("site", cli=cli)))
+"""
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=5) as reply:
+        return json.loads(reply.read())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--report-dir", type=Path, required=True)
+    parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
+    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        print("BLOCKED: " + reason, file=sys.stderr)
+        return 77
+    output = args.report_dir.resolve()
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = Path(tempfile.mkdtemp(prefix="cwb", dir="/var/tmp"))
+    session = CliSession(
+        args.cell.resolve(),
+        root,
+        output,
+        args.diagnostic_unjailed,
+        args.assets.resolve(),
+    )
+    checks = []
+    report = {"ok": False, "checks": checks, "image": args.image}
+    project = root / "project"
+
+    def check(name, condition=True):
+        assert condition, name
+        checks.append(name)
+        print("PASS", name, flush=True)
+
+    def write_site(version):
+        (project / "site_app.py").write_text(SITE.format(version=version))
+
+    def script(name, source):
+        (project / f"{name}.py").write_text(source)
+        environment = {
+            **os.environ,
+            "CELL": str(session.cell),
+            "PYTHONPATH": str(REPO / "sdk/python"),
+            "TEST_CELL_SOCKET": str(session.socket_path),
+            "TEST_IMAGE": args.image,
+        }
+        result = subprocess.run(
+            [sys.executable, f"{name}.py"],
+            cwd=project,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=1200,
+            check=False,
+        )
+        (output / f"{name}.log").write_text(result.stdout + result.stderr)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def workloads():
+        return [
+            workload["name"]
+            for workload in session.json("workload", "ls")
+            if workload["state"]["kind"] == "active"
+        ]
+
+    try:
+        session.start()
+        session.command("pull", args.image, timeout=900)
+        project.mkdir()
+        write_site("v1")
+
+        started = time.monotonic()
+        ran = script("run", RUN)
+        report["run"] = {**ran, "seconds": round(time.monotonic() - started, 3)}
+        check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
+        check(
+            "requests reach both replicas",
+            len(ran["seen"]) == 2 and set(ran["seen"]) == set(ran["replicas"]),
+        )
+        check(
+            "the endpoint answers after one replica stops",
+            all(version == "v1" for version in ran["after"][-10:]),
+        )
+        session.wait(lambda: "site-serve" not in workloads(), 120)
+        check("the service is gone after app.run() exits")
+
+        deployed = script("deploy", DEPLOY)
+        url = deployed["serve"]
+        check(
+            "app.deploy() leaves the endpoint serving after the script exits",
+            get(url)["version"] == "v1",
+        )
+        check(
+            "App.lookup finds the URL from another process",
+            script("lookup", LOOKUP) == {"serve": url},
+        )
+
+        write_site("v2")
+        redeployed = script("deploy", DEPLOY)
+        versions = {get(url)["version"] for _ in range(10)}
+        report["redeploy"] = {"url": redeployed["serve"], "versions": sorted(versions)}
+        check(
+            "a redeploy with changed code serves the new code at the same URL",
+            redeployed["serve"] == url and versions == {"v2"},
+        )
+
+        session.command("workload", "rm", "site-serve", timeout=120)
+        session.wait(lambda: session.json("ps") == [], 120)
+        session.wait(lambda: terminal(root), 60)
+        check("no endpoint outlives the suite")
+        report["ok"] = True
+    finally:
+        session.stop_daemon()
+        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if report["ok"]:
+            shutil.rmtree(root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
