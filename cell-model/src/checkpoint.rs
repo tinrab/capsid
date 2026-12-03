@@ -2,7 +2,7 @@ use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId, RuntimeMode};
+use crate::{AttemptId, InstanceId, InstanceSpec, Name, Operation, RequestId, RuntimeMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +134,16 @@ pub struct CreateRequest {
     pub name: Option<String>,
 }
 
+// A new instance whose first attempt starts from the checkpoint; the source
+// instance is left as it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkRequest {
+    pub request_id: RequestId,
+
+    pub name: Name,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RestoreReply {
     pub checkpoint: Checkpoint,
@@ -144,6 +154,9 @@ pub struct RestoreReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreSource {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+
     pub checkpoint: Uuid,
 
     pub source_attempt: AttemptId,

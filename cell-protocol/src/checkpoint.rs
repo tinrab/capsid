@@ -16,6 +16,11 @@ pub enum Action {
         attempt: AttemptId,
 
         realtime_ns: u64,
+
+        // The attempt belongs to another instance than the capture, so the
+        // guest takes a new machine identity.
+        #[serde(default)]
+        fork: bool,
     },
 
     Resume {

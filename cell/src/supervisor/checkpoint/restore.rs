@@ -62,11 +62,14 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
     let directory = directory(root, restore.checkpoint);
     let manifest: Manifest = cell_host::read_json(&directory.join("manifest.json"))?;
+    // A fork runs the captured spec under its own name.
+    let mut spec = manifest.spec.clone();
+    spec.name = config.spec.name.clone();
     if manifest.id != restore.checkpoint
-        || manifest.instance != config.instance
+        || (manifest.instance != config.instance) != restore.fork
         || manifest.source_attempt != restore.source_attempt
         || manifest.source_attempt == config.attempt
-        || manifest.spec != config.spec
+        || spec != config.spec
         || manifest.mode != config.mode
     {
         return Err(Error::invalid(
@@ -137,6 +140,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
         vm,
         CheckpointId::from_uuid(restore.checkpoint),
         restore.source_attempt,
+        restore.fork,
     )
 }
 
@@ -147,6 +151,7 @@ pub(crate) fn resume(
     vm: &Path,
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
+    fork: bool,
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
@@ -183,6 +188,7 @@ pub(crate) fn resume(
                         checkpoint,
                         attempt: config.attempt,
                         realtime_ns: realtime_ns()?,
+                        fork,
                     },
                 )
                 .ok()

@@ -136,3 +136,52 @@ fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Res
     assert_eq!(store.find_instance("session")?.attempt, attempt);
     Ok(())
 }
+
+#[test]
+fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -> Result {
+    let mut store = testing::store()?;
+    let source = running(&mut store, "session")?;
+    let created = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "session".into(),
+        name: Some("parked".into()),
+    })?;
+    let stale = created.clone();
+    let record = complete_capture(&mut store, created)?;
+    let request = RequestId::new();
+    let fork = store
+        .create_instance(NewInstance::new(request, spec("fork")).fork(record.id))?
+        .instance;
+    assert_ne!(fork.id, source.id);
+    let restore = store
+        .checkpoint_restore(fork.id, fork.attempt)?
+        .ok_or("the fork has no restore source")?;
+    assert!(restore.fork && restore.checkpoint == record.id);
+    assert_eq!(restore.source_attempt, source.attempt);
+    assert!(
+        !store
+            .checkpoint_restore(source.id, source.attempt)?
+            .is_some_and(|restore| restore.fork)
+    );
+    assert_eq!(
+        store
+            .create_instance(NewInstance::new(request, spec("fork")).fork(record.id))?
+            .instance
+            .id,
+        fork.id
+    );
+
+    // An observer that read the record before the fork keeps the fork's restore.
+    let mut observed = stale;
+    observed.state = State::Ready;
+    store.observe_checkpoint(&observed)?;
+    assert_eq!(store.find_checkpoint("parked")?.restores, vec![fork.attempt]);
+
+    let removing = store.remove_checkpoint("parked", RequestId::new())?;
+    assert!(
+        store
+            .create_instance(NewInstance::new(RequestId::new(), spec("late")).fork(removing.id))
+            .is_err()
+    );
+    Ok(())
+}

@@ -22,6 +22,7 @@ impl Agent {
             checkpoint,
             attempt,
             realtime_ns,
+            fork,
         } = action
         {
             if envelope != attempt {
@@ -37,7 +38,7 @@ impl Agent {
             barrier.bind(checkpoint, attempt)?;
             set_realtime(realtime_ns)?;
             // A clone of a template boot must not keep the capturing attempt's identity.
-            if barrier.before_launch() && self.fresh_template {
+            if fork || (barrier.before_launch() && self.fresh_template) {
                 self.root.initialize_clone(attempt)?;
             }
 

@@ -249,7 +249,13 @@ pub(crate) fn claim(
 }
 
 pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) -> Result<()> {
-    super::checkpoint::restore::resume(config, vm, restore.checkpoint, restore.source_attempt)
+    super::checkpoint::restore::resume(
+        config,
+        vm,
+        restore.checkpoint,
+        restore.source_attempt,
+        false,
+    )
 }
 
 pub(crate) fn key(plan: &Plan) -> &ContentDigest {

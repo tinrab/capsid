@@ -147,6 +147,7 @@ routes! {
 
     CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
     CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
+    CHECKPOINT_FORK, checkpoint_fork = "/v1/checkpoints/{target}/fork" (target);
     CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
 
     TEMPLATE, template = "/v1/templates/{target}" (target);

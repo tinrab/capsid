@@ -7,11 +7,12 @@ use cell_model::{
     restart::Control,
     run::{RunIntent, RunSource, RunStage},
 };
+use uuid::Uuid;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
-    StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
+    StoreError, checkpoints, drain, egress, failure, find_creation, find_intent, insert_instance,
     insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance,
     records, resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
@@ -27,6 +28,8 @@ pub struct NewInstance<'a> {
     pub run: Option<NamedCreation>,
 
     pub placement: Placement<'a>,
+
+    pub fork: Option<Uuid>,
 }
 
 impl<'a> NewInstance<'a> {
@@ -36,7 +39,13 @@ impl<'a> NewInstance<'a> {
             spec,
             run: None,
             placement: Placement::Local,
+            fork: None,
         }
+    }
+
+    pub fn fork(mut self, checkpoint: Uuid) -> Self {
+        self.fork = Some(checkpoint);
+        self
     }
 
     pub fn run(mut self, input: NamedCreation) -> Self {
@@ -280,6 +289,7 @@ impl ControllerStore {
             mut spec,
             run: input,
             placement,
+            fork,
         } = new;
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
@@ -346,6 +356,10 @@ impl ControllerStore {
         insert_operation(&tx, &operation)?;
         workspaces::declarations::create(&tx, &mut instance)?;
         put_instance(&tx, &instance)?;
+        if let Some(checkpoint) = fork {
+            checkpoints::admit_fork(&tx, checkpoint, instance.attempt)?;
+        }
+
         if let Some(mut intent) = intent {
             intent.state = cell_model::run::State::Created {
                 instance: instance.id,

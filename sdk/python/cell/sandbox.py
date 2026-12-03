@@ -22,6 +22,8 @@ START_TIMEOUT = 300
 
 STOP_TIMEOUT = 60
 
+CHECKPOINT_TIMEOUT = 300
+
 POLL_SECONDS = 0.2
 
 # How long a timed-out command has to exit after SIGTERM before the CLI is killed.
@@ -97,6 +99,44 @@ class Process:
                 self.returncode = 128 + outcome["value"]
             return True
         return False
+
+
+class Checkpoint:
+    """A captured sandbox that new sandboxes can start from."""
+
+    def __init__(self, cli, id, source):
+        self.cli = cli
+        self.id = id
+        self.source = source
+
+    def __repr__(self):
+        return f"Checkpoint({self.id!r})"
+
+    def fork(self, n=1, *, names=None):
+        """Start `n` new sandboxes from this checkpoint and return them running."""
+        names = list(
+            names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
+        )
+        if len(names) != n:
+            raise ValueError("pass one name per fork")
+        forks = []
+        for name in names:
+            self.cli.json(
+                "checkpoint", "fork", self.id, "--name", name, timeout=START_TIMEOUT
+            )
+            forks.append(Sandbox(self.cli, name, self.source.workdir))
+        for sandbox in forks:
+            sandbox._wait_running()
+        return forks
+
+    def restore(self):
+        """Roll the source sandbox back to this checkpoint and run it from there."""
+        self.cli.json("restore", self.id, timeout=CHECKPOINT_TIMEOUT)
+        self.source._wait_running()
+
+    def remove(self):
+        """Delete the checkpoint's files; sandboxes started from it keep running."""
+        self.cli.json("checkpoint", "rm", self.id, timeout=CHECKPOINT_TIMEOUT)
 
 
 class Sandbox:
@@ -259,6 +299,35 @@ class Sandbox:
     def download(self, remote, local):
         """Copy a file or directory out of the sandbox to a local path that does not exist yet."""
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
+
+    def checkpoint(self, name=None, *, resume=True):
+        """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
+
+        Capturing stops the sandbox; with `resume=True` it then continues from
+        the checkpoint, so its processes carry on where they were.
+        """
+        command = ["checkpoint", "create", self.name]
+        if name is not None:
+            command += ["--name", name]
+        record = self.cli.json(*command, timeout=CHECKPOINT_TIMEOUT)
+        checkpoint = Checkpoint(self.cli, record["id"], self)
+        if resume:
+            checkpoint.restore()
+        return checkpoint
+
+    def fork(self, n=1, *, names=None):
+        """Start `n` new sandboxes from this one's current state, and keep this one running.
+
+        Each fork has the processes, memory, and files this sandbox had, and
+        its own name and identity; connections do not carry over.
+        """
+        checkpoint = self.checkpoint(resume=False)
+        try:
+            forks = checkpoint.fork(n, names=names)
+        finally:
+            checkpoint.restore()
+        checkpoint.remove()
+        return forks
 
     def stop(self):
         """Stop the sandbox; its files stay until `remove`."""

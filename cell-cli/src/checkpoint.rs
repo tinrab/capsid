@@ -7,15 +7,15 @@ use std::{
 use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
-    Category, IdempotentRequest, OperationState, RequestId,
-    api::route,
-    checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
+    Category, IdempotentRequest, Name, OperationState, RequestId,
+    api::{Creation, route},
+    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply, State},
 };
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output, wait,
+    instance, output, wait,
 };
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -50,6 +50,16 @@ pub(crate) enum CheckpointCommand {
     Ls,
 
     Inspect(TargetArgs),
+
+    Fork {
+        target: String,
+
+        #[arg(long)]
+        name: Name,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
 
     Rm {
         target: String,
@@ -118,6 +128,23 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
         CheckpointCommand::Inspect(args) => {
             let record: Checkpoint = client.get(&path(&args.target)?).await?;
             show(&record, json)?;
+        }
+        CheckpointCommand::Fork {
+            target,
+            name,
+            request,
+        } => {
+            let request = ForkRequest {
+                request_id: request.announce("fork", json),
+                name,
+            };
+            let creation: Creation = client
+                .post(&route::checkpoint_fork(route::selector(&target)?), &request)
+                .await?;
+            instance::wait_operation(client, creation.operation.clone()).await?;
+            output::show(json, &creation, |out| {
+                writeln!(out, "{}", creation.instance.spec.name)
+            })?;
         }
         CheckpointCommand::Rm { target, request } => {
             let request = IdempotentRequest {

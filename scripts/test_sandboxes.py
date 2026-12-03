@@ -187,6 +187,70 @@ def main():
             again.exec("cat", "note.txt").text == "first\n",
         )
 
+        box.write("before.txt", "written before the fork\n")
+        ticker = box.spawn(
+            "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
+        )
+
+        def ticking(sandbox):
+            first = sandbox.read("/root/tick")
+            time.sleep(1)
+            return sandbox.read("/root/tick") != first
+
+        def machine(sandbox):
+            return sandbox.exec(
+                "sh", "-c", "cat /etc/machine-id 2>/dev/null"
+            ).text.strip()
+
+        started = time.monotonic()
+        forks = box.fork(2)
+        report["fork_seconds"] = round(time.monotonic() - started, 3)
+        check(
+            "a process started before the fork runs in every fork",
+            all(ticking(fork) for fork in forks),
+        )
+        check(
+            "a file written before the fork is in every fork",
+            all(
+                fork.read("before.txt") == b"written before the fork\n"
+                for fork in forks
+            ),
+        )
+        for fork in forks:
+            fork.write("after.txt", fork.name)
+        box.write("after.txt", "source")
+        check(
+            "files written after the fork stay in their own sandbox",
+            [fork.read("after.txt").decode() for fork in forks]
+            == [fork.name for fork in forks]
+            and box.read("after.txt") == b"source",
+        )
+        # The image ships no machine ID; a fork writes its own.
+        machines = {machine(sandbox) for sandbox in forks} | {machine(box) or "source"}
+        randoms = {
+            sandbox.exec("python3", "-c", "import os; print(os.urandom(8).hex())").text
+            for sandbox in [box, *forks]
+        }
+        report["fork_machines"] = sorted(machines)
+        check(
+            "each fork has its own machine identity and entropy",
+            len(machines) == 3 and "" not in machines and len(randoms) == 3,
+        )
+        check(
+            "the source keeps running after the fork",
+            ticking(box) and box.exec("cat", "note.txt").text == "first\n",
+        )
+        names = {fork.inspect()["spec"]["name"] for fork in forks}
+        check("each fork is its own instance", names == {fork.name for fork in forks})
+        ticker.kill()
+        box.remove()
+        check(
+            "forks keep working after the source is removed",
+            all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
+        )
+        for fork in forks:
+            fork.remove()
+
         short = create(name="short", lifetime=5)
         started = time.monotonic()
         while short.inspect()["observed"]["kind"] == "running":
@@ -199,7 +263,6 @@ def main():
         )
         short.remove()
 
-        box.remove()
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         check("no sandbox outlives the suite")

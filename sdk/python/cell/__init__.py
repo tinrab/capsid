@@ -15,13 +15,14 @@ from cell.guest import (
     spawn,
 )
 from cell.host import Cli, CliError
-from cell.sandbox import ExecError, Process, Sandbox, SandboxError
+from cell.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 
 __all__ = [
     "App",
     "BundleError",
     "Call",
     "CellError",
+    "Checkpoint",
     "ClusterCall",
     "Child",
     "Cli",

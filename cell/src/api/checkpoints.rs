@@ -5,8 +5,8 @@ use axum::{
 };
 use cell_model::{
     IdempotentRequest,
-    api::route,
-    checkpoint::{Checkpoint, CreateRequest, RestoreReply},
+    api::{Creation, route},
+    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply},
 };
 
 use super::{ApiState, control::checkpoints as control};
@@ -41,6 +41,14 @@ pub(crate) async fn restore(
         .map(Json)
 }
 
+pub(crate) async fn fork(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<ForkRequest>,
+) -> Result<Json<Creation>> {
+    state.call(control::Fork { target, request }).await.map(Json)
+}
+
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
@@ -57,5 +65,6 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::CHECKPOINTS, get(list).post(create))
         .route(route::CHECKPOINT, get(inspect))
         .route(route::CHECKPOINT_RESTORE, post(restore))
+        .route(route::CHECKPOINT_FORK, post(fork))
         .route(route::CHECKPOINT_REMOVE, post(remove))
 }

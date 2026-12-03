@@ -1,9 +1,10 @@
 use cell_host::StateLayout;
 use cell_model::{
-    DesiredState, IdempotentRequest, OperationKind, RequestId,
-    checkpoint::{self, Checkpoint, RestoreReply, State},
+    DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId,
+    api::Creation,
+    checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
 };
-use cell_store::PoolAccess;
+use cell_store::{NewInstance, PoolAccess};
 
 use crate::{
     controller::{Context, Request},
@@ -144,6 +145,46 @@ impl Request for Restore {
     }
 }
 
+pub(crate) struct Fork {
+    pub(crate) target: String,
+
+    pub(crate) request: ForkRequest,
+}
+
+impl Request for Fork {
+    type Reply = Creation;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Creation> {
+        let Context { worker, store, .. } = context;
+        let record = store.find_checkpoint(&self.target)?;
+        let manifest = record
+            .manifest
+            .as_ref()
+            .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
+        let mut spec = manifest.spec.clone();
+        spec.name = self.request.name;
+        if let Some(creation) = store.replay_create_instance(self.request.request_id, &spec)? {
+            return Ok(creation);
+        }
+
+        if !matches!(record.state, State::Ready) {
+            return Err(Error::conflict("checkpoint is not ready to fork"));
+        }
+
+        worker.validate(&spec)?;
+        let creation =
+            store.create_instance(NewInstance::new(self.request.request_id, spec).fork(record.id))?;
+        worker.reserve_attempt(&creation.instance)?;
+        Ok(creation)
+    }
+}
+
 pub(crate) struct Remove {
     pub(crate) target: String,
 
@@ -160,12 +201,18 @@ impl Request for Remove {
     fn run(self, context: Context<'_>) -> Result<Checkpoint> {
         let Context { worker, store, .. } = context;
         let record = store.checkpoint_remove_target(&self.target, self.request.request_id)?;
+        // A restore or fork clones the checkpoint's files while it starts; once
+        // its VMM runs from the clones, the checkpoint can go.
         if !matches!(record.state, State::Deleted) {
-            let instance = store.find_instance(record.instance)?;
-            if record.restores.contains(&instance.attempt)
-                && !worker.instance_terminated(&instance)?
-            {
-                return Err(Error::conflict("restored VM still owns checkpoint inputs"));
+            for instance in store.list_instances()? {
+                if record.restores.contains(&instance.attempt)
+                    && matches!(instance.observed, ObservedState::Pending { .. })
+                    && !worker.instance_terminated(&instance)?
+                {
+                    return Err(Error::conflict(
+                        "a restore is still starting from this checkpoint",
+                    ));
+                }
             }
         }
         Ok(store.remove_checkpoint(&self.target, self.request.request_id)?)

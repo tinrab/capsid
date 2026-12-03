@@ -217,6 +217,22 @@ fn mutation_target(
     }
 }
 
+// Records the first attempt of a fork as a restore of a ready checkpoint, in
+// the transaction that creates the forked instance.
+pub(crate) fn admit_fork(
+    connection: &Connection,
+    checkpoint: Uuid,
+    attempt: AttemptId,
+) -> Result<(), StoreError> {
+    let mut record = find(connection, checkpoint)?;
+    if !matches!(record.state, State::Ready) {
+        return Err(StoreError::conflict("checkpoint is not ready to fork"));
+    }
+
+    record.restores.push(attempt);
+    save(connection, &record)
+}
+
 pub(crate) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
@@ -305,8 +321,9 @@ impl ControllerStore {
         Ok(self
             .list_checkpoints()?
             .into_iter()
-            .find(|record| record.instance == instance && record.restores.contains(&attempt))
+            .find(|record| record.restores.contains(&attempt))
             .map(|record| RestoreSource {
+                fork: record.instance != instance,
                 checkpoint: record.id,
                 source_attempt: record.source_attempt,
             }))
@@ -486,17 +503,20 @@ impl ControllerStore {
     pub fn observe_checkpoint(&mut self, record: &Checkpoint) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let old = find(&tx, record.id)?;
+        // A fork may have added a restore since the observer read the record.
         if old.instance != record.instance
             || old.source_attempt != record.source_attempt
             || old.create_request != record.create_request
-            || old.restores != record.restores
+            || !old.restores.starts_with(&record.restores)
         {
             return Err(StoreError::conflict(
                 "checkpoint observation changed its accepted owner",
             ));
         }
 
-        save(&tx, record)?;
+        let mut record = record.clone();
+        record.restores = old.restores;
+        save(&tx, &record)?;
         if let State::Failed { error, .. } = &record.state {
             fail_operation(&tx, record.create_request, error.clone())?;
         }
