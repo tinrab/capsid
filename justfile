@@ -336,6 +336,16 @@ test-cli *args:
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
 
+# Drain a worker and move services, sandboxes, and volumes to another.
+[positional-arguments]
+test-node-drain *args:
+    {{ python }} scripts/test_node_drain.py --cell target/debug/cell --assets fixtures/builder/builder.json --layout fixtures/oci/hello --diagnostic-unjailed "$@"
+
+# Forget a lost worker and bring its sandbox, service, and job back on another.
+[positional-arguments]
+test-worker-loss *args:
+    {{ python }} scripts/test_worker_loss.py "$@"
+
 # Qualify durable grouped jobs through two control-only workers and real VMs.
 [positional-arguments]
 test-job-groups *args:

@@ -63,7 +63,7 @@ impl ControllerStore {
         candidates: &[Candidate],
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut instance = super::find_instance(&tx, id)?;
+        let instance = super::find_instance(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
             return Err(StoreError::conflict(
                 "restart policy does not permit this recorded outcome",
@@ -78,6 +78,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
+        let mut moved = None;
         if let Some(node) = instance.worker {
             // Never two executions of one replica: the worker must have reported
             // the previous attempt terminated and its resources released.
@@ -88,9 +89,7 @@ impl ControllerStore {
             let target = placement::admit_restart(&tx, &instance, candidates)?;
             super::drain::admit(&tx, target)?;
             super::failure::admit(&tx, target)?;
-            if target != node {
-                super::dispatch::rehome(&tx, &mut instance, target)?;
-            }
+            moved = (target != node).then_some(target);
         }
 
         request_in_transaction(
@@ -102,6 +101,9 @@ impl ControllerStore {
                 previous: &plan.previous,
             },
         )?;
+        if let Some(target) = moved {
+            super::dispatch::rehome(&tx, id, target)?;
+        }
         tx.commit()?;
         Ok(true)
     }

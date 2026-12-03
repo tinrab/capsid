@@ -166,7 +166,7 @@ def main():
     def shell(name, command):
         return session.command("exec", name, "--", "/bin/busybox", "sh", "-c", command)
 
-    def definition(name, kind="service", port=None, host=None):
+    def definition(name, kind="service", port=None, host=None, volume=None):
         path = root / f"{name}.toml"
         command = ["-c", SERVER] if port else ["-c", "exec /bin/busybox sleep 3600"]
         publication = f'published_ports = ["127.0.0.1:{port}:8080"]\n' if port else ""
@@ -176,6 +176,11 @@ def main():
             + (
                 "[update]\nready_timeout_ms = 120000\ndrain_timeout_ms = 10000\n"
                 if kind == "service"
+                else ""
+            )
+            + (
+                f'strategy = "stop_before_start"\n[[mounts]]\nvolume = "{volume}"\ntarget = "/data"\n'
+                if volume
                 else ""
             )
         )
@@ -427,6 +432,37 @@ def main():
         checked(
             "cell_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
         )
+
+        # A single-replica service with a volume moves with it: a drain stops
+        # the replica, moves the volume, and starts the service on the other
+        # worker from a revision that names the moved volume.
+        session.command(
+            "volume", "create", "state", "--node", nodes[0], "--size", "32MiB"
+        )
+        session.command("deploy", definition("stateful", volume="state"))
+        first = wait(lambda: serving_on(nodes[0], "stateful"))
+        shell(first["instance"]["id"], "echo service-data > /data/marker; /bin/busybox sync")
+        session.command(
+            "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d", "--json"
+        )
+        second = wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
+        assert second["revision"]["id"] != first["revision"]["id"]
+        assert "service-data" in shell(
+            second["instance"]["id"], "/bin/busybox cat /data/marker"
+        )
+        assert session.json("volume", "inspect", "state")["volume"]["worker"] == nodes[1]
+        wait(lambda: status()["phase"] == "drained", timeout=120)
+        session.command("cluster", "resume", nodes[0])
+        session.command(
+            "workload", "move", "stateful", "--node", nodes[0], timeout=700
+        )
+        third = wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
+        assert "service-data" in shell(
+            third["instance"]["id"], "/bin/busybox cat /data/marker"
+        )
+        session.command("workload", "rm", "stateful")
+        session.command("volume", "rm", "state")
+        checked("drain_and_workload_move_take_a_service_with_its_volume_and_data")
         report["result"] = "pass"
     except Exception:  # noqa: BLE001 - retain feature and cleanup evidence
         report["error"] = traceback.format_exc()

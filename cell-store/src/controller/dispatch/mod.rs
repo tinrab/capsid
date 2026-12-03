@@ -418,11 +418,22 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let Some(completion) = assignment(&self.connection, instance.id)?
+        let completion = assignment(&self.connection, instance.id)?
             .and_then(|a| a.observation)
-            .and_then(|observed| observed.observation.completion)
-        else {
-            return Ok(false);
+            .and_then(|observed| observed.observation.completion);
+        // A lost worker never sends its logs; the service keeps what reached
+        // the controller.
+        let completion = match completion {
+            Some(completion) => completion,
+            None if instance
+                .worker
+                .map(|node| super::failure::lost(&self.connection, node))
+                .transpose()?
+                == Some(true) =>
+            {
+                Default::default()
+            }
+            None => return Ok(false),
         };
         self.capture_service_completion(
             instance.id,
@@ -455,21 +466,22 @@ impl ControllerStore {
 // Moves an instance whose worker was lost to another worker; its next
 // attempt starts there from its image. The old worker's attempts are gone
 // with it.
+// Places a restarted instance on another worker. Its earlier attempts and
+// their disks stayed on the lost worker, so the new attempt starts fresh.
 pub(crate) fn rehome(
     connection: &Connection,
-    instance: &mut Instance,
+    id: InstanceId,
     node: NodeId,
 ) -> Result<(), StoreError> {
+    let mut instance = find_instance(connection, id)?;
     connection.execute(
         "DELETE FROM execution_assignments WHERE instance = ?1",
-        [instance.id],
+        [id],
     )?;
-    connection.execute(
-        "DELETE FROM attempt_history WHERE instance = ?1",
-        [instance.id],
-    )?;
+    connection.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
     instance.worker = Some(node);
-    put_instance(connection, instance)?;
+    instance.previous_attempt = None;
+    put_instance(connection, &instance)?;
     Ok(())
 }
 

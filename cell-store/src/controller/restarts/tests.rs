@@ -289,6 +289,8 @@ fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
     let next = store.find_instance("remote")?;
     assert_eq!(next.worker, Some(other));
     assert_ne!(next.attempt, first.attempt);
-    assert!(store.worker_command(other, None)?.is_some());
+    assert_eq!(next.previous_attempt, None);
+    let command = store.worker_command(other, None)?.ok_or("no command")?;
+    assert_eq!(command.attempts.len(), 1);
     Ok(())
 }

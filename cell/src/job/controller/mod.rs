@@ -524,9 +524,14 @@ fn retry_blocker(
         ));
     }
 
+    // A retry of an attempt on a lost worker goes to another worker.
     let restart = if let Some(node) = instance.worker {
-        cluster::require_worker(context.store, context.root, node, &[Capability::Execution])
-            .map(|_| true)
+        if context.store.worker_lost(node)? {
+            Ok(true)
+        } else {
+            cluster::require_worker(context.store, context.root, node, &[Capability::Execution])
+                .map(|_| true)
+        }
     } else {
         context.worker.restart_ready(instance)
     };
