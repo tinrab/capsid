@@ -952,6 +952,15 @@ class Endpoint:
             f"port = {self.port}",
             f"path = {json.dumps(self.path)}",
         ]
+        if app.cluster:
+            # The controller publishes the port and routes to replicas on
+            # workers that serve ingress.
+            lines += [
+                "[placement]",
+                'mode = "cluster"',
+                "[placement.labels]",
+                *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
+            ]
         return "\n".join(lines) + "\n"
 
 

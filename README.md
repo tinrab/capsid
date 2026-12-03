@@ -126,7 +126,7 @@ with cell.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as 
 `Sandbox.attach(name)` reopens a sandbox from another process.
 `fork(n)` captures the sandbox's memory, processes, and disk and starts `n` new sandboxes from that state, each with its own name and machine ID, while the source keeps running.
 A fork keeps processes and files but not open network connections.
-Checkpoints and forks work only for sandboxes on the local host.
+A sandbox on a worker is captured on that worker, and its forks start there.
 
 ### Web endpoints
 
@@ -138,7 +138,7 @@ def serve():
 
 `app.run()` deploys the function as a service with HTTP readiness on `path`, sets `serve.url`, and removes the service when the block exits.
 `app.deploy()` keeps it running after the script ends and returns the URLs, and `cell.App.lookup("site")` finds them from another process.
-Endpoints publish a port on the local host.
+Endpoints publish a port on the local host; in a `cluster=True` app the replicas run on workers started with `--ingress-endpoint`, and the controller publishes the port and routes to them.
 
 ### Scheduled jobs
 

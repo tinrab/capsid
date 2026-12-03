@@ -20,8 +20,10 @@ import time
 import urllib.request
 from pathlib import Path
 
+from acceptance_network import stop
 from cli_session import CliSession
 from smoke import prerequisites
+from test_functions import start_cluster
 from test_templates import terminal
 
 REPO = Path(__file__).resolve().parent.parent
@@ -34,8 +36,14 @@ import os
 
 import cell
 
-# The sandbox imports this module too, where neither variable is set.
-app = cell.App("site", cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")))
+# The sandbox imports this module too, where none of the variables is set.
+CLUSTER = bool(os.environ.get("TEST_CLUSTER"))
+app = cell.App(
+    "site",
+    cluster=CLUSTER,
+    labels={{"pool": "functions"}} if CLUSTER else None,
+    cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")),
+)
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
 
@@ -75,7 +83,9 @@ with site_app.app.run():
     url = site_app.serve.url
     seen = {get(url)["instance"] for _ in range(30)}
     workload = site_app.app.cli.json("workload", "inspect", site_app.serve.workload)
-    replicas = [entry["instance"]["id"] for entry in workload["replicas"] if entry["instance"]]
+    instances = [entry["instance"] for entry in workload["replicas"] if entry["instance"]]
+    replicas = [instance["id"] for instance in instances]
+    workers = [instance.get("worker") for instance in instances]
     site_app.app.cli.output("stop", replicas[0], timeout=60)
     after = []
     for _ in range(20):
@@ -84,7 +94,17 @@ with site_app.app.run():
         except OSError:
             after.append(None)
         time.sleep(0.1)
-print(json.dumps({"url": url, "seen": sorted(seen), "replicas": replicas, "after": after}))
+print(
+    json.dumps(
+        {
+            "url": url,
+            "seen": sorted(seen),
+            "replicas": replicas,
+            "workers": workers,
+            "after": after,
+        }
+    )
+)
 """
 
 DEPLOY = """
@@ -118,6 +138,11 @@ def main():
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser.add_argument(
+        "--cluster",
+        action="store_true",
+        help="make the daemon a controller with two workers that serve the endpoint",
+    )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
         print("BLOCKED: " + reason, file=sys.stderr)
@@ -135,6 +160,7 @@ def main():
     checks = []
     report = {"ok": False, "checks": checks, "image": args.image}
     project = root / "project"
+    workers = []
 
     def check(name, condition=True):
         assert condition, name
@@ -152,6 +178,7 @@ def main():
             "PYTHONPATH": str(REPO / "sdk/python"),
             "TEST_CELL_SOCKET": str(session.socket_path),
             "TEST_IMAGE": args.image,
+            **({"TEST_CLUSTER": "1"} if args.cluster else {}),
         }
         result = subprocess.run(
             [sys.executable, f"{name}.py"],
@@ -176,6 +203,11 @@ def main():
     try:
         session.start()
         session.command("pull", args.image, timeout=900)
+        if args.cluster:
+            nodes = start_cluster(
+                session, root, output, args.assets.resolve(), workers, ingress=True
+            )
+            report["nodes"] = nodes
         project.mkdir()
         write_site("v1")
 
@@ -183,6 +215,11 @@ def main():
         ran = script("run", RUN)
         report["run"] = {**ran, "seconds": round(time.monotonic() - started, 3)}
         check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
+        if args.cluster:
+            check(
+                "the replicas run on the cluster's workers",
+                all(worker in report["nodes"] for worker in ran["workers"]),
+            )
         check(
             "requests reach both replicas",
             len(ran["seen"]) == 2 and set(ran["seen"]) == set(ran["replicas"]),
@@ -220,6 +257,8 @@ def main():
         check("no endpoint outlives the suite")
         report["ok"] = True
     finally:
+        for worker in workers:
+            stop(worker)
         session.stop_daemon()
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         if report["ok"]:

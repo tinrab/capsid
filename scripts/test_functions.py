@@ -240,7 +240,8 @@ if __name__ == "__main__":
 """
 
 
-def start_cluster(session, root, output, assets, workers):
+def start_cluster(session, root, output, assets, workers, ingress=False):
+    """Join two workers; with `ingress`, each serves cluster services on its own loopback address."""
     endpoint = f"127.0.0.1:{unused_port()}"
     session.initialize_cluster(endpoint)
     nodes = []
@@ -280,7 +281,14 @@ def start_cluster(session, root, output, assets, workers):
                         "--diagnostic-unjailed",
                         "--label",
                         "pool=functions",
-                        "--control-only",
+                        *(
+                            [
+                                "--ingress-endpoint",
+                                f"127.0.0.{index + 2}:{unused_port()}",
+                            ]
+                            if ingress
+                            else ["--control-only"]
+                        ),
                     ],
                     stdout=log,
                     stderr=subprocess.STDOUT,
