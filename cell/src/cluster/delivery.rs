@@ -28,6 +28,7 @@ use crate::{
     error::{Error, Result},
     image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
+    supervisor::snapshot,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -131,6 +132,7 @@ impl Downloads {
             .map(|mount| mount.bundle)
             .collect();
         bundle::sweep(&self.root, &referenced)?;
+        snapshot::sweep(&self.root)?;
         Ok(())
     }
 

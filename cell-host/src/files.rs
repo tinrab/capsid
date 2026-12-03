@@ -90,6 +90,51 @@ impl<T, E: Categorized> IgnoreNotFound<T> for Result<T, E> {
     }
 }
 
+// Shares the source's extents where the filesystem supports reflinks, and
+// otherwise copies only its data extents, so holes stay holes.
+pub fn clone_file(source: &File, target: &File) -> io::Result<()> {
+    match rustix::fs::ioctl_ficlone(target, source) {
+        Ok(()) => return Ok(()),
+        Err(
+            rustix::io::Errno::OPNOTSUPP
+            | rustix::io::Errno::XDEV
+            | rustix::io::Errno::INVAL
+            | rustix::io::Errno::NOTTY
+            | rustix::io::Errno::PERM,
+        ) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let size = source.metadata()?.len();
+    target.set_len(size)?;
+    let mut offset = 0;
+    while offset < size {
+        let start = match rustix::fs::seek(source, rustix::fs::SeekFrom::Data(offset)) {
+            Ok(start) => start,
+            Err(rustix::io::Errno::NXIO) => break,
+            Err(error) => return Err(error.into()),
+        };
+        let end = rustix::fs::seek(source, rustix::fs::SeekFrom::Hole(start))?.min(size);
+        let (mut input, mut output) = (start, start);
+        while input < end {
+            let length = usize::try_from(end - input).unwrap_or(usize::MAX);
+            let copied = rustix::fs::copy_file_range(
+                source,
+                Some(&mut input),
+                target,
+                Some(&mut output),
+                length,
+            )?;
+            if copied == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+
+        offset = end;
+    }
+    Ok(())
+}
+
 pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {
     File::open(path)?.sync_all()
 }

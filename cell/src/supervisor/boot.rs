@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskClaimState, ProcessState, Snapshot, SupervisorConfig, checkpoint,
     monitor::{self, Monitor},
-    startup,
+    snapshot, startup,
 };
 use crate::{
     disk::{self, Disk, DiskClaims},
@@ -71,6 +71,8 @@ pub(crate) fn run(state: &Path, attempt: AttemptId) -> Result<()> {
         config: &config,
         status,
         engine: None,
+        snapshot: None,
+        clone: None,
     }
     .run();
     // Keep the lock until child termination and final publication are confirmed.
@@ -163,7 +165,7 @@ fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
         .collect()
 }
 
-fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
+pub(crate) fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
     state.join("instances").join(config.instance.to_string())
 }
 
@@ -277,6 +279,8 @@ pub(crate) struct Attempt<'a> {
     pub(crate) config: &'a SupervisorConfig,
     pub(crate) status: Status,
     engine: Option<Engine>,
+    pub(crate) snapshot: Option<snapshot::Plan>,
+    clone: Option<snapshot::Restore>,
 }
 
 struct Launched {
@@ -401,7 +405,7 @@ impl Attempt<'_> {
         Ok(disk)
     }
 
-    fn prepare(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
+    fn prepare(&mut self, disk: Option<&mut DiskClaims>) -> Result<()> {
         match &self.config.runtime {
             RuntimeConfig::Firecracker(_) => match disk {
                 Some(disk) => self.prepare_vm(disk),
@@ -416,17 +420,37 @@ impl Attempt<'_> {
         }
     }
 
-    fn prepare_vm(&self, claims: &mut DiskClaims) -> Result<()> {
-        let launch = self.config.launch();
-        let files = boot_files(self.state, self.config)?;
-        let root = firecracker::stage(self.state, &launch, &files)?;
-        let private = instance_directory(self.state, self.config);
+    fn prepare_vm(&mut self, claims: &mut DiskClaims) -> Result<()> {
+        let (state, config) = (self.state, self.config);
+        let launch = config.launch();
+        let files = boot_files(state, config)?;
+        let root = firecracker::stage(state, &launch, &files)?;
+        let private = instance_directory(state, config);
         cell_host::private_directory(&private)?;
-        if self.config.restore.is_some() {
-            checkpoint::restore::prepare(self.state, self.config, &root)?;
+        if config.restore.is_some() {
+            checkpoint::restore::prepare(state, config, &root)?;
         }
 
         let disk = private.join("private.ext4");
+        self.snapshot = snapshot::plan(config, &files)?;
+        if let Some(plan) = &mut self.snapshot
+            && !disk.try_exists()?
+        {
+            match snapshot::claim(state, config, plan, &root, &disk) {
+                Ok(clone) => self.clone = clone,
+                Err(error) => {
+                    plan.capture = false;
+                    startup::snapshot(
+                        self.directory,
+                        config.attempt,
+                        snapshot::Use::RestoreFailed {
+                            reason: reason::of(&error),
+                        },
+                    )?;
+                }
+            }
+        }
+
         self.ensure_private_disk(claims, &private, &disk)?;
         Ok(firecracker::configure(&launch, &files, &root, &disk)?)
     }
@@ -511,7 +535,7 @@ impl Attempt<'_> {
                 let launch = self.config.launch();
                 let files = VmmFiles {
                     api_socket: true,
-                    config_file: launch.disk != DiskSource::Checkpoint,
+                    config_file: launch.disk != DiskSource::Checkpoint && self.clone.is_none(),
                 };
                 let child = disk.spawn(
                     settings
@@ -551,6 +575,35 @@ impl Attempt<'_> {
     ) -> Result<()> {
         if self.config.restore.is_some() {
             checkpoint::restore::load(self.config, root)?;
+        }
+
+        if let Some(clone) = &self.clone {
+            let key = self.snapshot.as_ref().map(|plan| snapshot::key(plan).clone());
+            if let Err(error) = snapshot::resume(self.config, root, clone) {
+                // A snapshot that does not restore is not offered to the next attempt.
+                if let Some(plan) = &self.snapshot {
+                    snapshot::discard_plan(self.state, plan)?;
+                }
+
+                let reason = reason::truncate(&format!("snapshot restore: {}", error.report()));
+                startup::snapshot(
+                    self.directory,
+                    self.id(),
+                    snapshot::Use::RestoreFailed {
+                        reason: reason.clone(),
+                    },
+                )?;
+                self.status.observe(ObservedState::Failed {
+                    code: None,
+                    stage: StartupStage::Boot,
+                    reason,
+                });
+                return Ok(());
+            }
+
+            if let Some(key) = key {
+                startup::snapshot(self.directory, self.id(), snapshot::Use::Restored { key })?;
+            }
         }
 
         launched

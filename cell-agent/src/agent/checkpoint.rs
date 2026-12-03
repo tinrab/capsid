@@ -21,6 +21,7 @@ impl Agent {
         if let Action::Bind {
             checkpoint,
             attempt,
+            realtime_ns,
         } = action
         {
             if envelope != attempt {
@@ -34,8 +35,15 @@ impl Agent {
                 .as_mut()
                 .ok_or(Error::NotFound("guest has no checkpoint barrier"))?;
             barrier.bind(checkpoint, attempt)?;
+            set_realtime(realtime_ns)?;
+            // A clone of a template boot must not keep the capturing attempt's identity.
+            if barrier.before_launch() && self.fresh_template {
+                self.root.initialize_clone(attempt)?;
+            }
+
+            let status = barrier.status().clone();
             self.attempt = attempt;
-            return Ok(barrier.status().clone());
+            return Ok(status);
         }
 
         if envelope != self.attempt {
@@ -56,14 +64,18 @@ impl Agent {
                         return Err(Error::Conflict("checkpoint identity was already released"));
                     }
 
+                    let before_launch =
+                        matches!(self.main, MainProcess::Ready) && self.boot.launch().is_none();
                     if self.boot.is_management()
                         || self.stop_deadline.is_some()
-                        || self.main.running().is_none()
+                        || (self.main.running().is_none() && !before_launch)
                     {
-                        return Err(Error::Conflict("checkpoint requires a running application"));
+                        return Err(Error::Conflict(
+                            "checkpoint requires a running application or a guest before launch",
+                        ));
                     }
 
-                    self.checkpoint = Some(Barrier::new(checkpoint, self.attempt));
+                    self.checkpoint = Some(Barrier::new(checkpoint, self.attempt, before_launch));
                 }
 
                 let barrier = self
@@ -79,10 +91,12 @@ impl Agent {
                 }
 
                 if barrier.status().phase == Phase::Preparing {
-                    let MainProcess::Started { process, .. } = &self.main else {
-                        return Err(Error::NotFound("checkpoint has no application process"));
+                    let main = match &self.main {
+                        MainProcess::Started { process, .. } => Some(process.pid.as_raw()),
+                        MainProcess::Ready if barrier.before_launch() => None,
+                        _ => return Err(Error::NotFound("checkpoint has no application process")),
                     };
-                    barrier.quiesce(process.pid.as_raw())?;
+                    barrier.quiesce(main)?;
                 }
                 Ok(barrier.status().clone())
             }
@@ -120,4 +134,16 @@ impl Agent {
             Action::Bind { .. } => Err(Error::Internal("checkpoint binding dispatch failed")),
         }
     }
+}
+
+fn set_realtime(realtime_ns: u64) -> Result<()> {
+    const NANOS: u64 = 1_000_000_000;
+    let time = rustix::time::Timespec {
+        tv_sec: i64::try_from(realtime_ns / NANOS)
+            .map_err(|_| Error::Invalid("restore clock is out of range"))?,
+        tv_nsec: i64::try_from(realtime_ns % NANOS)
+            .map_err(|_| Error::Invalid("restore clock is out of range"))?,
+    };
+    rustix::time::clock_settime(rustix::time::ClockId::Realtime, time)?;
+    Ok(())
 }

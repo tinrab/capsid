@@ -135,6 +135,11 @@ test-run-io *args:
 test-functions *args:
     {{ python }} scripts/test_functions.py "$@"
 
+# Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
+[positional-arguments]
+test-snapshots *args:
+    {{ python }} scripts/test_snapshots.py "$@"
+
 # Exercise sealed Python environments and independent local filesystem clones.
 [positional-arguments]
 test-templates *args:

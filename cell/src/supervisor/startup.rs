@@ -3,6 +3,7 @@ use std::path::Path;
 use cell_model::{AttemptId, time::BootTime, versions};
 use serde::{Deserialize, Serialize};
 
+use super::snapshot::Use;
 use crate::error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
@@ -14,6 +15,8 @@ struct Timeline {
     files_ready: Option<BootTime>,
     vmm_started: Option<BootTime>,
     management_ready: Option<BootTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<Use>,
 }
 
 pub(crate) enum Boundary {
@@ -34,6 +37,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             files_ready: None,
             vmm_started: None,
             management_ready: None,
+            snapshot: None,
         }
     } else {
         cell_host::read_json::<Timeline>(&path)?
@@ -59,5 +63,17 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             timeline.management_ready = Some(now);
         }
     }
+    Ok(cell_host::atomic_json(&path, &timeline)?)
+}
+
+// Records whether the attempt restored a boot snapshot or captured one.
+pub(crate) fn snapshot(directory: &Path, attempt: AttemptId, used: Use) -> Result<()> {
+    let path = directory.join("startup.json");
+    let mut timeline = cell_host::read_json::<Timeline>(&path)?;
+    if timeline.attempt != attempt {
+        return Err(Error::internal("startup timing ownership changed"));
+    }
+
+    timeline.snapshot = Some(used);
     Ok(cell_host::atomic_json(&path, &timeline)?)
 }

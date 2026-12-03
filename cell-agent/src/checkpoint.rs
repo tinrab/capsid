@@ -20,11 +20,14 @@ const QUIESCE_POLL: Duration = Duration::from_millis(5);
 pub(crate) struct Barrier {
     status: Status,
     stopped: Vec<(i32, u64)>,
+    // A barrier taken before launch captures a booted guest that clones share.
+    before_launch: bool,
 }
 
 impl Barrier {
-    pub(crate) fn new(checkpoint: CheckpointId, attempt: AttemptId) -> Self {
+    pub(crate) fn new(checkpoint: CheckpointId, attempt: AttemptId, before_launch: bool) -> Self {
         Self {
+            before_launch,
             status: Status {
                 version: VERSION,
                 checkpoint,
@@ -38,6 +41,10 @@ impl Barrier {
 
     pub(crate) fn status(&self) -> &Status {
         &self.status
+    }
+
+    pub(crate) fn before_launch(&self) -> bool {
+        self.before_launch
     }
 
     pub(crate) fn bind(&mut self, checkpoint: CheckpointId, attempt: AttemptId) -> Result<()> {
@@ -56,7 +63,7 @@ impl Barrier {
         Ok(())
     }
 
-    pub(crate) fn quiesce(&mut self, main: i32) -> Result<()> {
+    pub(crate) fn quiesce(&mut self, main: Option<i32>) -> Result<()> {
         if std::process::id() != 1 {
             return Err(Error::Conflict("checkpoint barrier requires guest PID 1"));
         }
@@ -97,7 +104,9 @@ impl Barrier {
             }
 
             if !moving {
-                if !inspect(main)?.is_some_and(|task| !matches!(task.state, 'Z' | 'X')) {
+                if let Some(main) = main
+                    && !inspect(main)?.is_some_and(|task| !matches!(task.state, 'Z' | 'X'))
+                {
                     return Err(Error::Conflict(
                         "application exited before checkpoint quiescence",
                     ));
@@ -176,7 +185,7 @@ mod tests {
     #[test]
     fn test_restore_binding_fences_source_and_cannot_change_again() -> Result<()> {
         let (checkpoint, source, new) = (CheckpointId::new(), AttemptId::new(), AttemptId::new());
-        let mut barrier = Barrier::new(checkpoint, source);
+        let mut barrier = Barrier::new(checkpoint, source, false);
         assert!(barrier.bind(checkpoint, new).is_err());
         barrier.status.phase = Phase::Quiesced;
         assert!(barrier.bind(CheckpointId::new(), new).is_err());

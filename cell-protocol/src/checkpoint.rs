@@ -9,10 +9,13 @@ pub enum Action {
         checkpoint: CheckpointId,
     },
 
+    // A restored guest keeps the clock of its capture until the host sets it.
     Bind {
         checkpoint: CheckpointId,
 
         attempt: AttemptId,
+
+        realtime_ns: u64,
     },
 
     Resume {

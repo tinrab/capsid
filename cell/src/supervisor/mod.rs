@@ -1,6 +1,7 @@
 mod boot;
 pub(crate) mod checkpoint;
 mod monitor;
+pub(crate) mod snapshot;
 mod startup;
 
 use std::{env, ffi::OsString, process};

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use capture::{cancel_capture, capture};
+pub(crate) use capture::{cancel_capture, capture, guest};
 use cell_model::{
     AttemptId, InstanceId,
     checkpoint::{Artifact, Compatibility, Manifest},

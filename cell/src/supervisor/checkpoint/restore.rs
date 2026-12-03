@@ -1,9 +1,9 @@
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io,
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use cell_host::IgnoreNotFound;
@@ -12,12 +12,12 @@ use cell_model::{
     checkpoint::{Artifact, Manifest},
 };
 use cell_protocol::{
-    CheckpointId, Hasher,
+    AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
 };
 use cell_vmm::{firecracker, firecracker::VmState};
 
-use super::{TIMEOUT, capture, directory, open_file, validate, verify_manifest};
+use super::{capture, directory, open_file, validate, verify_manifest};
 use crate::{
     error::{Error, Result},
     supervisor::SupervisorConfig,
@@ -29,14 +29,15 @@ const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
     let vm = cell_vmm::directory(root, &config.launch());
-    let mut files = vec!["checkpoint-stage/memory", "checkpoint-stage/machine"];
+    // Snapshot clones link restore-memory and restore-machine too.
+    let mut files = vec![
+        "checkpoint-stage/memory",
+        "checkpoint-stage/machine",
+        "restore-memory",
+        "restore-machine",
+    ];
     if config.restore.is_some() {
-        files.extend([
-            "restore-memory",
-            "restore-machine",
-            "restore-private",
-            "private.ext4",
-        ]);
+        files.extend(["restore-private", "private.ext4"]);
     }
 
     for name in files {
@@ -109,39 +110,20 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
     Ok(())
 }
 
+// verify_manifest hashed the checkpoint's files just before; their size
+// guards the clone against a file replaced in between.
 fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
-    let mut source = open_file(source)?.take(expected.size_bytes.saturating_add(1));
-    let mut target = OpenOptions::new()
+    let source = open_file(source)?;
+    if source.metadata()?.len() != expected.size_bytes {
+        return Err(Error::invalid("checkpoint file changed during restore"));
+    }
+
+    let target = OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(target)?;
-    let deadline = Instant::now() + TIMEOUT;
-    let mut buffer = [0; 1024 * 1024];
-    let mut copied = 0_u64;
-    let mut hasher = Hasher::default();
-    loop {
-        if Instant::now() >= deadline {
-            return Err(Error::timed_out("checkpoint restore copy deadline expired"));
-        }
-
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-
-        copied += count as u64;
-        if copied > expected.size_bytes {
-            return Err(Error::invalid("checkpoint file grew during restore"));
-        }
-
-        hasher.update(&buffer[..count]);
-        target.write_all(&buffer[..count])?;
-    }
-
-    if copied != expected.size_bytes || hasher.digest() != expected.digest {
-        return Err(Error::invalid("checkpoint file changed during restore"));
-    }
+    cell_host::clone_file(&source, &target)?;
     Ok(target.sync_all()?)
 }
 
@@ -150,7 +132,22 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
-    let checkpoint = CheckpointId::from_uuid(restore.checkpoint);
+    resume(
+        config,
+        vm,
+        CheckpointId::from_uuid(restore.checkpoint),
+        restore.source_attempt,
+    )
+}
+
+// Loads restore-machine and restore-memory from the VM root, rebinds the guest
+// to this attempt, and releases the tasks its barrier stopped.
+pub(crate) fn resume(
+    config: &SupervisorConfig,
+    vm: &Path,
+    checkpoint: CheckpointId,
+    source_attempt: AttemptId,
+) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
     cell_host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
@@ -185,13 +182,14 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
                     Action::Bind {
                         checkpoint,
                         attempt: config.attempt,
+                        realtime_ns: realtime_ns()?,
                     },
                 )
                 .ok()
                 .filter(|status| {
                     status.phase == Phase::Bound
                         && status.checkpoint == checkpoint
-                        && status.source_attempt == restore.source_attempt
+                        && status.source_attempt == source_attempt
                 }),
             )
         },
@@ -205,4 +203,11 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn realtime_ns() -> Result<u64> {
+    let elapsed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| Error::internal("host clock is before the epoch"))?;
+    u64::try_from(elapsed.as_nanos()).map_err(|_| Error::internal("host clock is out of range"))
 }

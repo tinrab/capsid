@@ -15,7 +15,8 @@ mod testing;
 pub use deadline::{poll_until, poll_until_async, timed_out, with_deadline};
 pub use error::{Categorized, Error, Result};
 pub use files::{
-    FileKind, IgnoreNotFound, NOBODY, atomic_json, atomic_write, chown_nobody, fchown_nobody,
+    FileKind, IgnoreNotFound, NOBODY, atomic_json, atomic_write, chown_nobody, clone_file,
+    fchown_nobody,
     file_kind, private_directory, read_json, read_json_optional, read_toml, rename_durable,
     sync_directory, sync_parent, try_lock_file,
 };

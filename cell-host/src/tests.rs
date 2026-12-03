@@ -62,3 +62,32 @@ fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() ->
     child.wait()?;
     Ok(result?)
 }
+
+#[test]
+fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::unix::fs::MetadataExt,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let source_path = directory.path().join("source");
+    let mut source = File::create(&source_path)?;
+    source.write_all(b"head")?;
+    source.seek(SeekFrom::Start(64 * 1024 * 1024))?;
+    source.write_all(b"tail")?;
+    source.sync_all()?;
+    let source = File::open(&source_path)?;
+    let target_path = directory.path().join("target");
+    let target = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&target_path)?;
+    clone_file(&source, &target)?;
+    assert_eq!(std::fs::read(&target_path)?, std::fs::read(&source_path)?);
+    assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
+    std::fs::write(&target_path, b"changed")?;
+    assert!(std::fs::read(&source_path)?.starts_with(b"head"));
+    Ok(())
+}

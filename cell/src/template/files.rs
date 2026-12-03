@@ -244,8 +244,9 @@ pub(crate) fn instantiate(
 ) -> Result<()> {
     let _lock = Lock::read(root, id)?;
     let manifest: Manifest = cell_host::read_json(&directory(root, id).join("manifest.json"))?;
-    verify(root, id, &manifest)?;
-    if manifest.image != spec.image
+    if manifest.version != versions::STATE_RECORD
+        || manifest.id != id
+        || manifest.image != spec.image
         || manifest.private_disk.size_bytes != u64::from(spec.resources.writable_mib) * 1024 * 1024
     {
         return Err(Error::internal(
@@ -253,12 +254,36 @@ pub(crate) fn instantiate(
         ));
     }
 
-    copy(
-        open_file(&directory(root, id).join("private.ext4"))?,
-        &destination.with_extension("template.tmp"),
-        destination,
-        Some(&manifest.private_disk),
-    )?;
+    // The digests were verified when the template was published, and its files
+    // are read-only; a start checks sizes instead of hashing every byte again.
+    let image = PreparedImage::open(root, &manifest.image)?;
+    for (expected, path) in [
+        (&manifest.kernel, &image.kernel.path),
+        (&manifest.runtime, &image.runtime.path),
+        (&manifest.application, &image.application.path),
+    ] {
+        if open_file(path)?.metadata()?.len() != expected.size_bytes {
+            return Err(Error::invalid("template boot file size does not match"));
+        }
+    }
+
+    let source = open_file(&directory(root, id).join("private.ext4"))?;
+    if source.metadata()?.len() != manifest.private_disk.size_bytes {
+        return Err(Error::invalid("template disk size does not match"));
+    }
+
+    let staging = destination.with_extension("template.tmp");
+    fs::remove_file(&staging).ignore_not_found()?;
+
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&staging)?;
+    cell_host::clone_file(&source, &output)?;
+    output.sync_all()?;
+    cell_host::rename_durable(&staging, destination)?;
     Ok(())
 }
 

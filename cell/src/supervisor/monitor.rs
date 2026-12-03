@@ -16,13 +16,14 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
-use cell_protocol::{GuestAction, GuestResult, GuestState, reason};
+use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
 use cell_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
 use super::{
     ProcessState, Snapshot, StopIntent, SupervisorConfig,
-    boot::Attempt,
+    boot::{Attempt, instance_directory},
     checkpoint::{self, CaptureFailure, CaptureIntent},
+    snapshot::{self, Failure, Use},
     startup,
 };
 use crate::{
@@ -559,6 +560,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             config.attempt,
             startup::Boundary::ManagementReady,
         )?;
+        if self.capture_snapshot()?.is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
         if let Err(error) = configure_volumes(&self.channel, config)
             .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
         {
@@ -582,6 +586,47 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.persisted_snapshot
             .clone_from(&self.attempt.status.snapshot);
         self.application_attempted = true;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    // The first cold boot of a guest shape captures it before anything about
+    // this instance (volumes, bundles, environment, the program) reaches it.
+    fn capture_snapshot(&mut self) -> Result<ControlFlow<()>> {
+        let (state, config, directory) = (
+            self.attempt.state,
+            self.attempt.config,
+            self.attempt.directory,
+        );
+        let Some(plan) = self.attempt.snapshot.as_mut().filter(|plan| plan.capture) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        plan.capture = false;
+        let disk = instance_directory(state, config).join("private.ext4");
+        let used = match snapshot::capture(state, config, plan, self.root, &disk) {
+            Ok(true) => Use::Captured {
+                key: snapshot::key(plan).clone(),
+            },
+            Ok(false) => return Ok(ControlFlow::Continue(())),
+            Err(Failure::Skipped(error)) => Use::CaptureFailed {
+                reason: reason::of(&error),
+            },
+            Err(Failure::Fatal(error)) => {
+                let reason = reason::truncate(&format!("snapshot capture: {}", error.report()));
+                startup::snapshot(
+                    directory,
+                    config.attempt,
+                    Use::CaptureFailed {
+                        reason: reason.clone(),
+                    },
+                )?;
+                return self.kill(ObservedState::Failed {
+                    code: None,
+                    stage: StartupStage::Boot,
+                    reason,
+                });
+            }
+        };
+        startup::snapshot(directory, config.attempt, used)?;
         Ok(ControlFlow::Continue(()))
     }
 

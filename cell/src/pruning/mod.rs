@@ -22,7 +22,7 @@ use crate::{
     fault, image,
     preparation::{self, PreparedRecord},
     storage::{ArtifactCache, CacheLock, Roots},
-    supervisor::SupervisorConfig,
+    supervisor::{SupervisorConfig, snapshot},
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -34,6 +34,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     {
         context.pruner.bundles_swept = Some(Instant::now());
         bundle::sweep(context.root, &bundle::controller_references(context.store)?)?;
+        snapshot::sweep(context.root)?;
     }
     Ok(())
 }
