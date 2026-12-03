@@ -38,10 +38,19 @@ pub fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, Store
     )
 }
 
+// A worker that the loss detector found unavailable, or that the operator
+// declared lost.
 pub fn unavailable(
     connection: &Connection,
     node: NodeId,
 ) -> Result<Option<failure::Retirement>, StoreError> {
+    if let Some(worker) = records::get::<LostWorker>(connection, LOST, [node])? {
+        return Ok(Some(failure::Retirement {
+            node,
+            incident: worker.request_id,
+        }));
+    }
+
     Ok(loss(connection, node)?
         .filter(|l| l.phase == Phase::Unavailable)
         .map(|l| failure::Retirement {

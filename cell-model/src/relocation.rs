@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{InstanceId, NodeId, RequestId, VolumeId};
+use crate::{BackupId, InstanceId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +59,18 @@ pub struct VolumeMove {
     pub request_id: RequestId,
 
     pub to: Option<VolumeId>,
+
+    // The backup a volume lost with its worker was restored from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<Restored>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restored {
+    pub backup: BackupId,
+
+    pub taken_at: Option<UnixMillis>,
 }
 
 // Moves a standalone sandbox to another worker under the same name, and
@@ -75,6 +87,11 @@ pub struct Relocation {
     pub instance: InstanceId,
 
     pub name: String,
+
+    // A service's replica moves by a revision whose mounts name the moved
+    // volumes; the workload launches the replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<WorkloadId>,
 
     pub node: Option<NodeId>,
 

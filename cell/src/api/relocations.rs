@@ -23,6 +23,17 @@ pub(crate) async fn create(
         .map(Json)
 }
 
+pub(crate) async fn create_for_workload(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<MoveRequest>,
+) -> Result<Json<Relocation>> {
+    state
+        .call(control::MoveService { target, request })
+        .await
+        .map(Json)
+}
+
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Relocation>>> {
     state.call(control::List).await.map(Json)
 }
@@ -37,6 +48,7 @@ pub(crate) async fn inspect(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::INSTANCE_MOVE, post(create))
+        .route(route::WORKLOAD_MOVE, post(create_for_workload))
         .route(route::RELOCATIONS, get(list))
         .route(route::RELOCATION, get(inspect))
 }

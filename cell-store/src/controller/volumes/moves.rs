@@ -12,7 +12,7 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::controller::{find_instance, put_instance};
+use crate::controller::{find_instance, put_instance, workloads};
 
 const MOVING: &str = "
     SELECT record FROM volumes
@@ -61,6 +61,9 @@ impl ControllerStore {
             return Ok(false);
         }
 
+        // A moving service's replica mounts the volume, and the service's
+        // revisions name it.
+        let mut service = None;
         if let Some(id) = mounted_by {
             let instance = find_instance(&self.connection, id)?;
             if instance.desired == DesiredState::Running
@@ -71,16 +74,35 @@ impl ControllerStore {
             {
                 return Ok(false);
             }
+
+            service = workloads::owner(&self.connection, id)?.map(|workload| workload.id);
         }
 
         let references = self.volume_references(volume.id)?;
-        Ok(references
-            .instances
-            .iter()
-            .all(|instance| Some(*instance) == mounted_by)
-            && references.runs.is_empty()
+        for id in &references.instances {
+            if Some(*id) == mounted_by {
+                continue;
+            }
+
+            let instance = find_instance(&self.connection, *id)?;
+            let ended = matches!(
+                instance.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
+            );
+            if service.is_none()
+                || !ended
+                || workloads::owner(&self.connection, *id)?.map(|workload| workload.id) != service
+            {
+                return Ok(false);
+            }
+        }
+
+        Ok(references.runs.is_empty()
             && self.list_volume_workspaces(volume.id)?.is_empty()
-            && self.list_volume_workloads(volume.id)?.is_empty())
+            && self
+                .list_volume_workloads(volume.id)?
+                .iter()
+                .all(|workload| Some(*workload) == service))
     }
 
     // Starts a move: a new allocation on the target that imports this

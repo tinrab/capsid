@@ -49,7 +49,7 @@ fn template_mounts(
     Ok(mounts)
 }
 
-fn insert_revision(
+pub(crate) fn insert_revision(
     connection: &Connection,
     id: RevisionId,
     workload: WorkloadId,

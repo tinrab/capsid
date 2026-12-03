@@ -281,6 +281,13 @@ impl ControllerStore {
                 active: !matches!(run.state, State::Unknown { .. } | State::Finished { .. }),
             });
         }
+
+        // A single-replica service with volumes moves as a sandbox does.
+        if relocations::drain_pending(&self.connection, instance, drain.request)? {
+            return Ok(Blocker::Moving {
+                instance: instance.id,
+            });
+        }
         self.service_blocker(drain, instance, &workload, launch)
     }
 

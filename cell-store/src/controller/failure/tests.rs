@@ -468,3 +468,193 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     assert_eq!(store.find_volume(volume.id)?.state, volume::State::Removed);
     Ok(())
 }
+
+#[test]
+fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes() -> Result {
+    use cell_model::{
+        relocation::{self, MoveRequest},
+        volume::backup::{CreateRequest, RestoreRequest},
+    };
+
+    let mut store = testing::store()?;
+    let (lost, other) = (NodeId::new(), NodeId::new());
+    let data = store.create_volume_on(
+        RequestId::new(),
+        Valid::create(cell_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: cell_model::volume::Filesystem::Ext4,
+            name: valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+        Some(lost),
+    )?;
+    store.observe_volume(data.id, volume::State::Ready)?;
+    let backup = store.create_backup(
+        "data",
+        &CreateRequest {
+            request_id: RequestId::new(),
+            name: None,
+        },
+        UnixMillis::from_ms(1),
+    )?;
+    store.finish_backup(backup.id, UnixMillis::from_ms(2))?;
+    let mut services = Vec::new();
+    for (name, mounts) in [
+        (
+            "stateful",
+            vec![serde_json::json!({"volume":"data","target":"/data"})],
+        ),
+        ("web", vec![]),
+    ] {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "name":name,"kind":"service","image":"base","egress":"none",
+            "update":{"strategy":"stop_before_start"},
+            "placement":{"mode":"cluster"},"mounts":mounts
+        }))?;
+        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+        let instances = bind(&mut store, &workload, lost)?;
+        services.push((workload, instances.into_iter().next().ok_or("no replica")?));
+    }
+    let (stateful, replica) = services.remove(0);
+    let (web, _) = services.remove(0);
+    assert!(store.recovery_moves()?.is_empty());
+
+    store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(3))?;
+    // A stateless replica is replaced right away; the stateful one waits for
+    // a move that restores its volume.
+    store.reconcile_workload(web.id, UnixMillis::now())?;
+    let current = store.find_workload(web.id)?;
+    assert!(
+        current
+            .replicas
+            .iter()
+            .any(|r| matches!(r.state, State::Retiring { .. }))
+    );
+    assert!(current.replicas.iter().any(|r| r.state == State::Pending));
+    store.reconcile_workload(stateful.id, UnixMillis::now())?;
+    assert!(matches!(
+        store.find_workload(stateful.id)?.replicas[0].state,
+        State::Bound { .. }
+    ));
+    let found = store.recovery_moves()?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, replica.id);
+
+    let record = store.create_relocation(
+        &replica.id.to_string(),
+        &MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(other),
+        },
+        None,
+    )?;
+    assert_eq!(record.workload, Some(stateful.id));
+    assert_eq!(record.name, "stateful");
+    assert_eq!(record.state, relocation::State::Stopping);
+    assert!(store.recovery_moves()?.is_empty());
+
+    let restored = store.restore_volume(
+        &data.id.to_string(),
+        &RestoreRequest {
+            request_id: record.volumes[0].request_id,
+            backup: backup.id.to_string(),
+            node: Some(other),
+        },
+        Some(other),
+        Some(replica.id),
+    )?;
+    store.observe_volume(restored.id, volume::State::Ready)?;
+    store.advance_volume_moves()?;
+    assert_eq!(store.find_volume("data")?.id, restored.id);
+
+    store.remap_service(&record)?;
+    store.remap_service(&record)?;
+    let current = store.find_workload(stateful.id)?;
+    assert_ne!(current.revision, stateful.revision);
+    let revision = store.find_workload_revision(current.revision)?;
+    assert_eq!(revision.mounts[0].volume, restored.id);
+    assert_eq!(current.replicas.len(), 2);
+    assert!(
+        current
+            .replicas
+            .iter()
+            .any(|r| r.run_request == record.replacement_request && r.state == State::Pending)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -> Result {
+    use cell_model::relocation::{self, MoveRequest};
+
+    let mut store = testing::store()?;
+    let (from, to) = (NodeId::new(), NodeId::new());
+    let data = store.create_volume_on(
+        RequestId::new(),
+        Valid::create(cell_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: cell_model::volume::Filesystem::Ext4,
+            name: valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+        Some(from),
+    )?;
+    store.observe_volume(data.id, volume::State::Ready)?;
+    let data = store.find_volume(data.id)?;
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name":"stateful","kind":"service","image":"base","egress":"none",
+        "update":{"strategy":"stop_before_start"},
+        "placement":{"mode":"cluster"},"mounts":[{"volume":"data","target":"/data"}]
+    }))?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let replica = bind(&mut store, &workload, from)?.remove(0);
+    // The service's own references do not keep the volume in place, but
+    // only a stopped replica lets it move.
+    assert!(!store.volume_movable(&data, Some(replica.id))?);
+    assert!(!store.volume_movable(&data, None)?);
+
+    let record = store.create_relocation(
+        &replica.id.to_string(),
+        &MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(to),
+        },
+        None,
+    )?;
+    assert_eq!(record.state, relocation::State::Stopping);
+    store.request_operation(replica.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
+        replica.id,
+        replica.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    assert!(store.volume_movable(&data, Some(replica.id))?);
+    let moved = store.move_volume(
+        &data.id.to_string(),
+        &MoveRequest {
+            request_id: record.volumes[0].request_id,
+            node: Some(to),
+        },
+        to,
+        Some(replica.id),
+    )?;
+    store.observe_volume(moved.id, volume::State::Ready)?;
+    store.advance_volume_moves()?;
+    store.remap_service(&record)?;
+    let current = store.find_workload(workload.id)?;
+    let revision = store.find_workload_revision(current.revision)?;
+    assert_eq!(revision.mounts[0].volume, moved.id);
+    // The stopped replica retires; the workload keeps no manual stop on the
+    // replacement.
+    assert!(
+        current
+            .replicas
+            .iter()
+            .any(|r| matches!(r.state, State::Retiring { .. }))
+    );
+    Ok(())
+}

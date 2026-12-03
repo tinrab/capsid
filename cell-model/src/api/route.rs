@@ -185,6 +185,7 @@ routes! {
     WORKLOAD_QUEUE, workload_queue = "/v1/workloads/{target}/autoscale/queue" (target);
     WORKLOAD_QUEUE_REPORT, workload_queue_report = "/v1/workloads/{target}/autoscale/queue/report" (target);
     WORKLOAD_REMOVE, workload_remove = "/v1/workloads/{target}/remove" (target);
+    WORKLOAD_MOVE, workload_move = "/v1/workloads/{target}/move" (target);
 
     JOB_GROUP, job_group = "/v1/job-groups/{target}" (target);
     JOB_GROUP_SUBMIT, job_group_submit = "/v1/job-groups/{target}/submit" (target);

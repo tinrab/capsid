@@ -6,7 +6,7 @@ use cell_model::{
     checkpoint::{self, Checkpoint},
     cluster::Labels,
     drain::Mode,
-    relocation::{MoveRequest, Relocation, State, VolumeMove},
+    relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
 };
 use cell_protocol::{ErrorReport, reason};
@@ -169,12 +169,24 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
             }
 
             if ready {
-                let replacement = start(store, root, record, &source)?;
-                record.replacement = Some(replacement.id);
+                if record.workload.is_some() {
+                    store.remap_service(record)?;
+                } else {
+                    let replacement = start(store, root, record, &source)?;
+                    record.replacement = Some(replacement.id);
+                }
                 record.state = State::Starting;
             }
         }
         State::Restoring | State::Starting => {
+            // The service launches its replacement replica in its own time.
+            if record.replacement.is_none() && record.workload.is_some() {
+                match store.find_created_instance(record.replacement_request)? {
+                    Some(replacement) => record.replacement = Some(replacement.id),
+                    None => return Ok(()),
+                }
+            }
+
             let id = record
                 .replacement
                 .ok_or_else(|| Error::internal("a restoring move has no replacement"))?;
@@ -194,6 +206,12 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
                 _ => {}
             }
         }
+        // The service retires its old replica itself.
+        State::Removing if record.workload.is_some() => {
+            if source.observed == ObservedState::Removed {
+                record.state = State::Moved;
+            }
+        }
         State::Removing => {
             let removed = match &checkpoint {
                 Some(checkpoint) => remove_checkpoint(store, checkpoint)?,
@@ -210,6 +228,13 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
         State::Reverting { reason } => {
             let reverted = match &checkpoint {
                 Some(checkpoint) => revert(store, record, checkpoint, &source)?,
+                // Once the service points at the moved volumes, it owns the
+                // replacement replica; the move only reports the failure.
+                None if record.workload.is_some()
+                    && store.workload_launch(record.replacement_request)? =>
+                {
+                    true
+                }
                 None => revert_cold(store, record, &source)?,
             };
             if reverted {
@@ -391,7 +416,7 @@ fn cold_target(
 // was lost with its worker.
 fn restore_lost(
     store: &mut ControllerStore,
-    volume: &VolumeMove,
+    volume: &mut VolumeMove,
     node: NodeId,
     source: &Instance,
 ) -> Result<Volume> {
@@ -401,6 +426,10 @@ fn restore_lost(
             volume.from
         ))
     })?;
+    volume.restored = Some(Restored {
+        backup: backup.id,
+        taken_at: backup.taken_at,
+    });
     let request = RestoreRequest {
         request_id: volume.request_id,
         backup: backup.id.to_string(),

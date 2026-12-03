@@ -148,7 +148,13 @@ pub(crate) fn retire_unavailable(
             continue;
         };
         replica.failure = Some(cause);
-        let blocked = if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
+        // A lost worker stopped its executions itself; nothing there can be
+        // retained or waited for.
+        let lost = failure::lost(tx, node)?;
+        let blocked = if lost && (!instance.spec.mounts.is_empty() || !definition.mounts.is_empty())
+        {
+            Some("worker lost: the replica comes back through a move that restores its volumes")
+        } else if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
             Some("worker unavailable: local volumes remain pinned to their original node")
         } else if instance.spec.has_exclusive_storage()
             || definition.spec.launch.has_exclusive_storage()
@@ -156,7 +162,7 @@ pub(crate) fn retire_unavailable(
             Some(
                 "worker unavailable: workspace writer requires confirmed fencing before replacement",
             )
-        } else if instance.desired != DesiredState::Running || manual_stop(tx, &instance)? {
+        } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)? {
             Some("worker unavailable: manually stopped or retained execution is not replaced")
         } else if !matches!(definition.spec.placement, Placement::Cluster { .. }) {
             Some("worker unavailable: explicit placement requires operator action")
@@ -170,7 +176,7 @@ pub(crate) fn retire_unavailable(
             .is_some_and(|r| !r.phase.terminal())
         {
             Some("worker unavailable: existing rollout retains replacement and cleanup ownership")
-        } else if workload.failover == FailoverPolicy::Retain {
+        } else if !lost && workload.failover == FailoverPolicy::Retain {
             Some("worker unavailable: retaining the original execution until it reconnects")
         } else if room == 0 {
             Some("worker unavailable: retained replica cleanup has reached the ownership bound")
@@ -282,14 +288,18 @@ fn free_ordinal(workload: &Workload) -> Result<u16, StoreError> {
         .ok_or(StoreError::busy("replica ordinal capacity is full"))
 }
 
-fn add_replica(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), StoreError> {
+pub(crate) fn add_replica(
+    tx: &Transaction<'_>,
+    workload: &mut Workload,
+    run_request: RequestId,
+) -> Result<(), StoreError> {
     let replica = Replica {
         failure: None,
         id: ReplicaId::new(),
         generation: workload.template_generation,
         ordinal: free_ordinal(workload)?,
         revision: workload.revision,
-        run_request: RequestId::new(),
+        run_request,
         state: State::Pending,
         blocked: None,
         rollout: None,
@@ -338,7 +348,7 @@ pub(crate) fn reconcile_slots(
     }
 
     for _ in 0..add {
-        add_replica(tx, workload)?;
+        add_replica(tx, workload, RequestId::new())?;
     }
     Ok(())
 }

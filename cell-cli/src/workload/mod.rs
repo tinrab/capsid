@@ -10,9 +10,10 @@ use cell::{
 };
 use cell_client::Client;
 use cell_model::{
-    IdempotentRequest, JobRunId, RevisionId,
+    IdempotentRequest, JobRunId, NodeId, RevisionId,
     api::route,
     job::{RetryRequest, Run as JobRun},
+    relocation::{MoveRequest, Relocation},
     workload::{
         DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
         Workload,
@@ -22,7 +23,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    egress, output,
+    egress, instance, output,
 };
 
 #[derive(Subcommand)]
@@ -95,6 +96,22 @@ pub(crate) enum WorkloadCommand {
     Inspect(TargetArgs),
 
     Revisions(TargetArgs),
+
+    // Moves a single-replica service with volumes to another worker: the
+    // replica stops, its volumes move, and a revision that names them starts
+    // the service there.
+    Move {
+        target: String,
+
+        #[arg(long)]
+        node: Option<NodeId>,
+
+        #[arg(short = 'd', long)]
+        detach: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
 
     Rollback {
         target: String,
@@ -240,6 +257,20 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
         WorkloadCommand::Inspect(args) => {
             let inspection: Inspection = client.get(&path(&args.target)?).await?;
             output::describe(json, &inspection)?;
+        }
+        WorkloadCommand::Move {
+            target,
+            node,
+            detach,
+            request,
+        } => {
+            let request = MoveRequest {
+                request_id: request.announce("service move", json),
+                node,
+            };
+            let path = route::workload_move(route::selector(&target)?);
+            let record: Relocation = client.post(&path, &request).await?;
+            instance::follow_move(client, record, detach, json).await?;
         }
         WorkloadCommand::Rm { target, request } => {
             let request = IdempotentRequest {

@@ -13,7 +13,8 @@ use cell_model::{
     Attempt, AttemptId, Category, Instance, Isolation, NodeId, ObservedState, Operation,
     OperationKind, OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
-    relocation::{MoveRequest, Relocation, State},
+    relocation::{MoveRequest, Relocation, State, VolumeMove},
+    time::UnixMillis,
     run::{RunIntent, RunResponse},
 };
 use clap::Subcommand;
@@ -176,32 +177,23 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             };
             let path = route::instance_move(route::selector(&target)?);
             let record: Relocation = client.post(&path, &request).await?;
-            let record = if detach {
-                record
-            } else {
-                wait_moved(client, record).await?
-            };
-            output::show(json, &record, |out| {
-                writeln!(out, "{}\t{}", record.name, relocation_state(&record.state))
-            })?;
-            if let State::Failed { reason } = record.state {
-                return Err(Error::conflict(reason));
-            }
+            follow_move(client, record, detach, json).await?;
         }
         Command::Moves => {
             let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
             output::show(json, &records, |out| {
-                writeln!(out, "ID\tNAME\tSTATE\tREPLACEMENT")?;
+                writeln!(out, "ID\tNAME\tSTATE\tREPLACEMENT\tRESTORED_FROM")?;
                 for record in &records {
                     writeln!(
                         out,
-                        "{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}",
                         record.id,
                         record.name,
                         relocation_state(&record.state),
                         record
                             .replacement
-                            .map_or_else(|| "-".to_owned(), |id| id.to_string())
+                            .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+                        restored_from(&record.volumes, UnixMillis::now()),
                     )?;
                 }
                 Ok(())
@@ -209,6 +201,26 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn follow_move(
+    client: &Client,
+    record: Relocation,
+    detach: bool,
+    json: bool,
+) -> Result<()> {
+    let record = if detach {
+        record
+    } else {
+        wait_moved(client, record).await?
+    };
+    output::show(json, &record, |out| {
+        writeln!(out, "{}\t{}", record.name, relocation_state(&record.state))
+    })?;
+    if let State::Failed { reason } = record.state {
+        return Err(Error::conflict(reason));
+    }
+    Ok(())
 }
 
 // A move checkpoints the sandbox, or stops it and moves its volumes, copies
@@ -229,6 +241,28 @@ async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
         },
     )
     .await
+}
+
+// The backups a move restored lost volumes from, with how old each was when
+// listed.
+fn restored_from(volumes: &[VolumeMove], now: UnixMillis) -> String {
+    let restored: Vec<String> = volumes
+        .iter()
+        .filter_map(|volume| volume.restored.as_ref())
+        .map(|restored| match restored.taken_at {
+            Some(taken_at) => format!(
+                "{} ({}s old)",
+                restored.backup,
+                now.as_ms().saturating_sub(taken_at.as_ms()) / 1000
+            ),
+            None => restored.backup.to_string(),
+        })
+        .collect();
+    if restored.is_empty() {
+        "-".to_owned()
+    } else {
+        restored.join(",")
+    }
 }
 
 fn relocation_state(state: &State) -> String {

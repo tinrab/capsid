@@ -17,7 +17,10 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{Resource, controller::find_instance};
+use crate::{
+    Resource,
+    controller::{find_instance, workloads},
+};
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
@@ -508,9 +511,18 @@ impl ControllerStore {
             }
         }
 
+        // A service that moves with its restored volume points its revision
+        // at the new allocation itself (`remap_service`).
+        let service = match mounted_by {
+            Some(id) => workloads::owner(&self.connection, id)?.map(|workload| workload.id),
+            None => None,
+        };
         if !references.runs.is_empty()
             || !self.list_volume_workspaces(old.id)?.is_empty()
-            || !self.list_volume_workloads(old.id)?.is_empty()
+            || self
+                .list_volume_workloads(old.id)?
+                .iter()
+                .any(|workload| Some(*workload) != service)
         {
             return Err(StoreError::conflict(
                 "the volume is referenced by a pending run, a workspace, or a workload",

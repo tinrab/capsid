@@ -1,6 +1,7 @@
 use cell_model::{
     RequestId,
     relocation::{MoveRequest, Relocation},
+    workload::State,
 };
 use cell_store::PoolAccess;
 use uuid::Uuid;
@@ -36,6 +37,37 @@ impl Request for Move {
             ));
         }
         Ok(store.create_relocation(&self.target, &self.request, None)?)
+    }
+}
+
+pub(crate) struct MoveService {
+    pub(crate) target: String,
+
+    pub(crate) request: MoveRequest,
+}
+
+impl Request for MoveService {
+    type Reply = Relocation;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Relocation> {
+        if let Some(record) = store.find_relocation_request(self.request.request_id)? {
+            return Ok(record);
+        }
+
+        let workload = store.find_workload(self.target.as_str())?;
+        let instance = workload
+            .replicas
+            .iter()
+            .find_map(|replica| match replica.state {
+                State::Bound { instance } => Some(instance),
+                _ => None,
+            })
+            .ok_or_else(|| Error::conflict("the service has no serving replica to move"))?;
+        Ok(store.create_relocation(&instance.to_string(), &self.request, None)?)
     }
 }
 

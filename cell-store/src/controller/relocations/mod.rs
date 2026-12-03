@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{
     ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
+    workloads::{self, moves},
 };
 
 const INSERT: &str = "
@@ -74,18 +75,25 @@ pub(crate) fn moving(
     value.as_deref().map(records::decode).transpose()
 }
 
-// A running standalone sandbox on a worker: a checkpoint captures one
-// without volumes, and one with volumes moves cold.
+// A running standalone sandbox on a worker, or the replica of a
+// single-replica service with volumes: a checkpoint captures a sandbox
+// without volumes, and the rest move cold. On a lost worker nothing runs, so
+// only the shape is checked.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     let Some(worker) = instance.worker else {
         return Ok(false);
     };
-    let checked = if super::failure::lost(connection, worker)? {
-        checkpoints::check_standalone_shape(connection, instance)
-    } else {
-        checkpoints::check_standalone(connection, instance)
+    if instance.replaced_by.is_some() {
+        return Ok(false);
+    }
+
+    let lost = super::failure::lost(connection, worker)?;
+    let checked = match workloads::owner(connection, instance.id)? {
+        Some(workload) => moves::check_movable(connection, &workload, instance, lost),
+        None if lost => checkpoints::check_standalone_shape(connection, instance),
+        None => checkpoints::check_standalone(connection, instance),
     };
-    Ok(instance.replaced_by.is_none() && checked.is_ok())
+    Ok(checked.is_ok())
 }
 
 // Whether a drain still has to move this instance: it is movable and the
@@ -171,6 +179,11 @@ impl ControllerStore {
         // cannot be checkpointed; it stops, its volumes move, and it starts
         // again on the target.
         let lost = super::failure::lost(&tx, worker)?;
+        let workload = workloads::owner(&tx, instance.id)?;
+        if let Some(workload) = &workload {
+            moves::check_movable(&tx, workload, &instance, lost)?;
+        }
+
         let (checkpoint, volumes, state) = if instance.spec.mounts.is_empty() && !lost {
             let checkpoint = checkpoints::insert(
                 &tx,
@@ -183,11 +196,14 @@ impl ControllerStore {
             )?;
             (Some(checkpoint.id), Vec::new(), State::Checkpointing)
         } else {
-            if lost {
-                checkpoints::check_standalone_shape(&tx, &instance)?;
-            } else {
-                checkpoints::check_standalone(&tx, &instance)?;
+            if workload.is_none() {
+                if lost {
+                    checkpoints::check_standalone_shape(&tx, &instance)?;
+                } else {
+                    checkpoints::check_standalone(&tx, &instance)?;
+                }
             }
+
             let volumes = instance
                 .spec
                 .mounts
@@ -196,6 +212,7 @@ impl ControllerStore {
                     from: mount.volume,
                     request_id: RequestId::new(),
                     to: None,
+                    restored: None,
                 })
                 .collect();
             (None, volumes, State::Stopping)
@@ -204,7 +221,10 @@ impl ControllerStore {
             id: Uuid::new_v4(),
             request_id: request.request_id,
             instance: instance.id,
-            name: instance.spec.name.to_string(),
+            name: workload
+                .as_ref()
+                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.to_string()),
+            workload: workload.map(|workload| workload.id),
             node: request.node,
             drain,
             checkpoint,
@@ -227,16 +247,18 @@ impl ControllerStore {
         Ok(record)
     }
 
-    // Standalone sandboxes with volumes and a restart policy whose worker was
-    // lost and that no move has tried to bring back.
+    // Standalone sandboxes with volumes and a restart policy, and service
+    // replicas with volumes, whose worker was lost and that no move has tried
+    // to bring back.
     pub fn recovery_moves(&self) -> Result<Vec<Instance>, StoreError> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [worker.node])?;
             for instance in instances {
+                let service = workloads::owner(&self.connection, instance.id)?.is_some();
                 if instance.spec.mounts.is_empty()
-                    || instance.spec.restart.is_never()
+                    || !service && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
                     || !matches!(instance.observed, ObservedState::Failed { .. })
                     || !movable(&self.connection, &instance)?
@@ -257,6 +279,13 @@ impl ControllerStore {
 
     pub fn list_active_relocations(&self) -> Result<Vec<Relocation>, StoreError> {
         records::list(&self.connection, ACTIVE, [])
+    }
+
+    pub fn find_relocation_request(
+        &self,
+        request: RequestId,
+    ) -> Result<Option<Relocation>, StoreError> {
+        records::get(&self.connection, BY_REQUEST, [request])
     }
 
     pub fn find_relocation(&self, id: Uuid) -> Result<Relocation, StoreError> {

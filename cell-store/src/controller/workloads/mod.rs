@@ -1,5 +1,6 @@
 mod deploy;
 mod events;
+pub(crate) mod moves;
 mod removal;
 mod rollout;
 mod scaling;
