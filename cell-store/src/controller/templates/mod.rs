@@ -1,6 +1,7 @@
-use cell_model::{access::Principal, ProjectId, 
-    DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
-    WorkloadId,
+use cell_model::{
+    DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
+    TemplateId, WorkloadId,
+    access::Principal,
     project::Usage,
     run::RunSource,
     template::{
@@ -70,8 +71,7 @@ const WORKER_CAPTURES: &str = "
     WHERE instance = ?1 AND state = 'creating'
     ORDER BY rowid";
 
-const NAME_IN_USE: &str =
-    "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1 AND project = ?2)";
+const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1 AND project = ?2)";
 
 const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
@@ -83,9 +83,11 @@ impl Named for Template {
 
     const RESOURCE: Resource = Resource::Template;
 
-    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -299,7 +301,10 @@ impl ControllerStore {
                 if shared.shared {
                     Ok(shared)
                 } else {
-                    Err(StoreError::not_found(Resource::Template, shared.id.to_string()))
+                    Err(StoreError::not_found(
+                        Resource::Template,
+                        shared.id.to_string(),
+                    ))
                 }
             }
             found => found,
@@ -309,8 +314,7 @@ impl ControllerStore {
     // Shares a template of `default` with every project, or stops sharing it.
     pub fn share_template(&mut self, target: &str, shared: bool) -> Result<Template, StoreError> {
         let tx = self.connection.write()?;
-        let mut record: Template =
-            records::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
+        let mut record: Template = records::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
         if record.shared != shared {
             record.shared = shared;
             save(&tx, &record)?;
@@ -381,7 +385,11 @@ impl ControllerStore {
         validate_create_request(request)?;
         let tx = self.connection.write()?;
         if let Some(name) = &request.name
-            && records::exists(&tx, NAME_IN_USE, params![name, self.scope.unwrap_or(ProjectId::DEFAULT)])?
+            && records::exists(
+                &tx,
+                NAME_IN_USE,
+                params![name, self.scope.unwrap_or(ProjectId::DEFAULT)],
+            )?
         {
             return Err(StoreError::conflict("template name is already in use"));
         }

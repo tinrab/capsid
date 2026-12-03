@@ -1,5 +1,5 @@
-use cell_model::{ProjectId, 
-    InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
+use cell_model::{
+    InstanceSpec, ObservedState, PoolId, ProjectId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     run::{RunSource, RunStage},
 };

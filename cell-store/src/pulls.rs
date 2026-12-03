@@ -102,14 +102,23 @@ mod tests {
         let (team, other) = (ProjectId::new(), ProjectId::new());
         let first = RequestId::new();
         journal.insert(first, team, "registry.example/app:1", &"first")?;
-        assert_eq!(journal.name_owner(team, "registry.example/app:1")?, Some(first));
+        assert_eq!(
+            journal.name_owner(team, "registry.example/app:1")?,
+            Some(first)
+        );
         // Another project's pull of the same name is its own, fetched with its
         // own login, and does not move the first project's name.
         assert_eq!(journal.name_owner(other, "registry.example/app:1")?, None);
         let second = RequestId::new();
         journal.insert(second, other, "registry.example/app:1", &"second")?;
-        assert_eq!(journal.name_owner(team, "registry.example/app:1")?, Some(first));
-        assert_eq!(journal.name_owner(other, "registry.example/app:1")?, Some(second));
+        assert_eq!(
+            journal.name_owner(team, "registry.example/app:1")?,
+            Some(first)
+        );
+        assert_eq!(
+            journal.name_owner(other, "registry.example/app:1")?,
+            Some(second)
+        );
         Ok(())
     }
 }

@@ -212,7 +212,8 @@ impl ControllerStore {
             .brokers
             .get(&route)
             .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-        let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition else {
+        let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
+        else {
             return Err(StoreError::conflict("invalid broker revision"));
         };
         let value = self.resolve_secret(key, None, route.secret)?;

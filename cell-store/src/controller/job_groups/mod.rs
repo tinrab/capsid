@@ -2,8 +2,8 @@ mod dispatch;
 mod manage;
 mod submit;
 
-use cell_model::{ProjectId, 
-    Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
+use cell_model::{
+    Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
     job::group::{self, Group, State},
     workload::{Spec, Workload},
 };
@@ -121,9 +121,11 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str = "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn insert_receipt(

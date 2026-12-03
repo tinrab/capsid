@@ -214,7 +214,12 @@ impl ControllerStore {
         };
         tx.execute(
             PUT_CATALOG,
-            params![reference.id.to_string(), name, revision(reference)?, project],
+            params![
+                reference.id.to_string(),
+                name,
+                revision(reference)?,
+                project
+            ],
         )?;
         tx.execute(
             "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)",

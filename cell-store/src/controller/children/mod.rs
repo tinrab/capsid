@@ -269,7 +269,14 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy_with_source(&tx, parent.project, request_id, spec, source, self.actor.clone())?;
+        let workload = deploy_with_source(
+            &tx,
+            parent.project,
+            request_id,
+            spec,
+            source,
+            self.actor.clone(),
+        )?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

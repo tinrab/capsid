@@ -393,6 +393,7 @@ impl Client {
             {
                 return result;
             }
+
             attempt += 1;
         }
     }
@@ -505,12 +506,7 @@ impl Client {
         }
 
         let reply = self
-            .send_buffered(
-                Method::POST,
-                &path,
-                Bytes::copy_from_slice(value),
-                headers,
-            )
+            .send_buffered(Method::POST, &path, Bytes::copy_from_slice(value), headers)
             .await?;
         Ok(serde_json::from_slice(&reply)?)
     }

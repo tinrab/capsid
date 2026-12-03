@@ -168,6 +168,7 @@ pub(crate) async fn identity(root: &Path) -> Identity {
                 diagnostic::warning!("network API identity: {}", Error::from(error).report());
             }
         }
+
         tokio::time::sleep(IDENTITY_POLL).await;
     }
 }

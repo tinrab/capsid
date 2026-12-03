@@ -4,8 +4,8 @@ pub(crate) mod declarations;
 mod observations;
 
 use attachments::{apply_detach, attach};
-use cell_model::{ProjectId, 
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, VolumeId,
     WorkspaceAttachmentId, WorkspaceId, workspace,
     workspace::{
         AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent,
@@ -89,9 +89,11 @@ impl Named for Workspace {
 
     const RESOURCE: Resource = Resource::Workspace;
 
-    const BY_ID: &'static str = "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]

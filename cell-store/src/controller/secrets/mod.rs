@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use cell_host::secret::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
-use cell_model::{ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata};
+use cell_model::{
+    ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -162,12 +164,10 @@ impl ControllerStore {
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT name, id, revision FROM managed_secrets
+        let mut statement = self.connection.prepare(
+            "SELECT name, id, revision FROM managed_secrets
                  WHERE ?1 IS NULL OR project = ?1 ORDER BY name",
-            )?;
+        )?;
         let rows = statement
             .query_map([self.scope], |row| {
                 Ok((

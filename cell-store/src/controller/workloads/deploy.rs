@@ -1,5 +1,6 @@
-use cell_model::{access::Principal, ProjectId, 
-    JobRunId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
+use cell_model::{
+    JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
+    access::Principal,
     run::RunSource,
     workload::{
         AcquisitionState, Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template,
@@ -383,14 +384,11 @@ impl ControllerStore {
                 Err(error) => return Err(error),
             };
             let added = spec.replicas.saturating_sub(before);
-            quota::admit(
-                &tx,
-                project,
-                &quota::replicas(&spec.template.launch, added),
-            )?;
+            quota::admit(&tx, project, &quota::replicas(&spec.template.launch, added))?;
         }
 
-        let workload = deploy_with_source(&tx, project, id, spec, source.as_ref(), self.actor.clone())?;
+        let workload =
+            deploy_with_source(&tx, project, id, spec, source.as_ref(), self.actor.clone())?;
         tx.commit()?;
         Ok(workload)
     }

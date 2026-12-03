@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Path},
+    extract::Path,
     http::{HeaderMap, header},
     routing::{get, post, put},
 };
@@ -14,6 +14,7 @@ use cell_model::{
 };
 use cell_protocol::ContentDigest;
 use serde::Serialize;
+
 use super::{
     ApiState,
     control::{images as control, instances::ReserveUpload},

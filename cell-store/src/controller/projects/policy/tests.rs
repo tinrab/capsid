@@ -128,7 +128,10 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     create(&mut store, gpu)?;
 
     assert_eq!(
-        denied(create(&mut store, published("web", Ipv4Addr::LOCALHOST, 8080)?))?,
+        denied(create(
+            &mut store,
+            published("web", Ipv4Addr::LOCALHOST, 8080)?
+        ))?,
         "project team-a does not allow published host ports; a cluster admin can change this \
          with `cell project set team-a --host-ports 20000-20999`"
     );
@@ -143,12 +146,18 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
         },
     )?;
     assert!(
-        denied(create(&mut store, published("web", Ipv4Addr::LOCALHOST, 8080)?))?
-            .contains("allows host ports 20000-20999, not 8080")
+        denied(create(
+            &mut store,
+            published("web", Ipv4Addr::LOCALHOST, 8080)?
+        ))?
+        .contains("allows host ports 20000-20999, not 8080")
     );
     assert!(
-        denied(create(&mut store, published("web", Ipv4Addr::UNSPECIFIED, 20001)?))?
-            .contains("--public-bind true")
+        denied(create(
+            &mut store,
+            published("web", Ipv4Addr::UNSPECIFIED, 20001)?
+        ))?
+        .contains("--public-bind true")
     );
     create(&mut store, published("web", Ipv4Addr::LOCALHOST, 20001)?)?;
 

@@ -34,9 +34,11 @@ impl Named for Pool {
 
     const RESOURCE: Resource = Resource::Pool;
 
-    const BY_ID: &'static str = "SELECT record FROM sandbox_pools WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM sandbox_pools WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn find_pool(connection: &Connection, id: PoolId) -> Result<Pool, StoreError> {

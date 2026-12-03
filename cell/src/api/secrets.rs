@@ -1,10 +1,4 @@
-use axum::{
-    Json, Router,
-    body::Bytes,
-    extract::{Path},
-    http::HeaderMap,
-    routing::get,
-};
+use axum::{Json, Router, body::Bytes, extract::Path, http::HeaderMap, routing::get};
 use cell_model::{
     RequestId,
     api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route},

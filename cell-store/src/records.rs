@@ -134,7 +134,10 @@ pub(crate) fn find_named<T: Named>(
 }
 
 // By ID in every project, for the controller's own loops.
-pub(crate) fn get_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<Option<T>, StoreError> {
+pub(crate) fn get_id<T: Named>(
+    connection: &Connection,
+    id: &T::Id,
+) -> Result<Option<T>, StoreError> {
     get(connection, T::BY_ID, params![id, Option::<ProjectId>::None])
 }
 

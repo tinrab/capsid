@@ -19,8 +19,8 @@ pub use cache::ConversionKey;
 use cell_host::{PreparationDir, StateLayout, systemd};
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{
-    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RequestId, Runtime, RuntimeMode, time::BootId, versions,
-    worker::CleanupState,
+    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RequestId, Runtime, RuntimeMode,
+    time::BootId, versions, worker::CleanupState,
 };
 use cell_protocol::{
     ContentDigest,
@@ -992,11 +992,14 @@ mod tests {
             runtime: Runtime::Firecracker,
         };
         let first = store.import(ProjectId::DEFAULT, request.clone())?;
-        let alias = store.import(ProjectId::DEFAULT, ImportRequest {
-            request_id: RequestId::new(),
-            name: "alias".to_owned(),
-            ..request.clone()
-        })?;
+        let alias = store.import(
+            ProjectId::DEFAULT,
+            ImportRequest {
+                request_id: RequestId::new(),
+                name: "alias".to_owned(),
+                ..request.clone()
+            },
+        )?;
         assert_eq!(first.id, alias.id);
         assert_eq!(first.attempt, alias.attempt);
         assert_eq!(store.list(None)?.len(), 2);
@@ -1053,18 +1056,24 @@ mod tests {
         assert_eq!(historical.id, first.id);
         assert_eq!(historical.availability, Availability::Evicted);
         assert!(matches!(historical.state, State::Ready { .. }));
-        let replacement = reopened.import(ProjectId::DEFAULT, ImportRequest {
-            request_id: RequestId::new(),
-            ..request.clone()
-        })?;
+        let replacement = reopened.import(
+            ProjectId::DEFAULT,
+            ImportRequest {
+                request_id: RequestId::new(),
+                ..request.clone()
+            },
+        )?;
         assert_ne!(replacement.id, first.id);
         assert_eq!(replacement.availability, Availability::Available);
         assert!(
             reopened
-                .import(ProjectId::DEFAULT, ImportRequest {
-                    name: "changed".to_owned(),
-                    ..request
-                })
+                .import(
+                    ProjectId::DEFAULT,
+                    ImportRequest {
+                        name: "changed".to_owned(),
+                        ..request
+                    }
+                )
                 .is_err()
         );
         Ok(())

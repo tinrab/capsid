@@ -80,7 +80,11 @@ impl Endpoint {
 pub(crate) enum Command {
     Add {
         name: String,
-        #[arg(long, required_unless_present = "credentials", conflicts_with = "credentials")]
+        #[arg(
+            long,
+            required_unless_present = "credentials",
+            conflicts_with = "credentials"
+        )]
         endpoint: Option<String>,
         // A credentials file from `cell token create --credentials`; the
         // context keeps a private copy.
@@ -309,7 +313,9 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
                     parse_endpoint(endpoint, remote_socket, remote_cell, ssh_config)?
                 }
                 (None, None) => {
-                    return Err(Error::invalid("a context needs --endpoint or --credentials"));
+                    return Err(Error::invalid(
+                        "a context needs --endpoint or --credentials",
+                    ));
                 }
             };
             add(&directory, key, endpoint)?;

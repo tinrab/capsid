@@ -6,8 +6,8 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group,
-    ledger, node, output, peer, pool, private_network, project, proxy, recovery, registry, secret, service,
-    ssh, template, volume, workload, workspace,
+    ledger, node, output, peer, pool, private_network, project, proxy, recovery, registry, secret,
+    service, ssh, template, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -38,7 +38,12 @@ pub(crate) struct Cli {
     pub(crate) json: bool,
 
     // The project a command acts in, by name or ID.
-    #[arg(long, global = true, env = "CELL_PROJECT", conflicts_with = "all_projects")]
+    #[arg(
+        long,
+        global = true,
+        env = "CELL_PROJECT",
+        conflicts_with = "all_projects"
+    )]
     pub(crate) project: Option<String>,
 
     // Lists and inspects across every project; cluster admins only.

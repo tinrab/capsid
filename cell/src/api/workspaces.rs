@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path},
+    extract::Path,
     response::Response,
     routing::{get, post},
 };
@@ -81,10 +81,7 @@ pub(crate) async fn remove(
         .map(Json)
 }
 
-pub(crate) async fn data(
-    state: ApiState,
-    mut request: axum::extract::Request,
-) -> Result<Response> {
+pub(crate) async fn data(state: ApiState, mut request: axum::extract::Request) -> Result<Response> {
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
     let body = axum::body::to_bytes(request.into_body(), 4096).await?;

@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
-use cell_model::{ProjectId, 
-    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
-    ServiceId, Valid, private_network,
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
+    RequestId, ServiceId, Valid, private_network,
     private_network::{
         Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
         NetworkSpec, Service, ServicePort,
@@ -46,11 +46,9 @@ impl Named for Network {
 
     const RESOURCE: Resource = Resource::PrivateNetwork;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Clone, Copy, Default)]

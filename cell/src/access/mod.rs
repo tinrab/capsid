@@ -1,6 +1,6 @@
 use cell_model::{
     ProjectId,
-    access::{Bearer, Created, CreateTokenRequest, Grant, Permission, Principal, Token, TokenId},
+    access::{Bearer, CreateTokenRequest, Created, Grant, Permission, Principal, Token, TokenId},
     api::ALL_PROJECTS,
     project::Project,
     time::UnixMillis,
@@ -60,7 +60,10 @@ impl Caller {
             Permission::ClusterAdmin => "administer the cluster",
             Permission::Internal => "use an internal route",
         };
-        Err(Error::denied(format!("{} may not {action}", self.principal)))
+        Err(Error::denied(format!(
+            "{} may not {action}",
+            self.principal
+        )))
     }
 }
 
@@ -169,6 +172,7 @@ impl Request for CreateToken {
             Grant::Cluster => caller.require(Permission::ClusterAdmin)?,
             Grant::Project { .. } => caller.require(Permission::ProjectAdmin)?,
         }
+
         if !grant.within(caller.grant) {
             return Err(Error::denied(
                 "a token can only grant what its creator holds",

@@ -195,7 +195,10 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
     let mut store = ControllerStore::open(&Authority::isolated(&database.controller_db())?)?;
     let marker = b"CELL-PRIVATE-SENTINEL-670f367d-6c6e-45b3-8319-27401403d2f8";
     let item = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
-    assert_eq!(store.resolve_secret(&key, None, item.reference)?.expose(), marker);
+    assert_eq!(
+        store.resolve_secret(&key, None, item.reference)?.expose(),
+        marker
+    );
     assert!(
         !serde_json::to_vec(&item)?
             .windows(marker.len())

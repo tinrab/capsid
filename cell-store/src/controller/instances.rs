@@ -1,7 +1,7 @@
-use cell_model::{ProjectId, 
+use cell_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
-    ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
-    StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
+    ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
+    RunSpec, StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
     api::Creation,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{Origin, Phase, Policy},

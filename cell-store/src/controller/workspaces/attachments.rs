@@ -1,5 +1,5 @@
-use cell_model::{ProjectId, 
-    Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId, workspace,
+use cell_model::{
+    Instance, ProjectId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId, workspace,
     workspace::{
         Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent,
         MountState, State, Workspace,
@@ -176,7 +176,8 @@ fn attaching_client(
     workspace: &Workspace,
     input: &AttachRequest,
 ) -> Result<Instance, StoreError> {
-    let client: Instance = records::find_named(connection, Some(workspace.project), &input.instance)?;
+    let client: Instance =
+        records::find_named(connection, Some(workspace.project), &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
         return Err(StoreError::conflict(
             "workspace attachment requires the current running execution attempt",

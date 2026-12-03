@@ -11,9 +11,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, bundles, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
-    StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
-    insert_instance, insert_operation, job_groups, ledgers, placement, pools, private_network,
+    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
+    StoreError, bundles, checkpoints, drain, egress, failure, find_creation, find_instance,
+    find_intent, insert_instance, insert_operation, job_groups, ledgers, placement, pools,
+    private_network,
     projects::{policy, quota},
     put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
     workloads, workspaces,
@@ -584,6 +585,7 @@ fn launch_project(
         if derived.is_some() {
             break;
         }
+
         derived = records::values::<ProjectId>(tx, query, [request])?.pop();
     }
 

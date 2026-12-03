@@ -192,7 +192,11 @@ impl ImageCatalog {
     }
 
     // Whether the project, or a shared name, names this preparation.
-    pub fn holds(&self, project: ProjectId, preparation: PreparationId) -> Result<bool, StoreError> {
+    pub fn holds(
+        &self,
+        project: ProjectId,
+        preparation: PreparationId,
+    ) -> Result<bool, StoreError> {
         records::exists(
             &self.connection,
             &holds_query(),
@@ -202,10 +206,9 @@ impl ImageCatalog {
 
     // Shares a name of `default` with every project, or stops sharing it.
     pub fn share(&self, name: &str, shared: bool) -> Result<bool, StoreError> {
-        let changed = self.connection.execute(
-            SHARE,
-            params![ProjectId::DEFAULT, name, shared],
-        )?;
+        let changed = self
+            .connection
+            .execute(SHARE, params![ProjectId::DEFAULT, name, shared])?;
         Ok(changed > 0)
     }
 }

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path},
+    extract::Path,
     routing::{get, post},
 };
 use cell_model::{
@@ -29,10 +29,7 @@ pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Network>> {
+pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Network>> {
     state.call(control::Get { target }).await.map(Json)
 }
 

@@ -5,9 +5,9 @@ mod removal;
 mod rollout;
 mod scaling;
 
-use cell_model::{ProjectId, 
-    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
-    WorkloadId,
+use cell_model::{
+    Instance, InstanceId, JobRunId, Operation, OperationKind, ProjectId, RequestId, RevisionId,
+    VolumeId, WorkloadId,
     autoscale::Action,
     publication::Http,
     restart::Origin,
@@ -72,9 +72,11 @@ impl Named for Workload {
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]

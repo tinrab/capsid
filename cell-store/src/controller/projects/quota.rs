@@ -1,13 +1,12 @@
 use cell_model::{
-    ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState, ProjectId, RequestId,
-    Resources,
+    ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
+    ProjectId, RequestId, Resources,
     project::{Limit, Usage},
 };
 use rusqlite::Connection;
 
 use super::{find, usage::usage_except};
-use crate::controller::ControllerStore;
-use crate::{StoreError, records};
+use crate::{StoreError, controller::ControllerStore, records};
 
 const CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l
@@ -65,8 +64,7 @@ pub(crate) fn replicas(launch: &Launch, count: u16) -> Usage {
 // writable disk.
 pub(crate) fn capture_estimate(spec: &InstanceSpec) -> Usage {
     Usage {
-        snapshot_mib: u64::from(spec.resources.memory_mib)
-            + u64::from(spec.resources.writable_mib),
+        snapshot_mib: u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
         ..Usage::default()
     }
 }
@@ -130,7 +128,9 @@ pub(crate) fn admit_launch(
 
     let used = usage_except(connection, project.id, launch)?;
     match used.exceeds(needed, &project.quota) {
-        Some(shortfall) => Err(StoreError::quota_exceeded(shortfall.describe(&project.name))),
+        Some(shortfall) => Err(StoreError::quota_exceeded(
+            shortfall.describe(&project.name),
+        )),
         None => Ok(()),
     }
 }

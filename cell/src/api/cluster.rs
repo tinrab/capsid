@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::{Path},
+    extract::Path,
     routing::{get, post},
 };
 use cell_host::StateLayout;
@@ -32,9 +32,7 @@ use crate::{
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) async fn cluster_controllers(
-    state: ApiState,
-) -> Result<Json<ControllerStatus>> {
+pub(crate) async fn cluster_controllers(state: ApiState) -> Result<Json<ControllerStatus>> {
     state.call(control::Controllers).await.map(Json)
 }
 
@@ -244,9 +242,7 @@ pub(crate) async fn cluster_fence_proxy(
     Ok(Json(state.cluster.fence_proxy(node, request).await?))
 }
 
-pub(crate) async fn cluster_relays(
-    state: ApiState,
-) -> Result<Json<Vec<relay::Inspection>>> {
+pub(crate) async fn cluster_relays(state: ApiState) -> Result<Json<Vec<relay::Inspection>>> {
     Ok(Json(state.cluster.relays().await?))
 }
 

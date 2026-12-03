@@ -1,7 +1,9 @@
 use std::cmp::Reverse;
 
-use cell_model::{access::Principal, 
-    BackupId, ProjectId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, Runtime, Valid, VolumeId,
+use cell_model::{
+    BackupId, DesiredState, InstanceId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
+    Valid, VolumeId,
+    access::Principal,
     project::Usage,
     time::UnixMillis,
     volume::{
@@ -47,9 +49,11 @@ impl Named for Backup {
 
     const RESOURCE: Resource = Resource::Backup;
 
-    const BY_ID: &'static str = "SELECT record FROM volume_backups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM volume_backups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM volume_backups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM volume_backups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn find_backup(

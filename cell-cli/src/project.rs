@@ -168,14 +168,21 @@ pub(crate) enum TokenCommand {
     },
 }
 
+const MINUTE: Duration = Duration::from_secs(60);
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn parse_ttl(value: &str) -> Result<u64> {
-    let invalid = || Error::invalid("a lifetime is a number of days, hours, or minutes, such as 30d");
+    let invalid =
+        || Error::invalid("a lifetime is a number of days, hours, or minutes, such as 30d");
     let (number, unit) = value.split_at(value.len().saturating_sub(1));
     let number: u64 = number.parse().map_err(|_| invalid())?;
     let unit = match unit {
-        "d" => Duration::from_secs(24 * 60 * 60),
-        "h" => Duration::from_secs(60 * 60),
-        "m" => Duration::from_secs(60),
+        "d" => DAY,
+        "h" => HOUR,
+        "m" => MINUTE,
         _ => return Err(invalid()),
     };
     u64::try_from(unit.as_millis())
@@ -249,7 +256,9 @@ fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<Up
     };
     Ok(UpdateRequest {
         limits,
-        runtimes: policy.runtimes.map(|runtimes| runtimes.into_iter().collect()),
+        runtimes: policy
+            .runtimes
+            .map(|runtimes| runtimes.into_iter().collect()),
         gpus: policy.gpus_allowed,
         host_ports,
         public_bind: policy.public_bind,
@@ -281,6 +290,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             for (limit, value) in quota.limits() {
                 limits.set(limit, Some(value))?;
             }
+
             let request = CreateRequest {
                 request_id: request.announce("project", json),
                 name,
@@ -440,16 +450,20 @@ pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) ->
     if let Some(project) = &args.project {
         query.push(format!("project={project}"));
     }
+
     if let Some(token) = args.token {
         query.push(format!("token={token}"));
     }
+
     if let Some(since) = args.since {
         let since = UnixMillis::now().as_ms().saturating_sub(since);
         query.push(format!("since={since}"));
     }
+
     if let Some(limit) = args.limit {
         query.push(format!("limit={limit}"));
     }
+
     let path = if query.is_empty() {
         route::ACTIVITY.to_owned()
     } else {

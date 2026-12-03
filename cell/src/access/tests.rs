@@ -7,7 +7,7 @@ use cell_model::{
 use cell_store::ControllerStore;
 
 use super::{Caller, authenticate, secret_digest};
-use crate::{error::Error, testing::Result};
+use crate::testing::Result;
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -51,7 +51,10 @@ fn test_the_socket_owner_is_root_in_the_default_project_unless_it_selects_anothe
     let root = authenticate(&store, None, None, NOW)?;
     assert_eq!(root, Caller::root());
     assert_eq!(root.scope(), Some(ProjectId::DEFAULT));
-    assert_eq!(authenticate(&store, None, Some("team-a"), NOW)?.scope(), Some(team));
+    assert_eq!(
+        authenticate(&store, None, Some("team-a"), NOW)?.scope(),
+        Some(team)
+    );
     assert_eq!(authenticate(&store, None, Some("*"), NOW)?.scope(), None);
     assert!(authenticate(&store, None, Some("missing"), NOW).is_err());
     Ok(())
@@ -80,7 +83,12 @@ fn test_a_project_token_is_held_to_its_project_and_role() -> Result {
         authenticate(&store, Some(&bearer), Some("team-a"), NOW)?.scope(),
         Some(team)
     );
-    assert!(denied(authenticate(&store, Some(&bearer), Some("team-b"), NOW)));
+    assert!(denied(authenticate(
+        &store,
+        Some(&bearer),
+        Some("team-b"),
+        NOW
+    )));
     assert!(denied(authenticate(&store, Some(&bearer), Some("*"), NOW)));
     Ok(())
 }
@@ -110,7 +118,7 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         UnixMillis::from_ms(5_000)
     )));
     store.revoke_token(&bearer.id.to_string(), None, NOW)?;
-    let revoked = authenticate(&store, Some(&bearer), None, NOW).map_err(Error::from);
+    let revoked = authenticate(&store, Some(&bearer), None, NOW);
     assert!(denied(revoked));
     Ok(())
 }

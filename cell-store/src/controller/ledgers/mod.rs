@@ -1,5 +1,5 @@
-use cell_model::{ProjectId, 
-    DesiredState, Instance, LedgerId, NAME, RequestId, Valid,
+use cell_model::{
+    DesiredState, Instance, LedgerId, NAME, ProjectId, RequestId, Valid,
     ledger::{
         Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
         LedgerOperation, LedgerReply, MAX_LEASE_MS, MAX_LEDGERS, MAX_READ_BYTES, MAX_READ_ENTRIES,

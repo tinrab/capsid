@@ -1,11 +1,11 @@
 use cell_model::{
     Instance, ProjectId, RequestId,
-    run::{self, RunIntent},
-    workload::{self, Workload},
     checkpoint::{self, Checkpoint},
     project::Usage,
+    run::{self, RunIntent},
     template::{self, Template},
     volume::{self, Volume, backup::Backup},
+    workload::{self, Workload},
 };
 use rusqlite::Connection;
 

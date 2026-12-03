@@ -200,7 +200,11 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                         entry.preparation.request.runtime,
                         preparation_name(&entry.preparation.state),
                         entry.preparation.id,
-                        if entry.shared { "shared by default" } else { "project" }
+                        if entry.shared {
+                            "shared by default"
+                        } else {
+                            "project"
+                        }
                     )?;
                 }
                 Ok(())

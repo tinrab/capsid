@@ -26,9 +26,9 @@ use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
-    ApiState, PeerSocket, Transport, access, activity, network, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
-    ledgers, networks, pools, projects, registry_logins, relocations, secrets, templates, volumes, workloads,
-    workspaces,
+    ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
+    egress, groups, images, instances, ledgers, network, networks, pools, projects,
+    registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
 use crate::{
     cluster::Service,

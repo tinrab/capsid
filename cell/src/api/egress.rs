@@ -77,10 +77,7 @@ pub(crate) async fn local(
     state.call(control::Local { request }).await.map(Json)
 }
 
-pub(crate) async fn grant(
-    state: ApiState,
-    Path(id): Path<EgressGrantId>,
-) -> Result<Json<Grant>> {
+pub(crate) async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
     state.call(control::GetGrant { id }).await.map(Json)
 }
 
@@ -134,10 +131,7 @@ pub(crate) struct Page {
     after: Option<String>,
 }
 
-pub(crate) async fn list(
-    state: ApiState,
-    Query(page): Query<Page>,
-) -> Result<Json<Vec<Entry>>> {
+pub(crate) async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
         return Err(Error::invalid("invalid network catalogue cursor"));
     }
@@ -147,10 +141,7 @@ pub(crate) async fn list(
         .map(Json)
 }
 
-pub(crate) async fn put(
-    state: ApiState,
-    Json(request): Json<PutRequest>,
-) -> Result<Json<Entry>> {
+pub(crate) async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
     let PutRequest {
         request_id,
         name,
@@ -175,10 +166,7 @@ pub(crate) async fn remove(
     state.call(control::Remove { request }).await.map(Json)
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(name): Path<String>,
-) -> Result<Json<Entry>> {
+pub(crate) async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
     state.call(control::Named { name }).await.map(Json)
 }
 

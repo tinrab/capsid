@@ -69,10 +69,7 @@ pub(crate) async fn run(
     match command {
         Command::Keygen { output } => keygen(&output),
         Command::Store(command) => {
-            session::run(target, async |client| {
-                store(client, command, json).await
-            })
-            .await
+            session::run(target, async |client| store(client, command, json).await).await
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
-use cell_model::{ProjectId, 
-    Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
+use cell_model::{
+    Instance, ProjectId, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
     workspace::AttachRequest,
 };
 use rusqlite::Connection;

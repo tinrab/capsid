@@ -302,7 +302,9 @@ impl std::str::FromStr for EgressMode {
             "none" => Ok(Self::None),
             "policies" => Ok(Self::Policies),
             "public" => Ok(Self::Public),
-            _ => Err(Error::invalid("project egress is none, policies, or public")),
+            _ => Err(Error::invalid(
+                "project egress is none, policies, or public",
+            )),
         }
     }
 }
@@ -522,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_shortfall_names_the_first_exceeded_limit() {
+    fn test_a_shortfall_names_the_first_exceeded_limit() -> std::result::Result<(), &'static str> {
         let quota = Quota {
             vcpus: Some(16),
             ..Quota::default()
@@ -537,13 +539,14 @@ mod tests {
             memory_mib: 512,
             ..Usage::default()
         };
-        let shortfall = used.exceeds(&needed, &quota).expect("over quota");
+        let shortfall = used.exceeds(&needed, &quota).ok_or("within the quota")?;
         assert_eq!(shortfall.limit, Limit::Vcpus);
         assert_eq!(
             shortfall.describe("ci"),
             "project ci uses 14 of 16 vCPUs; this needs 4"
         );
         assert!(used.exceeds(&Usage::default(), &quota).is_none());
+        Ok(())
     }
 
     #[test]

@@ -7,8 +7,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::ControllerStore;
 use crate::{
-    Resource, StoreError, records,
+    Resource, StoreError,
     receipts::{self, RequestKind},
+    records,
 };
 
 const BY_ID: &str = "SELECT record FROM api_tokens WHERE id = ?1";
@@ -155,6 +156,7 @@ impl ControllerStore {
             token.revoked_at = Some(now);
             tx.execute(UPDATE, params![token.id, records::encode(&token)?])?;
         }
+
         tx.commit()?;
         Ok(token)
     }
@@ -216,9 +218,15 @@ mod tests {
         let issued = token(Some(project), "ci", 1000);
         store.create_token(RequestId::new(), &issued, "aa")?;
         let now = UnixMillis::from_ms(10);
-        assert_eq!(store.authenticate_token(issued.id, "aa", now)?, Some(issued.clone()));
+        assert_eq!(
+            store.authenticate_token(issued.id, "aa", now)?,
+            Some(issued.clone())
+        );
         assert_eq!(store.authenticate_token(issued.id, "ab", now)?, None);
-        assert_eq!(store.authenticate_token(issued.id, "aa", UnixMillis::from_ms(1000))?, None);
+        assert_eq!(
+            store.authenticate_token(issued.id, "aa", UnixMillis::from_ms(1000))?,
+            None
+        );
         assert!(store.find_token("ci", Some(ProjectId::new())).is_err());
         store.revoke_token("ci", Some(project), now)?;
         assert_eq!(store.authenticate_token(issued.id, "aa", now)?, None);

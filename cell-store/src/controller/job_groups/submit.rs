@@ -1,5 +1,5 @@
-use cell_model::{ProjectId, 
-    JobGroupId, RequestId, Valid,
+use cell_model::{
+    JobGroupId, ProjectId, RequestId, Valid,
     job::group::{self, Group, State},
     run::RunSource,
     workload::{Kind, Spec, Workload},

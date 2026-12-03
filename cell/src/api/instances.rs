@@ -107,10 +107,7 @@ pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub(crate) async fn inspect(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<Instance>> {
+pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
     state.call(control::Get { target }).await.map(Json)
 }
 

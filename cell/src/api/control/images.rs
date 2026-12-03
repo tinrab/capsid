@@ -135,7 +135,9 @@ impl Request for Get {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        context.images.inspection(context.store.project(), &self.name)
+        context
+            .images
+            .inspection(context.store.project(), &self.name)
     }
 }
 

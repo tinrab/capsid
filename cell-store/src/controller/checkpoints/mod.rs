@@ -1,6 +1,7 @@
-use cell_model::{access::Principal, ProjectId, 
+use cell_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
-    OperationKind, OperationState, RequestId,
+    OperationKind, OperationState, ProjectId, RequestId,
+    access::Principal,
     checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
 };
@@ -67,7 +68,8 @@ const OPERATION_BUSY: &str = "
         WHERE instance = ?1 AND state IN ('creating', 'captured', 'restoring', 'deleting')
     )";
 
-const INSERT_CHECKPOINT: &str = "INSERT INTO checkpoints (id, name, instance, state, record, project)
+const INSERT_CHECKPOINT: &str =
+    "INSERT INTO checkpoints (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
@@ -77,9 +79,11 @@ impl Named for Checkpoint {
 
     const RESOURCE: Resource = Resource::Checkpoint;
 
-    const BY_ID: &'static str = "SELECT record FROM checkpoints WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM checkpoints WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM checkpoints WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM checkpoints WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn find(connection: &Connection, id: Uuid) -> Result<Checkpoint, StoreError> {
@@ -436,8 +440,14 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
-        mutation_target(&self.connection, self.scope, target, request, MutationKind::Restore)
-            .map(|(record, _)| record)
+        mutation_target(
+            &self.connection,
+            self.scope,
+            target,
+            request,
+            MutationKind::Restore,
+        )
+        .map(|(record, _)| record)
     }
 
     pub fn checkpoint_remove_target(
@@ -445,8 +455,14 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
-        mutation_target(&self.connection, self.scope, target, request, MutationKind::Remove)
-            .map(|(record, _)| record)
+        mutation_target(
+            &self.connection,
+            self.scope,
+            target,
+            request,
+            MutationKind::Remove,
+        )
+        .map(|(record, _)| record)
     }
 
     pub fn replay_create_checkpoint(
@@ -535,7 +551,8 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         let tx = self.connection.write()?;
-        let (mut record, replayed) = mutation_target(&tx, self.scope, target, request, MutationKind::Restore)?;
+        let (mut record, replayed) =
+            mutation_target(&tx, self.scope, target, request, MutationKind::Restore)?;
         if replayed {
             return Ok(record);
         }
@@ -596,7 +613,8 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         let tx = self.connection.write()?;
-        let (mut record, replayed) = mutation_target(&tx, self.scope, target, request, MutationKind::Remove)?;
+        let (mut record, replayed) =
+            mutation_target(&tx, self.scope, target, request, MutationKind::Remove)?;
         if replayed {
             return Ok(record);
         }

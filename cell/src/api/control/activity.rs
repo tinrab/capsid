@@ -54,8 +54,11 @@ impl Request for List {
         };
         if let Grant::Project { project, role } = self.caller.grant {
             if named.is_some_and(|named| named.id != project) {
-                return Err(Error::denied("a project token reads only its own project's activity"));
+                return Err(Error::denied(
+                    "a project token reads only its own project's activity",
+                ));
             }
+
             filter.project = Some(project);
             if role < Role::Admin {
                 filter.principal = Some(self.caller.principal.clone());
@@ -142,7 +145,8 @@ mod tests {
             id: TokenId::new(),
             name: "admin".into(),
         };
-        core.store.record_activity(&entry(&Principal::Root, ProjectId::DEFAULT))?;
+        core.store
+            .record_activity(&entry(&Principal::Root, ProjectId::DEFAULT))?;
         core.store.record_activity(&entry(&member, team))?;
         core.store.record_activity(&entry(&admin, team))?;
 

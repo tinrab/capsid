@@ -1,12 +1,14 @@
 use cell_model::{
-    EgressPolicy, InstanceSpec, Isolation, Launch, ProjectId, PublishedPort, Runtime,
-    NodeId,
+    EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Runtime,
     project::{Project, RuntimeChoice},
 };
 use rusqlite::Connection;
 
 use super::find;
-use crate::{StoreError, placement::{Candidate, labels_match}};
+use crate::{
+    StoreError,
+    placement::{Candidate, labels_match},
+};
 
 // The parts of a spec that a project's policy constrains.
 pub(crate) struct Shape<'a> {
@@ -74,7 +76,11 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<(), StoreError> {
     }
 
     if shape.gpus > 0 && !policy.gpus {
-        return Err(refuse(project, "does not allow GPUs", "--gpus-allowed true"));
+        return Err(refuse(
+            project,
+            "does not allow GPUs",
+            "--gpus-allowed true",
+        ));
     }
 
     for port in shape.ports {
@@ -94,7 +100,11 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<(), StoreError> {
                         "allows host ports {}-{}, not {host}",
                         range.first, range.last
                     ),
-                    &format!("--host-ports {}-{}", range.first.min(host), range.last.max(host)),
+                    &format!(
+                        "--host-ports {}-{}",
+                        range.first.min(host),
+                        range.last.max(host)
+                    ),
                 ));
             }
             Some(_) => {}

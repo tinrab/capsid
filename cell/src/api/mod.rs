@@ -35,6 +35,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) use access::Transport;
 pub(crate) use attachments::{Purpose, Selection, select};
 use axum::{
     Json,
@@ -46,7 +47,6 @@ use cell_host::net;
 use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use cell_store::Commits;
 use serde::{Deserialize, Serialize};
-pub(crate) use access::Transport;
 pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 

@@ -19,10 +19,7 @@ use cell_model::{
 use super::{ApiState, access, control::activity as control};
 use crate::{access::Caller, error::Result};
 
-async fn list(
-    state: ApiState,
-    Query(query): Query<activity::Query>,
-) -> Result<Json<Vec<Entry>>> {
+async fn list(state: ApiState, Query(query): Query<activity::Query>) -> Result<Json<Vec<Entry>>> {
     let caller = state.caller()?.clone();
     state.call(control::List { caller, query }).await.map(Json)
 }

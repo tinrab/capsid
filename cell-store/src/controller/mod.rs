@@ -71,9 +71,11 @@ impl records::Named for Instance {
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 impl records::Named for Volume {
@@ -81,9 +83,11 @@ impl records::Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str =
+        "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str =
+        "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 impl ControllerStore {

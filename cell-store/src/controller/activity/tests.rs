@@ -54,7 +54,11 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
 
     let listed = store.list_activity(&all())?;
     assert_eq!(listed.len(), 3);
-    assert!(listed.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
+    assert!(
+        listed
+            .windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence)
+    );
     assert_eq!(listed[0].project_name.as_deref(), Some("default"));
     assert_eq!(listed[2].project_name.as_deref(), Some("team-a"));
 

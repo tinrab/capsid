@@ -23,13 +23,24 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
     let mut store = testing::store()?;
     let create = request("team-a");
     let project = store.create_project(&create, UnixMillis::from_ms(1))?;
-    assert_eq!(store.create_project(&create, UnixMillis::from_ms(2))?, project);
+    assert_eq!(
+        store.create_project(&create, UnixMillis::from_ms(2))?,
+        project
+    );
     assert!(matches!(
         store.create_project(&request("team-a"), UnixMillis::from_ms(3)),
         Err(StoreError::Conflict(_))
     ));
-    assert!(store.create_project(&request("default"), UnixMillis::from_ms(3)).is_err());
-    assert!(store.create_project(&request("Team"), UnixMillis::from_ms(3)).is_err());
+    assert!(
+        store
+            .create_project(&request("default"), UnixMillis::from_ms(3))
+            .is_err()
+    );
+    assert!(
+        store
+            .create_project(&request("Team"), UnixMillis::from_ms(3))
+            .is_err()
+    );
     assert_eq!(store.find_project("default")?.id, ProjectId::DEFAULT);
     assert_eq!(store.find_project(&project.id.to_string())?, project);
     let names: Vec<_> = store
@@ -38,7 +49,11 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
         .map(|project| project.name)
         .collect();
     assert_eq!(names, ["default", "team-a"]);
-    assert!(store.update_project("default", &UpdateRequest::default()).is_err());
+    assert!(
+        store
+            .update_project("default", &UpdateRequest::default())
+            .is_err()
+    );
     assert!(store.remove_project("default").is_err());
     Ok(())
 }
@@ -85,7 +100,10 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     assert_eq!(store.list_volumes()?.len(), 1);
     assert!(store.remove_project("team-a").is_err());
     store.set_scope(None);
-    assert!(matches!(store.find_volume("data"), Err(StoreError::Conflict(_))));
+    assert!(matches!(
+        store.find_volume("data"),
+        Err(StoreError::Conflict(_))
+    ));
     assert_eq!(store.find_volume(default.id)?.project, ProjectId::DEFAULT);
     assert_eq!(store.list_volumes()?.len(), 2);
     Ok(())
@@ -124,7 +142,10 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     )?;
     store.set_scope(Some(team.id));
     for name in ["a", "b"] {
-        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec(name)))?;
+        store.create_instance(NewInstance::new(
+            RequestId::new(),
+            testing::small_spec(name),
+        ))?;
     }
     let message = refused(
         store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
@@ -208,7 +229,9 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
     let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(1))])?;
     store.set_scope(Some(team.id));
     let run = |name: &str| -> Result<cell_model::RunSpec> {
-        let mut run = testing::children::child(name)?.template.run(cell_model::RevisionId::new());
+        let mut run = testing::children::child(name)?
+            .template
+            .run(cell_model::RevisionId::new());
         run.name = testing::valid_name(name);
         Ok(run)
     };

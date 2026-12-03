@@ -1,5 +1,5 @@
-use cell_model::{ProjectId, 
-    DesiredState, Instance, WorkspaceId,
+use cell_model::{
+    DesiredState, Instance, ProjectId, WorkspaceId,
     volume::{self, Filesystem, Volume},
     workspace,
     workspace::{CreateRequest, Quota, State, Workspace},
@@ -38,7 +38,11 @@ impl ControllerStore {
             return find(&tx, None, workspace);
         }
 
-        check_catalogue(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), input.name.as_str())?;
+        check_catalogue(
+            &tx,
+            self.scope.unwrap_or(ProjectId::DEFAULT),
+            input.name.as_str(),
+        )?;
         let storage: Instance = records::find_named(&tx, self.scope, &input.storage)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;

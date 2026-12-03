@@ -46,12 +46,10 @@ impl ControllerStore {
     }
 
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT registry, username, secret FROM registry_logins
+        let mut statement = self.connection.prepare(
+            "SELECT registry, username, secret FROM registry_logins
                  WHERE ?1 IS NULL OR project = ?1 ORDER BY registry",
-            )?;
+        )?;
         let rows = statement.query_map([self.scope], |row| {
             Ok(RegistryLogin {
                 registry: row.get(0)?,
@@ -83,6 +81,9 @@ impl ControllerStore {
         let reference = metadata(&self.connection, project, &secret)?
             .ok_or_else(|| StoreError::conflict(format!("secret {secret} does not exist")))?
             .reference;
-        Ok(Some((username, self.resolve_secret(key, Some(project), reference)?)))
+        Ok(Some((
+            username,
+            self.resolve_secret(key, Some(project), reference)?,
+        )))
     }
 }
