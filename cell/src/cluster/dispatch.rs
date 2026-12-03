@@ -38,6 +38,7 @@ use super::{
 };
 use crate::{
     attachment::{self, Access, Broker, Target},
+    bundle,
     controller::{Context, Request},
     error::{Error, Result},
     guest::{self, GuestReply},
@@ -94,6 +95,22 @@ pub(crate) struct Image {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Artifact {
+    Image(Asset),
+    Bundle(BundleChunk),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BundleChunk {
+    pub(crate) session: WorkerSession,
+    pub(crate) instance: InstanceId,
+    pub(crate) bundle: ContentDigest,
+    pub(crate) offset: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,7 +143,7 @@ pub(crate) enum Call {
     ProxyRoutes(proxy_routes::RoutePoll),
     ProxyClose(proxy_routes::Close),
     Poll(Box<WorkerPoll>),
-    Asset(Asset),
+    Asset(Artifact),
 }
 
 impl Call {
@@ -364,7 +381,8 @@ impl Worker<'_> {
             Call::Poll(request) => self
                 .poll(*request)
                 .map(|polled| Reply::Polled(Box::new(polled))),
-            Call::Asset(request) => self.asset(&request).map(Reply::Bytes),
+            Call::Asset(Artifact::Image(request)) => self.asset(&request).map(Reply::Bytes),
+            Call::Asset(Artifact::Bundle(request)) => self.bundle(&request).map(Reply::Bytes),
         }
     }
 
@@ -558,6 +576,32 @@ impl Worker<'_> {
                 ));
             }
             read_chunk(root, request)
+        })
+    }
+
+    fn bundle(self, request: &BundleChunk) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            let instance = store.find_instance(request.instance)?;
+            if instance.worker != Some(request.session.node)
+                || !instance
+                    .spec
+                    .bundles
+                    .iter()
+                    .any(|mount| mount.bundle == request.bundle)
+            {
+                return Err(Error::denied(
+                    "bundle does not belong to an assigned worker instance",
+                ));
+            }
+            bundle::read_chunk(root, &request.bundle, request.offset, CHUNK_BYTES)
         })
     }
 }

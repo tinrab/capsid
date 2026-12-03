@@ -58,7 +58,7 @@ async fn control(client: &Client, bytes: &[u8]) -> Result<Vec<u8>> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(
         delegation.ticket.operation,
-        Operation::Control { .. } | Operation::Logs { .. }
+        Operation::Control { .. } | Operation::Logs { .. } | Operation::Result { .. }
     ) {
         return Err(incompatible("control"));
     }

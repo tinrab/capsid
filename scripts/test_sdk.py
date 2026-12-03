@@ -419,6 +419,8 @@ class Sdk(unittest.TestCase):
             self.assertEqual(call.get(), 9)
             sizes = tasks.size.map([b"a", b"bb", b"ccc"], concurrency=2)
             self.assertEqual(list(sizes), [1, 2, 3])
+            unordered = tasks.size.map([b"a", b"bb", b"ccc"], order=False)
+            self.assertEqual(sorted(unordered), [1, 2, 3])
             point = tasks.point.remote(1, 2)
             self.assertEqual((type(point), point.x, point.y), (tasks.Point, 1, 2))
 
@@ -462,6 +464,17 @@ class Sdk(unittest.TestCase):
         tasks = self.module("tasks", TASKS)
         with self.assertRaises(RuntimeError):
             tasks.add.remote(1, 2)
+
+    def test_cluster_apps_refuse_what_stays_on_one_host(self):
+        with self.assertRaises(ValueError):
+            cell.App("labels", labels={"pool": "a"})
+        app = cell.App("cluster", cluster=True, packages=["six==1.17.0"])
+        with self.assertRaises(ValueError):
+            app.function()(len)
+        app = cell.App("cluster", cluster=True)
+        for options in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
+            with self.assertRaises(ValueError):
+                app.function(**options)(len)
 
     def test_unchanged_code_keeps_its_bundle_and_skips_unwanted_files(self):
         tasks = self.module("tasks", TASKS)

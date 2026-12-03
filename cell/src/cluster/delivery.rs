@@ -18,12 +18,13 @@ use cell_store::WorkerJournal;
 use tokio::task::JoinSet;
 
 use super::{
-    dispatch::{Asset, CHUNK_BYTES, Image, Polled, WorkerPoll},
+    dispatch::{Artifact, Asset, BundleChunk, CHUNK_BYTES, Image, Polled, WorkerPoll},
     membership::load_membership,
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
 };
 use crate::{
+    bundle,
     error::{Error, Result},
     image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
@@ -111,6 +112,13 @@ impl Downloads {
             .spawn(async move { install(&root, session, &image).await });
     }
 
+    fn fetch(&mut self, session: WorkerSession, instance: InstanceId, id: ContentDigest) {
+        self.active = Some((instance, None));
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { fetch_bundle(&root, session, instance, &id).await });
+    }
+
     // Stops a download whose instance or management grant is no longer wanted.
     async fn prune(&mut self) {
         let Some((id, management)) = self.active else {
@@ -157,6 +165,14 @@ impl SessionWork<Assignment> for Downloads {
             Ok(_) => None,
             Err(error) => Some(error.report().to_string()),
         };
+        if self.active.is_none() && control_error.is_none() {
+            match missing_bundle(&self.root) {
+                Ok(Some((instance, id))) => self.fetch(assignment.session, instance, id),
+                Ok(None) => {}
+                Err(error) => self.download_error = Some(error.report().to_string()),
+            }
+        }
+
         self.prune().await;
         self.report(control_error);
     }
@@ -280,6 +296,60 @@ fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Opti
     Ok(None)
 }
 
+fn missing_bundle(root: &Path) -> Result<Option<(InstanceId, ContentDigest)>> {
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    Ok(journal
+        .list_execution_instances()?
+        .into_iter()
+        .filter(|instance| instance.desired == DesiredState::Running)
+        .find_map(|instance| {
+            instance
+                .spec
+                .bundles
+                .iter()
+                .find(|mount| !root.bundle(&mount.bundle).is_file())
+                .map(|mount| (instance.id, mount.bundle.clone()))
+        }))
+}
+
+async fn fetch_bundle(
+    root: &Path,
+    session: WorkerSession,
+    instance: InstanceId,
+    id: &ContentDigest,
+) -> Result<()> {
+    let mut stream = Vec::new();
+    loop {
+        let member = load_membership(root, Role::Worker)?;
+        let request = Artifact::Bundle(BundleChunk {
+            session,
+            instance,
+            bundle: id.clone(),
+            offset: stream.len() as u64,
+        });
+        let bytes = transport::request_bytes(
+            root,
+            &member.cluster,
+            Some(member.credentials()),
+            Route::Artifact,
+            &request,
+        )
+        .await?;
+        let last = bytes.len() < CHUNK_BYTES;
+        stream.extend_from_slice(&bytes);
+        if stream.len() as u64 > bundle::MAX_STREAM_BYTES {
+            return Err(Error::quota("bundle stream exceeds its bound"));
+        }
+
+        if last {
+            break;
+        }
+    }
+
+    tokio::task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
+    Ok(())
+}
+
 fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     let expected = if let Some(id) = image.management {
         journal
@@ -334,14 +404,14 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
         let mut offset = 0;
         while offset < object.bytes {
             let member = load_membership(root, Role::Worker)?;
-            let request = Asset {
+            let request = Artifact::Image(Asset {
                 management: image.management,
                 session,
                 instance: image.instance,
                 image: id.clone(),
                 digest: object.digest.clone(),
                 offset,
-            };
+            });
             let bytes = transport::request_bytes(
                 root,
                 &member.cluster,

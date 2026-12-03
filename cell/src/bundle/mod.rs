@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Seek, SeekFrom},
     net::Shutdown,
     path::{Path, PathBuf},
     thread,
@@ -68,6 +68,26 @@ pub(crate) fn list(root: &Path) -> Result<Vec<Bundle>> {
 
     bundles.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(bundles)
+}
+
+// The stored stream frames every entry, so it is longer than the content.
+pub(crate) const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
+
+pub(crate) fn read_chunk(
+    root: &Path,
+    id: &ContentDigest,
+    offset: u64,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
+    if offset > file.metadata()?.len() {
+        return Err(Error::invalid("bundle offset exceeds its stream"));
+    }
+
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::with_capacity(limit);
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn remove(root: &Path, id: &ContentDigest) -> Result<()> {

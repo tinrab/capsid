@@ -102,6 +102,9 @@ A remote exception is raised again in the caller with the remote traceback attac
 | `warm`                                                           | Keep that many sandboxes booted while `app.run()` is open; a call claims one and destroys it after use.                  |
 
 `.spawn()` starts a call and returns a handle with `.get()`, `.cancel()`, and `.logs()`.
+`.map(inputs, concurrency=N, order=False)` yields results as calls finish instead of in input order.
+`cell.App(name, cluster=True, labels={"pool": "batch"})` runs each call as a job group member on the controller's workers with those labels; the workers fetch the code bundle from the controller.
+Cluster functions take no packages, warm pools, or secrets yet, because templates and pools stay on one host.
 The examples in `examples/functions` run with `PYTHONPATH=sdk/python`.
 Inside a sandbox, the same package reaches the sandbox API: `cell.identity()`, ledgers, child workloads, and `cell.result()`, whose bytes the host reads with `cell result <instance>`.
 

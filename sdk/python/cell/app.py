@@ -17,6 +17,9 @@ Each call gets a fresh sandbox: a new run from the function's image, or from a
 template that holds its packages, with the caller's code delivered as a
 bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in a pool, and a
 call claims one, runs in it, and releases it for destruction.
+
+With `cluster=True`, calls run as members of job groups that the controller
+places on its workers.
 """
 
 import base64
@@ -58,6 +61,9 @@ MAX_POOL = 16
 CLAIM_WAIT_SECONDS = 20
 LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
+# Matches `cell_model::job::group::MAX_CONCURRENCY`.
+MAX_GROUP_CONCURRENCY = 16
+GROUP_POLL_SECONDS = 0.5
 
 
 class RemoteError(Exception):
@@ -104,16 +110,31 @@ class Options:
 class App:
     """A set of functions whose calls run in Cell sandboxes."""
 
-    def __init__(self, name="app", *, image=DEFAULT_IMAGE, packages=(), cli=None):
+    def __init__(
+        self,
+        name="app",
+        *,
+        image=DEFAULT_IMAGE,
+        packages=(),
+        cluster=False,
+        labels=None,
+        cli=None,
+    ):
+        """`cluster=True` places calls on the controller's workers, which carry `labels`."""
+        if labels and not cluster:
+            raise ValueError("worker labels apply to cluster apps")
         self.name = name
         self.image = image
         self.packages = tuple(packages)
+        self.cluster = cluster
+        self.labels = dict(labels or {})
         self.cli = cli or Cli()
         self.functions = {}
         self._code = None
         self._templates = {}
         self._pools = {}
         self._removals = []
+        self._groups = []
 
     def function(
         self,
@@ -143,9 +164,15 @@ class App:
             raise ValueError(f"warm takes 0 to {MAX_POOL} sandboxes")
         if warm and secrets:
             raise ValueError("warm sandboxes take no secrets; Cell pools have none yet")
+        packages = tuple(sorted({*self.packages, *packages}))
+        if self.cluster and (packages or warm or secrets):
+            raise ValueError(
+                "cluster functions take no packages, warm pools, or secrets yet: "
+                "templates and pools stay on one host, and workers run no managed secrets"
+            )
         options = Options(
             image=image or self.image,
-            packages=tuple(sorted({*self.packages, *packages})),
+            packages=packages,
             cpus=cpus,
             memory_mib=memory_mib,
             writable_mib=writable_mib,
@@ -189,6 +216,9 @@ class App:
                     self._pools[declared.__qualname__] = self._pool(declared)
             yield self
         finally:
+            for group in self._groups:
+                group.close()
+            self._groups = []
             for removal in self._removals:
                 removal.join()
             for pool in self._pools.values():
@@ -321,17 +351,60 @@ class Function:
 
     def remote(self, *args, **kwargs):
         """Run one call in a fresh sandbox and return its value or raise its exception."""
-        for attempt in range(self.options.retries + 1):
+        # A cluster job reruns a crashed call itself.
+        retries = 0 if self.app.cluster else self.options.retries
+        for attempt in range(retries + 1):
             try:
                 return self.spawn(*args, **kwargs).get()
             except Exception as error:
                 final = getattr(error, "kind", None) == "cell.VersionMismatch"
-                if final or attempt == self.options.retries:
+                if final or attempt == retries:
                     raise
         raise AssertionError("unreachable")
 
     def spawn(self, *args, **kwargs):
         """Start one call and return its `Call` without waiting for it."""
+        bundles, environment = self._prepare(args, kwargs)
+        if self.app.cluster:
+            group = _Group(self, 1)
+            group.submit(bundles, environment)
+            return ClusterCall(group)
+        pool = self.app._pools.get(self.__qualname__)
+        if pool is not None and (claimed := self._claim(pool)) is not None:
+            return self._warm(claimed, bundles, environment)
+        return self._cold(bundles, {**self.options.environment, **environment})
+
+    def map(self, inputs, *, concurrency=8, order=True):
+        """Call the function once per input, `concurrency` at a time, and yield the results.
+
+        Results come in input order, or in completion order with `order=False`.
+        """
+        if self.app.cluster:
+            yield from self._cluster_map(inputs, concurrency, order)
+            return
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=concurrency) as calls:
+            if order:
+                yield from calls.map(self.remote, inputs)
+            else:
+                started = [calls.submit(self.remote, item) for item in inputs]
+                for call in as_completed(started):
+                    yield call.result()
+
+    def _cluster_map(self, inputs, concurrency, order):
+        group = _Group(self, min(concurrency, MAX_GROUP_CONCURRENCY))
+        try:
+            for item in inputs:
+                group.submit(*self._prepare((item,), {}))
+            for kind, value in group.outcomes(order):
+                if kind == "error":
+                    raise value
+                yield value
+        finally:
+            group.close()
+
+    def _prepare(self, args, kwargs):
         from cell import bundle
 
         app = self.app
@@ -357,18 +430,7 @@ class Function:
 
             bundles.append(f"{app._push(stage)}:{ARGUMENTS}")
             environment["CELL_ARGUMENTS_FILE"] = f"{ARGUMENTS}/arguments.pickle"
-
-        pool = app._pools.get(self.__qualname__)
-        if pool is not None and (claimed := self._claim(pool)) is not None:
-            return self._warm(claimed, bundles, environment)
-        return self._cold(bundles, {**self.options.environment, **environment})
-
-    def map(self, inputs, *, concurrency=8):
-        """Call the function once per input, `concurrency` at a time, and yield results in order."""
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=concurrency) as calls:
-            yield from calls.map(self.remote, inputs)
+        return bundles, environment
 
     def _cold(self, bundles, environment):
         cli, options = self.app.cli, self.options
@@ -511,6 +573,163 @@ class Call:
             removal = threading.Thread(target=self._finish, args=(False,))
             removal.start()
             self._removals.append(removal)
+
+
+class _Group:
+    """A job group whose members are calls of one function, placed on workers."""
+
+    def __init__(self, function, concurrency):
+        app = function.app
+        self.function = function
+        self.cli = app.cli
+        self.name = _name(app.name, function.__name__)
+        self.cli.json("job-group", "create", self.name, "--concurrency", concurrency)
+        self.members = []
+        self._closed = False
+        app._groups.append(self)
+
+    def submit(self, bundles, environment):
+        import tempfile
+
+        member = _name(self.function.app.name, self.function.__name__)
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="cell-call-", suffix=".toml"
+        ) as file:
+            file.write(self._definition(member, bundles, environment))
+            file.flush()
+            self.cli.json("job-group", "submit", self.name, file.name)
+        self.members.append(member)
+        return member
+
+    def inspect(self):
+        inspection = self.cli.json("job-group", "inspect", self.name)
+        return {member["name"]: member for member in inspection["members"]}
+
+    def outcomes(self, order=True):
+        """Yield each member's outcome as it finishes, in submission order if `order`."""
+        import time
+
+        pending = list(self.members)
+        while pending:
+            members = self.inspect()
+            if order:
+                ready = []
+                while len(ready) < len(pending) and _finished(
+                    members.get(pending[len(ready)])
+                ):
+                    ready.append(pending[len(ready)])
+            else:
+                ready = [name for name in pending if _finished(members.get(name))]
+            for name in ready:
+                pending.remove(name)
+                yield self._collect(members[name])
+            if pending:
+                time.sleep(GROUP_POLL_SECONDS)
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        with contextlib.suppress(CliError):
+            self.cli.json("job-group", "cancel", self.name, timeout=STOP_TIMEOUT)
+        with contextlib.suppress(CliError):
+            self.cli.json("job-group", "rm", self.name, timeout=STOP_TIMEOUT)
+
+    def _collect(self, member):
+        state = member["run"]["state"]
+        if member.get("instance") and member.get("attempt"):
+            with contextlib.suppress(CliError):
+                return _decode(
+                    self.cli.output(
+                        "result", member["instance"], "--attempt", member["attempt"]
+                    )
+                )
+        return "error", RemoteError(
+            "cell.NoResult",
+            f"{member['name']} posted no result: {json.dumps(state.get('result'))}",
+        )
+
+    def _definition(self, member, bundles, environment):
+        options = self.function.options
+        app = self.function.app
+        lines = [
+            f"name = {json.dumps(member)}",
+            'kind = "job"',
+            f"image = {json.dumps(options.image)}",
+            f"egress = {json.dumps(options.egress)}",
+            f"argv = {json.dumps(RUNNER)}",
+            f"working_directory = {json.dumps(CODE)}",
+            "[environment]",
+            *(
+                f"{json.dumps(k)} = {json.dumps(v)}"
+                for k, v in {**options.environment, **environment}.items()
+            ),
+        ]
+        for mount in bundles:
+            identity, target = mount.rsplit(":", 1)
+            lines += [
+                "[[bundles]]",
+                f"bundle = {json.dumps(identity)}",
+                f"target = {json.dumps(target)}",
+            ]
+        lines += [
+            "[resources]",
+            f"vcpus = {options.cpus}",
+            f"memory_mib = {options.memory_mib}",
+            f"writable_mib = {options.writable_mib}",
+            "[placement]",
+            'mode = "cluster"',
+            "[placement.labels]",
+            *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
+            "[job]",
+            f'retry = "{"on_failure" if options.retries else "never"}"',
+            f"max_attempts = {options.retries + 1}",
+            "backoff_ms = 100",
+        ]
+        if options.timeout:
+            lines.append(f"timeout_ms = {int(options.timeout * 1000)}")
+        return "\n".join(lines) + "\n"
+
+
+class ClusterCall:
+    """One call started as a job group member; `.get()` waits for it."""
+
+    def __init__(self, group):
+        self.group = group
+        self.name = group.members[0]
+        self._outcome = None
+
+    def get(self):
+        """Wait for the call and return its value."""
+        if self._outcome is None:
+            try:
+                self._outcome = next(self.group.outcomes())
+            finally:
+                self.group.close()
+        kind, value = self._outcome
+        if kind == "error":
+            raise value
+        return value
+
+    def cancel(self):
+        """Stop the call and remove its group."""
+        if self._outcome is None:
+            self._outcome = (
+                "error",
+                RemoteError("cell.Cancelled", f"{self.name} was cancelled"),
+            )
+        self.group.close()
+
+    def logs(self):
+        """The call's output so far."""
+        instance = (self.group.inspect().get(self.name) or {}).get("instance")
+        if not instance:
+            return ""
+        return self.group.cli.output("logs", instance).decode(errors="replace")
+
+
+def _finished(member):
+    return bool(member) and member["run"]["state"]["kind"] == "finished"
 
 
 class _Unpickler(pickle.Unpickler):

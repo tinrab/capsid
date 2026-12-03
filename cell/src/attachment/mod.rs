@@ -88,6 +88,9 @@ pub(crate) enum Operation {
         offset: u64,
         stream: LogStream,
     },
+    Result {
+        offset: u64,
+    },
     Attach {
         exec_id: String,
         offset: u64,
@@ -120,7 +123,7 @@ impl Operation {
             Self::WorkspaceStorage { .. } => Access::WorkspaceStorage,
             Self::WorkspaceClient { .. } => Access::WorkspaceClient,
             Self::Tcp { port } => Access::Tcp(*port),
-            Self::Logs { .. } => Access::Logs,
+            Self::Logs { .. } | Self::Result { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
             _ => Access::Application,
         }

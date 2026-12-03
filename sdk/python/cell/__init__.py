@@ -1,6 +1,6 @@
 """Cell from Python: remote functions on the host, and the sandbox API inside a guest."""
 
-from cell.app import App, Call, Function, RemoteError
+from cell.app import App, Call, ClusterCall, Function, RemoteError
 from cell.bundle import BundleError
 from cell.guest import (
     CellError,
@@ -21,6 +21,7 @@ __all__ = [
     "BundleError",
     "Call",
     "CellError",
+    "ClusterCall",
     "Child",
     "Cli",
     "CliError",

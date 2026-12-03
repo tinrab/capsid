@@ -17,7 +17,7 @@ use cell_model::{
     bundle::Mount,
     logs::LogStream,
     publication::MAX_ROUTED_ATTEMPTS,
-    run::{RunIntent, RunResponse},
+    run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
 use cell_store::worker::HISTORY_CAPACITY;
 use cell_vmm::label;
@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
-    attachment::{self, Operation as AttachmentOperation},
+    attachment::{self, Operation as AttachmentOperation, Target},
     bundle,
     error::{Error, Result},
     logs,
@@ -466,11 +466,20 @@ pub(crate) async fn result(
     Path(target): Path<String>,
     Query(query): Query<ResultQuery>,
 ) -> Result<Response> {
-    let Selection::Local { attempt, .. } = state
+    let attempt = match state
         .attachment_target(target, query.attempt, Purpose::Result)
         .await?
-    else {
-        return Err(Error::internal("a result selection is always local"));
+    {
+        Selection::Local { attempt, .. } => attempt,
+        Selection::Remote { target } => {
+            let bytes = remote_result(&state, target).await?;
+            return Ok(
+                ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            );
+        }
+        Selection::Complete { .. } => {
+            return Err(Error::internal("a result selection is never complete"));
+        }
     };
     let root = Arc::clone(&state.root);
     let bytes = tokio::task::spawn_blocking(move || {
@@ -484,6 +493,51 @@ pub(crate) async fn result(
     })
     .await??;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut channel = state
+            .cluster
+            .attachments
+            .open(
+                target.clone(),
+                AttachmentOperation::Result {
+                    offset: bytes.len() as u64,
+                },
+            )
+            .await?;
+        let chunk: cell_protocol::GuestResult = cell_host::with_deadline(
+            REMOTE_LOG_TIMEOUT,
+            "remote result response",
+            attachment::result(&mut channel),
+        )
+        .await??;
+        chunk.validate()?;
+        match chunk {
+            cell_protocol::GuestResult::NoResult => {
+                return Err(Error::not_found(format!(
+                    "attempt {} has posted no result",
+                    target.attempt
+                )));
+            }
+            cell_protocol::GuestResult::Result {
+                offset,
+                size,
+                bytes: part,
+            } if offset == bytes.len() as u64 && size <= MAX_RESULT_BYTES as u64 => {
+                bytes.extend_from_slice(&part);
+                if bytes.len() as u64 == size {
+                    return Ok(bytes);
+                }
+                if part.is_empty() {
+                    return Err(Error::internal("remote result ended before its size"));
+                }
+            }
+            _ => return Err(Error::internal("worker sent an invalid result response")),
+        }
+    }
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

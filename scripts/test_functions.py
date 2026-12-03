@@ -4,7 +4,9 @@
 A project script imports the SDK, makes remote calls through a disposable
 daemon, and prints what it saw as JSON; this suite checks that output and that
 no sandbox outlives its call. `--packages` also builds a pip template, which
-needs public egress and so root; run it in the test VM.
+needs public egress and so root; run it in the test VM. `--cluster` makes the
+daemon a controller with two workers and places calls on them through job
+groups.
 """
 
 import argparse
@@ -16,6 +18,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from acceptance_http import unused_port
+from acceptance_network import stop
 from cli_session import CliSession
 from smoke import prerequisites
 from test_templates import terminal
@@ -165,6 +169,123 @@ if __name__ == "__main__":
 """
 
 
+CLUSTER = """
+import json
+import os
+import time
+
+import cell
+
+app = cell.App(
+    "accept-cluster",
+    cluster=True,
+    labels={"pool": "functions"},
+    cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")),
+)
+IMAGE = os.environ.get("TEST_IMAGE", "")
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def where(n):
+    time.sleep(1)
+    return {"n": n, "cwd": os.getcwd(), "instance": cell.identity()["instance"]}
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def fail(message):
+    raise ValueError(message)
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def size(data):
+    return len(data)
+
+
+if __name__ == "__main__":
+    seen = {"workers": []}
+    inspect = app.cli.json
+
+    def recorded(*argv, **options):
+        value = inspect(*argv, **options)
+        if argv[:2] == ("job-group", "inspect"):
+            seen["workers"] += [m["worker"] for m in value["members"] if m["worker"]]
+        return value
+
+    app.cli.json = recorded
+    with app.run():
+        seen["where"] = where.remote(0)
+        try:
+            fail.remote("broken input")
+        except ValueError as error:
+            seen["fail"] = str(error)
+        seen["size"] = size.remote(os.urandom(256 * 1024))
+        seen["spawn"] = where.spawn(1).get()["n"]
+        seen["map"] = [value["n"] for value in where.map(range(8), concurrency=4)]
+        unordered = where.map(range(4), concurrency=4, order=False)
+        seen["unordered"] = sorted(value["n"] for value in unordered)
+    seen["workers"] = sorted(set(seen["workers"]))
+    print(json.dumps(seen))
+"""
+
+
+def start_cluster(session, root, output, assets, workers):
+    endpoint = f"127.0.0.1:{unused_port()}"
+    session.initialize_cluster(endpoint)
+    nodes = []
+    for index in range(2):
+        state = root / f"worker{index}"
+        grant = root / f"worker{index}-grant.json"
+        session.command("cluster", "token", "--output", grant)
+        # `node join` acts on the invoking host and refuses a daemon socket.
+        joined = subprocess.run(
+            [
+                str(session.cell),
+                "--json",
+                "node",
+                "join",
+                "--state-dir",
+                str(state),
+                "--enrollment-file",
+                str(grant),
+            ],
+            env=session.environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+        nodes.append(json.loads(joined.stdout)["node"])
+        with (output / f"worker{index}.log").open("wb") as log:
+            workers.append(
+                subprocess.Popen(
+                    [
+                        str(session.cell),
+                        "worker",
+                        "--state-dir",
+                        str(state),
+                        "--guest-assets",
+                        str(assets),
+                        "--diagnostic-unjailed",
+                        "--label",
+                        "pool=functions",
+                        "--control-only",
+                    ],
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    env=session.environment,
+                )
+            )
+
+    def online():
+        listed = session.json("cluster", "nodes")
+        return sum(
+            node["id"] in nodes and node["availability"] == "online" for node in listed
+        ) == len(nodes)
+
+    session.wait(online, 60)
+    return nodes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, required=True)
@@ -172,6 +293,7 @@ def main():
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
     parser.add_argument("--packages", action="store_true")
+    parser.add_argument("--cluster", action="store_true")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -189,6 +311,7 @@ def main():
     )
     checks = []
     report = {"ok": False, "checks": checks, "image": args.image}
+    workers = []
 
     def check(name, condition=True):
         assert condition, name
@@ -221,6 +344,38 @@ def main():
     try:
         session.start()
         session.command("pull", args.image, timeout=900)
+        if args.cluster:
+            nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
+            (root / "project").mkdir()
+            (root / "project/main.py").write_text(CLUSTER)
+            seen, _ = project(False)
+            report["seen"] = seen
+            check("a cluster call returns its value", seen["where"]["n"] == 0)
+            check(
+                "a cluster call runs from the code bundle on a worker",
+                seen["where"]["cwd"] == "/srv/cell" and len(seen["workers"]) >= 1,
+            )
+            check(
+                "a remote exception crosses the cluster", seen["fail"] == "broken input"
+            )
+            check(
+                "large arguments reach a worker as a bundle",
+                seen["size"] == 256 * 1024,
+            )
+            check("a spawned cluster call is collected", seen["spawn"] == 1)
+            check("a cluster map yields in input order", seen["map"] == list(range(8)))
+            check(
+                "an unordered cluster map yields every result",
+                seen["unordered"] == list(range(4)),
+            )
+            check(
+                "the calls ran on both workers",
+                sorted(seen["workers"]) == sorted(nodes),
+            )
+            session.wait(lambda: session.json("job-group", "ls") == [], 120)
+            check("no job group outlives app.run()")
+            report["ok"] = True
+            return 0
         (root / "project").mkdir()
         (root / "project/tasks.py").write_text(TASKS)
         (root / "project/main.py").write_text(MAIN)
@@ -287,10 +442,12 @@ def main():
         session.wait(lambda: terminal(root), 60)
         report["ok"] = True
     finally:
+        for worker in workers:
+            stop(worker)
         session.stop_daemon()
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["ok"]:
-        shutil.rmtree(root)
+        if report["ok"]:
+            shutil.rmtree(root)
     return 0
 
 

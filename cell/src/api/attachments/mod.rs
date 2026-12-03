@@ -81,7 +81,7 @@ pub(crate) fn select(
             select_logs(store, root, &instance, attempt, offset, stream)
         }
         Purpose::Command => select_command(store, root, &instance, attempt),
-        Purpose::Result => select_result(store, &instance, attempt),
+        Purpose::Result => select_result(store, root, &instance, attempt),
     }
 }
 
@@ -133,15 +133,21 @@ fn select_logs(
 
 fn select_result(
     store: &ControllerStore,
+    root: &Path,
     instance: &Instance,
     attempt: Option<AttemptId>,
 ) -> Result<Selection> {
     let attempt = attempt.unwrap_or(instance.attempt);
     store.find_attempt(&instance.id.to_string(), attempt)?;
-    if instance.worker.is_some() {
-        return Err(Error::unsupported(
-            "results of instances on other workers are not served yet",
-        ));
+    if let Some(node) = instance.worker {
+        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
+        return Ok(Selection::Remote {
+            target: Target {
+                node,
+                instance: instance.id,
+                attempt,
+            },
+        });
     }
 
     Ok(Selection::Local {

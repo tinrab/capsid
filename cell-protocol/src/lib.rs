@@ -49,6 +49,8 @@ pub const MAX_EXEC_OUTPUT: usize = 4096;
 
 pub const MAX_LOG_CHUNK: usize = 4096;
 
+pub const MAX_RESULT_CHUNK: usize = 32 * 1024;
+
 pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +258,17 @@ pub enum GuestResult {
         bytes: Vec<u8>,
     },
 
+    Result {
+        offset: u64,
+
+        size: u64,
+
+        #[serde(with = "encoding")]
+        bytes: Vec<u8>,
+    },
+
+    NoResult,
+
     Accepted,
 
     Error {
@@ -264,8 +277,30 @@ pub enum GuestResult {
 }
 
 impl GuestResult {
+    pub fn result_chunk(result: &[u8], requested: u64) -> Self {
+        let offset = requested.min(result.len() as u64);
+        let start = offset as usize;
+        let end = result.len().min(start + MAX_RESULT_CHUNK);
+        Self::Result {
+            offset,
+            size: result.len() as u64,
+            bytes: result[start..end].to_vec(),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Result {
+                offset,
+                size,
+                bytes,
+            } if bytes.len() > MAX_RESULT_CHUNK
+                || offset
+                    .checked_add(bytes.len() as u64)
+                    .is_none_or(|end| end > *size) =>
+            {
+                Err(Error::Invalid("invalid result chunk bounds"))
+            }
             Self::Logs {
                 offset,
                 next_offset,
@@ -289,6 +324,42 @@ impl GuestResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_result_chunks_cover_the_result_in_order_and_reject_overruns() {
+        let result: Vec<u8> = (0..MAX_RESULT_CHUNK * 2 + 7).map(|i| i as u8).collect();
+        let mut joined = Vec::new();
+        while let GuestResult::Result {
+            offset,
+            size,
+            bytes,
+        } = GuestResult::result_chunk(&result, joined.len() as u64)
+        {
+            assert_eq!((offset, size), (joined.len() as u64, result.len() as u64));
+            if bytes.is_empty() {
+                break;
+            }
+            joined.extend_from_slice(&bytes);
+        }
+        assert_eq!(joined, result);
+        assert!(
+            GuestResult::result_chunk(&result, u64::MAX)
+                .validate()
+                .is_ok()
+        );
+        for (offset, size, length) in [
+            (0, 1, 2),
+            (u64::MAX, u64::MAX, 1),
+            (0, u64::MAX, MAX_RESULT_CHUNK + 1),
+        ] {
+            let chunk = GuestResult::Result {
+                offset,
+                size,
+                bytes: vec![0; length],
+            };
+            assert!(chunk.validate().is_err());
+        }
+    }
 
     #[test]
     fn test_output_validation_rejects_overflow_inconsistent_offsets_and_excessive_buffers() {

@@ -471,6 +471,16 @@ impl Worker {
             {
                 return Ok(());
             }
+
+            // The worker's execution poll fetches bundles from the controller.
+            if instance
+                .spec
+                .bundles
+                .iter()
+                .any(|mount| !self.root.bundle(&mount.bundle).is_file())
+            {
+                return Ok(());
+            }
         }
 
         if directory.launch_intent().exists() {

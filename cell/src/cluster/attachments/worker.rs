@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    fs,
     num::NonZeroU16,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
 };
 
 use cell_host::{
-    StateLayout, diagnostic,
+    IgnoreNotFound, StateLayout, diagnostic,
     net::{self, write_frame},
 };
 use cell_model::{
@@ -18,7 +19,7 @@ use cell_model::{
     management::{self as remote, Desired},
     time::UnixMillis,
 };
-use cell_protocol::{ErrorReport, copy, forwarding, reason};
+use cell_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
 use cell_store::WorkerJournal;
 use cell_vmm::{Channel, DeadlineStream};
 use serde::Serialize;
@@ -227,6 +228,13 @@ pub(crate) fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> R
         return framed(&log.chunk(offset));
     }
 
+    if let Operation::Result { offset } = ticket.operation {
+        return framed(&match fs::read(directory.result()).ignore_not_found()? {
+            Some(result) => GuestResult::result_chunk(&result, offset),
+            None => GuestResult::NoResult,
+        });
+    }
+
     if instance.attempt != ticket.target.attempt || instance.desired != DesiredState::Running {
         return Err(Error::denied(
             "attachment attempt is no longer current and running",
@@ -378,9 +386,11 @@ impl Running<'_> {
                 // The controller consumes the guest's first event before upgrading the public API.
                 Ok(Prepared::Stream(detach(wire)?))
             }
-            Operation::ManagedCopy { .. } | Operation::Logs { .. } => Err(Error::internal(
-                "attachment operation reached application execution",
-            )),
+            Operation::ManagedCopy { .. } | Operation::Logs { .. } | Operation::Result { .. } => {
+                Err(Error::internal(
+                    "attachment operation reached application execution",
+                ))
+            }
         }
     }
 
