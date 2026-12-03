@@ -39,11 +39,15 @@ pub fn encode_frame<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
 }
 
 pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<T> {
+    decode_frame(&read_frame_body(reader)?)
+}
+
+pub fn read_frame_body(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut header = [0; FRAME_HEADER_BYTES];
     reader.read_exact(&mut header)?;
     let mut body = vec![0; frame_length(header)?];
     reader.read_exact(&mut body)?;
-    decode_frame(&body)
+    Ok(body)
 }
 
 pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Result<()> {

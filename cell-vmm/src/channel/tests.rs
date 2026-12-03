@@ -1,13 +1,15 @@
 use std::{
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::net::{UnixListener, UnixStream},
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
 use cell_model::AttemptId;
-use cell_protocol::GuestAction;
+use cell_protocol::{
+    GuestAction, VERSION, boot::guest_socket, ports, read_frame_body, write_frame,
+};
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::{Channel, DeadlineStream};
@@ -94,4 +96,38 @@ fn test_the_length_check_covers_the_longest_vmm_port_listener() {
             .is_some_and(|message| message.contains("1 bytes shorter")),
         "{error:?}"
     );
+}
+
+// A guest built from another protocol version may answer in a shape this host
+// cannot parse; the host reads the version alone and names both.
+#[test]
+fn test_a_guest_on_another_protocol_version_is_refused_with_both_versions() -> Result {
+    let directory = tempfile::tempdir()?;
+    let listener = UnixListener::bind(guest_socket(directory.path(), ports::GUEST))?;
+    let attempt = AttemptId::new();
+    let guest = thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        read_frame_body(&mut stream)?;
+        write_frame(
+            &mut stream,
+            &serde_json::json!({
+                "version": VERSION + 1,
+                "attempt_id": attempt,
+                "result": {"kind": "from_a_later_agent"},
+            }),
+        )
+    });
+    let error = Channel::Unix {
+        directory: directory.path().to_owned(),
+    }
+    .request(attempt, "hello", GuestAction::Hello)
+    .err()
+    .ok_or_else(|| io::Error::other("a guest on another version was accepted"))?
+    .to_string();
+    assert!(error.contains(&format!("guest protocol {}", VERSION + 1)), "{error}");
+    assert!(error.contains(&format!("this host speaks {VERSION}")), "{error}");
+    guest
+        .join()
+        .map_err(|_| io::Error::other("fake guest panicked"))??;
+    Ok(())
 }

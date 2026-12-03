@@ -5,8 +5,8 @@ use cell_guest::{
     transport::{Stream, Transport},
 };
 use cell_protocol::{
-    ErrorReport, GuestAction, GuestRequest, GuestResponse, VERSION, boot::BootConfig,
-    checkpoint::Action, ports, read_frame, write_frame,
+    ErrorReport, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
+    boot::BootConfig, checkpoint::Action, decode_frame, ports, read_frame_body, write_frame,
 };
 
 use crate::{agent::Agent, copy, forwarding::Forwarding, sessions};
@@ -91,7 +91,25 @@ impl<'a> Control<'a> {
     fn respond(&mut self, stream: &mut Stream) -> Result<()> {
         stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
         stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-        let request: GuestRequest = read_frame(stream)?;
+        let body = read_frame_body(stream)?;
+        let Versioned { version } = decode_frame(&body)?;
+        if version != VERSION {
+            write_frame(
+                stream,
+                &GuestResponse {
+                    version: VERSION,
+                    attempt_id: self.agent.attempt(),
+                    result: GuestResult::Error {
+                        message: format!(
+                            "this guest agent speaks guest protocol {VERSION} and the host sent {version}"
+                        ),
+                    },
+                },
+            )?;
+            return Ok(());
+        }
+
+        let request: GuestRequest = decode_frame(&body)?;
         self.prepare_checkpoint(&request)?;
         let result = self.agent.handle(request);
         if self.agent.is_checkpointing() {

@@ -32,7 +32,7 @@ pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWrite
 pub use error::{Error, Result};
 pub use frame::{
     FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
-    read_bounded, read_frame, write_frame,
+    read_bounded, read_frame, read_frame_body, write_frame,
 };
 pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
@@ -43,7 +43,15 @@ pub use ids::{
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 pub use report::{ErrorReport, Report, truncate};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+
+// Every guest request and response of every version starts with its version.
+// A peer reads it alone first, so it can name a mismatch instead of failing to
+// parse a message whose shape changed.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Versioned {
+    pub version: u32,
+}
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
 

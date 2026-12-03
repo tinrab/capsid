@@ -12,9 +12,9 @@ use std::{
 use cell_host::net;
 use cell_model::AttemptId;
 use cell_protocol::{
-    GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
+    GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
     boot::{guest_socket, host_socket},
-    forwarding, ports, read_frame, write_frame,
+    decode_frame, forwarding, ports, read_frame_body, write_frame,
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -227,11 +227,17 @@ impl Channel {
                 action,
             },
         )?;
-        let response: GuestResponse = read_frame(&mut stream)?;
-        if response.version != VERSION || response.attempt_id != attempt {
-            return Err(Error::internal(
-                "guest response has the wrong version or boot identity",
-            ));
+        let body = read_frame_body(&mut stream)?;
+        let Versioned { version } = decode_frame(&body)?;
+        if version != VERSION {
+            return Err(Error::conflict(format!(
+                "the guest agent speaks guest protocol {version} and this host speaks {VERSION}; rebuild the guest image or prepared runtime with this build"
+            )));
+        }
+
+        let response: GuestResponse = decode_frame(&body)?;
+        if response.attempt_id != attempt {
+            return Err(Error::internal("guest response has the wrong boot identity"));
         }
 
         response.result.validate()?;
