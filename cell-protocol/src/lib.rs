@@ -38,8 +38,7 @@ pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
     PreparationId, ProjectId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId,
-    VolumeId,
-    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 pub use report::{ErrorReport, Report, truncate};

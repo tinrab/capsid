@@ -24,6 +24,17 @@ from cluster_fixture import enroll, free_endpoint
 REPO = Path(__file__).resolve().parent.parent
 
 
+SDK_FLOW = """
+import sys
+from cell import Sandbox
+from cell.host import Cli
+
+cli = Cli(binary=sys.argv[1], credentials=sys.argv[2])
+sandbox = Sandbox.attach("web", cli=cli)
+print(sandbox.exec("echo", "from-sdk", check=True).text, end="")
+"""
+
+
 class Token:
     """Runs the CLI with one credentials file and no socket."""
 
@@ -192,6 +203,24 @@ def main():
         )
         assert "CELL_APP_READY" in alpha_viewer.command("logs", "web")
         checked("exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint")
+
+        # The SDK reaches the same sandbox through a credentials file.
+        sdk = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                SDK_FLOW,
+                str(session.cell),
+                str(root / "alpha-alpha-member.json"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env={**session.environment, "PYTHONPATH": str(REPO / "sdk/python")},
+        )
+        assert sdk.returncode == 0 and sdk.stdout == "from-sdk\n", sdk
+        checked("the_python_sdk_runs_with_a_credentials_file")
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
         alpha_viewer.refused(

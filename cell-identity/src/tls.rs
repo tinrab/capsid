@@ -81,14 +81,11 @@ pub fn api_server(identity: &Identity, current: UnixMillis) -> Result<ServerConf
     let server_key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     // Clients check this name whatever address serves the API.
-    params.subject_alt_names = vec![SanType::DnsName(
-        controller_name(identity.node).try_into()?,
-    )];
+    params.subject_alt_names = vec![SanType::DnsName(controller_name(identity.node).try_into()?)];
     params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(
-        DnType::CommonName,
-        format!("cell-api-{}", identity.node),
-    );
+    params
+        .distinguished_name
+        .push(DnType::CommonName, format!("cell-api-{}", identity.node));
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];

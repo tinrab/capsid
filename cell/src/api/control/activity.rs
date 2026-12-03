@@ -94,9 +94,7 @@ mod tests {
     ) -> testing::Result<Caller> {
         let project = match grant {
             Grant::Project { project, .. } => Some(core.store.get_project(project)?),
-            Grant::Cluster => selected
-                .map(|id| core.store.get_project(id))
-                .transpose()?,
+            Grant::Cluster => selected.map(|id| core.store.get_project(id)).transpose()?,
         };
         Ok(Caller {
             principal: principal.clone(),
