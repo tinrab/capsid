@@ -328,7 +328,7 @@ impl ControllerStore {
             return Ok(state);
         }
 
-        let workload = workloads::find(&tx, target)?;
+        let workload = workloads::find(&tx, self.scope, target)?;
         let mut state = state(&tx, workload.id)?;
         apply(&tx, &workload, &mut state, &mutation.operation, now)?;
         put(&tx, workload.id, &state)?;
@@ -354,7 +354,7 @@ impl ControllerStore {
         now: &BootTime,
     ) -> Result<State, StoreError> {
         let tx = self.connection.write()?;
-        let workload = workloads::find(&tx, target)?;
+        let workload = workloads::find(&tx, self.scope, target)?;
         let control = queue_control(&tx, &workload)?;
         let mut state = state(&tx, workload.id)?;
         if state.authority.as_ref() != Some(&report.authority)

@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     DesiredState, Instance, WorkspaceId,
     volume::{self, Filesystem, Volume},
     workspace,
@@ -35,16 +35,17 @@ impl ControllerStore {
             },
         )?;
         if let Some(workspace) = replayed {
-            return find(&tx, workspace);
+            return find(&tx, None, workspace);
         }
 
-        check_catalogue(&tx, input.name.as_str())?;
-        let storage: Instance = records::find_named(&tx, &input.storage)?;
+        check_catalogue(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), input.name.as_str())?;
+        let storage: Instance = records::find_named(&tx, self.scope, &input.storage)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
         let uid = allocate_uid(&tx, &volume, &storage)?;
         let value = Workspace {
             id: WorkspaceId::new(),
+            project: storage.project,
             creation_request: input.request_id,
             name: input.name.clone(),
             storage: storage.id,
@@ -77,7 +78,11 @@ impl ControllerStore {
     }
 }
 
-fn check_catalogue(connection: &Connection, name: &str) -> Result<(), StoreError> {
+fn check_catalogue(
+    connection: &Connection,
+    project: ProjectId,
+    name: &str,
+) -> Result<(), StoreError> {
     records::ensure_capacity(
         connection,
         "SELECT COUNT(*) FROM workspaces",
@@ -87,8 +92,8 @@ fn check_catalogue(connection: &Connection, name: &str) -> Result<(), StoreError
     )?;
     if records::exists(
         connection,
-        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1)",
-        [name],
+        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)",
+        params![name, project],
     )? {
         return Err(StoreError::conflict("workspace name is already in use"));
     }
@@ -112,7 +117,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume,
                 "storage instance requires a writable quota volume mounted at /storage",
             )
         })?;
-    let volume = find_volume(connection, mount.volume)?;
+    let volume = find_volume(connection, None, mount.volume)?;
     if volume.spec.filesystem != Filesystem::Ext4Quota
         || volume.state != volume::State::Ready
         || volume.worker != storage.worker

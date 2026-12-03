@@ -9,7 +9,7 @@ use std::{
 
 use cell_host::secret::HostKey;
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{PendingReason, PreparationId, RegistryReference, RequestId, Runtime};
+use cell_model::{PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime};
 use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use cell_registry::{Credentials, RegistryOptions};
 use cell_store::{ControllerStore, PullJournal, reservation::Reservations};
@@ -45,6 +45,10 @@ pub struct PullRequest {
 
     #[serde(default)]
     pub runtime: Runtime,
+
+    // The daemon sets this from the caller; a client's value is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,13 +96,14 @@ pub fn registry_options(
 pub(crate) fn registry_login(
     store: &ControllerStore,
     key: Option<&HostKey>,
+    project: ProjectId,
     reference: &RegistryReference,
 ) -> Result<Option<Credentials>> {
     let Some(key) = key else {
         return Ok(None);
     };
     Ok(store
-        .resolve_registry_login(key, reference.registry())?
+        .resolve_registry_login(key, project, reference.registry())?
         .map(|(username, password)| Credentials {
             username,
             password: Zeroizing::new(password.expose().to_vec()),

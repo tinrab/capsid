@@ -711,7 +711,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     )?;
     let tx = store.connection.write()?;
     for index in 0..25 {
-        record_event(&tx, "small", json!(index), UnixMillis::from_ms(1))?;
+        record_event(&tx, ProjectId::DEFAULT, "small", json!(index), UnixMillis::from_ms(1))?;
     }
     tx.commit()?;
     let page = store.read_ledger(ledger.id, Query::default())?;

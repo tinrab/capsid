@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use cell_host::secret::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
-use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata};
+use cell_model::{ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -14,7 +14,7 @@ use super::{
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
 
 const PUT_SECRET: &str = "
-    INSERT INTO managed_secrets (id, name, revision) VALUES (?1, ?2, ?3)
+    INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -52,11 +52,15 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
     }
 }
 
-fn metadata(connection: &Connection, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
+pub(crate) fn metadata(
+    connection: &Connection,
+    project: ProjectId,
+    name: &str,
+) -> Result<Option<SecretMetadata>, StoreError> {
     let row = connection
         .query_row(
-            "SELECT id, revision FROM managed_secrets WHERE name = ?1",
-            [name],
+            "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2",
+            params![name, project],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()?;
@@ -77,16 +81,20 @@ fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMeta
     })
 }
 
+// With a project, a secret another project owns is unavailable.
 fn resolve(
     connection: &Connection,
     key: &HostKey,
     authority: Uuid,
+    project: Option<ProjectId>,
     reference: SecretReference,
 ) -> Result<Value, StoreError> {
     let envelope = connection
         .query_row(
-            "SELECT envelope FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2",
-            params![reference.id.to_string(), sql_revision(reference)?],
+            "SELECT r.envelope FROM managed_secret_revisions r
+             JOIN managed_secrets s ON s.id = r.secret
+             WHERE r.secret = ?1 AND r.revision = ?2 AND (?3 IS NULL OR s.project = ?3)",
+            params![reference.id.to_string(), sql_revision(reference)?, project],
             |row| row.get::<_, Vec<u8>>(0),
         )
         .optional()?
@@ -142,7 +150,7 @@ impl ControllerStore {
                 ));
             }
             for (name, reference) in bindings {
-                let value = resolve(&self.connection, key, authority, *reference)?;
+                let value = resolve(&self.connection, key, authority, self.scope, *reference)?;
                 environment.insert_secret(name, value.expose())?;
             }
         }
@@ -156,9 +164,12 @@ impl ControllerStore {
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
         let mut statement = self
             .connection
-            .prepare("SELECT name, id, revision FROM managed_secrets ORDER BY name")?;
+            .prepare(
+                "SELECT name, id, revision FROM managed_secrets
+                 WHERE ?1 IS NULL OR project = ?1 ORDER BY name",
+            )?;
         let rows = statement
-            .query_map([], |row| {
+            .query_map([self.scope], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -185,12 +196,14 @@ impl ControllerStore {
         }
 
         let authority = self.authority_epoch()?.0;
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
         let bound = check_key(&tx, key, authority)?;
         if let Some(receipt) = receipts::get::<Receipt>(&tx, RequestKind::ManagedSecret, request)? {
             if receipt.result.name != name
                 || receipt.expected != expected
-                || !resolve(&tx, key, authority, receipt.result.reference)?.matches(plaintext)
+                || !resolve(&tx, key, authority, Some(project), receipt.result.reference)?
+                    .matches(plaintext)
             {
                 return Err(StoreError::conflict(
                     "secret request ID was used with different input",
@@ -199,7 +212,7 @@ impl ControllerStore {
             return Ok(receipt.result);
         }
 
-        let current = metadata(&tx, name)?;
+        let current = metadata(&tx, project, name)?;
         let (id, revision) = match (current, expected) {
             (None, None) => (Uuid::new_v4(), 1),
             (Some(current), Some(expected)) if current.reference == expected => {
@@ -235,7 +248,10 @@ impl ControllerStore {
             )?;
         }
 
-        tx.execute(PUT_SECRET, params![id.to_string(), name, stored_revision])?;
+        tx.execute(
+            PUT_SECRET,
+            params![id.to_string(), name, stored_revision, project],
+        )?;
         tx.execute(
             "INSERT INTO managed_secret_revisions VALUES (?1, ?2, ?3)",
             params![id.to_string(), stored_revision, envelope],
@@ -251,12 +267,13 @@ impl ControllerStore {
 
     pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
         SECRET_NAME.validate(name)?;
-        metadata(&self.connection, name)
+        metadata(&self.connection, self.project(), name)
     }
 
     pub fn resolve_secret(
         &self,
         key: &HostKey,
+        project: Option<ProjectId>,
         reference: SecretReference,
     ) -> Result<Value, StoreError> {
         let authority = self.authority_epoch()?.0;
@@ -265,7 +282,7 @@ impl ControllerStore {
                 "managed secret key is not initialized",
             ));
         }
-        resolve(&self.connection, key, authority, reference)
+        resolve(&self.connection, key, authority, project, reference)
     }
 }
 

@@ -105,7 +105,7 @@ impl ControllerStore {
         let remaining = balances(&policy.limits, &grant.usage);
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
-            let Definition::Broker(route) = resolve(&tx, *reference)?.definition else {
+            let Definition::Broker(route) = resolve(&tx, None, *reference)?.definition else {
                 return Err(StoreError::conflict("invalid broker revision"));
             };
             let usage = grant.brokers.get(name).cloned().unwrap_or_default();

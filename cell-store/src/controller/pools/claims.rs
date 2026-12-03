@@ -208,7 +208,7 @@ impl ControllerStore {
             ));
         }
 
-        let record: Pool = records::find_named(&tx, target)?;
+        let record: Pool = records::find_named(&tx, self.scope, target)?;
         let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
         if request.wait_ms > pool::MAX_WAIT_MS
             || lease_ms == 0

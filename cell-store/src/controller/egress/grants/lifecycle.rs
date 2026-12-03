@@ -62,7 +62,7 @@ impl ControllerStore {
         let policy = policy(&self.connection, &grant)?;
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
-            let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition
+            let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
             else {
                 return Err(StoreError::conflict("invalid broker revision"));
             };
@@ -91,7 +91,7 @@ impl ControllerStore {
                 "execution has no restricted or brokered policy",
             ));
         };
-        validate_selection(&tx, instance.spec.egress)?;
+        validate_selection(&tx, instance.project, instance.spec.egress)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)",
@@ -102,7 +102,7 @@ impl ControllerStore {
             ));
         }
 
-        let Definition::Policy(policy) = resolve(&tx, reference)?.definition else {
+        let Definition::Policy(policy) = resolve(&tx, None, reference)?.definition else {
             return Err(StoreError::conflict("invalid restricted policy"));
         };
         let grant = Grant {
@@ -212,10 +212,10 @@ impl ControllerStore {
             .brokers
             .get(&route)
             .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-        let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition else {
+        let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition else {
             return Err(StoreError::conflict("invalid broker revision"));
         };
-        let value = self.resolve_secret(key, route.secret)?;
+        let value = self.resolve_secret(key, None, route.secret)?;
         if value.expose().is_empty()
             || value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES
             || !value.expose().iter().all(|byte| (33..=126).contains(byte))

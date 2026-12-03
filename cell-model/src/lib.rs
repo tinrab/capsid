@@ -1,3 +1,4 @@
+pub mod access;
 pub mod api;
 pub mod autoscale;
 pub mod bundle;
@@ -19,6 +20,7 @@ mod operation;
 pub mod pool;
 mod ports;
 pub mod private_network;
+pub mod project;
 pub mod publication;
 mod reference;
 pub mod relocation;
@@ -41,7 +43,8 @@ pub mod workspace;
 pub use cell_protocol::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
-    PreparationId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId,
+    PreparationId, ProjectId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId,
+    VolumeId,
     WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};

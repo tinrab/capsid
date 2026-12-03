@@ -124,6 +124,9 @@ pub enum Error {
     Unsupported(Cow<'static, str>),
 
     #[error("{0}")]
+    Denied(Cow<'static, str>),
+
+    #[error("{0}")]
     Internal(Cow<'static, str>),
 
     #[error("state record encoding")]
@@ -153,6 +156,10 @@ impl Error {
         Self::Invalid(message.into())
     }
 
+    pub fn denied(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Denied(message.into())
+    }
+
     pub fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
         Self::Unsupported(message.into())
     }
@@ -165,6 +172,7 @@ impl Error {
         match self {
             Self::Invalid(_) | Self::PolicyReference(_) => Category::InvalidInput,
             Self::Unsupported(_) => Category::Unsupported,
+            Self::Denied(_) => Category::PermissionDenied,
             Self::Internal(_) | Self::Encoding(_) => Category::Internal,
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_)

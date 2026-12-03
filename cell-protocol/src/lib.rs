@@ -37,7 +37,8 @@ pub use frame::{
 pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
-    PreparationId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId,
+    PreparationId, ProjectId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId,
+    VolumeId,
     WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};

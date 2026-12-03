@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     DesiredState, Instance, LedgerId, NAME, RequestId, Valid,
     ledger::{
         Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
@@ -56,9 +56,9 @@ impl Named for Ledger {
 
     const RESOURCE: Resource = Resource::Ledger;
 
-    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn ensure_ledger_capacity(connection: &Connection) -> Result<(), StoreError> {
@@ -73,7 +73,7 @@ fn ensure_ledger_capacity(connection: &Connection) -> Result<(), StoreError> {
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO ledgers (id, name, record) VALUES (?1, ?2, ?3)",
+        "INSERT INTO ledgers (id, name, record, project) VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
         params![ledger.id, ledger.name, records::encode(ledger)?],
     )?;
     Ok(())
@@ -93,12 +93,16 @@ pub(crate) fn events_name(workload: &str) -> String {
     format!("{workload}-events")
 }
 
-pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), StoreError> {
+pub(crate) fn ensure_events(
+    connection: &Connection,
+    project: ProjectId,
+    name: &str,
+) -> Result<(), StoreError> {
     NAME.validate(name)?;
     if records::exists(
         connection,
-        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1)",
-        [name],
+        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)",
+        params![name, project],
     )? {
         return Ok(());
     }
@@ -107,6 +111,7 @@ pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), S
 
     let ledger = Ledger {
         id: LedgerId::new(),
+        project,
         name: name.parse()?,
         limits: Default::default(),
         first: 1,
@@ -120,11 +125,12 @@ pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), S
 
 pub(crate) fn record_event(
     tx: &Transaction<'_>,
+    project: ProjectId,
     name: &str,
     data: Value,
     now: UnixMillis,
 ) -> Result<(), StoreError> {
-    let mut ledger = match records::find_named::<Ledger>(tx, name) {
+    let mut ledger = match records::find_named::<Ledger>(tx, Some(project), name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
         Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
         Err(error) => return Err(error),
@@ -252,10 +258,11 @@ impl ControllerStore {
             return Ok(ledger);
         }
 
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1)",
-            [spec.name.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)",
+            params![spec.name.as_str(), project],
         )? {
             return Err(StoreError::conflict("ledger name is already in use"));
         }
@@ -264,6 +271,7 @@ impl ControllerStore {
 
         let ledger = Ledger {
             id: LedgerId::new(),
+            project,
             name: spec.name.clone(),
             limits: spec.limits,
             first: 1,
@@ -289,13 +297,14 @@ impl ControllerStore {
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM ledgers WHERE name IS NOT NULL ORDER BY name",
-            [],
+            "SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+             ORDER BY name",
+            [self.scope],
         )
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger, StoreError> {
-        records::find_named(&self.connection, target)
+        records::find_named(&self.connection, self.scope, target)
     }
 
     pub fn remove_ledger(
@@ -319,7 +328,7 @@ impl ControllerStore {
             return Ok(ledger);
         }
 
-        let mut ledger: Ledger = records::find_named(&tx, target)?;
+        let mut ledger: Ledger = records::find_named(&tx, self.scope, target)?;
         if bound(&tx, &ledger)? {
             return Err(StoreError::conflict(
                 "ledger is still bound by a retained sandbox, pending run, or workload",
@@ -705,10 +714,14 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
     })
 }
 
-pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(), StoreError> {
+pub(crate) fn pin(
+    connection: &Connection,
+    project: ProjectId,
+    bindings: &mut [Binding],
+) -> Result<(), StoreError> {
     Binding::validate_all(bindings)?;
     for binding in bindings {
-        let ledger: Ledger = records::find_named(connection, binding.name.as_str())?;
+        let ledger: Ledger = records::find_named(connection, Some(project), binding.name.as_str())?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
             return Err(StoreError::conflict(format!(
                 "ledger {} no longer names its pinned ledger",
@@ -721,8 +734,12 @@ pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(
     Ok(())
 }
 
-pub(crate) fn check(connection: &Connection, bindings: &[Binding]) -> Result<(), StoreError> {
-    pin(connection, &mut bindings.to_vec())
+pub(crate) fn check(
+    connection: &Connection,
+    project: ProjectId,
+    bindings: &[Binding],
+) -> Result<(), StoreError> {
+    pin(connection, project, &mut bindings.to_vec())
 }
 
 fn bound(connection: &Connection, ledger: &Ledger) -> Result<bool, StoreError> {

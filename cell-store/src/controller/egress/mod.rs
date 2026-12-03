@@ -3,7 +3,7 @@ mod grants;
 use std::{mem, num::NonZeroU64};
 
 use cell_egress::access::{Definition, Entry, Policy};
-use cell_model::{EgressPolicy, NAME, PolicyReference, RequestId, Valid, Validate};
+use cell_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,22 +17,23 @@ use super::{
 const CURRENT: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
-    WHERE c.name = ?1";
+    WHERE c.name = ?1 AND c.project = ?2";
 
 const ENTRIES: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
-    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
+    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1) AND (?2 IS NULL OR c.project = ?2)
     ORDER BY c.name
     LIMIT 64";
 
 const SECRET_REVISION_EXISTS: &str = "
     SELECT EXISTS(
-        SELECT 1 FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2
+        SELECT 1 FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
+        WHERE r.secret = ?1 AND r.revision = ?2 AND s.project = ?3
     )";
 
 const PUT_CATALOG: &str = "
-    INSERT INTO egress_catalog VALUES (?1, ?2, ?3)
+    INSERT INTO egress_catalog (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +64,17 @@ fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
         .map_err(|_| StoreError::conflict("invalid network catalogue revision"))
 }
 
-fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry, StoreError> {
+// With a project, a revision another project owns is unavailable.
+fn resolve(
+    connection: &Connection,
+    project: Option<ProjectId>,
+    reference: PolicyReference,
+) -> Result<Entry, StoreError> {
     let entry: Entry = records::get(
         connection,
-        "SELECT record FROM egress_revisions WHERE id = ?1 AND revision = ?2",
-        params![reference.id.to_string(), revision(reference)?],
+        "SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
+         WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project = ?3)",
+        params![reference.id.to_string(), revision(reference)?, project],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
     entry.definition.validate()?;
@@ -81,23 +88,29 @@ fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry,
 
 pub(crate) fn validate_selection(
     connection: &Connection,
+    project: ProjectId,
     selection: EgressPolicy,
 ) -> Result<(), StoreError> {
     if let Some(reference) = selection.policy() {
-        let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
+        let Definition::Policy(policy) = resolve(connection, Some(project), reference)?.definition
+        else {
             return Err(StoreError::conflict(
                 "restricted and brokered egress require a policy revision, not a broker route",
             ));
         };
-        validate_brokers(connection, &policy)?;
+        validate_brokers(connection, Some(project), &policy)?;
     }
     Ok(())
 }
 
-fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), StoreError> {
+fn validate_brokers(
+    connection: &Connection,
+    project: Option<ProjectId>,
+    policy: &Policy,
+) -> Result<(), StoreError> {
     for reference in policy.brokers.values() {
         if !matches!(
-            resolve(connection, *reference)?.definition,
+            resolve(connection, project, *reference)?.definition,
             Definition::Broker(_)
         ) {
             return Err(StoreError::conflict(
@@ -108,8 +121,12 @@ fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), Stor
     Ok(())
 }
 
-fn current(connection: &Connection, name: &str) -> Result<Option<Entry>, StoreError> {
-    records::get(connection, CURRENT, [name])
+fn current(
+    connection: &Connection,
+    project: ProjectId,
+    name: &str,
+) -> Result<Option<Entry>, StoreError> {
+    records::get(connection, CURRENT, params![name, project])
 }
 
 fn previous(
@@ -124,7 +141,7 @@ fn previous(
 
 impl ControllerStore {
     pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
-        records::list(&self.connection, ENTRIES, [after])
+        records::list(&self.connection, ENTRIES, params![after, self.scope])
     }
 
     pub fn put_egress(
@@ -141,13 +158,14 @@ impl ControllerStore {
             expected,
             definition: Box::new(definition.clone()),
         };
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
         if let Some(result) = previous(&tx, request, &mutation)? {
             return Ok(result);
         }
 
         if let Definition::Policy(policy) = &definition {
-            validate_brokers(&tx, policy)?;
+            validate_brokers(&tx, Some(project), policy)?;
         }
 
         if let Definition::Broker(route) = &definition {
@@ -156,13 +174,13 @@ impl ControllerStore {
             if !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![route.secret.id.to_string(), secret_revision],
+                params![route.secret.id.to_string(), secret_revision, project],
             )? {
                 return Err(StoreError::conflict("broker secret revision unavailable"));
             }
         }
 
-        let reference = match (current(&tx, name)?, expected) {
+        let reference = match (current(&tx, project, name)?, expected) {
             (None, None) => PolicyReference {
                 id: Uuid::new_v4(),
                 revision: NonZeroU64::MIN,
@@ -196,7 +214,7 @@ impl ControllerStore {
         };
         tx.execute(
             PUT_CATALOG,
-            params![reference.id.to_string(), name, revision(reference)?],
+            params![reference.id.to_string(), name, revision(reference)?, project],
         )?;
         tx.execute(
             "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)",
@@ -216,11 +234,11 @@ impl ControllerStore {
     }
 
     pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
-        resolve(&self.connection, reference)
+        resolve(&self.connection, self.scope, reference)
     }
 
     pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>, StoreError> {
-        current(&self.connection, name)
+        current(&self.connection, self.project(), name)
     }
 
     pub fn remove_egress(
@@ -234,7 +252,7 @@ impl ControllerStore {
             return Ok(result);
         }
 
-        let entry = resolve(&tx, reference)?;
+        let entry = resolve(&tx, self.scope, reference)?;
         let changed = tx.execute(
             "UPDATE egress_catalog SET name = NULL WHERE id = ?1 AND revision = ?2 AND name IS NOT NULL",
             params![reference.id.to_string(), revision(reference)?],

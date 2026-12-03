@@ -201,6 +201,8 @@ pub struct Volume {
 
     pub id: VolumeId,
 
+    pub project: crate::ProjectId,
+
     pub request_id: RequestId,
 
     pub attempt: AttemptId,

@@ -27,7 +27,7 @@ impl ControllerStore {
             return find_by_id(&tx, workload);
         }
 
-        let mut workload = find(&tx, target)?;
+        let mut workload = find(&tx, self.scope, target)?;
         job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
             jobs::deleting(&tx, &workload)?;

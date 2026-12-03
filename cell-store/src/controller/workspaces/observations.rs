@@ -111,7 +111,7 @@ impl ControllerStore {
         message: String,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, id)?;
+        let mut value = find(&tx, None, id)?;
         if value.state != *expected || find_instance(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
@@ -132,7 +132,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, id)?;
+        let mut value = find(&tx, None, id)?;
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -151,7 +151,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, id)?;
+        let mut value = find(&tx, None, id)?;
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -180,7 +180,7 @@ impl ControllerStore {
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
-        let workspace = find(&tx, value.workspace)?;
+        let workspace = find(&tx, None, value.workspace)?;
         if value.execution.id != grant
             || value.execution.grant != Grant::Reserved
             || value.intent != Intent::Attached
@@ -218,7 +218,7 @@ impl ControllerStore {
                 value.execution.mount = MountState::Detached;
             }
         } else {
-            let workspace = find(&tx, value.workspace)?;
+            let workspace = find(&tx, None, value.workspace)?;
             if value.execution.grant
                 != (Grant::Granting {
                     storage_attempt: attempt,
@@ -261,7 +261,7 @@ impl ControllerStore {
         let Grant::Active { storage_attempt } = value.execution.grant else {
             return Ok(false);
         };
-        let workspace = find(&tx, value.workspace)?;
+        let workspace = find(&tx, None, value.workspace)?;
         if !current_storage(&tx, &workspace, storage_attempt)? {
             return Ok(false);
         }

@@ -184,6 +184,8 @@ pub struct Service {
 pub struct Network {
     pub id: NetworkId,
 
+    pub project: crate::ProjectId,
+
     pub name: DnsLabel,
 
     pub services: Vec<Service>,
@@ -362,6 +364,7 @@ mod tests {
             ports: vec![5432.try_into()?],
         };
         let network = Network {
+            project: crate::ProjectId::DEFAULT,
             id,
             name: "app".parse()?,
             services: vec![service],

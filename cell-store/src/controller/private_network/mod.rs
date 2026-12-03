@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
-use cell_model::{
+use cell_model::{ProjectId, 
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
     ServiceId, Valid, private_network,
     private_network::{
@@ -47,10 +47,10 @@ impl Named for Network {
     const RESOURCE: Resource = Resource::PrivateNetwork;
 
     const BY_ID: &'static str =
-        "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1";
+        "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
 
     const BY_NAME: &'static str =
-        "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1";
+        "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Clone, Copy, Default)]
@@ -68,10 +68,11 @@ enum Receipt {
 
 pub(crate) fn validate_attachment(
     connection: &Connection,
+    project: ProjectId,
     attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
-        records::find_named::<Network>(connection, attachment.network)?
+        records::find_named::<Network>(connection, Some(project), attachment.network)?
             .validate_attachment(attachment)?;
     }
     Ok(())
@@ -362,14 +363,15 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<NetworkId>>,
     ) -> Result<Network, StoreError> {
-        records::find_named(&self.connection, target)
+        records::find_named(&self.connection, self.scope, target)
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM private_networks WHERE name IS NOT NULL ORDER BY name",
-            [],
+            "SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+             ORDER BY name",
+            [self.scope],
         )
     }
 
@@ -377,7 +379,7 @@ impl ControllerStore {
         &self,
         attachment: Option<&Attachment>,
     ) -> Result<(), StoreError> {
-        validate_attachment(&self.connection, attachment)
+        validate_attachment(&self.connection, self.project(), attachment)
     }
 
     pub fn create_private_network(
@@ -399,10 +401,11 @@ impl ControllerStore {
             return Ok(network);
         }
 
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1)",
-            [spec.name.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)",
+            params![spec.name.as_str(), project],
         )? {
             return Err(StoreError::conflict(
                 "private network name is already in use",
@@ -449,12 +452,14 @@ impl ControllerStore {
         }
 
         let network = Network {
+            project,
             id: NetworkId::new(),
             name: spec.name.clone(),
             services,
         };
         tx.execute(
-            "INSERT INTO private_networks (id, name, record) VALUES (?1, ?2, ?3)",
+            "INSERT INTO private_networks (id, name, record, project)
+             VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
             params![network.id, spec.name.as_str(), records::encode(&network)?],
         )?;
         let receipt = Receipt::Create {
@@ -487,7 +492,7 @@ impl ControllerStore {
             return Ok(network);
         }
 
-        let network: Network = records::find_named(&tx, target)?;
+        let network: Network = records::find_named(&tx, self.scope, target)?;
         let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
         let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
         let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;

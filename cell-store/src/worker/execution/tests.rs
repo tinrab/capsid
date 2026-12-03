@@ -519,6 +519,7 @@ fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Resul
 #[test]
 fn test_a_workers_checkpoint_copy_gives_way_to_a_record_that_asks_for_the_next_step() {
     let record = |state, export| Checkpoint {
+        project: cell_model::ProjectId::DEFAULT,
         last_error: None,
         id: uuid::Uuid::nil(),
         name: None,

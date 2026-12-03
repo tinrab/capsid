@@ -153,6 +153,7 @@ impl ControllerStore {
             StoreError::busy("worker volume catalogue is full, including retained removal records"),
         )?;
         let new = Volume {
+            project: old.project,
             worker: Some(node),
             source: Some(Source::Volume { id: old.id }),
             moving: None,
@@ -189,7 +190,7 @@ impl ControllerStore {
     // The worker that holds a moving volume finished uploading it.
     pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, id)?;
+        let mut volume = find_volume(&tx, None, id)?;
         match &mut volume.moving {
             Some(moving) if moving.export == Export::Requested => {
                 moving.export = Export::Ready;
@@ -235,7 +236,7 @@ impl ControllerStore {
                 continue;
             };
             let restore = target.restore;
-            let mut new = find_volume(&tx, target.to)?;
+            let mut new = find_volume(&tx, None, target.to)?;
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready) => {
                     if restore {

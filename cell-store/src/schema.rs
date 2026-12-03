@@ -14,13 +14,16 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS instances (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         creation_request TEXT UNIQUE NOT NULL,
         worker TEXT,
         attempt TEXT NOT NULL,
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS instances_project ON instances(project);
     CREATE INDEX IF NOT EXISTS instances_attempt ON instances(attempt);
     CREATE INDEX IF NOT EXISTS instances_worker ON instances(worker, state);
     CREATE TABLE IF NOT EXISTS operations (
@@ -39,9 +42,12 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS run_intents (
         request TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        record TEXT NOT NULL
+        project TEXT NOT NULL,
+        name TEXT,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS run_intents_project ON run_intents(project);
     CREATE TABLE IF NOT EXISTS copy_requests (
         request TEXT PRIMARY KEY,
         instance TEXT NOT NULL REFERENCES instances(id),
@@ -56,19 +62,25 @@ const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS attempt_history_instance ON attempt_history(instance);
     CREATE TABLE IF NOT EXISTS volumes (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         worker TEXT,
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS volumes_project ON volumes(project);
     CREATE INDEX IF NOT EXISTS volumes_worker ON volumes(worker, state);
     CREATE TABLE IF NOT EXISTS volume_backups (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         volume TEXT NOT NULL,
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS volume_backups_project ON volume_backups(project);
     CREATE INDEX IF NOT EXISTS volume_backups_volume ON volume_backups(volume, state);
     CREATE TABLE IF NOT EXISTS completion_logs (
         instance TEXT PRIMARY KEY REFERENCES instances(id),
@@ -77,12 +89,15 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS workloads (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         state TEXT NOT NULL,
         revision TEXT NOT NULL,
         job TEXT,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS workloads_project ON workloads(project);
     CREATE TABLE IF NOT EXISTS workload_revisions (
         id TEXT PRIMARY KEY,
         workload TEXT NOT NULL REFERENCES workloads(id),
@@ -108,9 +123,12 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS private_networks (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        record TEXT NOT NULL
+        project TEXT NOT NULL,
+        name TEXT,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS private_networks_project ON private_networks(project);
     CREATE TABLE IF NOT EXISTS private_service_addresses (
         number INTEGER PRIMARY KEY AUTOINCREMENT,
         service TEXT NOT NULL UNIQUE
@@ -138,11 +156,14 @@ const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS remote_management_request ON remote_management(instance, request);
     CREATE TABLE IF NOT EXISTS checkpoints (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         instance TEXT NOT NULL REFERENCES instances(id),
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS checkpoints_project ON checkpoints(project);
     CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance, state);
     CREATE INDEX IF NOT EXISTS checkpoints_state ON checkpoints(state);
     CREATE TABLE IF NOT EXISTS relocations (
@@ -155,19 +176,25 @@ const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS relocations_instance ON relocations(instance, state);
     CREATE TABLE IF NOT EXISTS templates (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         instance TEXT NOT NULL REFERENCES instances(id),
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS templates_project ON templates(project);
     CREATE INDEX IF NOT EXISTS templates_source ON templates(instance, state);
     CREATE INDEX IF NOT EXISTS templates_state ON templates(state);
     CREATE TABLE IF NOT EXISTS sandbox_pools (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         template TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS sandbox_pools_project ON sandbox_pools(project);
     CREATE INDEX IF NOT EXISTS sandbox_pools_template ON sandbox_pools(template);
     CREATE TABLE IF NOT EXISTS pool_members (
         request TEXT PRIMARY KEY,
@@ -195,9 +222,12 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS lost_workers (node TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS job_groups (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        record TEXT NOT NULL
+        project TEXT NOT NULL,
+        name TEXT,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS job_groups_project ON job_groups(project);
     CREATE TABLE IF NOT EXISTS job_group_members (
         workload TEXT PRIMARY KEY REFERENCES workloads(id),
         group_id TEXT NOT NULL REFERENCES job_groups(id),
@@ -213,12 +243,15 @@ const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id, queue_order);
     CREATE TABLE IF NOT EXISTS workspaces (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
+        project TEXT NOT NULL,
+        name TEXT,
         storage TEXT NOT NULL REFERENCES instances(id),
         volume TEXT NOT NULL,
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project);
     CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
     CREATE INDEX IF NOT EXISTS workspace_volume ON workspaces(volume) WHERE state <> 'removed';
     CREATE TABLE IF NOT EXISTS workspace_attachments (
@@ -249,8 +282,10 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS managed_secrets (
         id TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
-        revision INTEGER NOT NULL CHECK(revision > 0)
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        UNIQUE(project, name)
     );
     CREATE TABLE IF NOT EXISTS managed_secret_revisions (
         secret TEXT NOT NULL REFERENCES managed_secrets(id),
@@ -263,15 +298,20 @@ const CONTROLLER: &str = "
         record TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS registry_logins (
-        registry TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        registry TEXT NOT NULL,
         username TEXT NOT NULL,
-        secret TEXT NOT NULL
+        secret TEXT NOT NULL,
+        PRIMARY KEY(project, registry)
     );
     CREATE TABLE IF NOT EXISTS egress_catalog (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        revision INTEGER NOT NULL CHECK(revision > 0)
+        project TEXT NOT NULL,
+        name TEXT,
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS egress_catalog_project ON egress_catalog(project);
     CREATE TABLE IF NOT EXISTS egress_revisions (
         id TEXT NOT NULL REFERENCES egress_catalog(id),
         revision INTEGER NOT NULL CHECK(revision > 0),
@@ -301,9 +341,12 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS ledgers (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        record TEXT NOT NULL
+        project TEXT NOT NULL,
+        name TEXT,
+        record TEXT NOT NULL,
+        UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS ledgers_project ON ledgers(project);
     CREATE TABLE IF NOT EXISTS ledger_entries (
         ledger TEXT NOT NULL REFERENCES ledgers(id),
         position INTEGER NOT NULL,
@@ -321,7 +364,28 @@ const CONTROLLER: &str = "
         parent TEXT NOT NULL,
         name TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);";
+    CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);
+    CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS api_tokens (
+        id TEXT PRIMARY KEY,
+        project TEXT,
+        name TEXT NOT NULL,
+        secret_sha256 TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS api_tokens_project ON api_tokens(project);
+    CREATE TABLE IF NOT EXISTS activity (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        project TEXT,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS activity_project ON activity(project, sequence);
+    CREATE INDEX IF NOT EXISTS activity_at ON activity(at);";
 
 const REGISTRY: &str = "
     CREATE TABLE IF NOT EXISTS identity (

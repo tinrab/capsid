@@ -136,6 +136,8 @@ pub enum State {
 pub struct Ledger {
     pub id: LedgerId,
 
+    pub project: crate::ProjectId,
+
     pub name: Name,
 
     pub limits: Limits,
@@ -404,6 +406,7 @@ mod tests {
     #[test]
     fn test_entries_count_the_retained_window() -> Result {
         let ledger = Ledger {
+            project: crate::ProjectId::DEFAULT,
             id: LedgerId::new(),
             name: "orders".parse()?,
             limits: Limits::default(),

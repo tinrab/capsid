@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use cell_model::{
+use cell_model::{ProjectId, 
     Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
     workspace::AttachRequest,
 };
@@ -22,13 +22,14 @@ const WORKLOAD_REFERENCES: &str = "
 
 pub(crate) fn resolve(
     connection: &Connection,
+    project: ProjectId,
     requests: &[WorkspaceMountRequest],
 ) -> Result<Vec<WorkspaceMount>, StoreError> {
     WorkspaceMountRequest::validate_all(requests)?;
     requests
         .iter()
         .map(|request| {
-            let workspace = find(connection, &request.workspace)?;
+            let workspace = find(connection, Some(project), &request.workspace)?;
             if workspace.state != State::Ready {
                 return Err(StoreError::conflict("declared workspace is not ready"));
             }
@@ -43,12 +44,13 @@ pub(crate) fn resolve(
 
 pub(crate) fn validate(
     connection: &Connection,
+    project: ProjectId,
     mounts: &[WorkspaceMount],
     blocks: &[cell_model::VolumeMount],
 ) -> Result<(), StoreError> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
-        if find(connection, mount.workspace)?.state != State::Ready {
+        if find(connection, Some(project), mount.workspace)?.state != State::Ready {
             return Err(StoreError::conflict("declared workspace is not ready"));
         }
         if blocks
@@ -67,6 +69,7 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
     for mount in &instance.spec.workspaces {
         let value = attach(
             connection,
+            Some(instance.project),
             &mount.workspace.to_string(),
             AttachRequest {
                 request_id: RequestId::internal(),

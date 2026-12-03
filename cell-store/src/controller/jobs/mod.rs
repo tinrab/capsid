@@ -303,7 +303,7 @@ fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: &Boot
 
 impl ControllerStore {
     pub fn find_job_run(&self, target: &str, id: JobRunId) -> Result<Run, StoreError> {
-        let workload = workloads::find(&self.connection, target)?;
+        let workload = workloads::find(&self.connection, self.scope, target)?;
         let run = find(&self.connection, id)?;
         if run.workload != workload.id {
             return Err(StoreError::conflict("job run belongs to another workload"));
@@ -312,7 +312,7 @@ impl ControllerStore {
     }
 
     pub fn list_job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
-        let workload = workloads::find(&self.connection, target)?;
+        let workload = workloads::find(&self.connection, self.scope, target)?;
         if workload.job.is_none() {
             return Err(StoreError::conflict(
                 "workload is a service, not a finite job",
@@ -363,7 +363,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = workloads::find(&tx, target)?;
+        let mut workload = workloads::find(&tx, self.scope, target)?;
         let current = find(
             &tx,
             workload

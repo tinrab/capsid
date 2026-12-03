@@ -186,6 +186,8 @@ pub struct Instance {
 
     pub id: InstanceId,
 
+    pub project: crate::ProjectId,
+
     pub attempt: AttemptId,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

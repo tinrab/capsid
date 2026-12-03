@@ -31,6 +31,8 @@ pub enum State {
 pub struct Backup {
     pub id: BackupId,
 
+    pub project: crate::ProjectId,
+
     pub request_id: RequestId,
 
     pub name: Option<String>,

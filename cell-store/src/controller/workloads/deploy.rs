@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     JobRunId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     run::RunSource,
     workload::{
@@ -27,14 +27,15 @@ const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS N
 
 fn template_mounts(
     connection: &Connection,
+    project: ProjectId,
     template: &Template,
 ) -> Result<Vec<VolumeMount>, StoreError> {
-    let mounts = resolve_mounts(connection, &template.launch.mounts)?;
+    let mounts = resolve_mounts(connection, project, &template.launch.mounts)?;
     let target = match &template.placement {
         Placement::Local => None,
         Placement::Cluster { .. } => match mounts.first() {
             Some(mount) => Some(
-                find_volume(connection, mount.volume.to_string())?
+                find_volume(connection, Some(project), mount.volume.to_string())?
                     .worker
                     .ok_or_else(|| {
                         StoreError::conflict(
@@ -45,23 +46,24 @@ fn template_mounts(
             None => None,
         },
     };
-    validate_placed_mounts(connection, &mounts, target)?;
+    validate_placed_mounts(connection, project, &mounts, target)?;
     Ok(mounts)
 }
 
 pub(crate) fn insert_revision(
     connection: &Connection,
+    project: ProjectId,
     id: RevisionId,
     workload: WorkloadId,
     template: &Template,
 ) -> Result<(), StoreError> {
-    ledgers::check(connection, &template.launch.ledgers)?;
+    ledgers::check(connection, project, &template.launch.ledgers)?;
     let revision = Revision {
-        workspaces: declarations::resolve(connection, &template.launch.workspaces)?,
+        workspaces: declarations::resolve(connection, project, &template.launch.workspaces)?,
         id,
         workload,
         spec: template.clone(),
-        mounts: template_mounts(connection, template)?,
+        mounts: template_mounts(connection, project, template)?,
     };
     connection.execute(
         "INSERT INTO workload_revisions (id, workload, record) VALUES (?1, ?2, ?3)",
@@ -73,6 +75,7 @@ pub(crate) fn insert_revision(
 
 fn replayed_deployment(
     connection: &Connection,
+    project: ProjectId,
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
@@ -90,6 +93,14 @@ fn replayed_deployment(
         },
     )?
     .map(|workload| find_by_id(connection, workload))
+    .transpose()?
+    .map(|workload| {
+        if workload.project == project {
+            Ok(workload)
+        } else {
+            Err(RequestKind::Workload.reused())
+        }
+    })
     .transpose()
 }
 
@@ -147,12 +158,13 @@ fn replayed_rollback(
 
 fn admit_deployment(
     tx: &Transaction<'_>,
+    project: ProjectId,
     spec: &Spec,
     source: Option<&RunSource>,
 ) -> Result<(), StoreError> {
-    egress::validate_selection(tx, spec.template.launch.egress)?;
+    egress::validate_selection(tx, project, spec.template.launch.egress)?;
     if spec.template.events {
-        ledgers::ensure_events(tx, &ledgers::events_name(&spec.template.name))?;
+        ledgers::ensure_events(tx, project, &ledgers::events_name(&spec.template.name))?;
     }
 
     if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
@@ -161,7 +173,7 @@ fn admit_deployment(
         ));
     }
 
-    private_network::validate_attachment(tx, spec.template.launch.private_network.as_ref())
+    private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
 fn redeclare(
@@ -195,7 +207,7 @@ fn redeclare(
         autoscale_queue::supersede(tx, workload.id, "template updated")?;
         validate_template_change(tx, &workload, &current.spec, &spec.template, replicas)?;
         let next = RevisionId::new();
-        insert_revision(tx, next, workload.id, &spec.template)?;
+        insert_revision(tx, workload.project, next, workload.id, &spec.template)?;
         workload.revision = next;
         workload.template_generation = increment(workload.template_generation)?;
         workload.generation = increment(workload.generation)?;
@@ -209,7 +221,7 @@ fn redeclare(
     Ok(workload)
 }
 
-fn declare(tx: &Transaction<'_>, spec: &Spec) -> Result<Workload, StoreError> {
+fn declare(tx: &Transaction<'_>, project: ProjectId, spec: &Spec) -> Result<Workload, StoreError> {
     records::ensure_capacity(
         tx,
         DECLARED_WORKLOADS,
@@ -218,6 +230,7 @@ fn declare(tx: &Transaction<'_>, spec: &Spec) -> Result<Workload, StoreError> {
         StoreError::busy("local workload capacity is full"),
     )?;
     let workload = Workload {
+        project,
         failover: spec.failover,
         generation: 1,
         template_generation: 1,
@@ -232,7 +245,7 @@ fn declare(tx: &Transaction<'_>, spec: &Spec) -> Result<Workload, StoreError> {
         desired_replicas: spec.replicas,
     };
     insert(tx, &workload)?;
-    insert_revision(tx, workload.revision, workload.id, &spec.template)?;
+    insert_revision(tx, project, workload.revision, workload.id, &spec.template)?;
     jobs::insert_initial(tx, &workload)?;
     Ok(workload)
 }
@@ -251,22 +264,23 @@ fn accept_source(
 
 pub fn deploy_with_source(
     tx: &Transaction<'_>,
+    project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
     source: Option<&RunSource>,
 ) -> Result<Workload, StoreError> {
     let spec = spec.into_inner();
-    if let Some(workload) = replayed_deployment(tx, id, &spec)? {
+    if let Some(workload) = replayed_deployment(tx, project, id, &spec)? {
         return Ok(workload);
     }
 
-    admit_deployment(tx, &spec, source)?;
-    let mut workload = match find(tx, &spec.template.name) {
+    admit_deployment(tx, project, &spec, source)?;
+    let mut workload = match find(tx, Some(project), &spec.template.name) {
         Ok(old) => redeclare(tx, old, &spec)?,
         Err(StoreError::NotFound {
             resource: Resource::Workload,
             ..
-        }) => declare(tx, &spec)?,
+        }) => declare(tx, project, &spec)?,
         Err(error) => return Err(error),
     };
     if let Some(source) = source {
@@ -332,7 +346,7 @@ impl ControllerStore {
         id: RequestId,
         spec: &Spec,
     ) -> Result<Option<Workload>, StoreError> {
-        replayed_deployment(&self.connection, id, spec)
+        replayed_deployment(&self.connection, self.project(), id, spec)
     }
 
     pub fn deploy_workload(
@@ -350,7 +364,7 @@ impl ControllerStore {
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        let workload = deploy_with_source(&tx, id, spec, source.as_ref())?;
+        let workload = deploy_with_source(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), id, spec, source.as_ref())?;
         tx.commit()?;
         Ok(workload)
     }
@@ -375,7 +389,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, target)?;
+        let mut workload = find(&tx, self.scope, target)?;
         scale_in_transaction(&tx, &mut workload, replicas)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(
@@ -404,7 +418,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, target)?;
+        let mut workload = find(&tx, self.scope, target)?;
         let prior = revision(&tx, selected)?;
         let template = rollback_template(&tx, &workload, &prior)?;
         let current = revision(&tx, workload.revision)?;

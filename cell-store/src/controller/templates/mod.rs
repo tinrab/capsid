@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
     WorkloadId,
     run::RunSource,
@@ -68,10 +68,11 @@ const WORKER_CAPTURES: &str = "
     WHERE instance = ?1 AND state = 'creating'
     ORDER BY rowid";
 
-const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)";
+const NAME_IN_USE: &str =
+    "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1 AND project = ?2)";
 
-const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record)
-    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
+const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const LIVE_TEMPLATES: &str = "SELECT COUNT(*) FROM templates WHERE state <> 'deleted'";
 
@@ -80,9 +81,9 @@ impl Named for Template {
 
     const RESOURCE: Resource = Resource::Template;
 
-    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,7 +101,7 @@ enum Receipt {
 }
 
 fn find_template(connection: &Connection, id: TemplateId) -> Result<Template, StoreError> {
-    records::find(connection, Template::BY_ID, [id], Resource::Template, id)
+    records::find_id::<Template>(connection, &id)
 }
 
 fn save(connection: &Connection, record: &Template) -> Result<(), StoreError> {
@@ -244,6 +245,7 @@ fn new_template(request: &CreateRequest, instance: Instance, reservation: u64) -
     process.readiness = None;
     Template {
         id: TemplateId::new(),
+        project: instance.project,
         name: request.name.clone(),
         request_id: request.request_id,
         instance: instance.id,
@@ -266,8 +268,8 @@ impl ControllerStore {
     pub fn list_templates(&self) -> Result<Vec<Template>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM templates ORDER BY rowid",
-            [],
+            "SELECT record FROM templates WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
+            [self.scope],
         )
     }
 
@@ -279,7 +281,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<TemplateId>>,
     ) -> Result<Template, StoreError> {
-        records::find_named(&self.connection, target)
+        records::find_named(&self.connection, self.scope, target)
     }
 
     pub fn inspect_template(
@@ -287,7 +289,7 @@ impl ControllerStore {
         target: impl Into<Target<TemplateId>>,
     ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let record: Template = records::find_named(&tx, target)?;
+        let record: Template = records::find_named(&tx, self.scope, target)?;
         let revision_consumers = revision_consumers(&tx, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
             .iter()
@@ -343,12 +345,12 @@ impl ControllerStore {
         validate_create_request(request)?;
         let tx = self.connection.write()?;
         if let Some(name) = &request.name
-            && records::exists(&tx, NAME_IN_USE, [name])?
+            && records::exists(&tx, NAME_IN_USE, params![name, self.scope.unwrap_or(ProjectId::DEFAULT)])?
         {
             return Err(StoreError::conflict("template name is already in use"));
         }
 
-        let instance: Instance = records::find_named(&tx, &request.instance)?;
+        let instance: Instance = records::find_named(&tx, self.scope, &request.instance)?;
         check_source(&tx, &instance)?;
         check_capacity(&tx, reservation)?;
         let record = new_template(request, instance, reservation);
@@ -399,7 +401,7 @@ impl ControllerStore {
             return find_template(&tx, template);
         }
 
-        let mut record: Template = records::find_named(&tx, target)?;
+        let mut record: Template = records::find_named(&tx, self.scope, target)?;
         if record.deletion_request.is_some() {
             return Err(StoreError::conflict(
                 "template deletion already accepted; retry its retained deletion request ID",

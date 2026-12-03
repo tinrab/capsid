@@ -136,7 +136,7 @@ impl ControllerStore {
         target: impl Into<Target<JobGroupId>>,
     ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let group = find(&tx, target)?;
+        let group = find(&tx, self.scope, target)?;
         let values = members(&tx, Some(group.id))?
             .into_iter()
             .map(|member| inspect_member(&tx, &group, member))
@@ -175,7 +175,7 @@ impl ControllerStore {
             return find_by_id(&tx, group);
         }
 
-        let mut group = find(&tx, target)?;
+        let mut group = find(&tx, self.scope, target)?;
         if matches!(group.state, State::Removing | State::Removed) {
             return Err(StoreError::conflict("group removal is already in progress"));
         }
@@ -263,7 +263,7 @@ impl ControllerStore {
             return find_by_id(&tx, group);
         }
 
-        let mut group = find(&tx, target)?;
+        let mut group = find(&tx, self.scope, target)?;
         for member in members(&tx, Some(group.id))? {
             let workload = workloads::find_by_id(&tx, member.workload)?;
             let run = jobs::find(

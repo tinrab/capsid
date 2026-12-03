@@ -88,6 +88,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
         request_id: args.request.announce("pull", json),
         reference: args.image,
         runtime: args.runtime,
+        project: None,
     };
     let first = client.post(route::IMAGE_PULLS, &request).await?;
     let path = route::image_pull(request.request_id);

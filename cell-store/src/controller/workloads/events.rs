@@ -155,7 +155,7 @@ pub(crate) fn record_changes(
     let name = events_name(&new.name);
     let now = tx.clock().wall();
     for event in events {
-        record_event(tx, &name, serde_json::to_value(event)?, now)?;
+        record_event(tx, new.project, &name, serde_json::to_value(event)?, now)?;
     }
     Ok(())
 }

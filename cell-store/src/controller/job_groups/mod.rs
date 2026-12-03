@@ -2,7 +2,7 @@ mod dispatch;
 mod manage;
 mod submit;
 
-use cell_model::{
+use cell_model::{ProjectId, 
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
     job::group::{self, Group, State},
     workload::{Spec, Workload},
@@ -121,9 +121,9 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str = "SELECT record FROM job_groups WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM job_groups WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 fn insert_receipt(
@@ -146,13 +146,14 @@ fn insert_receipt(
 
 pub fn find(
     connection: &Connection,
+    scope: Option<ProjectId>,
     target: impl Into<Target<JobGroupId>>,
 ) -> Result<Group, StoreError> {
-    records::find_named(connection, target)
+    records::find_named(connection, scope, target)
 }
 
 fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group, StoreError> {
-    records::find(connection, Group::BY_ID, [id], Resource::JobGroup, id)
+    records::find_id::<Group>(connection, &id)
 }
 
 pub fn save(connection: &Connection, group: &Group) -> Result<(), StoreError> {
@@ -375,14 +376,14 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<JobGroupId>>,
     ) -> Result<Group, StoreError> {
-        find(&self.connection, target)
+        find(&self.connection, self.scope, target)
     }
 
     pub fn list_job_groups(&self) -> Result<Vec<Group>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM job_groups WHERE name IS NOT NULL ORDER BY rowid",
-            [],
+            "SELECT record FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
+            [self.scope],
         )
     }
 }

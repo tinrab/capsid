@@ -93,7 +93,13 @@ identity!(
     TemplateId,
     PoolId,
     LeaseId,
+    ProjectId,
 );
+
+impl ProjectId {
+    // Every store has the `default` project under this fixed ID.
+    pub const DEFAULT: Self = Self(Uuid::from_u128(1));
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTag {

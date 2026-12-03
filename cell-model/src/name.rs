@@ -21,10 +21,22 @@ pub struct NameRule {
 
     uuid: bool,
 
+    lowercase: bool,
+
     message: &'static str,
 }
 
 impl NameRule {
+    pub const fn dns_label(message: &'static str) -> Self {
+        Self {
+            max_len: MAX_NAME_LEN,
+            punctuation: b"-",
+            uuid: false,
+            lowercase: true,
+            message,
+        }
+    }
+
     pub fn validate(&self, value: &str) -> Result<()> {
         let bytes = value.as_bytes();
         if bytes.is_empty()
@@ -34,6 +46,7 @@ impl NameRule {
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || self.punctuation.contains(byte))
             || (!self.uuid && Uuid::parse_str(value).is_ok())
+            || (self.lowercase && bytes.iter().any(u8::is_ascii_uppercase))
         {
             return Err(Error::invalid(self.message));
         }
@@ -45,6 +58,7 @@ pub const NAME: NameRule = NameRule {
     max_len: MAX_NAME_LEN,
     punctuation: b"-_",
     uuid: false,
+    lowercase: false,
     message: "names require 1 to 63 letters, digits, hyphens, or underscores, start with a letter or digit, and cannot be UUIDs",
 };
 
@@ -52,6 +66,7 @@ pub const SELECTOR: NameRule = NameRule {
     max_len: MAX_SELECTOR_LEN,
     punctuation: b"-_",
     uuid: true,
+    lowercase: false,
     message: "selectors require a name or UUID of 1 to 128 letters, digits, hyphens, or underscores",
 };
 
@@ -59,6 +74,7 @@ pub const SECRET_NAME: NameRule = NameRule {
     max_len: MAX_SECRET_NAME_LEN,
     punctuation: b"-_.",
     uuid: true,
+    lowercase: false,
     message: "secret names require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
 };
 
@@ -66,6 +82,7 @@ pub const IMAGE_ALIAS: NameRule = NameRule {
     max_len: MAX_IMAGE_ALIAS_LEN,
     punctuation: b"._:-",
     uuid: true,
+    lowercase: false,
     message: "image aliases require 1 to 128 letters, digits, dots, colons, or hyphens and start with a letter or digit",
 };
 

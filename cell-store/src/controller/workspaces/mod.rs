@@ -4,7 +4,7 @@ pub(crate) mod declarations;
 mod observations;
 
 use attachments::{apply_detach, attach};
-use cell_model::{
+use cell_model::{ProjectId, 
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
     WorkspaceAttachmentId, WorkspaceId, workspace,
     workspace::{
@@ -58,8 +58,9 @@ const RETAINS_STORAGE: &str = "
     )";
 
 const INSERT_WORKSPACE: &str = "
-    INSERT INTO workspaces (id, name, storage, volume, state, record)
-    VALUES (?1, ?2, ?3, json_extract(?4, '$.volume'), json_extract(?4, '$.state.kind'), ?4)";
+    INSERT INTO workspaces (id, name, storage, volume, state, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.volume'), json_extract(?4, '$.state.kind'), ?4,
+        json_extract(?4, '$.project'))";
 
 const UPDATE_WORKSPACE: &str = "
     UPDATE workspaces SET name = ?1, state = json_extract(?2, '$.state.kind'), record = ?2
@@ -88,9 +89,9 @@ impl Named for Workspace {
 
     const RESOURCE: Resource = Resource::Workspace;
 
-    const BY_ID: &'static str = "SELECT record FROM workspaces WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM workspaces WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -171,9 +172,10 @@ pub(crate) fn references_attempt(
 
 fn find(
     connection: &Connection,
+    scope: Option<ProjectId>,
     target: impl Into<Target<WorkspaceId>>,
 ) -> Result<Workspace, StoreError> {
-    records::find_named(connection, target)
+    records::find_named(connection, scope, target)
 }
 
 fn attachment(
@@ -245,20 +247,20 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<WorkspaceId>>,
     ) -> Result<Workspace, StoreError> {
-        find(&self.connection, target)
+        find(&self.connection, self.scope, target)
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM workspaces WHERE name IS NOT NULL ORDER BY rowid",
-            [],
+            "SELECT record FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
+            [self.scope],
         )
     }
 
     pub fn inspect_workspace(&self, target: &str) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let workspace = find(&tx, target)?;
+        let workspace = find(&tx, self.scope, target)?;
         let declarations::References { runs, workloads } =
             declarations::references(&tx, workspace.id)?;
         Ok(Inspection {
@@ -273,7 +275,7 @@ impl ControllerStore {
         &self,
         requests: &[cell_model::WorkspaceMountRequest],
     ) -> Result<Vec<cell_model::WorkspaceMount>, StoreError> {
-        declarations::resolve(&self.connection, requests)
+        declarations::resolve(&self.connection, self.project(), requests)
     }
 
     pub fn find_workspace_attachment(
@@ -307,10 +309,10 @@ impl ControllerStore {
                 },
             )?;
         if let Some(workspace) = replayed {
-            return find(&tx, workspace);
+            return find(&tx, None, workspace);
         }
 
-        let mut value = find(&tx, target)?;
+        let mut value = find(&tx, self.scope, target)?;
         if matches!(value.state, State::Deleting { .. } | State::Removed { .. }) {
             return Err(StoreError::conflict(
                 "workspace removal was already accepted; reuse its receipt",

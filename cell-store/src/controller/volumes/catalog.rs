@@ -1,11 +1,11 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     AttemptId, BackupId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount,
     VolumeMountRequest,
     volume::{
         MAX_PROVISIONING_JOBS, Source, Spec, State, Volume, backup::Backup, remote::CAPACITY,
     },
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, StoreError, Target, drain, failure, find_volume, insert_volume, put_volume,
@@ -67,13 +67,14 @@ pub(crate) fn created(
             _ => None,
         },
     )?
-    .map(|volume| find_volume(connection, volume))
+    .map(|volume| find_volume(connection, None, volume))
     .transpose()
 }
 
 // Checks room for a new volume and records it with its creation receipt.
 pub(crate) fn insert_new(
     tx: &Connection,
+    project: ProjectId,
     request: RequestId,
     spec: Spec,
     worker: Option<NodeId>,
@@ -81,8 +82,8 @@ pub(crate) fn insert_new(
 ) -> Result<Volume, StoreError> {
     if records::exists(
         tx,
-        "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
-        [&spec.name],
+        "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)",
+        params![&spec.name, project],
     )? {
         return Err(StoreError::conflict("volume name is already in use"));
     }
@@ -107,6 +108,7 @@ pub(crate) fn insert_new(
     }
 
     let volume = Volume {
+        project,
         worker,
         source,
         moving: None,
@@ -144,14 +146,14 @@ pub struct VolumeReferences {
 
 impl ControllerStore {
     pub fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume, StoreError> {
-        find_volume(&self.connection, target)
+        find_volume(&self.connection, self.scope, target)
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name",
-            [],
+            "SELECT record FROM volumes WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY name",
+            [self.scope],
         )
     }
 
@@ -195,7 +197,7 @@ impl ControllerStore {
         &self,
         mounts: &[VolumeMountRequest],
     ) -> Result<Vec<VolumeMount>, StoreError> {
-        resolve_mounts(&self.connection, mounts)
+        resolve_mounts(&self.connection, self.project(), mounts)
     }
 
     pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {

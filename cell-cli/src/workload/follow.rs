@@ -262,6 +262,7 @@ mod tests {
         let id = JobRunId::new();
         let revision = RevisionId::new();
         let workload = Workload {
+            project: cell_model::ProjectId::DEFAULT,
             failover: Default::default(),
             generation: 1,
             template_generation: 1,

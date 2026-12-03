@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     run::{RunSource, RunStage},
@@ -14,13 +14,13 @@ impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM sandbox_pools ORDER BY rowid",
-            [],
+            "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
+            [self.scope],
         )
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool, StoreError> {
-        records::find_named(&self.connection, target)
+        records::find_named(&self.connection, self.scope, target)
     }
 
     pub fn replay_create_pool(
@@ -66,14 +66,15 @@ impl ControllerStore {
         templates::admit_source(&tx, &source)?;
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1)",
-            [&spec.name],
+            "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)",
+            params![&spec.name, self.scope.unwrap_or(ProjectId::DEFAULT)],
         )? {
             return Err(StoreError::conflict("pool name is already owned"));
         }
 
         let record = Pool {
             id: PoolId::new(),
+            project: self.scope.unwrap_or(ProjectId::DEFAULT),
             request_id: request,
             spec,
             template,
@@ -86,7 +87,8 @@ impl ControllerStore {
             blocked: None,
         };
         tx.execute(
-            "INSERT INTO sandbox_pools (id, name, template, record) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO sandbox_pools (id, name, template, record, project)
+             VALUES (?1, ?2, ?3, ?4, json_extract(?4, '$.project'))",
             params![
                 record.id,
                 record.spec.name,
@@ -115,7 +117,7 @@ impl ControllerStore {
         }
 
         budget(&tx)?;
-        let mut record: Pool = records::find_named(&tx, target)?;
+        let mut record: Pool = records::find_named(&tx, self.scope, target)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
@@ -159,7 +161,7 @@ impl ControllerStore {
         target: impl Into<Target<PoolId>>,
     ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let record: Pool = records::find_named(&tx, target)?;
+        let record: Pool = records::find_named(&tx, self.scope, target)?;
         let members = members::members(&tx, record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)

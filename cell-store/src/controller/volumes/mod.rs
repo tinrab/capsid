@@ -18,8 +18,8 @@ use crate::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
-const INSERT_VOLUME: &str = "INSERT INTO volumes (id, name, worker, state, record)
-    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
+const INSERT_VOLUME: &str = "INSERT INTO volumes (id, name, worker, state, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
 

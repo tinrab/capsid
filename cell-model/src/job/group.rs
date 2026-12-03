@@ -75,6 +75,8 @@ pub enum State {
 pub struct Group {
     pub id: JobGroupId,
 
+    pub project: crate::ProjectId,
+
     pub spec: Spec,
 
     pub state: State,

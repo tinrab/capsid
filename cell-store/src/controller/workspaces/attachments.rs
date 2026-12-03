@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId, workspace,
     workspace::{
         Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent,
@@ -19,7 +19,7 @@ impl ControllerStore {
         input: AttachRequest,
     ) -> Result<Attachment, StoreError> {
         let tx = self.connection.write()?;
-        let value = attach(&tx, target, input)?;
+        let value = attach(&tx, self.scope, target, input)?;
         tx.commit()?;
         Ok(value)
     }
@@ -106,6 +106,7 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
 
 pub(crate) fn attach(
     connection: &Connection,
+    scope: Option<ProjectId>,
     target: &str,
     input: AttachRequest,
 ) -> Result<Attachment, StoreError> {
@@ -127,7 +128,7 @@ pub(crate) fn attach(
         return attachment(connection, id);
     }
 
-    let workspace = find(connection, target)?;
+    let workspace = find(connection, scope, target)?;
     if workspace.state != State::Ready {
         return Err(StoreError::conflict("workspace is not ready"));
     }
@@ -175,7 +176,7 @@ fn attaching_client(
     workspace: &Workspace,
     input: &AttachRequest,
 ) -> Result<Instance, StoreError> {
-    let client: Instance = records::find_named(connection, &input.instance)?;
+    let client: Instance = records::find_named(connection, Some(workspace.project), &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
         return Err(StoreError::conflict(
             "workspace attachment requires the current running execution attempt",

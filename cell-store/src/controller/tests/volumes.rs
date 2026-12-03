@@ -100,10 +100,10 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         target: "/data".into(),
         read_only: false,
     }];
-    validate_placed_mounts(&store.connection, &mounts, Some(node))?;
+    validate_placed_mounts(&store.connection, ProjectId::DEFAULT, &mounts, Some(node))?;
     for wrong in [None, Some(NodeId::new())] {
         assert!(matches!(
-            validate_placed_mounts(&store.connection, &mounts, wrong),
+            validate_placed_mounts(&store.connection, ProjectId::DEFAULT, &mounts, wrong),
             Err(StoreError::Conflict(_))
         ));
     }

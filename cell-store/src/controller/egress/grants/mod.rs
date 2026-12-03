@@ -157,7 +157,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
 }
 
 fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> {
-    let Definition::Policy(policy) = resolve(connection, grant.policy)?.definition else {
+    let Definition::Policy(policy) = resolve(connection, None, grant.policy)?.definition else {
         return Err(StoreError::conflict(
             "network grant does not reference a policy",
         ));
@@ -209,7 +209,7 @@ fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64
 
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
-        let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
+        let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
             return Err(StoreError::conflict("invalid broker revision"));
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
@@ -247,7 +247,7 @@ fn target_limits(
         .brokers
         .get(name)
         .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-    let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
+    let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
         return Err(StoreError::conflict("invalid broker revision"));
     };
     let Target::Broker { method, path, .. } = target else {

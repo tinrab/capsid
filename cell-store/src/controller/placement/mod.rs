@@ -123,7 +123,7 @@ fn storage_node(
 ) -> Result<Option<NodeId>, StoreError> {
     let mut storage_node = None;
     for mount in &spec.mounts {
-        let volume = find_volume(connection, mount.volume)?;
+        let volume = find_volume(connection, None, mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(
                 "placement requires ready volume storage",

@@ -85,6 +85,7 @@ pub(crate) fn preparation(
                 request_id: *pull_request,
                 reference: reference.clone(),
                 runtime,
+                project: None,
             };
             pulled(&pulls.start(request, images)?)
         }

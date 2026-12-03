@@ -238,6 +238,10 @@ pub enum Resource {
     EgressGrant,
 
     ManagementIntent,
+
+    Project,
+
+    Token,
 }
 
 impl fmt::Display for Resource {
@@ -263,6 +267,8 @@ impl fmt::Display for Resource {
             Self::PrivateNetwork => "private network",
             Self::EgressGrant => "network grant",
             Self::ManagementIntent => "management intent",
+            Self::Project => "project",
+            Self::Token => "token",
         })
     }
 }

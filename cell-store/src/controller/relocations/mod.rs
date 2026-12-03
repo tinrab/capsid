@@ -153,7 +153,7 @@ impl ControllerStore {
             ));
         }
 
-        let instance: Instance = records::find_named(&tx, target)?;
+        let instance: Instance = records::find_named(&tx, self.scope, target)?;
         let Some(worker) = instance.worker else {
             return Err(StoreError::conflict(
                 "only a sandbox on a cluster worker can move",

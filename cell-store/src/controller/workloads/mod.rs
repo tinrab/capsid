@@ -5,7 +5,7 @@ mod removal;
 mod rollout;
 mod scaling;
 
-use cell_model::{
+use cell_model::{ProjectId, 
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
     WorkloadId,
     autoscale::Action,
@@ -47,8 +47,8 @@ const PUBLISHED_REVISIONS: &str = "
         AND json_array_length(json_extract(r.record, '$.spec.published_ports')) > 0";
 
 const INSERT: &str = "
-    INSERT INTO workloads (id, name, state, revision, job, record)
-    VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5)";
+    INSERT INTO workloads (id, name, state, revision, job, record, project)
+    VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5, json_extract(?5, '$.project'))";
 
 const UPDATE: &str = "
     UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
@@ -72,9 +72,9 @@ impl Named for Workload {
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,13 +128,14 @@ pub enum Request {
 
 pub fn find(
     connection: &Connection,
+    scope: Option<ProjectId>,
     target: impl Into<Target<WorkloadId>>,
 ) -> Result<Workload, StoreError> {
-    records::find_named(connection, target)
+    records::find_named(connection, scope, target)
 }
 
 pub fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Workload, StoreError> {
-    records::find(connection, Workload::BY_ID, [id], Resource::Workload, id)
+    records::find_id::<Workload>(connection, &id)
 }
 
 pub fn revision(connection: &Connection, id: RevisionId) -> Result<Revision, StoreError> {
@@ -163,7 +164,7 @@ fn insert(connection: &Connection, workload: &Workload) -> Result<(), StoreError
 }
 
 pub fn save(tx: &Transaction<'_>, workload: &Workload) -> Result<(), StoreError> {
-    let old: Option<Workload> = records::get(tx, Workload::BY_ID, [workload.id])?;
+    let old: Option<Workload> = records::get_id(tx, &workload.id)?;
     write(tx, UPDATE, workload)?;
     if let Some(old) = old {
         events::record_changes(tx, &old, workload)?;
@@ -290,7 +291,7 @@ impl ControllerStore {
     }
 
     pub fn list_workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
-        let workload = find(&self.connection, target)?;
+        let workload = find(&self.connection, self.scope, target)?;
         records::list(
             &self.connection,
             "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY rowid",
@@ -329,7 +330,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<WorkloadId>>,
     ) -> Result<Workload, StoreError> {
-        find(&self.connection, target)
+        find(&self.connection, self.scope, target)
     }
 
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision, StoreError> {
@@ -339,8 +340,8 @@ impl ControllerStore {
     pub fn list_workloads(&self) -> Result<Vec<Workload>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM workloads WHERE name IS NOT NULL ORDER BY rowid",
-            [],
+            "SELECT record FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
+            [self.scope],
         )
     }
 

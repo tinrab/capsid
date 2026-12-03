@@ -269,7 +269,7 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy_with_source(&tx, request_id, spec, source)?;
+        let workload = deploy_with_source(&tx, parent.project, request_id, spec, source)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })
@@ -289,7 +289,7 @@ impl ControllerStore {
             )
             .optional()?;
         let id = id.ok_or_else(|| StoreError::not_found(Resource::Workload, name))?;
-        find(&self.connection, &id)
+        find(&self.connection, None, &id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>, StoreError> {

@@ -432,6 +432,8 @@ pub struct Workload {
 
     pub id: WorkloadId,
 
+    pub project: crate::ProjectId,
+
     pub name: String,
 
     pub revision: RevisionId,

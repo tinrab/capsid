@@ -15,6 +15,7 @@ mod management;
 pub mod placement;
 mod pools;
 mod private_network;
+mod projects;
 mod publications;
 mod registry_logins;
 mod relocations;
@@ -24,6 +25,7 @@ mod retention;
 mod runs;
 mod secrets;
 mod templates;
+mod tokens;
 pub mod volumes;
 mod workload_sources;
 pub mod workloads;
@@ -31,7 +33,7 @@ mod workspaces;
 
 use std::sync::Arc;
 
-use cell_model::{Instance, InstanceId, VolumeId, volume::Volume};
+use cell_model::{Instance, InstanceId, ProjectId, VolumeId, volume::Volume};
 pub use children::ChildDefinition;
 pub use dispatch::{recovery_ownership, referenced_images};
 pub use instances::find_volume;
@@ -54,6 +56,10 @@ use crate::Commits;
 
 pub struct ControllerStore {
     pub(crate) connection: authority::ReplicatedConnection,
+
+    // The project a request acts in; `None` for the controller's own loops,
+    // which see every project.
+    pub(crate) scope: Option<ProjectId>,
 }
 
 impl records::Named for Instance {
@@ -61,9 +67,9 @@ impl records::Named for Instance {
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 impl records::Named for Volume {
@@ -71,9 +77,9 @@ impl records::Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1";
+    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
 
-    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1";
+    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
 impl ControllerStore {
@@ -99,7 +105,24 @@ impl ControllerStore {
 
     pub fn open(authority: &Authority) -> Result<Self, StoreError> {
         let connection = authority::ReplicatedConnection::open(authority)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            scope: None,
+        })
+    }
+
+    pub fn set_scope(&mut self, scope: Option<ProjectId>) {
+        self.scope = scope;
+    }
+
+    pub fn scope(&self) -> Option<ProjectId> {
+        self.scope
+    }
+
+    // The project that new records of a request go to. The controller's own
+    // work names the project of the record it derives from instead.
+    pub fn project(&self) -> ProjectId {
+        self.scope.unwrap_or(ProjectId::DEFAULT)
     }
 
     pub fn authority(&self) -> Authority {

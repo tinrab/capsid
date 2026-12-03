@@ -142,6 +142,8 @@ pub enum State {
 pub struct Pool {
     pub id: PoolId,
 
+    pub project: crate::ProjectId,
+
     pub request_id: RequestId,
 
     pub spec: Spec,

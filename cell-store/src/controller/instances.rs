@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
     StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
@@ -19,19 +19,21 @@ use crate::{authority::Transaction, worker::HISTORY_CAPACITY};
 
 pub fn find_volume(
     connection: &Connection,
+    scope: Option<ProjectId>,
     target: impl Into<Target<VolumeId>>,
 ) -> Result<Volume, StoreError> {
-    records::find_named(connection, target)
+    records::find_named(connection, scope, target)
 }
 
 pub(crate) fn resolve_mounts(
     connection: &Connection,
+    project: ProjectId,
     mounts: &[VolumeMountRequest],
 ) -> Result<Vec<VolumeMount>, StoreError> {
     VolumeMountRequest::validate_all(mounts)?;
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
-        let volume = find_volume(connection, &mount.volume)?;
+        let volume = find_volume(connection, Some(project), &mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
@@ -56,6 +58,7 @@ pub(crate) fn resolve_mounts(
 
 pub(crate) fn validate_placed_mounts(
     connection: &Connection,
+    project: ProjectId,
     mounts: &[VolumeMount],
     worker: Option<NodeId>,
 ) -> Result<(), StoreError> {
@@ -67,9 +70,9 @@ pub(crate) fn validate_placed_mounts(
             read_only: mount.read_only,
         })
         .collect();
-    resolve_mounts(connection, &requests)?;
+    resolve_mounts(connection, project, &requests)?;
     for mount in mounts {
-        let volume = find_volume(connection, mount.volume)?;
+        let volume = find_volume(connection, Some(project), mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
                 "volume storage belongs to a different node than the selected execution target",
@@ -85,8 +88,8 @@ pub(crate) const INSTANCE_BY_CREATION: &str =
 pub(crate) const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
 
 const INSERT_INSTANCE: &str = "
-    INSERT INTO instances (id, name, creation_request, worker, attempt, state, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.observed.kind'), ?6)";
+    INSERT INTO instances (id, name, creation_request, worker, attempt, state, record, project)
+    VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.observed.kind'), ?6, ?7)";
 
 const UPDATE_INSTANCE: &str = "
     UPDATE instances SET name = ?2, worker = ?3, attempt = ?4,
@@ -126,7 +129,8 @@ pub(crate) fn insert_instance(
             request,
             instance.worker,
             instance.attempt,
-            records::encode(instance)?
+            records::encode(instance)?,
+            instance.project
         ])?;
     Ok(())
 }
@@ -281,13 +285,7 @@ pub(crate) fn find_instance(
     connection: &Connection,
     id: InstanceId,
 ) -> Result<Instance, StoreError> {
-    records::find(
-        connection,
-        <Instance as records::Named>::BY_ID,
-        [id],
-        Resource::Instance,
-        id,
-    )
+    records::find_id::<Instance>(connection, &id)
 }
 
 pub(crate) fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
@@ -317,14 +315,15 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<InstanceId>>,
     ) -> Result<Instance, StoreError> {
-        records::find_named(&self.connection, target)
+        records::find_named(&self.connection, self.scope, target)
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM instances WHERE name IS NOT NULL ORDER BY name",
-            [],
+            "SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+             ORDER BY name",
+            [self.scope],
         )
     }
 

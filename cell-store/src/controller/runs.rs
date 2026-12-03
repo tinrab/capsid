@@ -1,7 +1,7 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-    RequestId, RunSpec, StartupStage,
+    ProjectId, RequestId, RunSpec, StartupStage,
     api::Creation,
     execution::ACTIVE_CAPACITY,
     restart::Control,
@@ -34,6 +34,8 @@ pub struct NewInstance<'a> {
 
     // The instance a relocation replaces; the new instance takes its name.
     pub replaces: Option<InstanceId>,
+
+    pub project: Option<ProjectId>,
 }
 
 impl<'a> NewInstance<'a> {
@@ -45,7 +47,13 @@ impl<'a> NewInstance<'a> {
             placement: Placement::Local,
             fork: None,
             replaces: None,
+            project: None,
         }
+    }
+
+    pub fn in_project(mut self, project: ProjectId) -> Self {
+        self.project = Some(project);
+        self
     }
 
     pub fn replaces(mut self, instance: InstanceId) -> Self {
@@ -117,8 +125,8 @@ impl Placement<'_> {
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
 const NAME_IN_USE: &str = "
-    SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1)
-        OR EXISTS(SELECT 1 FROM run_intents WHERE name = ?1)";
+    SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)
+        OR EXISTS(SELECT 1 FROM run_intents WHERE name = ?1 AND project = ?2)";
 
 const ACTIVE_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
@@ -163,8 +171,15 @@ impl ControllerStore {
         source: RunSource,
         worker: Option<NodeId>,
     ) -> Result<RunIntent, StoreError> {
+        let project = self.project();
         let tx = self.connection.write()?;
         if let Some(old) = find_intent(&tx, request)? {
+            if old.project != project {
+                return Err(StoreError::conflict(
+                    "request ID was already used with different creation input",
+                ));
+            }
+
             if old.run != run || old.worker != worker {
                 return Err(StoreError::conflict(
                     "request ID was already used with different creation input",
@@ -173,7 +188,7 @@ impl ControllerStore {
             return Ok(old);
         }
 
-        egress::validate_selection(&tx, run.launch.egress)?;
+        egress::validate_selection(&tx, project, run.launch.egress)?;
         if let Some(accepted) = pools::launch_source(&tx, request)? {
             if run != accepted.run || source != accepted.source {
                 return Err(StoreError::conflict(
@@ -195,7 +210,7 @@ impl ControllerStore {
             ));
         }
 
-        if records::exists(&tx, NAME_IN_USE, [&run.name])? {
+        if records::exists(&tx, NAME_IN_USE, params![&run.name, project])? {
             return Err(StoreError::conflict(format!(
                 "instance name is already in use: {}",
                 run.name
@@ -210,12 +225,13 @@ impl ControllerStore {
             StoreError::busy("pending run queue is full"),
         )?;
 
-        ledgers::check(&tx, &run.launch.ledgers)?;
+        ledgers::check(&tx, project, &run.launch.ledgers)?;
         let intent = RunIntent {
-            workspaces: workspaces::declarations::resolve(&tx, &run.launch.workspaces)?,
+            workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,
             worker,
-            mounts: resolve_mounts(&tx, &run.launch.mounts)?,
+            mounts: resolve_mounts(&tx, project, &run.launch.mounts)?,
             request_id: request,
+            project,
             run,
             source,
             state: cell_model::run::State::Pending {
@@ -223,8 +239,8 @@ impl ControllerStore {
             },
         };
         tx.execute(
-            "INSERT INTO run_intents (request, name, record) VALUES (?1, ?2, ?3)",
-            params![request, intent.run.name, records::encode(&intent)?],
+            "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)",
+            params![request, project, intent.run.name, records::encode(&intent)?],
         )?;
         tx.commit()?;
         Ok(intent)
@@ -233,8 +249,9 @@ impl ControllerStore {
     pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
         records::list(
             &self.connection,
-            "SELECT record FROM run_intents WHERE name IS NOT NULL ORDER BY rowid",
-            [],
+            "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+             ORDER BY rowid",
+            [self.scope],
         )
     }
 
@@ -301,11 +318,14 @@ impl ControllerStore {
             placement,
             fork,
             replaces,
+            project,
         } = new;
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
+        let scope = self.scope;
         let tx = self.connection.write()?;
-        ledgers::pin(&tx, &mut spec.ledgers)?;
+        let project = launch_project(&tx, request, replaces, project, scope)?;
+        ledgers::pin(&tx, project, &mut spec.ledgers)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),
@@ -331,7 +351,7 @@ impl ControllerStore {
             ));
         }
 
-        egress::validate_selection(&tx, spec.egress)?;
+        egress::validate_selection(&tx, project, spec.egress)?;
         let id = InstanceId::new();
         if let Some(source) = replaces {
             let mut source = find_instance(&tx, source)?;
@@ -345,9 +365,10 @@ impl ControllerStore {
             put_instance(&tx, &source)?;
         }
 
-        let worker = place(&tx, request, &spec, placement, several)?;
-        let intent = admit_creation(&tx, request, &spec, placement.target(), worker)?;
+        let worker = place(&tx, project, request, &spec, placement, several)?;
+        let intent = admit_creation(&tx, project, request, &spec, placement.target(), worker)?;
         let mut instance = Instance {
+            project,
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&tx, request)?,
             worker,
@@ -402,6 +423,7 @@ impl ControllerStore {
 
 fn place(
     tx: &Connection,
+    project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
     placement: Placement<'_>,
@@ -409,7 +431,7 @@ fn place(
 ) -> Result<Option<NodeId>, StoreError> {
     let target = placement.target();
     if target.is_some() {
-        validate_placed_mounts(tx, &spec.mounts, target)?;
+        validate_placed_mounts(tx, project, &spec.mounts, target)?;
     }
 
     let worker = match placement.candidates() {
@@ -449,6 +471,7 @@ fn place(
 
 fn admit_creation(
     tx: &Connection,
+    project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
     target: Option<NodeId>,
@@ -460,12 +483,12 @@ fn admit_creation(
         ));
     }
 
-    private_network::validate_attachment(tx, spec.private_network.as_ref())?;
+    private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
     if target.is_none() {
-        validate_placed_mounts(tx, &spec.mounts, worker)?;
+        validate_placed_mounts(tx, project, &spec.mounts, worker)?;
     }
 
-    workspaces::declarations::validate(tx, &spec.workspaces, &spec.mounts)?;
+    workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
     let intent = find_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {
         intent.run.launch.egress != spec.egress
@@ -487,16 +510,16 @@ fn admit_creation(
 
     let name_owner: Option<RequestId> = tx
         .query_row(
-            "SELECT request FROM run_intents WHERE name = ?1",
-            [&spec.name],
+            "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2",
+            params![&spec.name, project],
             |row| row.get(0),
         )
         .optional()?;
     if name_owner.is_some_and(|owner| owner != request)
         || records::exists(
             tx,
-            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1)",
-            [&spec.name],
+            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)",
+            params![&spec.name, project],
         )?
     {
         return Err(StoreError::conflict(format!(
@@ -515,4 +538,45 @@ fn admit_creation(
 
 pub fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {
     records::exists(connection, LOCAL_INSTANCES, [])
+}
+
+const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
+
+const LAUNCH_PROJECT: &str = "SELECT w.project FROM workload_launches l
+    JOIN workloads w ON w.id = l.workload WHERE l.request = ?1";
+
+const POOL_PROJECT: &str = "SELECT p.project FROM pool_members m
+    JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
+
+// A new instance belongs to the project of what launched it: a run, a
+// workload, a pool, or the instance it replaces. Only an operator's direct
+// creation takes the request's project.
+fn launch_project(
+    tx: &Connection,
+    request: RequestId,
+    replaces: Option<InstanceId>,
+    explicit: Option<ProjectId>,
+    scope: Option<ProjectId>,
+) -> Result<ProjectId, StoreError> {
+    let mut derived = explicit;
+    for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT] {
+        if derived.is_some() {
+            break;
+        }
+        derived = records::values::<ProjectId>(tx, query, [request])?.pop();
+    }
+
+    if derived.is_none()
+        && let Some(source) = replaces
+    {
+        derived = Some(find_instance(tx, source)?.project);
+    }
+
+    match (derived, scope) {
+        (Some(derived), Some(scope)) if derived != scope => Err(StoreError::conflict(
+            "the launch belongs to another project",
+        )),
+        (Some(project), _) | (None, Some(project)) => Ok(project),
+        (None, None) => Ok(ProjectId::DEFAULT),
+    }
 }

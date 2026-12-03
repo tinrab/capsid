@@ -68,6 +68,8 @@ pub enum State {
 pub struct Template {
     pub id: TemplateId,
 
+    pub project: crate::ProjectId,
+
     pub name: Option<String>,
 
     pub request_id: RequestId,

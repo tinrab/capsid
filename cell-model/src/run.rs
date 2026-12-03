@@ -70,6 +70,8 @@ pub struct RunIntent {
 
     pub request_id: RequestId,
 
+    pub project: crate::ProjectId,
+
     pub run: RunSpec,
 
     pub source: RunSource,

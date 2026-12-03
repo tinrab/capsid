@@ -1,4 +1,4 @@
-use cell_model::{
+use cell_model::{ProjectId, 
     JobGroupId, RequestId, Valid,
     job::group::{self, Group, State},
     run::RunSource,
@@ -78,20 +78,22 @@ impl ControllerStore {
         )?;
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1)",
-            [&spec.name],
+            "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",
+            params![&spec.name, self.scope.unwrap_or(ProjectId::DEFAULT)],
         )? {
             return Err(StoreError::conflict("job-group name is already in use"));
         }
 
         let group = Group {
             id: JobGroupId::new(),
+            project: self.scope.unwrap_or(ProjectId::DEFAULT),
             spec: spec.clone(),
             state: State::Active,
             last_dispatch: 0,
         };
         tx.execute(
-            "INSERT INTO job_groups (id, name, record) VALUES (?1, ?2, ?3)",
+            "INSERT INTO job_groups (id, name, record, project)
+             VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
             params![group.id, group.spec.name, records::encode(&group)?],
         )?;
         insert_receipt(
@@ -136,7 +138,7 @@ impl ControllerStore {
             return Ok(workload);
         }
 
-        let group = find(&tx, target)?;
+        let group = find(&tx, self.scope, target)?;
         if group.state != State::Active {
             return Err(StoreError::conflict(
                 "job group no longer accepts submissions",
@@ -152,8 +154,8 @@ impl ControllerStore {
         )?;
         if records::exists(
             &tx,
-            "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1)",
-            [&spec.template.name],
+            "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1 AND project = ?2)",
+            params![&spec.template.name, group.project],
         )? {
             return Err(StoreError::conflict(
                 "group submission requires a new job name",
@@ -166,7 +168,7 @@ impl ControllerStore {
             ));
         }
 
-        let workload = workloads::deploy_with_source(&tx, id, spec.clone(), source.as_ref())?;
+        let workload = workloads::deploy_with_source(&tx, group.project, id, spec.clone(), source.as_ref())?;
         let order = next_order(&tx)?;
         tx.execute(
             INSERT_MEMBER,

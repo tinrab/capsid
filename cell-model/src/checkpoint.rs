@@ -110,6 +110,8 @@ pub struct Checkpoint {
 
     pub id: Uuid,
 
+    pub project: crate::ProjectId,
+
     pub name: Option<String>,
 
     pub instance: InstanceId,

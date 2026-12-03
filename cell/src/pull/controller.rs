@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell_host::{diagnostic, secret::HostKey};
-use cell_model::{Category, Instance, PendingReason, PreparationId, RequestId};
+use cell_model::{Category, Instance, PendingReason, PreparationId, ProjectId, RequestId};
 use cell_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
@@ -421,7 +421,12 @@ impl Controller {
             State::Resolving
         };
         self.save(&job)?;
-        let credentials = registry_login(store, key, &job.request.reference)?;
+        let credentials = registry_login(
+            store,
+            key,
+            job.request.project.unwrap_or(ProjectId::DEFAULT),
+            &job.request.reference,
+        )?;
         let id = job.request.request_id;
         let (sender, events) = mpsc::sync_channel(MAX_PENDING_EVENTS);
         let (cancel, cancelled) = tokio::sync::oneshot::channel();

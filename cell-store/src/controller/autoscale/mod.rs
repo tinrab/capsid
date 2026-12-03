@@ -172,7 +172,7 @@ impl ControllerStore {
             return workloads::find_by_id(&tx, workload);
         }
 
-        let workload = workloads::find(&tx, target)?;
+        let workload = workloads::find(&tx, self.scope, target)?;
         if workload.state != Lifecycle::Active {
             return Err(StoreError::conflict(
                 "autoscale ownership requires an active service",

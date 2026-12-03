@@ -103,7 +103,7 @@ impl ControllerStore {
 
         let current = revision(&tx, workload.revision)?;
         let next = RevisionId::new();
-        insert_revision(&tx, next, workload.id, &current.spec)?;
+        insert_revision(&tx, workload.project, next, workload.id, &current.spec)?;
         workload.revision = next;
         workload.template_generation = increment(workload.template_generation)?;
         workload.generation = increment(workload.generation)?;

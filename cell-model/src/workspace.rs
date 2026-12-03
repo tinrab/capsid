@@ -86,6 +86,8 @@ pub enum State {
 pub struct Workspace {
     pub id: WorkspaceId,
 
+    pub project: crate::ProjectId,
+
     pub creation_request: RequestId,
 
     pub name: Name,
