@@ -212,6 +212,13 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     if not (args.root or args.no_build):
         build()
+    # The fault suites need a fault-injection build; a plain cargo build or
+    # cargo test of cell-cli replaces target/debug/cell with one without it.
+    version = json.loads(
+        subprocess.check_output([str(REPO / CELL), "version", "--json"], text=True)
+    )
+    if not version.get("fault_injection"):
+        parser.error(f"{CELL} lacks fault injection; build with --features cell-cli/fault-injection")
     summary = output / "summary.json"
     results = []
     for name, group, script, arguments in selected:
