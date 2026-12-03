@@ -344,9 +344,16 @@ def main():
         assert moved_volume["worker"] == nodes[1]
         assert moved_volume["id"] != volume["id"]
         assert moved_held["spec"]["mounts"][0]["volume"] == moved_volume["id"]
-        assert any(
-            entry["instance"] == held["id"] and entry["state"]["kind"] == "moved"
-            for entry in session.json("moves")
+        # The move record finishes after the new sandbox starts.
+        wait(
+            lambda: (
+                any(
+                    entry["instance"] == held["id"]
+                    and entry["state"]["kind"] == "moved"
+                    for entry in session.json("moves")
+                )
+                or None
+            )
         )
         wait(lambda: status()["phase"] == "drained", timeout=120)
         checked(
