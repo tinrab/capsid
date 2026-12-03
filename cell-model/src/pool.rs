@@ -140,6 +140,10 @@ pub enum State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pool {
+    // Who asked for it; `None` for what the controller creates on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::access::Principal>,
+
     pub id: PoolId,
 
     pub project: crate::ProjectId,

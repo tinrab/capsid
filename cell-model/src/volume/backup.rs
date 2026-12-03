@@ -29,6 +29,10 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backup {
+    // Who asked for it; `None` for what the controller creates on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::access::Principal>,
+
     pub id: BackupId,
 
     pub project: crate::ProjectId,

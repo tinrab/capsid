@@ -1,4 +1,4 @@
-use cell_model::{ProjectId, 
+use cell_model::{access::Principal, ProjectId, 
     DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
     WorkloadId,
     project::Usage,
@@ -242,10 +242,16 @@ fn check_capacity(connection: &Connection, reservation: u64) -> Result<(), Store
     Ok(())
 }
 
-fn new_template(request: &CreateRequest, instance: Instance, reservation: u64) -> Template {
+fn new_template(
+    request: &CreateRequest,
+    instance: Instance,
+    reservation: u64,
+    created_by: Option<Principal>,
+) -> Template {
     let mut process = instance.spec.process.clone();
     process.readiness = None;
     Template {
+        created_by,
         id: TemplateId::new(),
         project: instance.project,
         name: request.name.clone(),
@@ -391,7 +397,7 @@ impl ControllerStore {
                 ..Usage::default()
             },
         )?;
-        let record = new_template(request, instance, reservation);
+        let record = new_template(request, instance, reservation, self.actor.clone());
         tx.execute(
             INSERT_TEMPLATE,
             params![

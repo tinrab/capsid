@@ -78,6 +78,7 @@ fn class(pattern: &str) -> Option<Class> {
         CLUSTER | PROJECTS | PROJECT | PROJECT_REMOVE => Class::Shared,
         TOKENS | TOKEN | TOKEN_REVOKE => Class::Tokens,
         WHOAMI
+        | ACTIVITY
         | RUNS
         | RUN
         | RUN_CANCEL

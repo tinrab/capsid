@@ -1,4 +1,4 @@
-use cell_model::{ProjectId, 
+use cell_model::{access::Principal, ProjectId, 
     JobRunId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     run::RunSource,
     workload::{
@@ -225,7 +225,12 @@ fn redeclare(
     Ok(workload)
 }
 
-fn declare(tx: &Transaction<'_>, project: ProjectId, spec: &Spec) -> Result<Workload, StoreError> {
+fn declare(
+    tx: &Transaction<'_>,
+    project: ProjectId,
+    spec: &Spec,
+    created_by: Option<Principal>,
+) -> Result<Workload, StoreError> {
     records::ensure_capacity(
         tx,
         DECLARED_WORKLOADS,
@@ -234,6 +239,7 @@ fn declare(tx: &Transaction<'_>, project: ProjectId, spec: &Spec) -> Result<Work
         StoreError::busy("local workload capacity is full"),
     )?;
     let workload = Workload {
+        created_by,
         project,
         failover: spec.failover,
         generation: 1,
@@ -272,6 +278,7 @@ pub fn deploy_with_source(
     id: RequestId,
     spec: Valid<Spec>,
     source: Option<&RunSource>,
+    created_by: Option<Principal>,
 ) -> Result<Workload, StoreError> {
     let spec = spec.into_inner();
     if let Some(workload) = replayed_deployment(tx, project, id, &spec)? {
@@ -284,7 +291,7 @@ pub fn deploy_with_source(
         Err(StoreError::NotFound {
             resource: Resource::Workload,
             ..
-        }) => declare(tx, project, &spec)?,
+        }) => declare(tx, project, &spec, created_by)?,
         Err(error) => return Err(error),
     };
     if let Some(source) = source {
@@ -383,7 +390,7 @@ impl ControllerStore {
             )?;
         }
 
-        let workload = deploy_with_source(&tx, project, id, spec, source.as_ref())?;
+        let workload = deploy_with_source(&tx, project, id, spec, source.as_ref(), self.actor.clone())?;
         tx.commit()?;
         Ok(workload)
     }

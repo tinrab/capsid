@@ -168,7 +168,14 @@ impl ControllerStore {
             ));
         }
 
-        let workload = workloads::deploy_with_source(&tx, group.project, id, spec.clone(), source.as_ref())?;
+        let workload = workloads::deploy_with_source(
+            &tx,
+            group.project,
+            id,
+            spec.clone(),
+            source.as_ref(),
+            self.actor.clone(),
+        )?;
         let order = next_order(&tx)?;
         tx.execute(
             INSERT_MEMBER,

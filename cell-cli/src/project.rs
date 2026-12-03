@@ -1,15 +1,17 @@
-use std::{collections::BTreeMap, path::PathBuf, process::ExitCode, time::Duration};
+use std::{collections::BTreeMap, io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::error::{Error, Result};
 use cell_client::{Client, Credentials, Server};
 use cell_model::{
-    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, Whoami},
+    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, TokenId, Whoami},
+    activity::Entry,
     api::route,
     cluster::Labels,
     project::{
         CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota, RuntimeChoice,
         UpdateRequest, parse_mib,
     },
+    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -413,6 +415,63 @@ pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) ->
             output::describe(json, &token)?;
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Args)]
+pub(crate) struct ActivityArgs {
+    // A project name; cluster admins see every project without it.
+    #[arg(long)]
+    project: Option<String>,
+
+    #[arg(long)]
+    token: Option<TokenId>,
+
+    // How far back to read, such as 2h or 7d.
+    #[arg(long, value_parser = parse_ttl)]
+    since: Option<u64>,
+
+    #[arg(long)]
+    limit: Option<u32>,
+}
+
+pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) -> Result<ExitCode> {
+    let mut query = Vec::new();
+    if let Some(project) = &args.project {
+        query.push(format!("project={project}"));
+    }
+    if let Some(token) = args.token {
+        query.push(format!("token={token}"));
+    }
+    if let Some(since) = args.since {
+        let since = UnixMillis::now().as_ms().saturating_sub(since);
+        query.push(format!("since={since}"));
+    }
+    if let Some(limit) = args.limit {
+        query.push(format!("limit={limit}"));
+    }
+    let path = if query.is_empty() {
+        route::ACTIVITY.to_owned()
+    } else {
+        format!("{}?{}", route::ACTIVITY, query.join("&"))
+    };
+    let entries: Vec<Entry> = client.get(&path).await?;
+    output::show(json, &entries, |out| {
+        writeln!(out, "TIME\tPRINCIPAL\tPROJECT\tREQUEST\tSTATUS")?;
+        for entry in &entries {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{} {}\t{}",
+                entry.at.timestamp(),
+                entry.principal,
+                entry.project_name.as_deref().unwrap_or("-"),
+                entry.method,
+                entry.path,
+                entry.status
+            )?;
+        }
+        Ok(())
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 

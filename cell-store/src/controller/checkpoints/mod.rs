@@ -1,4 +1,4 @@
-use cell_model::{ProjectId, 
+use cell_model::{access::Principal, ProjectId, 
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
     OperationKind, OperationState, RequestId,
     checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
@@ -356,6 +356,7 @@ pub(crate) fn insert(
     tx: &Transaction<'_>,
     request: &CreateRequest,
     instance: &Instance,
+    created_by: Option<Principal>,
 ) -> Result<Checkpoint, StoreError> {
     if records::exists(tx, OPERATION_EXISTS, [request.request_id])? {
         return Err(StoreError::conflict(
@@ -379,6 +380,7 @@ pub(crate) fn insert(
         Origin::Operator,
     )?;
     let record = Checkpoint {
+        created_by,
         project: instance.project,
         last_error: None,
         id: Uuid::new_v4(),
@@ -522,7 +524,7 @@ impl ControllerStore {
             instance.project,
             &quota::capture_estimate(&instance.spec),
         )?;
-        let record = insert(&tx, request, &instance)?;
+        let record = insert(&tx, request, &instance, self.actor.clone())?;
         tx.commit()?;
         Ok(record)
     }

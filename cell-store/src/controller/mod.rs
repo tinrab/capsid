@@ -1,3 +1,4 @@
+pub mod activity;
 mod autoscale;
 mod autoscale_queue;
 mod bundles;
@@ -33,7 +34,7 @@ mod workspaces;
 
 use std::sync::Arc;
 
-use cell_model::{Instance, InstanceId, ProjectId, VolumeId, volume::Volume};
+use cell_model::{Instance, InstanceId, ProjectId, VolumeId, access::Principal, volume::Volume};
 pub use children::ChildDefinition;
 pub use dispatch::{recovery_ownership, referenced_images};
 pub use instances::find_volume;
@@ -60,6 +61,9 @@ pub struct ControllerStore {
     // The project a request acts in; `None` for the controller's own loops,
     // which see every project.
     pub(crate) scope: Option<ProjectId>,
+
+    // Who sent the request being served; new records name it as their creator.
+    pub(crate) actor: Option<Principal>,
 }
 
 impl records::Named for Instance {
@@ -108,6 +112,7 @@ impl ControllerStore {
         Ok(Self {
             connection,
             scope: None,
+            actor: None,
         })
     }
 
@@ -117,6 +122,10 @@ impl ControllerStore {
 
     pub fn scope(&self) -> Option<ProjectId> {
         self.scope
+    }
+
+    pub fn set_actor(&mut self, actor: Option<Principal>) {
+        self.actor = actor;
     }
 
     // The project that new records of a request go to. The controller's own

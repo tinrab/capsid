@@ -193,6 +193,7 @@ impl ControllerStore {
                     name: None,
                 },
                 &instance,
+                None,
             )?;
             (Some(checkpoint.id), Vec::new(), State::Checkpointing)
         } else {

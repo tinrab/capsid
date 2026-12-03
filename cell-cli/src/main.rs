@@ -148,6 +148,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             project::token(command, client, json).await
         }),
         Commands::Whoami => connected(target, async |client| project::whoami(client, json).await),
+        Commands::Activity(args) => connected(target, async |client| {
+            project::activity(args, client, json).await
+        }),
     }
 }
 

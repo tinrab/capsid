@@ -153,6 +153,7 @@ impl ControllerStore {
             StoreError::busy("worker volume catalogue is full, including retained removal records"),
         )?;
         let new = Volume {
+            created_by: old.created_by.clone(),
             project: old.project,
             worker: Some(node),
             source: Some(Source::Volume { id: old.id }),

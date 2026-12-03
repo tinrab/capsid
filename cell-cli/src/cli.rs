@@ -104,6 +104,9 @@ pub(crate) enum Commands {
 
     Whoami,
 
+    // Mutating API requests: who sent them, to which route, and how they ended.
+    Activity(project::ActivityArgs),
+
     Up(service::UpArgs),
 
     Daemon(Box<daemon::DaemonArgs>),
@@ -188,6 +191,7 @@ impl Commands {
             | Self::Project(_)
             | Self::Token(_)
             | Self::Whoami
+            | Self::Activity(_)
             | Self::Cluster(_) => Scope::Daemon,
             Self::Secret(command) => command.scope(),
             Self::Node(command) => command.scope(),

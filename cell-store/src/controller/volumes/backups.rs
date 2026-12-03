@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use cell_model::{
+use cell_model::{access::Principal, 
     BackupId, ProjectId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, Runtime, Valid, VolumeId,
     project::Usage,
     time::UnixMillis,
@@ -83,6 +83,7 @@ fn insert_backup(
     name: Option<String>,
     scheduled: bool,
     now: UnixMillis,
+    created_by: Option<Principal>,
 ) -> Result<Backup, StoreError> {
     if volume.state != State::Ready || volume.moving.is_some() {
         return Err(StoreError::conflict(
@@ -131,6 +132,7 @@ fn insert_backup(
     }
 
     let backup = Backup {
+        created_by,
         id: BackupId::new(),
         project: volume.project,
         request_id: request,
@@ -204,6 +206,7 @@ impl ControllerStore {
             request.name.clone(),
             false,
             now,
+            self.actor.clone(),
         )?;
         receipts::insert(
             &tx,
@@ -367,7 +370,7 @@ impl ControllerStore {
                 continue;
             }
 
-            match insert_backup(&tx, &mut volume, RequestId::new(), None, true, now) {
+            match insert_backup(&tx, &mut volume, RequestId::new(), None, true, now, None) {
                 Ok(backup) => {
                     started.push(backup);
                     changed = true;
@@ -451,6 +454,7 @@ impl ControllerStore {
             spec,
             worker,
             backup.map(|id| Source::Backup { id }),
+            self.actor.clone(),
         )?;
         insert_created(&tx, &volume)?;
         if let Some(policy) = policy {
@@ -572,6 +576,7 @@ impl ControllerStore {
             spec,
             worker,
             Some(Source::Backup { id: backup.id }),
+            old.created_by.clone(),
         )?;
         let mut new = new;
         new.backups = old.backups.clone();

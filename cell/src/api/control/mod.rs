@@ -1,3 +1,4 @@
+pub(crate) mod activity;
 pub(crate) mod bundles;
 pub(crate) mod checkpoints;
 pub(crate) mod cluster;

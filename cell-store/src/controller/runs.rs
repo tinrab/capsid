@@ -384,6 +384,7 @@ impl ControllerStore {
         let worker = place(&tx, project, request, &spec, placement, several)?;
         let intent = admit_creation(&tx, project, request, &spec, placement.target(), worker)?;
         let mut instance = Instance {
+            created_by: self.actor.clone(),
             project,
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&tx, request)?,

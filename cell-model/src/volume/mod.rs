@@ -179,6 +179,10 @@ pub enum Export {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Volume {
+    // Who asked for it; `None` for what the controller creates on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::access::Principal>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
 

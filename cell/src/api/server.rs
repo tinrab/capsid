@@ -26,7 +26,7 @@ use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
-    ApiState, PeerSocket, Transport, access, network, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
+    ApiState, PeerSocket, Transport, access, activity, network, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
     ledgers, networks, pools, projects, registry_logins, relocations, secrets, templates, volumes, workloads,
     workspaces,
 };
@@ -154,6 +154,7 @@ pub(crate) async fn bind(socket: &Path) -> Result<UnixListener> {
 
 fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
     let authenticating = state.clone();
+    let recording = state.clone();
     Router::new()
         .merge(cluster::routes())
         .merge(workspaces::routes())
@@ -174,6 +175,11 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(templates::routes())
         .merge(pools::routes())
         .merge(projects::routes())
+        .merge(activity::routes())
+        // Inside authentication, so it sees the caller.
+        .route_layer(middleware::from_fn(move |request, next| {
+            activity::record(recording.clone(), request, next)
+        }))
         // A route layer sees the matched route, which the permission table keys on.
         .route_layer(middleware::from_fn(move |request, next| {
             access::authenticate(authenticating.clone(), transport, request, next)

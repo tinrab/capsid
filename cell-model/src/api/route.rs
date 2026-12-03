@@ -120,6 +120,8 @@ pub const TOKENS: &str = "/v1/tokens";
 
 pub const WHOAMI: &str = "/v1/whoami";
 
+pub const ACTIVITY: &str = "/v1/activity";
+
 routes! {
     PROJECT, project = "/v1/projects/{target}" (target);
     PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);

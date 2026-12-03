@@ -379,6 +379,7 @@ mod tests {
     fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> Result {
         let root = tempfile::tempdir()?;
         let mut volume = Volume {
+            created_by: None,
             project: cell_model::ProjectId::DEFAULT,
             source: None,
             moving: None,

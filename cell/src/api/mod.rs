@@ -1,4 +1,5 @@
 mod access;
+mod activity;
 mod attachments;
 mod bundles;
 mod cache;
@@ -145,8 +146,10 @@ impl ApiState {
     }
 
     async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
-        let scope = self.caller()?.scope();
-        self.controller.call_as(scope, request).await
+        let caller = self.caller()?;
+        self.controller
+            .call_as(caller.scope(), Some(caller.principal.clone()), request)
+            .await
     }
 }
 

@@ -38,6 +38,14 @@ impl UnixMillis {
         self.0 / 1000
     }
 
+    // RFC 3339 in UTC, to the second.
+    pub fn timestamp(self) -> String {
+        i64::try_from(self.0)
+            .ok()
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            .map_or_else(|| self.0.to_string(), |time| format!("{time:.0}"))
+    }
+
     pub fn duration_since(self, earlier: Self) -> Duration {
         Duration::from_millis(self.0.saturating_sub(earlier.0))
     }

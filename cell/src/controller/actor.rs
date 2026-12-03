@@ -44,6 +44,7 @@ impl Actor {
                 Ok(job) => {
                     job(self.core.context());
                     self.core.store.set_scope(None);
+                    self.core.store.set_actor(None);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

@@ -1,5 +1,5 @@
 use cell_host::diagnostic;
-use cell_model::{ProjectId, RequestId};
+use cell_model::{ProjectId, RequestId, access::Principal};
 use cell_protocol::ErrorReport;
 use cell_store::PoolAccess;
 use tokio::sync::oneshot;
@@ -42,12 +42,14 @@ pub(crate) trait Request: Send + Sized + 'static {
 // every project.
 pub(crate) fn job<R: Request>(
     scope: Option<ProjectId>,
+    actor: Option<Principal>,
     request: R,
     reply: Reply<R::Reply>,
 ) -> Job {
     Box::new(move |context: Result<Context<'_>>| {
         match context.and_then(|mut context| {
             context.store.set_scope(scope);
+            context.store.set_actor(actor);
             admit(&request, &mut context).map(|()| context)
         }) {
             Ok(context) => request.respond(context, reply),

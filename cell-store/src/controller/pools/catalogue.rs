@@ -75,6 +75,7 @@ impl ControllerStore {
         }
 
         let record = Pool {
+            created_by: self.actor.clone(),
             id: PoolId::new(),
             project: self.scope.unwrap_or(ProjectId::DEFAULT),
             request_id: request,

@@ -1,4 +1,4 @@
-use cell_model::{ProjectId, 
+use cell_model::{access::Principal, ProjectId, 
     AttemptId, BackupId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount,
     VolumeMountRequest,
     volume::{
@@ -79,6 +79,7 @@ pub(crate) fn insert_new(
     spec: Spec,
     worker: Option<NodeId>,
     source: Option<Source>,
+    created_by: Option<Principal>,
 ) -> Result<Volume, StoreError> {
     if records::exists(
         tx,
@@ -108,6 +109,7 @@ pub(crate) fn insert_new(
     }
 
     let volume = Volume {
+        created_by,
         project,
         worker,
         source,
