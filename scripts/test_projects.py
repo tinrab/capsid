@@ -74,6 +74,25 @@ class Token:
         return result.stderr
 
 
+def fetch(port, path):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+            stream.sendall(
+                f"GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode()
+            )
+            response = b""
+            while part := stream.recv(65536):
+                response += part
+    except OSError:
+        return None
+    head, _, body = response.partition(b"\r\n\r\n")
+    return (
+        body
+        if head.startswith(b"HTTP/1.0 200") or head.startswith(b"HTTP/1.1 200")
+        else None
+    )
+
+
 def listening(endpoint):
     host, port = endpoint.rsplit(":", 1)
     with socket.socket() as probe:
@@ -231,6 +250,63 @@ def main():
         )
         assert "CELL_APP_READY" in alpha_viewer.command("logs", "web")
         checked("exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint")
+
+        # Forwarded TCP and `cp` reach a published sandbox over the network
+        # endpoint; remote runs cannot publish, so this one runs on the
+        # controller.
+        session.command("project", "set", "alpha", "--host-ports", "20000-20999")
+        published = 20000 + int.from_bytes(os.urandom(2), "big") % 1000
+        program = (
+            "/bin/busybox mkdir -p /tmp/www; echo forwarded > /tmp/www/data;"
+            " exec /bin/busybox httpd -f -p 8080 -h /tmp/www"
+        )
+        run(
+            alpha,
+            "http",
+            "--readiness-http",
+            "8080:/data",
+            "-p",
+            f"{published}:8080",
+            "--",
+            "/bin/sh",
+            "-c",
+            program,
+        )
+        session.wait(
+            lambda: alpha.json("inspect", "http")["observed"].get(
+                "application_ready", False
+            ),
+            90,
+        )
+        forward_log = output / "forward.err"
+        with forward_log.open("wb") as error:
+            forwarding = subprocess.Popen(
+                [str(session.cell), "forward", "http", "0:8080"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=error,
+                env=alpha_member.environment,
+            )
+        try:
+
+            def local_port():
+                for line in forward_log.read_text().splitlines():
+                    if line.startswith("Forwarding "):
+                        return int(line.split()[1].rsplit(":", 1)[1])
+                return None
+
+            port = session.wait(local_port, 30)
+            session.wait(lambda: fetch(port, "/data") == b"forwarded\n", 60)
+            copied = root / "copied.txt"
+            copied.write_text("copied over the network\n")
+            alpha_member.command("cp", copied, "http:/tmp/www/copied")
+            assert fetch(port, "/copied") == b"copied over the network\n"
+        finally:
+            forwarding.terminate()
+            forwarding.wait(timeout=15)
+        http_id = alpha.json("inspect", "http")["id"]
+        beta.refused("cp", copied, f"{http_id}:/tmp/www/x", contains="not found")
+        checked("forwarded_tcp_and_cp_reach_a_sandbox_over_the_network_endpoint")
 
         # The SDK reaches the same sandbox through a credentials file.
         sdk = subprocess.run(
