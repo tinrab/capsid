@@ -331,6 +331,11 @@ test-queue-autoscale *args:
 test-cli *args:
     {{ python }} scripts/test_cli.py "$@"
 
+# Isolate two projects over the TLS network API: names, roles, tokens, quotas, policies, and activity.
+[positional-arguments]
+test-projects *args:
+    {{ python }} scripts/test_projects.py "$@"
+
 # Check named-volume ownership, retention, management copy, and cleanup.
 [positional-arguments]
 test-volumes *args:

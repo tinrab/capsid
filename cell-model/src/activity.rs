@@ -57,9 +57,6 @@ impl Entry {
 #[serde(deny_unknown_fields)]
 pub struct Query {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenId>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

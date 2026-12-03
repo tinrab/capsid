@@ -7,7 +7,7 @@ use cell_store::controller::activity::Filter;
 use crate::{
     access::Caller,
     controller::{Context, Request},
-    error::{Error, Result},
+    error::Result,
 };
 
 pub(crate) struct Record {
@@ -36,34 +36,20 @@ pub(crate) struct List {
 impl Request for List {
     type Reply = Vec<Entry>;
 
-    // Cluster admins read every project; a project admin reads the project;
-    // anyone else reads only their own requests.
+    // The caller's project, or every project for a cluster admin who selects
+    // all of them. Below a project admin, only the caller's own requests.
     fn run(self, context: Context<'_>) -> Result<Vec<Entry>> {
-        let named = self
-            .query
-            .project
-            .as_deref()
-            .map(|name| context.store.find_project(name))
-            .transpose()?;
-        let mut filter = Filter {
-            project: named.as_ref().map(|project| project.id),
+        let own = matches!(
+            self.caller.grant,
+            Grant::Project { role, .. } if role < Role::Admin
+        );
+        let filter = Filter {
+            project: self.caller.scope(),
             token: self.query.token,
-            principal: None,
+            principal: own.then(|| self.caller.principal.clone()),
             since: self.query.since,
             limit: self.query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
         };
-        if let Grant::Project { project, role } = self.caller.grant {
-            if named.is_some_and(|named| named.id != project) {
-                return Err(Error::denied(
-                    "a project token reads only its own project's activity",
-                ));
-            }
-
-            filter.project = Some(project);
-            if role < Role::Admin {
-                filter.principal = Some(self.caller.principal.clone());
-            }
-        }
         Ok(context.store.list_activity(&filter)?)
     }
 }
@@ -71,7 +57,7 @@ impl Request for List {
 #[cfg(test)]
 mod tests {
     use cell_model::{
-        Category, ProjectId, RequestId,
+        ProjectId, RequestId,
         access::{Grant, Principal, Role, TokenId},
         activity::{Entry, Query},
         project::{CreateRequest, Quota},
@@ -100,10 +86,17 @@ mod tests {
         }
     }
 
-    fn caller(core: &Core, principal: &Principal, grant: Grant) -> testing::Result<Caller> {
+    fn caller(
+        core: &Core,
+        principal: &Principal,
+        grant: Grant,
+        selected: Option<ProjectId>,
+    ) -> testing::Result<Caller> {
         let project = match grant {
             Grant::Project { project, .. } => Some(core.store.get_project(project)?),
-            Grant::Cluster => None,
+            Grant::Cluster => selected
+                .map(|id| core.store.get_project(id))
+                .transpose()?,
         };
         Ok(Caller {
             principal: principal.clone(),
@@ -113,11 +106,8 @@ mod tests {
         })
     }
 
-    fn list(core: &mut Core, caller: Caller, project: Option<&str>) -> crate::error::Result<usize> {
-        let query = Query {
-            project: project.map(str::to_owned),
-            ..Query::default()
-        };
+    fn list(core: &mut Core, caller: Caller) -> crate::error::Result<usize> {
+        let query = Query::default();
         Ok(execute(List { caller, query }, core.context()?)?.len())
     }
 
@@ -150,25 +140,22 @@ mod tests {
         core.store.record_activity(&entry(&member, team))?;
         core.store.record_activity(&entry(&admin, team))?;
 
-        let cluster = caller(&core, &Principal::Root, Grant::Cluster)?;
-        assert_eq!(list(&mut core, cluster.clone(), None)?, 3);
-        assert_eq!(list(&mut core, cluster, Some("team-a"))?, 2);
+        let every = caller(&core, &Principal::Root, Grant::Cluster, None)?;
+        assert_eq!(list(&mut core, every)?, 3);
+        let selected = caller(&core, &Principal::Root, Grant::Cluster, Some(team))?;
+        assert_eq!(list(&mut core, selected)?, 2);
         let project_admin = Grant::Project {
             project: team,
             role: Role::Admin,
         };
-        let project_admin = caller(&core, &admin, project_admin)?;
-        assert_eq!(list(&mut core, project_admin.clone(), None)?, 2);
-        assert!(matches!(
-            list(&mut core, project_admin, Some("default")).map_err(|error| error.category()),
-            Err(Category::PermissionDenied)
-        ));
+        let project_admin = caller(&core, &admin, project_admin, None)?;
+        assert_eq!(list(&mut core, project_admin)?, 2);
         let member_grant = Grant::Project {
             project: team,
             role: Role::Member,
         };
-        let member = caller(&core, &member, member_grant)?;
-        assert_eq!(list(&mut core, member, None)?, 1);
+        let member = caller(&core, &member, member_grant, None)?;
+        assert_eq!(list(&mut core, member)?, 1);
         Ok(())
     }
 }

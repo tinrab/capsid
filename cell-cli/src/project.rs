@@ -430,10 +430,6 @@ pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) ->
 
 #[derive(Args)]
 pub(crate) struct ActivityArgs {
-    // A project name; cluster admins see every project without it.
-    #[arg(long)]
-    project: Option<String>,
-
     #[arg(long)]
     token: Option<TokenId>,
 
@@ -447,10 +443,6 @@ pub(crate) struct ActivityArgs {
 
 pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) -> Result<ExitCode> {
     let mut query = Vec::new();
-    if let Some(project) = &args.project {
-        query.push(format!("project={project}"));
-    }
-
     if let Some(token) = args.token {
         query.push(format!("token={token}"));
     }

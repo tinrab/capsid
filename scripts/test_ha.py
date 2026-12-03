@@ -39,6 +39,12 @@ READINESS = (
 )
 
 
+def listening(endpoint):
+    host, port = endpoint.rsplit(":", 1)
+    with socket.socket() as probe:
+        return probe.connect_ex((host, int(port))) == 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
@@ -60,15 +66,22 @@ def main():
         (state / "faults").mkdir(mode=0o700)
         report = args.report_dir / f"c{index}"
         report.mkdir(mode=0o700)
+        api = free_endpoint()
         controller = CliSession(
             args.cell,
             state,
             report,
             args.diagnostic_unjailed,
             args.assets,
-            daemon_args=("--registry-http-loopback", registry.authority),
+            daemon_args=(
+                "--registry-http-loopback",
+                registry.authority,
+                "--api-listen",
+                api,
+            ),
         )
         controller.address = free_endpoint()
+        controller.api = api
         controllers.append(controller)
     execution = root / "w"
     worker = proxy = None
@@ -250,6 +263,35 @@ def main():
         assert current.json("workload", "ls") == []
         checked("follower_reads_warn_and_writes_name_the_leader")
 
+        # A cluster token whose credentials list every controller's network
+        # API, followers first, so a change starts at a follower.
+        servers = []
+        for controller in sorted(controllers, key=lambda c: c is current):
+            current.wait(lambda: listening(controller.api), 30)
+            node = controller.json("whoami")["controller"]
+            servers += ["--server", f"{node}={controller.api}"]
+        credentials = root / "ha-credentials.json"
+        current.command(
+            "token", "create", "ha", "--cluster", "--credentials", credentials, *servers
+        )
+
+        def with_token(*argv):
+            return subprocess.run(
+                [current.cell, *map(str, argv)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+                env={**current.environment, "CELL_CREDENTIALS": str(credentials)},
+            ).stdout
+
+        def projects(controller):
+            return {project["name"] for project in controller.json("project", "ls")}
+
+        with_token("project", "create", "before-failover")
+        assert "before-failover" in projects(current)
+        checked("a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader")
+
         worker, node = enroll(
             first,
             root,
@@ -274,6 +316,9 @@ def main():
         pause("workload_created")
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
+        with_token("project", "create", "after-failover")
+        assert "after-failover" in projects(current)
+        checked("a_token_created_before_the_leader_died_works_against_the_new_leader")
         result = current.json("workload", "wait", "dispatch", timeout=300)
         remember()
         assert result["attempts"] == 1, result

@@ -109,7 +109,8 @@ pub(crate) enum Commands {
 
     Whoami,
 
-    // Mutating API requests: who sent them, to which route, and how they ended.
+    // Mutating API requests in the selected project, or with --all-projects
+    // in every project: who sent them, to which route, and how they ended.
     Activity(project::ActivityArgs),
 
     Up(service::UpArgs),
