@@ -214,3 +214,32 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     assert_eq!(cache.lock()?.usage()?.leases, 1);
     Ok(())
 }
+
+#[test]
+fn test_only_the_transfer_that_uploaded_an_object_holds_it() -> Result {
+    let root = tempfile::tempdir()?;
+    for name in ["artifacts", "images"] {
+        cell_host::private_directory(&root.path().join(name))?;
+    }
+    let cache = ArtifactCache::configure(root.path(), Some(8192))?;
+    let object = ObjectSpec {
+        digest: ContentDigest::read(b"content".as_slice())?,
+        bytes: 7,
+    };
+    let uploader = TransferId::new();
+    let writer = cache.reserve(uploader, vec![object.clone()], None, WriterKind::Transfer)?;
+    let source = writer.staging()?.join("input");
+    fs::write(&source, b"content")?;
+    writer.publish(&object, &source)?;
+    assert!(!cache.transfer_holds(uploader, std::slice::from_ref(&object))?);
+    writer.finish()?;
+    assert!(cache.transfer_holds(uploader, std::slice::from_ref(&object))?);
+    // The content is cached, but another transfer never sent its bytes.
+    assert!(!cache.transfer_holds(TransferId::new(), std::slice::from_ref(&object))?);
+    let other = ObjectSpec {
+        digest: ContentDigest::read(b"other".as_slice())?,
+        bytes: 5,
+    };
+    assert!(!cache.transfer_holds(uploader, &[object, other])?);
+    Ok(())
+}

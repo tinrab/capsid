@@ -19,7 +19,6 @@ use super::{
     ApiState,
     control::{images as control, instances::ReserveUpload},
     sessions::Permit,
-    transfer,
 };
 use crate::{
     error::{Error, Result},
@@ -71,7 +70,7 @@ async fn receive_artifact(
     }
 
     let permit = state.session(&state.uploads, "artifact upload")?;
-    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
+    let transfer = state.transfer(&headers)?.unwrap_or_else(TransferId::new);
     let object = ObjectSpec {
         digest: id.clone(),
         bytes: length,
@@ -160,7 +159,7 @@ pub(crate) async fn import_image(
     state
         .call(control::Import {
             request,
-            transfer: transfer(&headers)?,
+            transfer: state.transfer(&headers)?,
         })
         .await
         .map(Json)
@@ -214,7 +213,9 @@ pub(crate) async fn import(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ImportReceipt>> {
-    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
+    let transfer = state.transfer(&headers)?.ok_or_else(|| {
+        Error::invalid("publishing a prepared image needs the transfer that uploaded it")
+    })?;
     let response_id = target.clone();
     let root = Arc::clone(&state.root);
     let cache = state.cache.clone();
@@ -224,12 +225,23 @@ pub(crate) async fn import(
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _permit = permit;
         let (objects, manifest) = image::manifest_requirements(&target, &body)?;
+        if !cache.transfer_holds(transfer, &objects)? {
+            return Err(Error::not_found(
+                "upload the image's artifacts in this transfer before publishing it",
+            ));
+        }
+
         let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
         image::import_manifest(&root, &target, &body, &writer)?;
         writer.finish()?;
         Ok(())
     })
     .await??;
+    state
+        .call(control::RecordPrepared {
+            image: response_id.clone(),
+        })
+        .await?;
     Ok(Json(ImportReceipt {
         image: response_id,
         transfer,

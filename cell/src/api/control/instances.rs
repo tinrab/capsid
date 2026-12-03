@@ -490,6 +490,7 @@ fn create(
         root,
         worker,
         store,
+        images,
         secret_key,
         ..
     }: Context<'_>,
@@ -528,6 +529,16 @@ fn create(
         &request.spec.secret_environment,
         &request.spec.environment,
     )?;
+    // A token names an image by digest only when its project published it or
+    // sees a name for it; the digest alone grants nothing.
+    if store.requires_references() {
+        let project = store.project();
+        let image = &request.spec.image;
+        if !store.holds_prepared_image(project, image)? && !images.names_image(project, image)? {
+            return Err(Error::not_found(format!("image {image} not found")));
+        }
+    }
+
     let mut guard = ArtifactCache::open(root).try_lock()?;
     if request.worker.is_some() {
         worker.validate_image(&request.spec)?;

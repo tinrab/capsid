@@ -367,6 +367,11 @@ const CONTROLLER: &str = "
         name TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);
+    CREATE TABLE IF NOT EXISTS prepared_images (
+        project TEXT NOT NULL,
+        image TEXT NOT NULL,
+        PRIMARY KEY(project, image)
+    );
     CREATE TABLE IF NOT EXISTS activity (
         sequence INTEGER PRIMARY KEY,
         at INTEGER NOT NULL,

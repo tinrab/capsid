@@ -20,8 +20,11 @@ from pathlib import Path
 import scratch
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
+from registry_fixture import RegistryFixture
 
 REPO = Path(__file__).resolve().parent.parent
+
+REGISTRY_LOGIN = ("alpha-user", "alpha-password")
 
 
 SDK_FLOW = """
@@ -42,9 +45,10 @@ class Token:
         self.session = session
         self.environment = {**session.environment, "CELL_CREDENTIALS": str(credentials)}
 
-    def execute(self, *argv, expected=0, timeout=60):
+    def execute(self, *argv, expected=0, timeout=60, input=None):
         result = subprocess.run(
             [str(self.session.cell), *map(str, argv)],
+            input=input,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -82,6 +86,9 @@ def main():
     parser.add_argument(
         "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
     )
+    parser.add_argument(
+        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
+    )
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     output = args.report_dir.resolve()
@@ -91,8 +98,29 @@ def main():
     state = root / "s"
     state.mkdir(mode=0o700)
     api = free_endpoint()
+    registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    registry.login = ":".join(REGISTRY_LOGIN)
+    key = root / "secret.key"
+    subprocess.run(
+        [args.cell, "secret", "keygen", "--output", key],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
     session = CliSession(
-        args.cell, state, output, True, daemon_args=("--api-listen", api)
+        args.cell,
+        state,
+        output,
+        True,
+        args.assets.resolve(),
+        daemon_args=(
+            "--api-listen",
+            api,
+            "--registry-http-loopback",
+            registry.authority,
+            "--secret-key-file",
+            key,
+        ),
     )
     prepared = args.prepared.resolve()
     checks = []
@@ -222,6 +250,73 @@ def main():
         assert sdk.returncode == 0 and sdk.stdout == "from-sdk\n", sdk
         checked("the_python_sdk_runs_with_a_credentials_file")
 
+        # Secrets, ledgers, and bundles stay in their project too.
+        stored = alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
+        reference = f"{stored['reference']['id']}:{stored['reference']['revision']}"
+        beta.refused("secret", "inspect", "registry", contains="not found")
+        beta.refused(
+            "run",
+            "-d",
+            "--name",
+            "secretive",
+            "--prepared",
+            prepared,
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            64,
+            "--secret-env",
+            f"TOKEN={reference}",
+            contains="secret revision is unavailable",
+        )
+        alpha.command("ledger", "create", "events")
+        beta.refused("ledger", "inspect", "events", contains="not found")
+        content = root / "bundle"
+        content.mkdir()
+        (content / "main.py").write_text("print('alpha')\n")
+        bundle = alpha.json("bundle", "push", content)["id"]
+        assert [entry["id"] for entry in beta.json("bundle", "ls")] == []
+        beta.refused("bundle", "rm", bundle, contains="not found")
+        beta.refused(
+            "run",
+            "-d",
+            "--name",
+            "bundled",
+            "--prepared",
+            prepared,
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            64,
+            "--bundle",
+            f"{bundle}:/app",
+            contains="not found",
+        )
+        checked("secrets_ledgers_and_bundles_are_not_found_from_another_project")
+
+        # A private image one project pulled with its login is not handed to a
+        # project without one, though its layers are cached.
+        image = f"{registry.authority}/test/app:latest"
+        alpha.command(
+            "registry",
+            "login",
+            registry.authority,
+            "--username",
+            REGISTRY_LOGIN[0],
+            "--secret",
+            "registry",
+        )
+        alpha.command("pull", image, timeout=600)
+        pulled = {entry["preparation"]["id"] for entry in alpha.json("image", "ls")}
+        assert pulled, "alpha has no image after its pull"
+        anonymous = beta.execute("pull", image, expected=None, timeout=120)
+        assert anonymous.returncode != 0, anonymous
+        assert not pulled & {
+            entry["preparation"]["id"] for entry in beta.json("image", "ls")
+        }
+        beta.refused("image", "inspect", image, contains="image is not imported")
+        checked("a_private_image_is_refused_to_a_project_without_a_login")
+
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
         alpha_viewer.refused(
             "volume", "create", "other", "--size", "64MiB", contains="may not"
@@ -303,6 +398,7 @@ def main():
             except subprocess.TimeoutExpired:
                 worker.kill()
         session.stop_daemon()
+        registry.close()
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         if report["result"] == "passed":
             shutil.rmtree(root, ignore_errors=True)

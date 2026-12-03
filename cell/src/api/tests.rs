@@ -95,6 +95,52 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
 }
 
 #[test]
+fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> testing::Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("node");
+    let mut core = testing::core(&root)?;
+    let spec = InstanceSpec {
+        image: cell_store::testing::image_id('a'),
+        argv: vec!["/echo".to_owned()],
+        ..cell_store::testing::spec("borrowed")
+    };
+    let create = |spec: &InstanceSpec| Create {
+        request: CreateRequest {
+            worker: None,
+            request_id: RequestId::new(),
+            spec: spec.clone(),
+        },
+        transfer: None,
+    };
+    let unpublished = format!("image {} not found", spec.image);
+    core.store
+        .set_actor(Some(cell_model::access::Principal::Token {
+            id: cell_model::access::TokenId::new(),
+            name: "ci".into(),
+        }));
+    let refused = dispatch(create(&spec), &mut core).err().ok_or("created")?;
+    assert_eq!(refused.category(), Category::NotFound);
+    assert!(refused.to_string().contains(&unpublished), "{refused}");
+
+    core.store.record_prepared_image(&spec.image)?;
+    if let Err(error) = dispatch(create(&spec), &mut core) {
+        assert!(!error.to_string().contains(&unpublished), "{error}");
+    }
+
+    // The socket owner is trusted with any digest.
+    core.store
+        .set_actor(Some(cell_model::access::Principal::Root));
+    let other = InstanceSpec {
+        image: cell_store::testing::image_id('b'),
+        ..cell_store::testing::spec("root")
+    };
+    if let Err(error) = dispatch(create(&other), &mut core) {
+        assert!(!error.to_string().contains("not found"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
 fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");

@@ -38,6 +38,21 @@ fn recorded(method: &Method, pattern: &str) -> bool {
         )
 }
 
+fn entry(caller: &Caller, method: &Method, route: String, path: String, status: u16) -> Entry {
+    Entry {
+        sequence: 0,
+        at: UnixMillis::now(),
+        principal: caller.principal.clone(),
+        project: caller.scope(),
+        project_name: None,
+        method: method.to_string(),
+        route,
+        path,
+        status,
+        category: (status >= 400).then(|| Category::from_status(status)),
+    }
+}
+
 // Records a mutating request once it is answered. Recording goes through the
 // control queue without waiting, so it never delays or fails the request.
 pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Response {
@@ -56,19 +71,7 @@ pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Res
         return response;
     }
 
-    let status = response.status().as_u16();
-    let entry = Entry {
-        sequence: 0,
-        at: UnixMillis::now(),
-        principal: caller.principal.clone(),
-        project: caller.scope(),
-        project_name: None,
-        method: method.to_string(),
-        route,
-        path,
-        status,
-        category: (status >= 400).then(|| Category::from_status(status)),
-    };
+    let entry = entry(&caller, &method, route, path, response.status().as_u16());
     if let Err(error) = state.controller.send(control::Record { entry }) {
         cell_host::diagnostic_warning!("API activity was not recorded: {error}");
     }
@@ -78,9 +81,10 @@ pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Res
 #[cfg(test)]
 mod tests {
     use axum::http::Method;
-    use cell_model::api::route;
+    use cell_model::{Category, api::route};
 
-    use super::recorded;
+    use super::{entry, recorded};
+    use crate::access::Caller;
 
     #[test]
     fn test_only_mutating_requests_outside_internal_routes_are_recorded() {
@@ -89,5 +93,32 @@ mod tests {
         assert!(!recorded(&Method::GET, route::VOLUMES));
         assert!(!recorded(&Method::POST, route::GUEST));
         assert!(!recorded(&Method::POST, "/v1/unlisted"));
+    }
+
+    #[test]
+    fn test_a_failed_request_is_recorded_with_its_status_and_category() {
+        let caller = Caller::root();
+        let path = "/v1/volumes/missing/remove".to_owned();
+        let failed = entry(
+            &caller,
+            &Method::POST,
+            route::VOLUME_REMOVE.to_owned(),
+            path.clone(),
+            404,
+        );
+        assert_eq!(failed.status, 404);
+        assert_eq!(failed.category, Some(Category::NotFound));
+        assert_eq!(failed.path, path);
+        assert_eq!(failed.project, caller.scope());
+        let denied = entry(
+            &caller,
+            &Method::POST,
+            route::VOLUMES.to_owned(),
+            path.clone(),
+            403,
+        );
+        assert_eq!(denied.category, Some(Category::PermissionDenied));
+        let done = entry(&caller, &Method::POST, route::VOLUMES.to_owned(), path, 200);
+        assert_eq!(done.category, None);
     }
 }

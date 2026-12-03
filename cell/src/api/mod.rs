@@ -24,6 +24,7 @@ mod server;
 mod sessions;
 mod tcp;
 mod templates;
+mod transfers;
 mod volumes;
 mod workloads;
 mod workspaces;
@@ -118,6 +119,8 @@ struct ApiState {
 
     open_sessions: Arc<sessions::Sessions>,
 
+    transfers: Arc<transfers::Transfers>,
+
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,
 }
@@ -153,17 +156,24 @@ impl ApiState {
     }
 }
 
-pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>> {
-    headers
-        .get(TRANSFER_HEADER)
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .ok_or_else(|| Error::invalid("invalid transfer session ID"))
-        })
-        .transpose()
+impl ApiState {
+    // The request's transfer, claimed for its caller.
+    fn transfer(&self, headers: &HeaderMap) -> Result<Option<TransferId>> {
+        let transfer = headers
+            .get(TRANSFER_HEADER)
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or_else(|| Error::invalid("invalid transfer session ID"))
+            })
+            .transpose()?;
+        if let Some(transfer) = transfer {
+            self.transfers.claim(transfer, &self.caller()?.principal)?;
+        }
+        Ok(transfer)
+    }
 }
 
 pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {

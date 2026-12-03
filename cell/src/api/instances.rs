@@ -26,7 +26,7 @@ use serde::Deserialize;
 use super::{
     ApiState, Health, PeerSocket, attachments,
     control::instances::{self as control, StartReply},
-    tcp, transfer,
+    tcp,
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
@@ -70,7 +70,7 @@ pub(crate) async fn create(
     state
         .call(control::Create {
             request,
-            transfer: transfer(&headers)?,
+            transfer: state.transfer(&headers)?,
         })
         .await
         .map(Json)

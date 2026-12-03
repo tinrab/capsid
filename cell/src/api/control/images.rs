@@ -1,4 +1,5 @@
 use cell_model::{PreparationId, ProjectId, RequestId, TransferId};
+use cell_protocol::ContentDigest;
 
 use crate::{
     controller::{Context, Request},
@@ -99,6 +100,18 @@ impl Request for Import {
             guard.consume(transfer)?;
         }
         Ok(job)
+    }
+}
+
+pub(crate) struct RecordPrepared {
+    pub(crate) image: ContentDigest,
+}
+
+impl Request for RecordPrepared {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.record_prepared_image(&self.image)?)
     }
 }
 

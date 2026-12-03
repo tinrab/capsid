@@ -224,6 +224,31 @@ impl ArtifactCache {
             .reserve_writer(transfer, objects, manifest, kind)
     }
 
+    // Whether this transfer finished uploading every object. An upload reads and
+    // hashes its whole body even when the content is cached, so holding the
+    // objects proves the caller has their bytes.
+    pub(crate) fn transfer_holds(
+        &self,
+        transfer: TransferId,
+        objects: &[ObjectSpec],
+    ) -> Result<bool> {
+        let mut guard = self.lock()?;
+        guard.reap()?;
+        let uploaded: Vec<ObjectSpec> = guard
+            .leases()?
+            .into_iter()
+            .filter(|(_, lease)| {
+                lease.transfer == transfer && matches!(lease.state, LeaseState::Ready { .. })
+            })
+            .flat_map(|(_, lease)| lease.objects)
+            .collect();
+        Ok(objects.iter().all(|object| {
+            uploaded
+                .iter()
+                .any(|held| held.digest == object.digest && held.bytes == object.bytes)
+        }))
+    }
+
     pub(crate) fn reuse(
         &self,
         transfer: TransferId,

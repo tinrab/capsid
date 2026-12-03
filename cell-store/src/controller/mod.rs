@@ -15,6 +15,7 @@ mod ledgers;
 mod management;
 pub mod placement;
 mod pools;
+mod prepared_images;
 mod private_network;
 mod projects;
 mod publications;

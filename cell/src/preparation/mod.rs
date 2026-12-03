@@ -371,6 +371,13 @@ impl Controller {
         Ok(self.catalog.holds(project, id)?)
     }
 
+    // Whether a name the project sees resolves to this prepared image.
+    pub(crate) fn names_image(&self, project: ProjectId, image: &ContentDigest) -> Result<bool> {
+        Ok(self.list(Some(project))?.into_iter().any(|entry| {
+            matches!(entry.preparation.state, State::Ready { image: ref ready, .. } if ready.id == *image)
+        }))
+    }
+
     pub fn get(&self, id: PreparationId) -> Result<Preparation> {
         self.catalog
             .preparation(id)?
@@ -1050,6 +1057,37 @@ mod tests {
         };
         completed.cleanup = CleanupState::ResourcesRemoved;
         reopened.save(&completed)?;
+
+        // A name in any project keeps its image through a prune, not only
+        // names in `default`.
+        let team_archive = ContentDigest::read(&b"team archive"[..])?;
+        fs::write(root.artifact(&team_archive), b"team archive")?;
+        let team = ProjectId::new();
+        let mut team_image = reopened.import(
+            team,
+            ImportRequest {
+                request_id: RequestId::new(),
+                archive: team_archive,
+                name: "team-only".to_owned(),
+                ..request.clone()
+            },
+        )?;
+        let State::Ready { image, .. } = &completed.state else {
+            return Err("the fixture preparation is not ready".into());
+        };
+        let mut team_record = image.clone();
+        team_record.id = ContentDigest::of(b"team prepared");
+        team_image.state = State::Ready {
+            image: team_record,
+            cache_hit: false,
+        };
+        team_image.cleanup = CleanupState::ResourcesRemoved;
+        reopened.save(&team_image)?;
+        let roots = reopened.cache_roots(false)?;
+        assert!(roots.images.contains(&ContentDigest::of(b"team prepared")));
+        assert!(roots.images.contains(&ContentDigest::of(b"prepared")));
+        reopened.evict(&[team_image.id])?;
+
         reopened.evict(&[completed.id])?;
         assert!(reopened.list(None)?.is_empty());
         let historical = reopened.import(ProjectId::DEFAULT, request.clone())?;
