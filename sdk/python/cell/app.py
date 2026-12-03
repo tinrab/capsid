@@ -61,6 +61,16 @@ MAX_POOL = 16
 CLAIM_WAIT_SECONDS = 20
 LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
+PIP_INSTALL = [
+    "python3",
+    "-m",
+    "pip",
+    "install",
+    "--quiet",
+    "--no-cache-dir",
+    "--disable-pip-version-check",
+    "--root-user-action=ignore",
+]
 # Matches `cell_model::job::group::MAX_CONCURRENCY`.
 MAX_GROUP_CONCURRENCY = 16
 GROUP_POLL_SECONDS = 0.5
@@ -165,10 +175,15 @@ class App:
         if warm and secrets:
             raise ValueError("warm sandboxes take no secrets; Cell pools have none yet")
         packages = tuple(sorted({*self.packages, *packages}))
-        if self.cluster and (packages or warm or secrets):
+        if self.cluster and (warm or secrets):
             raise ValueError(
-                "cluster functions take no packages, warm pools, or secrets yet: "
-                "templates and pools stay on one host, and workers run no managed secrets"
+                "cluster functions take no warm pools or secrets yet: pools stay "
+                "on one host, and workers run no managed secrets"
+            )
+        if self.cluster and packages and egress != "public":
+            raise ValueError(
+                "a cluster function installs its packages in each sandbox, "
+                'which needs egress="public"'
             )
         options = Options(
             image=image or self.image,
@@ -206,6 +221,17 @@ class App:
             if roots:
                 root = roots.pop()
                 self._code = self._push(lambda target: bundle.stage(root, target))
+            if self.cluster:
+                if any(f.options.packages for f in self.functions.values()):
+                    import warnings
+
+                    warnings.warn(
+                        "templates stay on one host, so each cluster call installs "
+                        "its packages with pip before it runs",
+                        stacklevel=3,
+                    )
+                yield self
+                return
             for declared in self.functions.values():
                 options = declared.options
                 if (
@@ -261,16 +287,7 @@ class App:
         builder = f"{name}-build-{uuid.uuid4().hex[:8]}"
         if options.packages:
             egress = "public"
-            command = [
-                "python3",
-                "-m",
-                "pip",
-                "install",
-                "--no-cache-dir",
-                "--disable-pip-version-check",
-                "--root-user-action=ignore",
-                *options.packages,
-            ]
+            command = [*PIP_INSTALL, *options.packages]
         else:
             egress, command = "none", ["python3", "-c", "pass"]
         try:
@@ -657,7 +674,7 @@ class _Group:
             'kind = "job"',
             f"image = {json.dumps(options.image)}",
             f"egress = {json.dumps(options.egress)}",
-            f"argv = {json.dumps(RUNNER)}",
+            f"argv = {json.dumps(_cluster_command(options))}",
             f"working_directory = {json.dumps(CODE)}",
             "[environment]",
             *(
@@ -726,6 +743,15 @@ class ClusterCall:
         if not instance:
             return ""
         return self.group.cli.output("logs", instance).decode(errors="replace")
+
+
+def _cluster_command(options):
+    if not options.packages:
+        return RUNNER
+    import shlex
+
+    install = shlex.join([*PIP_INSTALL, *options.packages])
+    return ["sh", "-c", f"{install} && exec {shlex.join(RUNNER)}"]
 
 
 def _finished(member):

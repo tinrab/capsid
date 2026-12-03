@@ -470,11 +470,50 @@ class Sdk(unittest.TestCase):
             cell.App("labels", labels={"pool": "a"})
         app = cell.App("cluster", cluster=True, packages=["six==1.17.0"])
         with self.assertRaises(ValueError):
-            app.function()(len)
+            app.function(egress="none")(len)
         app = cell.App("cluster", cluster=True)
         for options in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
             with self.assertRaises(ValueError):
                 app.function(**options)(len)
+
+    def test_a_cluster_member_is_a_job_that_installs_its_packages(self):
+        import tomllib
+
+        definitions = []
+
+        class Recorder:
+            def json(self, *argv, timeout=None):
+                if argv[:2] == ("job-group", "submit"):
+                    definitions.append(tomllib.loads(Path(argv[3]).read_text()))
+                return {}
+
+        app = cell.App(
+            "cluster",
+            cluster=True,
+            labels={"pool": "batch"},
+            packages=["six==1.17.0"],
+            cli=Recorder(),
+        )
+        declared = app.function(egress="public", retries=2, timeout=30)(len)
+        group = cell_app._Group(declared, 4)
+        code = "sha256:" + "a" * 64
+        group.submit([f"{code}:/srv/cell"], {"CELL_FUNCTION": "tasks:size"})
+        [definition] = definitions
+        self.assertEqual(definition["kind"], "job")
+        self.assertEqual(definition["argv"][:2], ["sh", "-c"])
+        self.assertIn("six==1.17.0", definition["argv"][2])
+        self.assertTrue(definition["argv"][2].endswith("exec python3 -m cell.runner"))
+        self.assertEqual(
+            definition["bundles"], [{"bundle": code, "target": "/srv/cell"}]
+        )
+        self.assertEqual(definition["environment"]["CELL_FUNCTION"], "tasks:size")
+        self.assertEqual(
+            definition["placement"], {"mode": "cluster", "labels": {"pool": "batch"}}
+        )
+        self.assertEqual(
+            (definition["job"]["max_attempts"], definition["job"]["timeout_ms"]),
+            (3, 30000),
+        )
 
     def test_unchanged_code_keeps_its_bundle_and_skips_unwanted_files(self):
         tasks = self.module("tasks", TASKS)
