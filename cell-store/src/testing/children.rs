@@ -59,6 +59,7 @@ pub fn budget() -> ChildBudget {
         vcpus: 2,
         memory_mib: 1024,
         images: vec!["crawler:1".into()],
+        templates: Vec::new(),
     }
 }
 

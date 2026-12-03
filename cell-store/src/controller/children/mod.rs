@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use cell_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, Valid, WorkloadId,
     ledger::Access,
+    run::RunSource,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -34,6 +35,41 @@ pub struct Child {
     pub name: String,
 
     pub workload: Workload,
+}
+
+// A child's definition after its parent's checks, on the parent's runtime and
+// placement, so a template source resolves against what will run.
+pub struct ChildDefinition {
+    name: String,
+
+    spec: Valid<Spec>,
+}
+
+impl ChildDefinition {
+    pub fn create(parent: &Instance, mut spec: Spec) -> Result<Self, StoreError> {
+        let name = spec.template.name.clone();
+        NAME.validate(&name)?;
+        check_definition(parent, &spec)?;
+        // Children follow their parent: onto its runtime and isolation, and
+        // onto enrolled workers when it runs on one.
+        spec.template.launch.runtime = parent.spec.runtime;
+        spec.template.launch.isolation = parent.spec.isolation;
+        if parent.worker.is_some() {
+            spec.template.placement = Placement::Cluster {
+                labels: Default::default(),
+            };
+        }
+
+        spec.template.name = workload_name(parent.id, &name);
+        Ok(Self {
+            name,
+            spec: Valid::create(spec)?,
+        })
+    }
+
+    pub fn spec(&self) -> &Valid<Spec> {
+        &self.spec
+    }
 }
 
 struct Charge {
@@ -110,14 +146,13 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         .children
         .as_ref()
         .ok_or_else(|| StoreError::denied("this sandbox declares no children budget"))?;
-    let Source::Image(image) = &spec.template.launch.source else {
-        return Err(StoreError::denied(
-            "children start from an image in the budget",
-        ));
+    let allowed = match &spec.template.launch.source {
+        Source::Image(image) => budget.images.contains(image),
+        Source::Template(template) => budget.templates.contains(template),
     };
-    if !budget.images.contains(image) {
+    if !allowed {
         return Err(StoreError::denied(
-            "the children budget does not allow this image",
+            "the children budget does not allow this image or template",
         ));
     }
 
@@ -150,9 +185,14 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
 
     if let Some(own) = &spec.template.launch.children {
         own.validate()?;
-        if !own.images.iter().all(|image| budget.images.contains(image)) {
+        if !own.images.iter().all(|image| budget.images.contains(image))
+            || !own
+                .templates
+                .iter()
+                .all(|template| budget.templates.contains(template))
+        {
             return Err(StoreError::denied(
-                "a child's children budget may name only its parent's images",
+                "a child's children budget may name only its parent's images and templates",
             ));
         }
     }
@@ -188,22 +228,10 @@ impl ControllerStore {
         &mut self,
         parent: &Instance,
         request_id: RequestId,
-        mut spec: Spec,
+        child: ChildDefinition,
+        source: Option<&RunSource>,
     ) -> Result<Child, StoreError> {
-        let name = spec.template.name.clone();
-        NAME.validate(&name)?;
-        check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime and isolation, and
-        // onto enrolled workers when it runs on one.
-        spec.template.launch.runtime = parent.spec.runtime;
-        spec.template.launch.isolation = parent.spec.isolation;
-        if parent.worker.is_some() {
-            spec.template.placement = Placement::Cluster {
-                labels: Default::default(),
-            };
-        }
-
-        spec.template.name = workload_name(parent.id, &name);
+        let ChildDefinition { name, spec } = child;
         let tx = self.connection.write()?;
         if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, request_id)?.is_none() {
             let budget =
@@ -241,7 +269,7 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy_with_source(&tx, request_id, Valid::create(spec)?, None)?;
+        let workload = deploy_with_source(&tx, request_id, spec, source)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

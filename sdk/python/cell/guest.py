@@ -247,15 +247,19 @@ def spawn(
     job=None,
     request_id=None,
     client=None,
+    template=None,
 ):
     """Start a child workload within this sandbox's children budget.
+
+    The child starts from `image`, or from `template` when given; the budget
+    names the images and templates a child may use.
 
     `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
     child never gets more than its parent. Retrying with the same `request_id`
     returns the original child. Children end when this sandbox ends. With
     `restart="unless_stopped"`, a child restarts as the same replica even after
     its VM dies; `"on_failure"` restarts only confirmed failures. `children`
-    gives the child its own budget, `{max, vcpus, memory_mib, images}`, taken from
+    gives the child its own budget, `{max, vcpus, memory_mib, images, templates}`, taken from
     this sandbox's. `bundles` mounts bundles this sandbox has, as
     `[{"bundle": digest, "target": path}]`, and `job` takes the `[job]` settings.
     """
@@ -263,7 +267,6 @@ def spawn(
     definition = {
         "name": name,
         "kind": kind,
-        "image": image,
         "egress": egress,
         "environment": environment or {},
         "ledgers": [
@@ -271,6 +274,10 @@ def spawn(
             for ledger, access in (ledgers or {}).items()
         ],
     }
+    if template is not None:
+        definition["template"] = template
+    else:
+        definition["image"] = image
     if kind == "service":
         definition["replicas"] = replicas
     if argv is not None:

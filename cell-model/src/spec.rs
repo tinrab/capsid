@@ -68,7 +68,12 @@ pub struct ChildBudget {
 
     pub memory_mib: u32,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+
+    // Templates a child may start from, such as a function's packages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<String>,
 }
 
 impl ChildBudget {
@@ -79,10 +84,10 @@ impl ChildBudget {
             || self.max > Self::MAX_CHILDREN
             || self.vcpus == 0
             || self.memory_mib == 0
-            || self.images.is_empty()
+            || self.images.is_empty() && self.templates.is_empty()
         {
             return Err(Error::invalid(
-                "a children budget needs max between 1 and 256, vcpus, memory, and at least one image",
+                "a children budget needs max between 1 and 256, vcpus, memory, and at least one image or template",
             ));
         }
         Ok(())

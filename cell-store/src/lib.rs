@@ -29,8 +29,8 @@ use cell_model::{Category, api::NOT_LEADER, versions};
 pub use clock::Clock;
 pub use commits::{Commits, MAX_READ_WAIT};
 pub use controller::{
-    Backend, Backends, ControllerStore, GrantReport, ManagementLease, NewInstance, Placement,
-    PoolAccess, has_local_instances, recovery_ownership, referenced_images,
+    Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
+    Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,
 };
 pub use images::{ImageCatalog, ImageTransaction};
 pub use prunes::PruneJournal;

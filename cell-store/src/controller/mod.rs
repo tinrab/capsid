@@ -32,6 +32,7 @@ mod workspaces;
 use std::sync::Arc;
 
 use cell_model::{Instance, InstanceId, VolumeId, volume::Volume};
+pub use children::ChildDefinition;
 pub use dispatch::{recovery_ownership, referenced_images};
 pub use instances::find_volume;
 use instances::{

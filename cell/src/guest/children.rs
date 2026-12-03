@@ -9,7 +9,7 @@ use cell_model::{
     workload::{Inspection, Workload},
 };
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
-use cell_store::ControllerStore;
+use cell_store::{ChildDefinition, ControllerStore};
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
@@ -18,7 +18,7 @@ use crate::{
     attachment::{Broker, Operation, Target, result},
     error::{Error, Result},
     logs::local,
-    workload::controller::inspect,
+    workload::{controller::inspect, sources::template_source},
 };
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -52,7 +52,9 @@ pub(crate) fn execute(
 ) -> Result<GuestReply, Error> {
     match operation {
         ChildOperation::Spawn { request, spec } => {
-            let child = store.spawn_child(parent, *request, (**spec).clone())?;
+            let child = ChildDefinition::create(parent, (**spec).clone())?;
+            let source = template_source(root, store, child.spec())?;
+            let child = store.spawn_child(parent, *request, child, source.as_ref())?;
             describe(root, store, &child.name, child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(

@@ -29,6 +29,19 @@ pub(crate) fn select_template(
     store: &ControllerStore,
     definition: &Valid<Spec>,
 ) -> Result<Option<RunSource>> {
+    let source = template_source(root, store, definition)?;
+    if let Some(RunSource::Template { spec, .. }) = &source {
+        worker.validate(spec)?;
+    }
+    Ok(source)
+}
+
+// Without the worker's checks, which a child gets from the worker it lands on.
+pub(crate) fn template_source(
+    root: &Path,
+    store: &ControllerStore,
+    definition: &Valid<Spec>,
+) -> Result<Option<RunSource>> {
     let Source::Template(target) = &definition.template.launch.source else {
         return Ok(None);
     };
@@ -38,7 +51,6 @@ pub(crate) fn select_template(
     let (manifest, mut spec) = files::select(root, &record, &run)?;
     spec.mounts = store.resolve_mounts(&run.launch.mounts)?;
     spec.workspaces = store.resolve_workspaces(&run.launch.workspaces)?;
-    worker.validate(&spec)?;
     Ok(Some(RunSource::Template {
         template: record.id,
         manifest,

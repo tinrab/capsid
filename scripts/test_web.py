@@ -8,6 +8,9 @@ of its sandbox, the endpoint keeps answering after one replica
 stops, the service is gone when the block exits, `app.deploy()` leaves it
 running after the script ends, `App.lookup` finds its URL from another
 process, and a redeploy with changed code serves the new code at the same URL.
+`--packages` instead has the endpoint call a function with pip packages, whose
+child job starts from the app's package template; building it needs public
+egress, so run it in the test VM.
 """
 
 import argparse
@@ -47,11 +50,25 @@ app = cell.App(
 )
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
+# The code bundle carries the marker into the sandbox, where the caller's
+# environment does not reach.
+PACKAGES = os.path.exists(os.path.join(os.path.dirname(__file__), "packages.flag"))
 
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def square(x):
     return {{"value": x * x, "instance": cell.identity()["instance"]}}
+
+
+if PACKAGES:
+
+    @app.function(
+        image=IMAGE, packages=["six==1.17.0"], memory_mib=256, writable_mib=512
+    )
+    def packaged():
+        import six
+
+        return {{"version": six.__version__, "instance": cell.identity()["instance"]}}
 
 
 @app.web(
@@ -69,11 +86,17 @@ def serve():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             reply = {{"version": VERSION, "instance": instance}}
-            if self.path.startswith("/square"):
-                reply["one"] = square.remote(7)
-                reply["many"] = list(square.map([1, 2, 3]))
+            status = 200
+            try:
+                if self.path.startswith("/square"):
+                    reply["one"] = square.remote(7)
+                    reply["many"] = list(square.map([1, 2, 3]))
+                if self.path.startswith("/packaged"):
+                    reply["packaged"] = packaged.remote()
+            except Exception as error:
+                status, reply["error"] = 500, repr(error)
             body = json.dumps(reply).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(body)))
             self.end_headers()
@@ -128,6 +151,25 @@ print(
 )
 """
 
+PACKAGED = """
+import json
+import urllib.error
+import urllib.request
+
+import site_app
+
+with site_app.app.run():
+    url = site_app.serve.url
+    try:
+        with urllib.request.urlopen(url + "/packaged", timeout=900) as reply:
+            packaged = json.loads(reply.read())["packaged"]
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f"/packaged answered {error.code}: {error.read().decode()}")
+    workload = site_app.app.cli.json("workload", "inspect", site_app.serve.workload)
+    replicas = [e["instance"]["id"] for e in workload["replicas"] if e["instance"]]
+print(json.dumps({"packaged": packaged, "replicas": replicas}))
+"""
+
 DEPLOY = """
 import json
 
@@ -163,6 +205,11 @@ def main():
         "--cluster",
         action="store_true",
         help="make the daemon a controller with two workers that serve the endpoint",
+    )
+    parser.add_argument(
+        "--packages",
+        action="store_true",
+        help="call a function with pip packages from the endpoint; needs public egress",
     )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -231,6 +278,19 @@ def main():
             report["nodes"] = nodes
         project.mkdir()
         write_site("v1")
+        if args.packages:
+            (project / "packages.flag").write_text("")
+            ran = script("packaged", PACKAGED)
+            report["packaged"] = ran
+            check(
+                "an endpoint calls a function with packages as a child from its template",
+                ran["packaged"]["version"] == "1.17.0"
+                and ran["packaged"]["instance"] not in ran["replicas"],
+            )
+            session.wait(lambda: "site-serve" not in workloads(), 120)
+            check("the service is gone after app.run() exits")
+            report["ok"] = True
+            return 0
 
         started = time.monotonic()
         ran = script("run", RUN)

@@ -390,10 +390,7 @@ class App:
         return [options.image]
 
     def _template(self, options):
-        import hashlib
-
-        key = json.dumps([options.image, PYTHON, list(options.packages)])
-        name = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+        name = _template_name(options)
         if not self._has_template(name):
             self._build(name, options)
         return name
@@ -640,12 +637,6 @@ class Function:
         from cell import bundle, guest
 
         options = self.options
-        if options.packages:
-            raise RemoteError(
-                "cell.Unsupported",
-                "a call from inside a sandbox starts from an image, so its function cannot add packages",
-                "",
-            )
         _, reference = bundle.reference(self.function)
         arguments = base64.b64encode(pickle.dumps((args, kwargs))).decode()
         if len(arguments) > MAX_INLINE_ARGUMENTS:
@@ -671,9 +662,12 @@ class Function:
         if options.timeout:
             job["timeout_ms"] = int(options.timeout * 1000)
         name = _name(self.app.name, self.__name__)
+        # A function with packages starts from the template the app built for
+        # them, which the endpoint's children budget names.
         child = self._spawn_child(
             name,
             options.image,
+            template=_template_name(options) if options.packages else None,
             argv=RUNNER,
             environment=environment,
             resources={
@@ -1129,12 +1123,15 @@ class Endpoint:
         ]
         functions = [function.options for function in app.functions.values()]
         if self.children and functions:
+            images = sorted({f.image for f in functions if not f.packages})
+            templates = sorted({_template_name(f) for f in functions if f.packages})
             lines += [
                 "[children]",
                 f"max = {self.children}",
                 f"vcpus = {self.children * max(f.cpus for f in functions)}",
                 f"memory_mib = {self.children * max(f.memory_mib for f in functions)}",
-                f"images = {json.dumps(sorted({f.image for f in functions}))}",
+                f"images = {json.dumps(images)}",
+                f"templates = {json.dumps(templates)}",
             ]
         if app.cluster:
             # The controller publishes the port and routes to replicas on
@@ -1146,6 +1143,15 @@ class Endpoint:
                 *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in app.labels.items()),
             ]
         return "\n".join(lines) + "\n"
+
+
+def _template_name(options):
+    import hashlib
+
+    # Named by what it holds, so a second run and a call from inside an
+    # endpoint find the same template.
+    key = json.dumps([options.image, PYTHON, list(options.packages)])
+    return "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def _workload_stem(app, function):
