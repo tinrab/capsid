@@ -584,6 +584,21 @@ fn check_command(
     Ok(CommandOwnership { attempts, granted })
 }
 
+// A restored volume replaces the volume a stopped instance mounts; the spec
+// changes only in the volume IDs it names. The controller restores a volume
+// only once the instance stopped, so the old intent already asked for that.
+fn remapped(old: &Instance, incoming: &Instance) -> bool {
+    if old.desired == DesiredState::Running || old.spec.mounts.len() != incoming.spec.mounts.len() {
+        return false;
+    }
+
+    let mut spec = old.spec.clone();
+    for (mount, next) in spec.mounts.iter_mut().zip(&incoming.spec.mounts) {
+        mount.volume = next.volume;
+    }
+    spec == incoming.spec
+}
+
 fn retire_attempts(
     connection: &Connection,
     old: &Intent,
@@ -592,7 +607,7 @@ fn retire_attempts(
 ) -> Result<(), StoreError> {
     if old.instance.worker != incoming.worker
         || old.instance.job_group != incoming.job_group
-        || old.instance.spec != incoming.spec
+        || old.instance.spec != incoming.spec && !remapped(&old.instance, incoming)
         || old.instance.publisher != incoming.publisher
         || old.instance.creation_input != incoming.creation_input
         || (old.instance.attempt == incoming.attempt

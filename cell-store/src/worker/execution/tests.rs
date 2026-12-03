@@ -542,3 +542,23 @@ fn test_a_workers_checkpoint_copy_gives_way_to_a_record_that_asks_for_the_next_s
         &record(State::Deleted, None)
     ));
 }
+
+#[test]
+fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() -> Result {
+    let f = Fixture::create()?;
+    let mut old = f.delivery.command.instance.clone();
+    old.spec.mounts = vec![cell_model::VolumeMount {
+        volume: cell_model::VolumeId::new(),
+        target: "/data".into(),
+        read_only: false,
+    }];
+    let mut incoming = old.clone();
+    incoming.spec.mounts[0].volume = cell_model::VolumeId::new();
+    old.desired = DesiredState::Running;
+    assert!(!remapped(&old, &incoming));
+    old.desired = DesiredState::Stopped;
+    assert!(remapped(&old, &incoming));
+    incoming.spec.mounts[0].target = "/other".into();
+    assert!(!remapped(&old, &incoming));
+    Ok(())
+}

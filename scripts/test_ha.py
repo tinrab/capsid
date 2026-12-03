@@ -498,6 +498,89 @@ def main():
         rejoin(old, current)
         checked("an_exported_checkpoint_forks_from_the_new_leader")
 
+        # A volume backup that reached every controller restores from the
+        # next leader.
+        current = leader()
+        current.command(
+            "volume", "create", "kept", "--node", node, "--size", "32MiB", timeout=300
+        )
+        current.command(
+            "run",
+            "-d",
+            "--node",
+            node,
+            "--name",
+            "writer",
+            "--user",
+            "0:0",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--mount",
+            "volume=kept,target=/data",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            "sleep 600",
+            timeout=300,
+        )
+
+        def writer_running():
+            return current.json("inspect", "writer")["observed"]["kind"] == "running"
+
+        current.wait(lambda: writer_running() or None, 120)
+
+        def write(text):
+            current.command(
+                "exec",
+                "writer",
+                "--",
+                "/bin/sh",
+                "-c",
+                f"echo {text} > /data/marker",
+                timeout=60,
+            )
+
+        write("backed-up")
+        backup = current.json("volume", "backup", "create", "kept", timeout=300)
+        held = [controller for controller in controllers if controller is not current]
+        current.wait(
+            lambda: all(
+                (
+                    controller.root / "volume-backups" / backup["id"] / "manifest.json"
+                ).is_file()
+                for controller in held
+            ),
+            180,
+        )
+        current = leader()
+        write("changed")
+        current.command("stop", "writer", timeout=120)
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        current.command(
+            "volume", "restore", "kept", "--backup", backup["id"], timeout=300
+        )
+        current.command("start", "writer", timeout=300)
+        current.wait(lambda: writer_running() or None, 120)
+        remember()
+        restored = current.command(
+            "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker", timeout=60
+        )
+        assert restored.split() == ["backed-up"], restored
+        current.command("stop", "writer", timeout=120)
+        current.command("rm", "writer", timeout=120)
+        current.command("volume", "rm", "kept", timeout=300)
+        current.command("volume", "backup", "rm", backup["id"], timeout=120)
+        rejoin(old, current)
+        checked("a_volume_backup_restores_from_the_new_leader")
+
         port, public = unused_port(), unused_port()
 
         def web(body):
