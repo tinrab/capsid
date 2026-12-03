@@ -13,7 +13,7 @@ use cell::{
     cluster::Delegator,
     error::{Error, Result},
 };
-use cell_client::{Client, ssh};
+use cell_client::{Client, Credentials, ssh};
 use cell_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -28,11 +28,14 @@ const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
 const LOCAL: &str = "local";
 
+const CREDENTIALS_ENV: &str = "CELL_CREDENTIALS";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Endpoint {
     Unix { socket: PathBuf },
     Ssh { endpoint: ssh::Endpoint },
+    Https { credentials: PathBuf },
 }
 
 impl Endpoint {
@@ -43,6 +46,10 @@ impl Endpoint {
                 "a Unix endpoint requires an absolute socket path",
             )),
             Self::Ssh { endpoint } => Ok(endpoint.validate()?),
+            Self::Https { credentials } if credentials.is_absolute() => Ok(()),
+            Self::Https { .. } => Err(Error::invalid(
+                "a credentials endpoint requires an absolute file path",
+            )),
         }
     }
 
@@ -52,6 +59,7 @@ impl Endpoint {
             Self::Ssh { endpoint } => {
                 format!("{} [{}]", endpoint.destination, endpoint.socket.display())
             }
+            Self::Https { credentials } => format!("https [{}]", credentials.display()),
         }
     }
 
@@ -59,6 +67,10 @@ impl Endpoint {
         match self {
             Self::Unix { socket } => Ok(Client::new(socket.clone())),
             Self::Ssh { endpoint } => Ok(Client::ssh(endpoint.clone())?),
+            // The daemon relays attachments for network clients itself.
+            Self::Https { credentials } => {
+                return Ok(Client::https(&Credentials::read(credentials)?)?);
+            }
         }
         .map(|client| client.delegating(Arc::new(Delegator)))
     }
@@ -68,8 +80,12 @@ impl Endpoint {
 pub(crate) enum Command {
     Add {
         name: String,
+        #[arg(long, required_unless_present = "credentials", conflicts_with = "credentials")]
+        endpoint: Option<String>,
+        // A credentials file from `cell token create --credentials`; the
+        // context keeps a private copy.
         #[arg(long)]
-        endpoint: String,
+        credentials: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_SOCKET)]
         remote_socket: PathBuf,
         #[arg(long, default_value = "cell")]
@@ -253,6 +269,18 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
         });
     }
 
+    // A credentials file in the environment serves CI and the SDK, which keep
+    // no contexts.
+    if explicit.is_none()
+        && let Some(credentials) = env::var_os(CREDENTIALS_ENV)
+    {
+        let credentials = fs::canonicalize(PathBuf::from(credentials))?;
+        return Ok(Selected {
+            name: CREDENTIALS_ENV.into(),
+            endpoint: Endpoint::Https { credentials },
+        });
+    }
+
     let config = read(&directory()?)?;
     let selected = explicit.unwrap_or(&config.active);
     Ok(Selected {
@@ -267,11 +295,23 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
         Command::Add {
             name: key,
             endpoint,
+            credentials,
             remote_socket,
             remote_cell,
             ssh_config,
         } => {
-            let endpoint = parse_endpoint(endpoint, remote_socket, remote_cell, ssh_config)?;
+            let endpoint = match (endpoint, credentials) {
+                (_, Some(credentials)) => {
+                    name(&key)?;
+                    keep_credentials(&directory, &key, &credentials)?
+                }
+                (Some(endpoint), None) => {
+                    parse_endpoint(endpoint, remote_socket, remote_cell, ssh_config)?
+                }
+                (None, None) => {
+                    return Err(Error::invalid("a context needs --endpoint or --credentials"));
+                }
+            };
             add(&directory, key, endpoint)?;
         }
         Command::Use { name: key } => change(&directory, |config| {
@@ -368,6 +408,29 @@ fn parse_endpoint(
     Ok(endpoint)
 }
 
+// Copies a credentials file into the configuration directory, readable only by
+// its owner.
+fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoint> {
+    let credentials = Credentials::read(source)?;
+    let stored = directory.join("credentials");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&stored)?;
+    let path = stored.join(format!("{key}.json"));
+    match Credentials::read(&path) {
+        Ok(existing) if existing == credentials => {}
+        Ok(_) => {
+            return Err(Error::conflict(
+                "the context already holds other credentials; remove it before replacing them",
+            ));
+        }
+        Err(_) if !path.exists() => credentials.write(&path)?,
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Endpoint::Https { credentials: path })
+}
+
 fn add(directory: &Path, key: String, endpoint: Endpoint) -> Result<()> {
     name(&key)?;
     if key == LOCAL {
@@ -436,6 +499,45 @@ mod tests {
             serde_json::to_vec(&config)?,
         )?;
         assert!(read(root.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_credentials_context_keeps_a_private_copy() -> Result {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("team.json");
+        let credentials = Credentials::create(
+            "certificate".into(),
+            vec![cell_client::Server {
+                node: cell_model::NodeId::new(),
+                address: "192.0.2.10:7443".into(),
+            }],
+            "cell_secret".into(),
+            Some("team-a".into()),
+        );
+        credentials.write(&source)?;
+        let directory = root.path().join("config");
+        let endpoint = keep_credentials(&directory, "team", &source)?;
+        add(&directory, "team".into(), endpoint.clone())?;
+        let Endpoint::Https { credentials: kept } = &endpoint else {
+            return Err(Error::internal("expected a credentials endpoint").into());
+        };
+        assert_eq!(Credentials::read(kept)?, credentials);
+        assert_eq!(fs::metadata(kept)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(lookup(&read(&directory)?, "team")?, endpoint);
+        // The same file again is accepted; different credentials are not.
+        keep_credentials(&directory, "team", &source)?;
+        let other = root.path().join("other.json");
+        Credentials::create(
+            "certificate".into(),
+            credentials.servers.clone(),
+            "cell_other".into(),
+            None,
+        )
+        .write(&other)?;
+        assert!(keep_credentials(&directory, "team", &other).is_err());
         Ok(())
     }
 }

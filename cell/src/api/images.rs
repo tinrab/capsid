@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{PreparationId, RequestId, TransferId, api::route};
+use cell_model::{PreparationId, ProjectId, RequestId, TransferId, api::route};
 use cell_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
@@ -118,8 +118,10 @@ async fn stage(
 
 pub(crate) async fn pull_image(
     state: ApiState,
-    Json(request): Json<PullRequest>,
+    Json(mut request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
+    // Registry logins belong to a project; a client never names another one.
+    request.project = Some(state.caller()?.scope().unwrap_or(ProjectId::DEFAULT));
     state.call(control::Pull { request }).await.map(Json)
 }
 

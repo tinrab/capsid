@@ -2,7 +2,7 @@ use std::path::Path;
 
 use cell_host::IgnoreNotFound;
 use cell_model::{
-    Category, PreparationId, PullPolicy, RequestId, Runtime,
+    Category, PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
     run::{RunSource, RunStage},
     workload::AcquisitionState,
 };
@@ -69,6 +69,7 @@ pub(crate) fn select(
 pub(crate) fn preparation(
     images: &preparation::Controller,
     pulls: &mut pull::Controller,
+    project: ProjectId,
     source: &RunSource,
     runtime: Runtime,
 ) -> Result<Progress<PreparationId>> {
@@ -85,7 +86,7 @@ pub(crate) fn preparation(
                 request_id: *pull_request,
                 reference: reference.clone(),
                 runtime,
-                project: None,
+                project: Some(project),
             };
             pulled(&pulls.start(request, images)?)
         }

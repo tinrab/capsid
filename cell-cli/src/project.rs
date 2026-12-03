@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, process::ExitCode, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::error::{Error, Result};
-use cell_client::Client;
+use cell_client::{Client, Credentials, Server};
 use cell_model::{
     access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, Whoami},
     api::route,
@@ -141,6 +141,16 @@ pub(crate) enum TokenCommand {
         #[arg(long, value_parser = parse_ttl)]
         ttl: Option<u64>,
 
+        // Writes a credentials file for `cell context add --credentials` or
+        // CELL_CREDENTIALS instead of printing the token.
+        #[arg(long)]
+        credentials: Option<PathBuf>,
+
+        // A controller's network API as NODE=HOST:PORT; by default the
+        // credentials name the controller that answers.
+        #[arg(long = "server", value_parser = parse_server, requires = "credentials")]
+        servers: Vec<Server>,
+
         #[command(flatten)]
         request: RequestArgs,
     },
@@ -170,6 +180,46 @@ fn parse_ttl(value: &str) -> Result<u64> {
         .ok()
         .and_then(|unit| unit.checked_mul(number))
         .ok_or_else(invalid)
+}
+
+fn parse_server(value: &str) -> Result<Server> {
+    let (node, address) = value
+        .split_once('=')
+        .ok_or_else(|| Error::invalid("a server is NODE=HOST:PORT"))?;
+    Ok(Server {
+        node: node.parse()?,
+        address: address.to_owned(),
+    })
+}
+
+// The servers a credentials file names: the ones given, or the network API of
+// the controller that answered.
+async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
+    if !given.is_empty() {
+        return Ok(given);
+    }
+
+    let whoami: Whoami = client.get(route::WHOAMI).await?;
+    let servers: Vec<Server> = whoami
+        .api_endpoints
+        .into_iter()
+        .map(|endpoint| Server {
+            node: endpoint.node,
+            address: endpoint.address,
+        })
+        .collect();
+    let unspecified = servers.iter().any(|server| {
+        server
+            .address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| address.ip().is_unspecified())
+    });
+    if servers.is_empty() || unspecified {
+        return Err(Error::invalid(
+            "this controller has no reachable API address; name controllers with --server NODE=HOST:PORT",
+        ));
+    }
+    Ok(servers)
 }
 
 fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<UpdateRequest> {
@@ -300,6 +350,8 @@ pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) ->
             role,
             cluster,
             ttl,
+            credentials,
+            servers: given,
             request,
         } => {
             let (project, role) = if cluster {
@@ -314,8 +366,29 @@ pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) ->
                 role,
                 ttl_ms: ttl.unwrap_or(DEFAULT_TOKEN_TTL_MS),
             };
+            let project = request.project.clone();
             let created: Created = client.post(route::TOKENS, &request).await?;
-            if json {
+            if let Some(path) = credentials {
+                let info: serde_json::Value = client.get(route::CLUSTER).await?;
+                let ca = info
+                    .get("ca_certificate")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))?;
+                Credentials::create(
+                    ca.to_owned(),
+                    servers(client, given).await?,
+                    created.bearer.clone(),
+                    project,
+                )
+                .write(&path)?;
+                eprintln!(
+                    "Token {} ({}) written to {}",
+                    created.token.name,
+                    created.token.id,
+                    path.display()
+                );
+                output::describe(json, &created.token)?;
+            } else if json {
                 output::describe(json, &created)?;
             } else {
                 eprintln!(

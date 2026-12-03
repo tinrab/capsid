@@ -3,6 +3,7 @@ mod error;
 mod exchange;
 mod files;
 mod framed;
+mod https;
 mod peer_data;
 pub mod ssh;
 #[cfg(test)]
@@ -15,7 +16,10 @@ use std::{
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,6 +46,7 @@ use tokio_util::io::ReaderStream;
 pub use crate::{
     error::{Error, Result},
     framed::Framed,
+    https::{Credentials, Server},
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -111,6 +116,7 @@ enum Endpoint {
         expected_pid: Option<NonZeroU32>,
     },
     Ssh(ssh::Transport),
+    Https(Box<https::Https>),
 }
 
 pub struct Client {
@@ -119,6 +125,8 @@ pub struct Client {
     leader: LeaderNotice,
     delegate: Option<Arc<dyn Delegate>>,
     project: Option<String>,
+    // Set when a follower refused the last request, so it can go to the next controller.
+    refused_by_follower: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -156,6 +164,20 @@ impl Client {
             leader: LeaderNotice::default(),
             delegate: None,
             project: None,
+            refused_by_follower: AtomicBool::new(false),
+        })
+    }
+
+    // A client of a cluster's network API, which sends the credentials' token
+    // and acts in its project.
+    pub fn https(credentials: &Credentials) -> Result<Self> {
+        Ok(Self {
+            endpoint: Endpoint::Https(Box::new(https::Https::create(credentials)?)),
+            transfer: TransferId::new(),
+            leader: LeaderNotice::default(),
+            delegate: None,
+            project: credentials.project.clone(),
+            refused_by_follower: AtomicBool::new(false),
         })
     }
 
@@ -205,6 +227,7 @@ impl Client {
                 Ok(Box::new(stream))
             }
             Endpoint::Ssh(transport) => Ok(Box::new(transport.connect()?)),
+            Endpoint::Https(https) => https.connect().await,
         }
     }
 
@@ -318,6 +341,7 @@ impl Client {
             leader: LeaderNotice::default(),
             delegate: None,
             project: None,
+            refused_by_follower: AtomicBool::new(false),
         }
     }
 
@@ -331,12 +355,46 @@ impl Client {
             leader: LeaderNotice::default(),
             delegate: None,
             project: None,
+            refused_by_follower: AtomicBool::new(false),
         }
     }
 
     async fn send(&self, method: Method, path: &str, body: Body, length: u64) -> Result<Vec<u8>> {
         self.send_with_headers(method, path, body, length, HeaderMap::new())
             .await
+    }
+
+    // Sends a buffered request, and again to the next controller each time a
+    // follower refuses it; request IDs make the repeats safe.
+    async fn send_buffered(
+        &self,
+        method: Method,
+        path: &str,
+        bytes: Bytes,
+        headers: HeaderMap,
+    ) -> Result<Vec<u8>> {
+        let attempts = match &self.endpoint {
+            Endpoint::Https(https) => https.servers(),
+            _ => 1,
+        };
+        let mut attempt = 1;
+        loop {
+            self.refused_by_follower.store(false, Ordering::Relaxed);
+            let length = bytes.len() as u64;
+            let body = Full::new(bytes.clone())
+                .map_err(|never| match never {})
+                .boxed_unsync();
+            let result = self
+                .send_with_headers(method.clone(), path, body, length, headers.clone())
+                .await;
+            if result.is_ok()
+                || attempt >= attempts
+                || !self.refused_by_follower.load(Ordering::Relaxed)
+            {
+                return result;
+            }
+            attempt += 1;
+        }
     }
 
     async fn send_with_headers(
@@ -370,16 +428,23 @@ impl Client {
             "daemon response (the mutation outcome may be uncertain)",
             async {
                 let reply = self.exchange(request).await?;
-                if let Some(leader) = reply
+                let follower = reply
                     .response
                     .headers()
                     .get(api::FOLLOWER_HEADER)
                     .and_then(|value| value.to_str().ok())
-                {
-                    self.leader.set(leader.to_owned());
+                    .map(str::to_owned);
+                if let Some(leader) = &follower {
+                    self.leader.set(leader.clone());
                 }
 
                 if !reply.status().is_success() {
+                    if follower.is_some()
+                        && let Endpoint::Https(https) = &self.endpoint
+                    {
+                        https.rotate();
+                        self.refused_by_follower.store(true, Ordering::Relaxed);
+                    }
                     return Err(reply.rejection().await);
                 }
 
@@ -397,18 +462,13 @@ impl Client {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let body = Full::new(Bytes::new())
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        let bytes = self.send(Method::GET, path, body, 0).await?;
+        let bytes = self.get_bytes(path).await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        let body = Full::new(Bytes::new())
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        self.send(Method::GET, path, body, 0).await
+        self.send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
+            .await
     }
 
     pub async fn post<T: Serialize, R: DeserializeOwned>(
@@ -444,22 +504,22 @@ impl Client {
             );
         }
 
-        let body = Full::new(Bytes::copy_from_slice(value))
-            .map_err(|never| match never {})
-            .boxed_unsync();
         let reply = self
-            .send_with_headers(Method::POST, &path, body, value.len() as u64, headers)
+            .send_buffered(
+                Method::POST,
+                &path,
+                Bytes::copy_from_slice(value),
+                headers,
+            )
             .await?;
         Ok(serde_json::from_slice(&reply)?)
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
-        let length = bytes.len() as u64;
-        let body = Full::new(Bytes::from(bytes))
-            .map_err(|never| match never {})
-            .boxed_unsync();
         Ok(serde_json::from_slice(
-            &self.send(Method::POST, path, body, length).await?,
+            &self
+                .send_buffered(Method::POST, path, Bytes::from(bytes), HeaderMap::new())
+                .await?,
         )?)
     }
 

@@ -49,7 +49,7 @@ fn class(pattern: &str) -> Option<Class> {
     Some(match pattern {
         HEALTH => Class::Open,
         GUEST | NODE | EGRESS_LOCAL | EGRESS_CREDENTIAL | PRIVATE_CONNECT | WORKSPACE_DATA
-        | TRANSFER_RELEASE | CLUSTER_RECOVER => Class::Internal,
+        | TRANSFER_RELEASE | CLUSTER_RECOVER | PEER_DATA => Class::Internal,
         CLUSTER_CONTROLLERS
         | CLUSTER_CONTROLLER_REMOVE
         | CLUSTER_NETWORKING
@@ -175,8 +175,7 @@ fn class(pattern: &str) -> Option<Class> {
         | EGRESS
         | EGRESS_REMOVE
         | EGRESS_NAME
-        | EGRESS_REVISION
-        | PEER_DATA => Class::Project,
+        | EGRESS_REVISION => Class::Project,
         _ => return None,
     })
 }

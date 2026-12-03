@@ -3,8 +3,9 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use cell_identity::Identity;
 use cell_model::{
-    access::{CreateTokenRequest, Created, Token, Whoami},
+    access::{ApiEndpoint, CreateTokenRequest, Created, Token, Whoami},
     api::route,
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
@@ -49,7 +50,20 @@ async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Proj
 
 async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
     let caller = state.caller()?.clone();
-    state.call(control::Identify { caller }).await.map(Json)
+    let mut whoami = state.call(control::Identify { caller }).await?;
+    // This controller's own network API; credentials list the others.
+    if let Some(identity) = Identity::load_if_present(&state.root)? {
+        whoami.controller = Some(identity.node);
+        whoami.api_endpoints = state
+            .api_listen
+            .map(|address| ApiEndpoint {
+                node: identity.node,
+                address: address.to_string(),
+            })
+            .into_iter()
+            .collect();
+    }
+    Ok(Json(whoami))
 }
 
 async fn list_tokens(state: ApiState) -> Result<Json<Vec<Token>>> {

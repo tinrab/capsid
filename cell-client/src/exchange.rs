@@ -6,13 +6,13 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Body, Bytes, Incoming},
     client::conn::http1,
-    header::{CONNECTION, HOST, UPGRADE},
+    header::{AUTHORIZATION, CONNECTION, HOST, UPGRADE},
     http::request::Builder,
 };
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
 
-use crate::{Attachment, Client, Error, Result};
+use crate::{Attachment, Client, Endpoint, Error, Result};
 
 pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
@@ -51,6 +51,12 @@ impl Client {
 
     // Adds the project selection that every request carries.
     pub(crate) fn identify(&self, builder: Builder) -> Builder {
+        let builder = match &self.endpoint {
+            Endpoint::Https(https) => {
+                builder.header(AUTHORIZATION, format!("Bearer {}", https.token()))
+            }
+            _ => builder,
+        };
         match &self.project {
             Some(project) => builder.header(api::PROJECT_HEADER, project.as_str()),
             None => builder,

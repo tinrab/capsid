@@ -2,6 +2,7 @@ use std::{
     env,
     fs::{self, File},
     future,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -60,6 +61,8 @@ pub struct Config {
     pub builder_concurrency: BuilderConcurrency,
 
     pub registry: RegistryOptions,
+
+    pub api_listen: Option<SocketAddr>,
 }
 
 pub async fn serve(config: Config) -> Result<()> {
@@ -71,6 +74,7 @@ pub async fn serve(config: Config) -> Result<()> {
         cache_limit_bytes,
         builder_concurrency,
         registry,
+        api_listen,
     } = config;
     let lock = lock_state(&host.root)?;
     let root = fs::canonicalize(&host.root)?;
@@ -140,6 +144,7 @@ pub async fn serve(config: Config) -> Result<()> {
             uploads: Arc::clone(&uploads),
             secret_key_configured,
             leadership,
+            api_listen,
         },
         shutdown_signal(),
     )

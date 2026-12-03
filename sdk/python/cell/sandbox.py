@@ -445,6 +445,7 @@ class Sandbox:
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=self.cli._env(),
         )
         if input is not None:
             import threading

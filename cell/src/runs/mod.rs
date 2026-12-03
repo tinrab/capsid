@@ -281,7 +281,13 @@ fn advance(
     }
 
     let runtime = intent.run.launch.runtime;
-    let preparation = match acquisition::preparation(images, pulls, &intent.source, runtime)? {
+    let preparation = match acquisition::preparation(
+        images,
+        pulls,
+        intent.project,
+        &intent.source,
+        runtime,
+    )? {
         Progress::Ready(preparation) => preparation,
         Progress::Waiting(stage) => return Ok(Some(stage)),
     };

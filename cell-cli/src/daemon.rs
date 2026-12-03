@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -74,6 +74,10 @@ pub(crate) struct DaemonArgs {
 
     #[arg(long)]
     registry_ca: Vec<PathBuf>,
+
+    // Serves the API over TLS for tokens once this node is a cluster controller.
+    #[arg(long)]
+    api_listen: Option<SocketAddr>,
 
     #[command(flatten)]
     runtime: RuntimeArgs,
@@ -167,6 +171,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         cache_limit_bytes,
         builder_concurrency: args.builder_concurrency,
         registry: pull::registry_options(args.registry_http_loopback, &args.registry_ca)?,
+        api_listen: args.api_listen,
     })
     .await?;
     Ok(ExitCode::SUCCESS)

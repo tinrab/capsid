@@ -11,6 +11,7 @@ mod groups;
 mod images;
 mod instances;
 mod ledgers;
+mod network;
 mod networks;
 mod peer;
 mod pools;
@@ -110,6 +111,8 @@ struct ApiState {
     cache: ArtifactCache,
 
     commits: Arc<Commits>,
+
+    api_listen: Option<std::net::SocketAddr>,
 
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,

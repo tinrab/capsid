@@ -129,7 +129,8 @@ fn advance(
         _ => return Ok(()),
     };
     let runtime = revision.spec.launch.runtime;
-    let stage = match acquisition::preparation(images, pulls, selected, runtime)? {
+    let project = store.find_workload(revision.workload)?.project;
+    let stage = match acquisition::preparation(images, pulls, project, selected, runtime)? {
         Progress::Ready(preparation) => {
             let _guard = ArtifactCache::open(root).try_lock()?;
             match acquisition::prepared(images.get(preparation)?)? {

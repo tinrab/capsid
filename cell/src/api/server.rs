@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     fs,
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -13,17 +14,19 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use cell_host::diagnostic;
 use cell_model::{
     RuntimeMode,
     api::{FOLLOWER_HEADER, VERSION, VERSION_HEADER},
 };
+use cell_protocol::ErrorReport;
 use cell_store::{Commits, Leadership};
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
-    ApiState, PeerSocket, Transport, access, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
+    ApiState, PeerSocket, Transport, access, network, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
     ledgers, networks, pools, projects, registry_logins, relocations, secrets, templates, volumes, workloads,
     workspaces,
 };
@@ -56,6 +59,8 @@ pub(crate) struct Config {
     pub secret_key_configured: bool,
 
     pub leadership: Leadership,
+
+    pub api_listen: Option<SocketAddr>,
 }
 
 pub(crate) async fn serve(
@@ -76,16 +81,44 @@ pub(crate) async fn serve(
         mode: config.mode,
         cache: config.cache,
         commits: config.commits,
+        api_listen: config.api_listen,
         caller: None,
     };
+    let network = config.api_listen.map(|address| {
+        let app = router(state.clone(), config.leadership.clone(), Transport::Network);
+        let root = Arc::clone(&state.root);
+        tokio::spawn(serve_network(address, root, app))
+    });
     let app = router(state, config.leadership, Transport::Unix);
-    axum::serve(
+    let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<PeerSocket>(),
     )
     .with_graceful_shutdown(shutdown)
-    .await?;
-    Ok(())
+    .await;
+    if let Some(network) = network {
+        network.abort();
+    }
+    Ok(result?)
+}
+
+async fn serve_network(address: SocketAddr, root: Arc<PathBuf>, app: Router) {
+    let identity = network::identity(&root).await;
+    let listener = match network::Listener::bind(address, &identity).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            diagnostic::error!("network API on {address}: {}", error.report());
+            return;
+        }
+    };
+    if let Err(error) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<PeerSocket>(),
+    )
+    .await
+    {
+        diagnostic::error!("network API on {address}: {error}");
+    }
 }
 
 // Replaces a stale socket left by a stopped daemon, never a live or foreign one.

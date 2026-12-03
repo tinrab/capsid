@@ -22,7 +22,10 @@ pub(crate) async fn run(
 ) -> Result<ExitCode> {
     let selected = context::select(target.context, target.socket)?;
     let label = selected.label();
-    let remote = matches!(selected.endpoint, Endpoint::Ssh { .. });
+    let remote = matches!(
+        selected.endpoint,
+        Endpoint::Ssh { .. } | Endpoint::Https { .. }
+    );
     if remote {
         eprintln!("Using {label}");
     }

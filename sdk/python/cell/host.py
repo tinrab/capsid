@@ -1,8 +1,10 @@
 """Drive a Cell daemon from the host through the `cell` command line.
 
 Every call runs one `cell` process with `--json`, so the SDK depends only on
-the CLI's documented output, and `--context` selects a remote daemon over SSH
-as it does for the CLI.
+the CLI's documented output.
+`context` selects a daemon as `--context` does for the CLI, and `credentials`
+names a file from `cell token create --credentials` that reaches a cluster's
+network API with a token.
 """
 
 import json
@@ -26,12 +28,18 @@ class CliError(Exception):
 class Cli:
     """One `cell` binary and the daemon it reaches."""
 
-    def __init__(self, binary=None, socket=None, context=None):
+    def __init__(
+        self, binary=None, socket=None, context=None, credentials=None, project=None
+    ):
         import shutil
 
+        if credentials is not None and (socket is not None or context is not None):
+            raise ValueError("credentials replace a socket or a context")
         self.binary = binary or os.environ.get("CELL") or shutil.which("cell") or "cell"
         self.socket = socket
         self.context = context
+        self.credentials = None if credentials is None else os.path.abspath(credentials)
+        self.project = project
 
     def _argv(self, argv):
         command = [self.binary, "--json"]
@@ -39,14 +47,26 @@ class Cli:
             command += ["--socket", str(self.socket)]
         if self.context is not None:
             command += ["--context", self.context]
+        if self.project is not None:
+            command += ["--project", self.project]
         return command + [str(value) for value in argv]
+
+    def _env(self):
+        """The environment for a `cell` process, or None to inherit this one."""
+        if self.credentials is None:
+            return None
+        return {**os.environ, "CELL_CREDENTIALS": self.credentials}
 
     def output(self, *argv, timeout=None):
         """Run a command and return its standard output as bytes."""
         import subprocess
 
         result = subprocess.run(
-            self._argv(argv), capture_output=True, timeout=timeout, check=False
+            self._argv(argv),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env=self._env(),
         )
         if result.returncode != 0:
             raise CliError(
@@ -74,5 +94,6 @@ class Cli:
             stderr=subprocess.PIPE,
             timeout=timeout,
             check=False,
+            env=self._env(),
         )
         return result.returncode, result.stderr.decode(errors="replace")

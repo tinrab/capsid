@@ -11,6 +11,7 @@ use crate::{
     authority::{certificate_time, issuer},
     cluster::{Identity, Info},
     error::Result,
+    names::controller_name,
     pem::{certificates, key, roots},
 };
 
@@ -71,6 +72,49 @@ pub fn server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> 
                 key(&server_key.serialize_pem())?,
             )?,
     )
+}
+
+// The network API's server configuration: a certificate the cluster CA signs
+// for the controller's API name, and no client certificates, since callers
+// present tokens.
+pub fn api_server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> {
+    let server_key = KeyPair::generate()?;
+    let mut params = CertificateParams::default();
+    // Clients check this name whatever address serves the API.
+    params.subject_alt_names = vec![SanType::DnsName(
+        controller_name(identity.node).try_into()?,
+    )];
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(
+        DnType::CommonName,
+        format!("cell-api-{}", identity.node),
+    );
+    params.use_authority_key_identifier_extension = true;
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    let current = certificate_time(current)?;
+    params.not_before = current - time::Duration::minutes(5);
+    params.not_after = current + time::Duration::days(90);
+    let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.der().clone()],
+            key(&server_key.serialize_pem())?,
+        )?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+// A client of the network API that trusts only the cluster CA.
+pub fn api_client(ca_certificate: &str) -> Result<ClientConfig> {
+    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots(ca_certificate)?)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 pub fn client(info: &Info, credentials: Option<Credentials<'_>>) -> Result<ClientConfig> {
