@@ -344,7 +344,7 @@ def main():
         assert alpha_member.command("exec", "web", "--", "echo", "delegated") == (
             "delegated\n"
         )
-        assert "CELL_APP_READY" in alpha_viewer.command("logs", "web")
+        assert "CELL_APP_READY" in alpha_member.command("logs", "web")
         checked("exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint")
 
         # Forwarded TCP and `cp` reach a published sandbox over the network
@@ -490,11 +490,15 @@ def main():
         checked("a_private_image_is_refused_to_a_project_without_a_login")
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
+        alpha_viewer.refused("logs", "web", contains="may not")
+        assert alpha_viewer.json("inspect", "web")["name"] == "web"
         alpha_viewer.refused(
             "volume", "create", "other", "--size", "64MiB", contains="may not"
         )
         alpha_member.refused("token", "create", "extra", contains="may not")
-        checked("viewers_cannot_change_resources_and_members_cannot_mint_tokens")
+        checked(
+            "viewers_read_records_but_not_output_or_changes_and_members_cannot_mint_tokens"
+        )
 
         session.command("--project", "alpha", "token", "revoke", "alpha-viewer")
         alpha_viewer.refused("ps", contains="invalid or expired token")

@@ -32,6 +32,31 @@ fn test_routes_need_the_permission_their_method_implies() -> Result {
     Ok(())
 }
 
+#[test]
+fn test_application_output_needs_a_member() -> Result {
+    for pattern in [
+        route::INSTANCE_LOGS,
+        route::INSTANCE_RESULT,
+        route::INSTANCE_EXEC_STATUS,
+        route::INSTANCE_EXEC_SESSIONS,
+    ] {
+        assert_eq!(required(&Method::GET, pattern)?, Some(Permission::Output));
+    }
+    assert_eq!(
+        required(&Method::GET, route::LEDGER_ENTRIES)?,
+        Some(Permission::Read)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_streams_into_a_guest_need_write_on_an_upgraded_get() -> Result {
+    for pattern in [route::INSTANCE_TCP, route::INSTANCE_EXEC_SESSION_ATTACH] {
+        assert_eq!(required(&Method::GET, pattern)?, Some(Permission::Write));
+    }
+    Ok(())
+}
+
 // Every pattern an API module mounts must have an access rule; a mounted route
 // without one is refused even to root. The mounts are read from the sources,
 // since axum cannot list a router's routes.

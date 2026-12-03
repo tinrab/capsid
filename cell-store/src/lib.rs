@@ -183,7 +183,12 @@ impl StoreError {
             {
                 Category::StorageFull
             }
-            Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
+            Self::Raft(
+                cell_raft::Error::NotLeader { .. }
+                | cell_raft::Error::NoLeader
+                | cell_raft::Error::NoQuorum
+                | cell_raft::Error::Io(_),
+            ) => Category::Busy,
             Self::Invalid(_) => Category::InvalidInput,
             Self::Model(error) => error.category(),
             Self::Host(error) => error.category(),

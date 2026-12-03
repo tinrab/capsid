@@ -63,6 +63,10 @@ pub enum Permission {
     // Reads within the caller's project.
     Read,
 
+    // Application output in the caller's project: logs, results, and exec
+    // output, which often carry secrets.
+    Output,
+
     // Changes within the caller's project.
     Write,
 
@@ -92,7 +96,9 @@ impl Grant {
             (Self::Cluster, _) => true,
             (Self::Project { .. }, Permission::ClusterAdmin) => false,
             (Self::Project { role, .. }, Permission::Read) => role >= Role::Viewer,
-            (Self::Project { role, .. }, Permission::Write) => role >= Role::Member,
+            (Self::Project { role, .. }, Permission::Output | Permission::Write) => {
+                role >= Role::Member
+            }
             (Self::Project { role, .. }, Permission::ProjectAdmin) => role >= Role::Admin,
         }
     }

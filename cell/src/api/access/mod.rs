@@ -10,6 +10,7 @@ use cell_model::{
     access::{Bearer, Permission},
     api::{PROJECT_HEADER, route},
 };
+use cell_store::Leadership;
 
 use super::ApiState;
 use crate::{
@@ -32,6 +33,14 @@ enum Class {
     Open,
 
     Project,
+
+    // Application output, which often carries secrets: members read it,
+    // viewers do not.
+    Output,
+
+    // Streams into a guest opened with an upgraded GET, such as forwarded TCP
+    // and exec session attachment: they change the guest, whatever the method.
+    Interactive,
 
     // Any member reads it, and only cluster admins change it.
     Shared,
@@ -77,6 +86,10 @@ fn class(pattern: &str) -> Option<Class> {
         | EGRESS_GRANT_REVOKE => Class::Cluster,
         CLUSTER | PROJECTS | PROJECT | PROJECT_REMOVE => Class::Shared,
         TOKENS | TOKEN | TOKEN_REVOKE => Class::Tokens,
+        INSTANCE_EXEC_STATUS | INSTANCE_EXEC_SESSIONS | INSTANCE_LOGS | INSTANCE_RESULT => {
+            Class::Output
+        }
+        INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH => Class::Interactive,
         WHOAMI
         | ACTIVITY
         | RUNS
@@ -92,13 +105,7 @@ fn class(pattern: &str) -> Option<Class> {
         | INSTANCE_ATTEMPTS
         | INSTANCE_ATTEMPT
         | INSTANCE_EXEC
-        | INSTANCE_EXEC_STATUS
-        | INSTANCE_EXEC_SESSIONS
-        | INSTANCE_EXEC_SESSION_ATTACH
         | INSTANCE_FILES
-        | INSTANCE_TCP
-        | INSTANCE_LOGS
-        | INSTANCE_RESULT
         | INSTANCE_EGRESS
         | VOLUMES
         | VOLUME
@@ -194,6 +201,8 @@ pub(crate) fn required(method: &Method, pattern: &str) -> Result<Option<Permissi
         // The token routes check the grant they mint, list, or revoke themselves.
         (Class::Tokens, _) | (Class::Project | Class::Shared, true) => Some(Permission::Read),
         (Class::Project, false) => Some(Permission::Write),
+        (Class::Output, _) => Some(Permission::Output),
+        (Class::Interactive, _) => Some(Permission::Write),
     })
 }
 
@@ -223,7 +232,12 @@ fn selected_project(headers: &HeaderMap) -> Result<Option<String>> {
         .transpose()
 }
 
-async fn caller(state: &ApiState, transport: Transport, headers: &HeaderMap) -> Result<Caller> {
+async fn caller(
+    state: &ApiState,
+    leadership: &Leadership,
+    transport: Transport,
+    headers: &HeaderMap,
+) -> Result<Caller> {
     let bearer = bearer(headers)?;
     let project = selected_project(headers)?;
     match (transport, &bearer, &project) {
@@ -234,6 +248,12 @@ async fn caller(state: &ApiState, transport: Transport, headers: &HeaderMap) -> 
         _ => {}
     }
 
+    // A follower may not have applied a revocation the leader committed yet;
+    // the token is checked only once it has.
+    if bearer.is_some() {
+        leadership.read_index().await?;
+    }
+
     state
         .controller
         .call(Authenticate { bearer, project })
@@ -242,6 +262,7 @@ async fn caller(state: &ApiState, transport: Transport, headers: &HeaderMap) -> 
 
 pub(crate) async fn authenticate(
     state: ApiState,
+    leadership: Leadership,
     transport: Transport,
     mut request: Request,
     next: Next,
@@ -262,7 +283,7 @@ pub(crate) async fn authenticate(
             return Err(Error::not_found("no route matches this path"));
         }
 
-        let mut caller = caller(&state, transport, &headers).await?;
+        let mut caller = caller(&state, &leadership, transport, &headers).await?;
         if let Some(permission) = permission {
             caller.require(permission)?;
         }

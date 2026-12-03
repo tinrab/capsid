@@ -1,11 +1,15 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use crate::{
-    BasicNode, Error, propose,
+    BasicNode, Error, propose, read_index,
     testing::{Cluster, MAIN, Result, TIMING, items},
 };
 
 const STALE_WRITE: Duration = Duration::from_secs(2);
+
+const LAGGING_READ: Duration = Duration::from_millis(500);
+
+const CAUGHT_UP_READ: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_three_members_replicate_and_survive_leader_loss() -> Result {
@@ -41,6 +45,30 @@ async fn test_a_follower_refuses_a_proposal_and_names_the_leader() -> Result {
         matches!(&refused, Err(Error::NotLeader { leader: Some(address) }) if *address == expected),
         "{refused:?}"
     );
+    Ok(())
+}
+
+// A follower that has not applied the leader's latest change, such as a token
+// revocation, waits for it before a read instead of answering from its replica.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_lagging_follower_reads_after_the_leaders_latest_change() -> Result {
+    let cluster = Cluster::create(TIMING)?;
+    cluster.start_all(&[1, 2, 3]).await?;
+    let leader = cluster.leader(&[1, 2, 3]).await?;
+    cluster.insert(leader, &items(0..1)).await?;
+    cluster.converge(&[1, 2, 3], &items(0..1)).await?;
+    let follower = (1..=3).find(|id| *id != leader).ok_or("no follower")?;
+    let (raft, transport) = (cluster.raft(follower)?, cluster.transport(follower));
+
+    cluster.lag(follower, true);
+    cluster.insert(leader, &items(1..2)).await?;
+    let waited = tokio::time::timeout(LAGGING_READ, read_index(&raft, &transport)).await;
+    assert!(waited.is_err(), "a lagging follower answered a read index");
+    assert_eq!(cluster.names(MAIN, follower), items(0..1));
+
+    cluster.lag(follower, false);
+    tokio::time::timeout(CAUGHT_UP_READ, read_index(&raft, &transport)).await??;
+    assert_eq!(cluster.names(MAIN, follower), items(0..2));
     Ok(())
 }
 

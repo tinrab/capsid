@@ -184,6 +184,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
     let authenticating = state.clone();
     let recording = state.clone();
     let following = state.clone();
+    let authenticating_leadership = leadership.clone();
     let leaders = Arc::new(Leaders::default());
     Router::new()
         .merge(cluster::routes())
@@ -212,7 +213,13 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         }))
         // A route layer sees the matched route, which the permission table keys on.
         .route_layer(middleware::from_fn(move |request, next| {
-            access::authenticate(authenticating.clone(), transport, request, next)
+            access::authenticate(
+                authenticating.clone(),
+                authenticating_leadership.clone(),
+                transport,
+                request,
+                next,
+            )
         }))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))

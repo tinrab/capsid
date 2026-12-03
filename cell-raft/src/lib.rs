@@ -86,6 +86,40 @@ pub async fn propose(raft: &Raft, command: Command) -> Result<Outcome> {
     Ok(raft.client_write(command).await?.data)
 }
 
+// Applies every change the leader committed before this call, so a read from
+// this member afterwards sees them. A follower asks the leader for its commit
+// index; the leader confirms its own with a quorum.
+pub async fn read_index<T: Transport>(raft: &Raft, transport: &T) -> Result<()> {
+    let (member, leader, node) = {
+        let metrics = raft.metrics();
+        let metrics = metrics.borrow();
+        let leader = metrics.current_leader.ok_or(Error::NoLeader)?;
+        let node = metrics
+            .membership_config
+            .membership()
+            .get_node(&leader)
+            .cloned()
+            .ok_or(Error::NoLeader)?;
+        (metrics.id, leader, node)
+    };
+    if leader == member {
+        raft.ensure_linearizable().await?;
+        return Ok(());
+    }
+
+    let index = match transport.call(leader, &node, Request::ReadIndex).await? {
+        Response::ReadIndex(result) => result?,
+        _ => return Err(Error::MismatchedResponse),
+    };
+    if index.is_some() {
+        raft.wait(None)
+            .applied_index_at_least(index, "read index")
+            .await
+            .map_err(Error::Wait)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod testing;
 

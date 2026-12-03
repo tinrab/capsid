@@ -257,6 +257,16 @@ impl Leadership {
     pub fn follows(&self) -> bool {
         self.0.group.claimed_term(self.0.member).is_none()
     }
+
+    // A follower waits until it has applied every change the leader committed
+    // before this call; the leader's own replica is already current.
+    pub async fn read_index(&self) -> Result<(), StoreError> {
+        if !self.follows() {
+            return Ok(());
+        }
+
+        self.0.group.read_index().await
+    }
 }
 
 fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {

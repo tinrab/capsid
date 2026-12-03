@@ -37,6 +37,8 @@ const POLLS: u32 = 200;
 struct Members {
     running: BTreeMap<NodeId, Raft>,
     isolated: BTreeSet<NodeId>,
+    // Members that receive heartbeats but no new entries.
+    lagging: BTreeSet<NodeId>,
 }
 
 #[derive(Clone)]
@@ -59,6 +61,15 @@ impl Transport for Router {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if members.isolated.contains(&self.from) || members.isolated.contains(&target) {
                 return Err(io::Error::new(io::ErrorKind::NotConnected, "partitioned"));
+            }
+
+            let entries = match &request {
+                Request::AppendEntries(append) => !append.entries.is_empty(),
+                Request::InstallSnapshot(_) => true,
+                Request::Vote(_) | Request::ReadIndex => false,
+            };
+            if entries && members.lagging.contains(&target) {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "lagging"));
             }
             members
                 .running
@@ -154,6 +165,22 @@ impl Cluster {
             members.isolated.insert(id);
         } else {
             members.isolated.remove(&id);
+        }
+    }
+
+    pub(crate) fn lag(&self, id: NodeId, lagging: bool) {
+        let mut members = self.members();
+        if lagging {
+            members.lagging.insert(id);
+        } else {
+            members.lagging.remove(&id);
+        }
+    }
+
+    pub(crate) fn transport(&self, id: NodeId) -> impl Transport {
+        Router {
+            from: id,
+            members: Arc::clone(&self.members),
         }
     }
 

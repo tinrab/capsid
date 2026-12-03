@@ -4,6 +4,7 @@ use std::{
     io::Error,
     mem,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -36,9 +37,14 @@ pub(crate) enum Mode {
     Joining,
 }
 
+type ReadIndex = Pin<Box<dyn Future<Output = cell_raft::Result<()>> + Send>>;
+
 pub(crate) struct Group {
     runtime: Option<tokio::runtime::Runtime>,
     pub raft: Raft,
+
+    // Holds the transport the raft was started with, whose type `start` erases.
+    read_index: Box<dyn Fn() -> ReadIndex + Send + Sync>,
 
     confirmed: Arc<AtomicU64>,
 
@@ -81,6 +87,7 @@ impl Group {
         })?;
         let runtime = runtime()?;
         let (databases, log_path) = (databases.to_vec(), log.to_owned());
+        let reader = transport.clone();
         let raft = wait(&runtime, async move {
             let named: Vec<(&str, &Path)> = databases
                 .iter()
@@ -126,9 +133,17 @@ impl Group {
         let confirmed = Arc::new(AtomicU64::new(0));
         let (sender, leading) = watch::channel(false);
         runtime.spawn(follow(member, raft.clone(), Arc::clone(&confirmed), sender));
+        let read_index = {
+            let raft = raft.clone();
+            Box::new(move || {
+                let (raft, transport) = (raft.clone(), reader.clone());
+                Box::pin(async move { cell_raft::read_index(&raft, &transport).await }) as ReadIndex
+            })
+        };
         Ok(Self {
             runtime: Some(runtime),
             raft,
+            read_index,
             confirmed,
             leading,
             _lock: lock,
@@ -171,6 +186,23 @@ impl Group {
             Err(_) => Err(StoreError::authority(
                 "controller change was not applied in time",
             )),
+        }
+    }
+
+    // Runs on the consensus runtime, whose tasks own the raft's connections,
+    // and may be awaited from any other runtime.
+    pub(crate) async fn read_index(&self) -> Result<(), StoreError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
+        let read = runtime.spawn(tokio::time::timeout(CONFIRM, (self.read_index)()));
+        match read.await {
+            Ok(Ok(result)) => Ok(result?),
+            Ok(Err(_)) => Err(StoreError::busy(
+                "the leader's latest changes were not applied in time",
+            )),
+            Err(_) => Err(StoreError::authority("controller consensus runtime stopped")),
         }
     }
 

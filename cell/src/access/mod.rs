@@ -55,6 +55,7 @@ impl Caller {
 
         let action = match permission {
             Permission::Read => "read this project",
+            Permission::Output => "read application output in this project",
             Permission::Write => "change resources in this project",
             Permission::ProjectAdmin => "administer this project",
             Permission::ClusterAdmin => "administer the cluster",

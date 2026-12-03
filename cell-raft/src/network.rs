@@ -2,7 +2,7 @@ use std::{error, future::Future, io};
 
 use openraft::{
     SnapshotMeta, Vote,
-    error::{InstallSnapshotError, RPCError, RaftError, RemoteError, Unreachable},
+    error::{CheckIsLeaderError, InstallSnapshotError, RPCError, RaftError, RemoteError, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{
         AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
@@ -21,6 +21,9 @@ pub enum Request {
     Vote(VoteRequest<NodeId>),
 
     InstallSnapshot(Chunk),
+
+    // A follower asks the leader for its commit index, confirmed with a quorum.
+    ReadIndex,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +70,8 @@ pub enum Response {
     InstallSnapshot(
         Result<InstallSnapshotResponse<NodeId>, RaftError<NodeId, InstallSnapshotError>>,
     ),
+
+    ReadIndex(Result<Option<u64>, RaftError<NodeId, CheckIsLeaderError<NodeId, BasicNode>>>),
 }
 
 pub trait Transport: Clone + Send + Sync + 'static {
@@ -87,6 +92,11 @@ pub async fn serve(raft: &Raft, request: Request) -> Response {
         Request::InstallSnapshot(chunk) => {
             Response::InstallSnapshot(raft.install_snapshot(chunk.into()).await)
         }
+        Request::ReadIndex => Response::ReadIndex(
+            raft.ensure_linearizable()
+                .await
+                .map(|log| log.map(|log| log.index)),
+        ),
     }
 }
 
