@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--archive", type=Path)
     parser.add_argument("--cell", type=Path)
     parser.add_argument(
         "--assets",
@@ -45,19 +45,20 @@ def main():
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
     args = parser.parse_args()
+    if args.archive is None and (args.cell is None or args.assets is None):
+        parser.error("use --archive or both --cell and --assets")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-ingress-", default_dir="/var/tmp"))
     package = root / "package"
-    unpack(args.archive.resolve(), package)
+    if args.archive:
+        unpack(args.archive.resolve(), package)
+        os.environ["PATH"] = str(package / "bin") + os.pathsep + os.environ["PATH"]
     cell = root / "candidate-cell"
     shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
     cell.chmod(0o700)
-    os.environ.update(
-        PATH=str(package / "bin") + os.pathsep + os.environ["PATH"],
-        CELL_CONFIG_DIR=str(root / "client"),
-    )
+    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
     guest_assets = (
@@ -85,7 +86,7 @@ def main():
     report = {
         "result": "failed",
         "checks": [],
-        "archive_sha256": digest(args.archive),
+        "archive_sha256": digest(args.archive) if args.archive else None,
         "cell_sha256": digest(cell),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(guest_assets.read_bytes()),

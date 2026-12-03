@@ -86,19 +86,19 @@ Use host Rust inside `nix develop`, or the same environment through direnv. The 
 
 Use [justfile](../justfile) recipes as the entry points for development checks:
 
-| Command                                | Purpose                                                                                                                                  |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `just`                                 | List available recipes.                                                                                                                  |
-| `just format`                          | Format workspace Rust and project Python sources.                                                                                        |
-| `just format-check`                    | Check Rust and Python formatting without changing files.                                                                                 |
-| `just lint`                            | Check formatting, documentation links, and Python lint, then run workspace Clippy across all targets and features, with warnings denied. |
-| `just check`                           | Type-check all workspace targets and features with the lockfile.                                                                         |
-| `just build`                           | Build the workspace with normal features and the lockfile.                                                                               |
-| `just build --release`                 | Build the workspace in release mode.                                                                                                     |
-| `just test`                            | Run workspace tests and doctests with all features and the lockfile.                                                                     |
-| `just test private_network`            | Run Rust tests matching a filter.                                                                                                        |
-| `just run --help`                      | Run the `cell-cli` package's `cell` executable.                                                                                          |
-| `just test-network ARCHIVE REPORT_DIR` | Qualify networking with an existing regression archive and a fresh report directory.                                                     |
+| Command                        | Purpose                                                                                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `just`                         | List available recipes.                                                                                                                  |
+| `just format`                  | Format workspace Rust and project Python sources.                                                                                        |
+| `just format-check`            | Check Rust and Python formatting without changing files.                                                                                 |
+| `just lint`                    | Check formatting, documentation links, and Python lint, then run workspace Clippy across all targets and features, with warnings denied. |
+| `just check`                   | Type-check all workspace targets and features with the lockfile.                                                                         |
+| `just build`                   | Build the workspace with normal features and the lockfile.                                                                               |
+| `just build --release`         | Build the workspace in release mode.                                                                                                     |
+| `just test`                    | Run workspace tests and doctests with all features and the lockfile.                                                                     |
+| `just test private_network`    | Run Rust tests matching a filter.                                                                                                        |
+| `just run --help`              | Run the `cell-cli` package's `cell` executable.                                                                                          |
+| `just test-network REPORT_DIR` | Qualify networking with a fresh report directory.                                                                                        |
 
 `build`, `test`, and `run` accept additional arguments. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 

@@ -387,9 +387,14 @@ def lab(args):
                     return False
 
             session.wait(lambda: not alive(orphan_lease["dns"]))
-            assert alive(snapshot["runtime"]["process"])
+            # A dead supervisor cannot enforce the VM's network lifetime, so the
+            # worker stops its VMM and keeps the outcome unknown.
+            session.wait(lambda: not alive(snapshot["runtime"]["process"]))
+            after = session.inspect("orphan")
+            assert after["attempt"] == orphan["attempt"]
+            assert after["observed"]["kind"] == "unknown"
             checks.append(
-                "supervisor_loss_kills_dns_preserves_unknown_outcome_and_does_not_replay_vm"
+                "supervisor_loss_stops_dns_and_vm_preserves_unknown_outcome_and_does_not_replay_vm"
             )
             session.command("stop", "orphan")
             session.command("rm", "orphan")

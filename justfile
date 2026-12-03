@@ -292,8 +292,8 @@ test-workspace-workflow *args:
 
 # Qualify local and two-worker networking, faults, egress, SSH, and ingress.
 [positional-arguments]
-test-network archive report_dir:
-    {{ python }} scripts/qualify_private_network.py --regression-archive "$1" --report-dir "$2"
+test-network report_dir:
+    {{ python }} scripts/qualify_private_network.py --report-dir "$1"
 
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]

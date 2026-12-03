@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and qualify private networking plus existing egress, SSH, and ingress paths.
 
-Run inside nix develop. The regression archive supplies ingress fixture assets;
+Run inside nix develop, which provides Firecracker and the guest tools;
 the current executable is used throughout. Upgrade qualification is separate.
 All network changes occur in disposable namespaces.
 """
@@ -34,7 +34,6 @@ def runtime_directory(output, name, previous):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--regression-archive", type=Path, required=True)
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -47,7 +46,6 @@ def main():
     )
     args = parser.parse_args()
     output = args.report_dir.resolve()
-    archive = args.regression_archive.resolve(strict=True)
     postgres = args.postgres_layout.resolve(strict=True)
     output.mkdir(mode=0o700, parents=True, exist_ok=args.resume)
     binaries = output / "bin"
@@ -56,7 +54,6 @@ def main():
     report = {
         "result": "running",
         "driver_sha256": digest(Path(__file__)),
-        "regression_archive_sha256": digest(archive),
         "steps": [],
         "executables": {},
         "scope": "diagnostic unjailed; local and two isolated workers on one Linux host",
@@ -64,10 +61,6 @@ def main():
     previous_assets = previous_api = None
     if args.resume:
         report = json.loads((output / "report.json").read_bytes())
-        if report["regression_archive_sha256"] != digest(archive):
-            raise RuntimeError(
-                "regression archive changed; use a fresh report directory"
-            )
         previous_assets = json.loads((assets / "builder.json").read_bytes())
         previous_api = json.loads((layout / "index.json").read_bytes())
         report.setdefault("driver_history", []).append(report["driver_sha256"])
@@ -280,8 +273,6 @@ def main():
             cell,
             "--assets",
             assets / "builder.json",
-            "--archive",
-            archive,
             "--diagnostic-unjailed",
             "--report-dir",
             output / "cluster-ingress",
