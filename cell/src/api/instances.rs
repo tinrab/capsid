@@ -301,9 +301,7 @@ pub(crate) async fn session_attach(
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, peer, EXEC_PROTOCOL, "streaming exec")?;
-    let permit = Arc::clone(&state.sessions)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("streaming attachment limit reached"))?;
+    let permit = state.session(&state.sessions, "streaming attachment")?;
     let selection = state
         .attachment_target(target, query.attempt, Purpose::Command)
         .await?;
@@ -317,9 +315,7 @@ pub(crate) async fn copy_files(
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, peer, FILES_PROTOCOL, "file copy")?;
-    let permit = Arc::clone(&state.copies)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("file-copy concurrency limit reached"))?;
+    let permit = state.session(&state.copies, "file-copy concurrency")?;
     let bytes = tokio::time::timeout(
         COPY_REQUEST_TIMEOUT,
         axum::body::to_bytes(request.into_body(), cell_protocol::MAX_FRAME_BYTES),

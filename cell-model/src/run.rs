@@ -35,6 +35,9 @@ pub enum RunSource {
 pub enum RunStage {
     Capacity,
 
+    // The project's quota has no room; the launch waits for some.
+    Quota,
+
     Queued,
 
     Resolving,

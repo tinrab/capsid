@@ -162,7 +162,19 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
     let store = &mut *context.store;
     let Some(creation) = store.get_creation(member.run_request)? else {
         if let Some(intent) = store.get_run_intent(member.run_request)? {
-            if !matches!(intent.state, cell_model::run::State::Pending { .. }) {
+            if intent.state
+                == (cell_model::run::State::Pending {
+                    stage: cell_model::run::RunStage::Quota,
+                })
+            {
+                let blocked = store.quota_blocker(intent.project, &intent.run.launch)?;
+                let current = store.find_pool(record.id)?;
+                if blocked.is_some() && current.blocked != blocked {
+                    let mut next = current.clone();
+                    next.blocked = blocked;
+                    store.observe_pool(&current, &next)?;
+                }
+            } else if !matches!(intent.state, cell_model::run::State::Pending { .. }) {
                 fail_member(context, record, member)?;
             }
         } else if record.state == State::Active {

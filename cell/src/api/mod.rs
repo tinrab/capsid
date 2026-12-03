@@ -20,6 +20,7 @@ mod registry_logins;
 mod relocations;
 mod secrets;
 mod server;
+mod sessions;
 mod tcp;
 mod templates;
 mod volumes;
@@ -113,6 +114,8 @@ struct ApiState {
     commits: Arc<Commits>,
 
     api_listen: Option<std::net::SocketAddr>,
+
+    open_sessions: Arc<sessions::Sessions>,
 
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,

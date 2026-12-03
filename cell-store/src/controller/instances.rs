@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
-    management, pools, records, retention, templates, workloads, workspaces,
+    management, pools, projects::quota, records, retention, templates, workloads, workspaces,
 };
 use crate::{authority::Transaction, worker::HISTORY_CAPACITY};
 
@@ -794,6 +794,15 @@ fn admit_execution(
         return Err(StoreError::conflict(
             "automatic-removal instances cannot be started; use a new run request",
         ));
+    }
+
+    // Restarts and recovery pass at the limit; an operator's start of a
+    // stopped instance takes compute again.
+    if matches!(origin, Origin::Operator)
+        && !quota::counts_running(instance)
+        && !quota::is_child_instance(tx, instance.id)?
+    {
+        quota::admit(tx, instance.project, &quota::running(&instance.spec))?;
     }
     Ok(())
 }

@@ -27,10 +27,10 @@ async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<J
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
     let caller = state.caller()?.clone();
-    state
-        .call(control::Inspect { caller, target })
-        .await
-        .map(Json)
+    let mut inspection = state.call(control::Inspect { caller, target }).await?;
+    // Sessions live in this daemon, not in the store.
+    inspection.usage.sessions = state.open_sessions.open(inspection.project.id);
+    Ok(Json(inspection))
 }
 
 async fn update(

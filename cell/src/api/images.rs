@@ -11,11 +11,10 @@ use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{PreparationId, ProjectId, RequestId, TransferId, api::route};
 use cell_protocol::ContentDigest;
 use serde::Serialize;
-use tokio::sync::OwnedSemaphorePermit;
-
 use super::{
     ApiState,
     control::{images as control, instances::ReserveUpload},
+    sessions::Permit,
     transfer,
 };
 use crate::{
@@ -67,9 +66,7 @@ async fn receive_artifact(
         return Err(Error::invalid("artifact must contain 1 byte to 4 GiB"));
     }
 
-    let permit = Arc::clone(&state.uploads)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("artifact upload limit reached"))?;
+    let permit = state.session(&state.uploads, "artifact upload")?;
     let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let object = ObjectSpec {
         digest: id.clone(),
@@ -97,8 +94,8 @@ async fn stage(
     state: &ApiState,
     transfer: TransferId,
     object: ObjectSpec,
-    permit: OwnedSemaphorePermit,
-) -> Result<(Upload, OwnedSemaphorePermit)> {
+    permit: Permit,
+) -> Result<(Upload, Permit)> {
     let allocation = state
         .call(ReserveUpload {
             bytes: object.bytes,

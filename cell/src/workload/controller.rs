@@ -402,7 +402,8 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
             return Ok(());
         }
         Err(error) if infrastructure(&error) => return Err(error),
-        Err(error) if error.category() == Category::Busy => {
+        // Autoscaling and job groups hold here at the project's quota.
+        Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
             context
                 .store
                 .block_replica(workload.id, replica.id, Some(reason::of(&error)))?;

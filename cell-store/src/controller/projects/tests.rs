@@ -1,11 +1,11 @@
 use cell_model::{
-    ProjectId, RequestId, Valid,
+    DesiredState, ObservedState, OperationKind, ProjectId, RequestId, Valid,
     project::{CreateRequest, Limit, Quota, UpdateRequest},
     time::UnixMillis,
 };
 
 use crate::{
-    StoreError,
+    NewInstance, StoreError,
     testing::{self, Result},
 };
 
@@ -88,5 +88,141 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     assert!(matches!(store.find_volume("data"), Err(StoreError::Conflict(_))));
     assert_eq!(store.find_volume(default.id)?.project, ProjectId::DEFAULT);
     assert_eq!(store.list_volumes()?.len(), 2);
+    Ok(())
+}
+
+fn limited(
+    store: &mut crate::ControllerStore,
+    name: &str,
+    limits: Vec<(Limit, Option<u64>)>,
+) -> Result<cell_model::project::Project> {
+    store.create_project(&request(name), UnixMillis::from_ms(1))?;
+    Ok(store.update_project(
+        name,
+        &UpdateRequest {
+            limits,
+            ..UpdateRequest::default()
+        },
+    )?)
+}
+
+fn refused<T>(result: std::result::Result<T, StoreError>) -> Result<String> {
+    match result {
+        Err(StoreError::QuotaExceeded(message)) => Ok(message.into_owned()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err("the quota admitted a change past its limit".into()),
+    }
+}
+
+#[test]
+fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(
+        &mut store,
+        "team-a",
+        vec![(Limit::Instances, Some(2)), (Limit::Vcpus, Some(2))],
+    )?;
+    store.set_scope(Some(team.id));
+    for name in ["a", "b"] {
+        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec(name)))?;
+    }
+    let message = refused(
+        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
+    )?;
+    assert_eq!(message, "project team-a uses 2 of 2 vCPUs; this needs 1");
+    assert_eq!(store.project_usage(team.id)?.vcpus, 2);
+
+    // Another project's instances do not count.
+    store.set_scope(Some(ProjectId::DEFAULT));
+    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c")))?;
+
+    store.set_scope(None);
+    store.update_project(
+        "team-a",
+        &UpdateRequest {
+            limits: vec![(Limit::Vcpus, Some(1))],
+            ..UpdateRequest::default()
+        },
+    )?;
+    store.set_scope(Some(team.id));
+    let a = store.find_instance("a")?;
+    assert_eq!(a.desired, DesiredState::Running);
+    store.observe_instance(a.id, a.attempt, ObservedState::Stopped { outcome: None })?;
+    // The instance still holds its slot and disk, but no compute while stopped.
+    assert_eq!(store.project_usage(team.id)?.vcpus, 1);
+    refused(store.request_operation(a.id, RequestId::new(), OperationKind::Start))?;
+    store.request_operation(a.id, RequestId::new(), OperationKind::Stop)?;
+    Ok(())
+}
+
+#[test]
+fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(
+        &mut store,
+        "team-a",
+        vec![(Limit::DiskMib, Some(100)), (Limit::SnapshotMib, Some(60))],
+    )?;
+    store.set_scope(Some(team.id));
+    let spec = |name: &str, size_mib| cell_model::volume::Spec {
+        runtime: Default::default(),
+        filesystem: cell_model::volume::Filesystem::Ext4,
+        name: testing::valid_name(name),
+        size_mib,
+        uid: 0,
+        gid: 0,
+    };
+    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?)?;
+    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?))?;
+    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?)?;
+    assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
+
+    store.observe_volume(volume.id, cell_model::volume::State::Ready)?;
+    let backup = cell_model::volume::backup::CreateRequest {
+        request_id: RequestId::new(),
+        name: None,
+    };
+    refused(store.create_backup("data", &backup, UnixMillis::from_ms(2)))?;
+    Ok(())
+}
+
+#[test]
+fn test_deploys_and_scales_count_their_added_replicas() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(2))])?;
+    store.set_scope(Some(team.id));
+    let mut spec = testing::children::child("crawl")?;
+    spec.template.kind = cell_model::workload::Kind::Service;
+    spec.replicas = 3;
+    refused(store.deploy_workload(RequestId::new(), Valid::create(spec.clone())?))?;
+    spec.replicas = 2;
+    store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    refused(store.scale_workload("crawl", RequestId::new(), 3))?;
+    store.scale_workload("crawl", RequestId::new(), 1)?;
+    Ok(())
+}
+
+#[test]
+fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(1))])?;
+    store.set_scope(Some(team.id));
+    let run = |name: &str| -> Result<cell_model::RunSpec> {
+        let mut run = testing::children::child(name)?.template.run(cell_model::RevisionId::new());
+        run.name = testing::valid_name(name);
+        Ok(run)
+    };
+    let source = |name: &str| -> Result<cell_model::run::RunSource> {
+        Ok(cell_model::run::RunSource::Registry {
+            reference: format!("{name}:1").parse()?,
+            pull_request: RequestId::new(),
+        })
+    };
+    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?)?;
+    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?))?;
+    assert_eq!(store.project_usage(team.id)?.instances, 1);
+    store.cancel_run(first.request_id)?;
+    assert_eq!(store.project_usage(team.id)?.instances, 0);
+    store.begin_run(RequestId::new(), run("b")?, source("b")?)?;
     Ok(())
 }

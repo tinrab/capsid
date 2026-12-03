@@ -345,3 +345,33 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
     assert!(store.recovery_moves()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn test_a_move_passes_at_the_project_quota() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(
+        &cell_model::project::CreateRequest {
+            request_id: RequestId::new(),
+            name: "team-a".into(),
+            quota: cell_model::project::Quota {
+                instances: Some(1),
+                snapshot_mib: Some(1),
+                ..Default::default()
+            },
+            policy: None,
+        },
+        cell_model::time::UnixMillis::from_ms(1),
+    )?;
+    store.set_scope(Some(team.id));
+    let (from, to) = (NodeId::new(), NodeId::new());
+    running_on(&mut store, from, "session")?;
+    let request = MoveRequest {
+        request_id: RequestId::new(),
+        node: Some(to),
+    };
+    let record = store.create_relocation("session", &request, None)?;
+    let checkpoint = captured(&mut store, &record)?;
+    let moved = replacement(&mut store, &record, &checkpoint, to)?;
+    assert_eq!(store.find_instance("session")?.id, moved.id);
+    Ok(())
+}

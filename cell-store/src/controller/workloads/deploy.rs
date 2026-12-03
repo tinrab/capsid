@@ -17,7 +17,7 @@ use crate::{
     authority::Transaction,
     controller::{
         autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
-        private_network, resolve_mounts, validate_placed_mounts, workload_sources,
+        private_network, projects::quota, resolve_mounts, validate_placed_mounts, workload_sources,
         workspaces::declarations,
     },
     receipts::RequestKind,
@@ -363,8 +363,23 @@ impl ControllerStore {
         spec: Valid<Spec>,
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
-        let workload = deploy_with_source(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), id, spec, source.as_ref())?;
+        if replayed_deployment(&tx, project, id, &spec)?.is_none() {
+            let before = match find(&tx, Some(project), &spec.template.name) {
+                Ok(old) => old.desired_replicas,
+                Err(StoreError::NotFound { .. }) => 0,
+                Err(error) => return Err(error),
+            };
+            let added = spec.replicas.saturating_sub(before);
+            quota::admit(
+                &tx,
+                project,
+                &quota::replicas(&spec.template.launch, added),
+            )?;
+        }
+
+        let workload = deploy_with_source(&tx, project, id, spec, source.as_ref())?;
         tx.commit()?;
         Ok(workload)
     }
@@ -390,6 +405,13 @@ impl ControllerStore {
         }
 
         let mut workload = find(&tx, self.scope, target)?;
+        let added = replicas.saturating_sub(workload.desired_replicas);
+        let template = revision(&tx, workload.revision)?;
+        quota::admit(
+            &tx,
+            workload.project,
+            &quota::replicas(&template.spec.launch, added),
+        )?;
         scale_in_transaction(&tx, &mut workload, replicas)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(

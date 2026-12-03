@@ -11,7 +11,9 @@ use uuid::Uuid;
 use super::{
     ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target,
     authority::Transaction,
-    find_instance, put_instance, put_operation,
+    find_instance,
+    projects::quota,
+    put_instance, put_operation,
     receipts::{self, RequestKind},
     records::{self, Named},
     request_in_transaction, workloads, workspaces,
@@ -513,6 +515,13 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
+        // A move's checkpoint replaces nothing the project keeps, so only an
+        // operator's checkpoint is held to the snapshot quota.
+        quota::admit(
+            &tx,
+            instance.project,
+            &quota::capture_estimate(&instance.spec),
+        )?;
         let record = insert(&tx, request, &instance)?;
         tx.commit()?;
         Ok(record)

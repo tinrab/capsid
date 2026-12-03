@@ -290,13 +290,25 @@ fn prepare(
     }
 
     let environment = update.workload.replica_environment(update.replica);
-    let launched = super::sources::launch(
+    let launched = match super::sources::launch(
         context,
         &revision,
         rollout.selection.run_request,
         true,
         &environment,
-    )?;
+    ) {
+        Ok(launched) => launched,
+        // A surge replica waits for room in the project's quota.
+        Err(error) if error.category() == Category::QuotaExceeded => {
+            let blocked = Some(reason::of(&error));
+            if matches!(&rollout.phase, UpdatePhase::Preparing { blocked: current } if *current == blocked)
+            {
+                return Ok(());
+            }
+            return update.enter(context, UpdatePhase::Preparing { blocked }, None);
+        }
+        Err(error) => return Err(error),
+    };
     if launched.is_some() {
         update.start(context)
     } else if matches!(rollout.phase, UpdatePhase::Preparing { blocked: None }) {

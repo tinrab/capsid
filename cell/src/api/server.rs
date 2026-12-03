@@ -82,6 +82,7 @@ pub(crate) async fn serve(
         cache: config.cache,
         commits: config.commits,
         api_listen: config.api_listen,
+        open_sessions: Arc::default(),
         caller: None,
     };
     let network = config.api_listen.map(|address| {

@@ -1,6 +1,7 @@
 use cell_model::{ProjectId, 
     DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
     WorkloadId,
+    project::Usage,
     run::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, RevisionConsumer,
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ControllerStore, Resource, StoreError, Target, find_instance,
+    projects::quota,
     receipts::{self, RequestKind},
     records::{self, Named},
     workloads,
@@ -353,6 +355,14 @@ impl ControllerStore {
         let instance: Instance = records::find_named(&tx, self.scope, &request.instance)?;
         check_source(&tx, &instance)?;
         check_capacity(&tx, reservation)?;
+        quota::admit(
+            &tx,
+            instance.project,
+            &Usage {
+                snapshot_mib: reservation.div_ceil(quota::MIB),
+                ..Usage::default()
+            },
+        )?;
         let record = new_template(request, instance, reservation);
         tx.execute(
             INSERT_TEMPLATE,

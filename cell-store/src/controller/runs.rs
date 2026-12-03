@@ -14,7 +14,7 @@ use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
     insert_instance, insert_operation, job_groups, ledgers, placement, pools, private_network,
-    put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
+    projects::quota, put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
     workloads, workspaces,
 };
 use crate::placement::Candidate;
@@ -197,6 +197,7 @@ impl ControllerStore {
             }
         } else {
             templates::admit_source(&tx, &source)?;
+            quota::admit(&tx, project, &quota::replicas(&run.launch, 1))?;
         }
 
         if let Some(node) = worker {
@@ -352,6 +353,12 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, project, spec.egress)?;
+        let publisher = workloads::publisher(&tx, request)?;
+        // A replacement moves an instance the project already pays for.
+        if replaces.is_none() && !quota::is_child(&tx, request)? {
+            quota::admit_launch(&tx, project, Some(request), &quota::instance(&spec))?;
+        }
+
         let id = InstanceId::new();
         if let Some(source) = replaces {
             let mut source = find_instance(&tx, source)?;
@@ -372,7 +379,7 @@ impl ControllerStore {
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&tx, request)?,
             worker,
-            publisher: workloads::publisher(&tx, request)?,
+            publisher,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),
             completion: None,

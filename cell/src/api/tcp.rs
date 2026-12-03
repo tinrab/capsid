@@ -1,4 +1,4 @@
-use std::{num::NonZeroU16, sync::Arc};
+use std::num::NonZeroU16;
 
 use axum::{
     extract::{Path, Request},
@@ -29,9 +29,7 @@ pub(crate) async fn attach(
         ));
     }
 
-    let permit = Arc::clone(&state.sessions)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("streaming attachment limit reached"))?;
+    let permit = state.session(&state.sessions, "streaming attachment")?;
     let endpoint = match state.call(TcpAttach { target, port }).await? {
         TcpTarget::Local { endpoint } => endpoint,
         TcpTarget::Remote { target } => {

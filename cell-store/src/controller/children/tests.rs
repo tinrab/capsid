@@ -343,3 +343,36 @@ fn test_a_child_starts_only_from_a_template_its_parents_budget_names() -> Result
     )));
     Ok(())
 }
+
+#[test]
+fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(
+        &cell_model::project::CreateRequest {
+            request_id: RequestId::new(),
+            name: "team-a".into(),
+            quota: cell_model::project::Quota {
+                instances: Some(1),
+                ..Default::default()
+            },
+            policy: None,
+        },
+        cell_model::time::UnixMillis::from_ms(1),
+    )?;
+    store.set_scope(Some(team.id));
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(cell_model::ledger::Spec {
+            name: valid_name("results"),
+            limits: Default::default(),
+        })?,
+    )?;
+    let parent = parent(&mut store, Some(budget()))?;
+    let Child { workload, .. } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
+    let bound = bind(&mut store, &workload, None)?;
+    assert_eq!(bound.project, team.id);
+    let usage = store.project_usage(team.id)?;
+    assert_eq!(usage.instances, 1);
+    assert_eq!(usage.vcpus, u64::from(parent.spec.resources.vcpus) + 2);
+    Ok(())
+}

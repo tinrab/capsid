@@ -1,5 +1,7 @@
 use cell_model::{
-    DesiredState, Instance, ObservedState, ProjectId,
+    Instance, ProjectId, RequestId,
+    run::{self, RunIntent},
+    workload::{self, Workload},
     checkpoint::{self, Checkpoint},
     project::Usage,
     template::{self, Template},
@@ -7,15 +9,29 @@ use cell_model::{
 };
 use rusqlite::Connection;
 
-use super::ControllerStore;
-use crate::{StoreError, records};
+use super::{
+    ControllerStore,
+    quota::{self, MIB},
+};
+use crate::{StoreError, controller::workloads::revision, records};
 
 // Children draw from their parent's budget, which the parent was charged for.
 const INSTANCES: &str = "
     SELECT record FROM instances
     WHERE project = ?1 AND state <> 'removed'
-        AND (json_extract(record, '$.publisher') IS NULL
-            OR json_extract(record, '$.publisher') NOT IN (SELECT workload FROM guest_children))";
+        AND creation_request NOT IN (SELECT l.request FROM workload_launches l
+            JOIN guest_children g ON g.workload = l.workload)";
+
+const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
+
+// Replicas the controller has yet to create are already promised.
+const WORKLOADS: &str = "
+    SELECT record FROM workloads
+    WHERE project = ?1 AND id NOT IN (SELECT workload FROM guest_children)";
+
+const RUNS: &str = "
+    SELECT record FROM run_intents
+    WHERE project = ?1 AND request NOT IN (SELECT request FROM workload_launches)";
 
 const VOLUMES: &str = "SELECT record FROM volumes WHERE project = ?1";
 
@@ -25,30 +41,42 @@ const CHECKPOINTS: &str = "SELECT record FROM checkpoints WHERE project = ?1";
 
 const TEMPLATES: &str = "SELECT record FROM templates WHERE project = ?1";
 
-const MIB: u64 = 1024 * 1024;
-
 fn instance_usage(usage: &mut Usage, instance: &Instance) {
-    let resources = &instance.spec.resources;
     usage.instances += 1;
-    usage.disk_mib += u64::from(resources.writable_mib);
-    let running = instance.desired == DesiredState::Running
-        || matches!(instance.observed, ObservedState::Running { .. });
-    if running {
-        let (vcpus, memory_mib) = instance
-            .spec
-            .children
-            .as_ref()
-            .map_or((0, 0), |budget| (budget.vcpus, budget.memory_mib));
-        usage.vcpus += u64::from(resources.vcpus) + u64::from(vcpus);
-        usage.memory_mib += u64::from(resources.memory_mib) + u64::from(memory_mib);
-        usage.gpus += u64::from(resources.gpus);
+    usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
+    if quota::counts_running(instance) {
+        usage.add(&quota::running(&instance.spec));
     }
 }
 
 pub(crate) fn usage(connection: &Connection, project: ProjectId) -> Result<Usage, StoreError> {
+    usage_except(connection, project, None)
+}
+
+// The project's usage, leaving out the pending replica that `launch` creates.
+pub(crate) fn usage_except(
+    connection: &Connection,
+    project: ProjectId,
+    launch: Option<RequestId>,
+) -> Result<Usage, StoreError> {
     let mut usage = Usage::default();
     for instance in records::list::<Instance>(connection, INSTANCES, [project])? {
         instance_usage(&mut usage, &instance);
+    }
+
+    for intent in records::list::<RunIntent>(connection, RUNS, [project])? {
+        if matches!(intent.state, run::State::Pending { .. }) && Some(intent.request_id) != launch {
+            usage.add(&quota::replicas(&intent.run.launch, 1));
+        }
+    }
+
+    for workload in records::list::<Workload>(connection, WORKLOADS, [project])? {
+        for replica in &workload.replicas {
+            if replica.state == workload::State::Pending && Some(replica.run_request) != launch {
+                let revision = revision(connection, replica.revision)?;
+                usage.add(&quota::replicas(&revision.spec.launch, 1));
+            }
+        }
     }
 
     for volume in records::list::<Volume>(connection, VOLUMES, [project])? {
@@ -62,14 +90,16 @@ pub(crate) fn usage(connection: &Connection, project: ProjectId) -> Result<Usage
     }
 
     for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [project])? {
-        if !matches!(
-            checkpoint.state,
-            checkpoint::State::Deleted | checkpoint::State::Failed { .. }
-        ) {
-            usage.snapshot_mib += checkpoint
-                .manifest
-                .as_ref()
-                .map_or(0, |manifest| manifest.stored_bytes().div_ceil(MIB));
+        match (&checkpoint.state, &checkpoint.manifest) {
+            (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
+            (_, Some(manifest)) => usage.snapshot_mib += manifest.stored_bytes().div_ceil(MIB),
+            (_, None) => {
+                if let Some(instance) =
+                    records::get::<Instance>(connection, INSTANCE, [checkpoint.instance])?
+                {
+                    usage.add(&quota::capture_estimate(&instance.spec));
+                }
+            }
         }
     }
 

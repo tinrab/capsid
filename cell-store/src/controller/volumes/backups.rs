@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 
-use cell_model::{ProjectId, 
-    BackupId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, Runtime, Valid, VolumeId,
+use cell_model::{
+    BackupId, ProjectId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, Runtime, Valid, VolumeId,
+    project::Usage,
     time::UnixMillis,
     volume::{
         Export, Moving, Source, State, Volume,
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::{
     Resource,
-    controller::{find_instance, workloads},
+    controller::{find_instance, projects::quota, workloads},
 };
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
@@ -108,6 +109,15 @@ fn insert_backup(
             "a volume keeps at most {MAX_PER_VOLUME} backups; remove old ones first"
         )));
     }
+
+    quota::admit(
+        connection,
+        volume.project,
+        &Usage {
+            snapshot_mib: volume.spec.size_mib,
+            ..Usage::default()
+        },
+    )?;
 
     if let Some(name) = &name {
         cell_model::NAME.validate(name)?;
@@ -425,9 +435,18 @@ impl ControllerStore {
             }
         }
 
+        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
+        quota::admit(
+            &tx,
+            project,
+            &Usage {
+                disk_mib: spec.size_mib,
+                ..Usage::default()
+            },
+        )?;
         let mut volume = insert_new(
             &tx,
-            self.scope.unwrap_or(ProjectId::DEFAULT),
+            project,
             request,
             spec,
             worker,

@@ -13,17 +13,16 @@ use cell_model::{
 use cell_protocol::{ErrorReport, copy, reason};
 use cell_vmm::CopyOpening;
 use hyper::upgrade::Upgraded;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::OwnedSemaphorePermit,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Client, UPGRADE_TIMEOUT};
 use crate::{
     api::{
         ApiState, GuestEndpoint, client_disconnected,
         control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
-        files, proxy_session, switching_protocols,
+        files, proxy_session,
+        sessions::Permit,
+        switching_protocols,
     },
     attachment::{self, Operation, Target},
     error::{Error, Result},
@@ -41,7 +40,7 @@ pub(crate) async fn open_copy(
     target: String,
     request: CopyRequest,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<Response> {
     let mut selected = target;
     let deadline = tokio::time::Instant::now() + STOPPED_WAIT;
@@ -99,7 +98,7 @@ async fn local(
     endpoint: GuestEndpoint,
     request: CopyRequest,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<Response> {
     let opening = endpoint
         .channel
@@ -118,7 +117,7 @@ async fn remote(
     target: Target,
     request: CopyRequest,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<Response> {
     let operation = Operation::Copy {
         request_id: request.request_id,
@@ -186,7 +185,7 @@ fn managed_local(
     staging: PathBuf,
     request: CopyRequest,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Response {
     tokio::spawn(async move {
         let _permit = permit;
@@ -239,7 +238,7 @@ async fn managed_remote(
     target: Target,
     request: CopyRequest,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<Response> {
     let scope = management_scope(state.clone(), target.attempt)?;
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {

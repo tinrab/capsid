@@ -3,11 +3,10 @@ use std::time::Duration;
 use axum::response::Response;
 use cell_client::Stream;
 use cell_model::{RequestId, api::EXEC_PROTOCOL};
-use tokio::sync::OwnedSemaphorePermit;
 
 use super::{Client, Selection};
 use crate::{
-    api::ApiState,
+    api::{ApiState, sessions::Permit},
     attachment::{self, Operation},
     error::{Error, Result},
 };
@@ -20,7 +19,7 @@ pub(crate) async fn attach_session(
     exec: RequestId,
     offset: u64,
     client: Client,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<Response> {
     let exec_id = exec.to_string();
     let guest: Box<dyn Stream> = match selection {

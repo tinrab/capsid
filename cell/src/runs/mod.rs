@@ -238,6 +238,15 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<(), Error> {
             Ok(None) => {}
             Err(error)
                 if !matches!(error, Error::Store(_)) && error.category() == Category::Busy => {}
+            // A launch accepted before the project filled waits for room.
+            Err(error) if error.category() == Category::QuotaExceeded => {
+                let waiting = State::Pending {
+                    stage: RunStage::Quota,
+                };
+                if intent.state != waiting {
+                    store.advance_run(intent.request_id, waiting)?;
+                }
+            }
             Err(Error::Store(error)) if error.is_infrastructure() => return Err(error.into()),
             Err(error) => {
                 store.advance_run(
