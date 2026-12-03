@@ -24,6 +24,10 @@ pub(crate) const MAX_STREAMS: usize = 32;
 
 pub(crate) const MAX_STREAMS_PER_NODE: usize = 8;
 
+// Draining tickets hold no capacity, so this bounds how many can wait for
+// their TLS tail at once.
+const MAX_ENTRIES: usize = 512;
+
 const PENDING_TTL: Duration = Duration::from_secs(4);
 
 pub(crate) const PREPARE_TTL: Duration = Duration::from_secs(30);

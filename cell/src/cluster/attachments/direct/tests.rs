@@ -392,6 +392,24 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
 }
 
 #[tokio::test]
+async fn test_draining_tickets_give_their_worker_capacity_to_the_next_operation() -> Result {
+    let fixture = Fixture::create()?;
+    let broker = Arc::new(Broker::default());
+    for _ in 0..MAX_STREAMS_PER_NODE {
+        let value = fixture.delegate(&broker, Box::new(()))?;
+        let mut request = fixture.request(&value)?;
+        assert!(broker.direct_apply(&request, true)?.ready);
+        request.action = Action::Close;
+        broker.direct_apply(&request, true)?;
+    }
+    let usage = broker.usage()?;
+    assert_eq!((usage.active, usage.draining), (0, MAX_STREAMS_PER_NODE));
+    fixture.delegate(&broker, Box::new(()))?;
+    broker.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_a_valid_control_check_can_take_five_seconds_without_expiring_its_active_ticket()
 -> Result {
     let fixture = Fixture::create()?;

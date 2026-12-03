@@ -18,9 +18,12 @@ use tokio::sync::watch;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
+// A loaded host, such as one booting several VMs, can delay a heartbeat by
+// hundreds of milliseconds; a shorter election timeout moves leadership
+// between controllers that are all healthy.
 const TIMING: Timing = Timing {
-    heartbeat: Duration::from_millis(50),
-    election: Duration::from_millis(150),
+    heartbeat: Duration::from_millis(100),
+    election: Duration::from_secs(1),
     snapshot_entries: SNAPSHOT_ENTRIES,
 };
 

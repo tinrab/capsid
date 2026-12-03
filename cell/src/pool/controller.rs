@@ -24,6 +24,13 @@ const REPLENISH_BACKOFF: Backoff = Backoff {
     max_ms: 30_000,
 };
 
+// A claim selects a member by the store's observation of its instance, which
+// the reconciler records after the supervisor's status file changes.
+fn observed_ready(instance: &Instance) -> bool {
+    matches!(instance.observed, ObservedState::Running { application_ready, .. }
+        if application_ready || instance.spec.process.readiness.is_none())
+}
+
 pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     if instance.desired != DesiredState::Running {
         return Ok(false);
@@ -183,7 +190,11 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
         return Ok(());
     };
     let instance = creation.instance;
-    if ready(context.root, &instance)? {
+    // A starting member becomes ready only once a claim could select it; until
+    // then its readiness deadline applies.
+    if ready(context.root, &instance)?
+        && (member.state == MemberState::Ready || observed_ready(&instance))
+    {
         if member.state != MemberState::Ready {
             store.observe_pool_member(member, MemberState::Ready)?;
         }

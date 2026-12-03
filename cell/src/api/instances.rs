@@ -424,12 +424,12 @@ pub(crate) async fn logs(
     {
         Selection::Complete { result } => Ok(Json(result).into_response()),
         Selection::Remote { target } => {
-            if attachments::accepts_proxy(&headers)
-                && let Some(plan) = state.cluster.attachment_plan(target.node).await?
+            if let Some(plan) = state
+                .relay_plan(target.node, attachments::accepts_proxy(&headers))
+                .await?
             {
-                let value = state
-                    .cluster
-                    .delegate_attachment(
+                return state
+                    .delegate(
                         plan,
                         target,
                         AttachmentOperation::Logs {
@@ -438,8 +438,7 @@ pub(crate) async fn logs(
                         },
                         Held::slot(()),
                     )
-                    .await?;
-                return Ok(attachments::delegated(value));
+                    .await;
             }
 
             let mut channel = state

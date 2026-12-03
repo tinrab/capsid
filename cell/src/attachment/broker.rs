@@ -13,8 +13,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use super::{
-    Access, Channel, Claim, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation,
-    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
+    Access, Channel, Claim, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES,
+    Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
 };
 use crate::{
     error::{Error, Result},
@@ -75,6 +75,7 @@ pub struct AttachmentUsage {
     pub(crate) delegated_streams: usize,
     pub(crate) pending: usize,
     pub(crate) active: usize,
+    pub(crate) draining: usize,
     pub(crate) global_limit: usize,
     pub(crate) per_worker_limit: usize,
     pub(crate) workspace_data: usize,
@@ -132,9 +133,10 @@ impl Broker {
             pending,
             active: entries
                 .values()
-                .filter(|e| !e.ticket.operation.is_data())
+                .filter(|e| !e.ticket.operation.is_data() && !e.draining())
                 .count()
                 - pending,
+            draining: entries.values().filter(|e| e.draining()).count(),
             global_limit: MAX_STREAMS,
             per_worker_limit: MAX_STREAMS_PER_NODE,
             workspace_data: entries
@@ -297,22 +299,29 @@ impl Broker {
     }
 }
 
+impl Entry {
+    // A draining ticket has finished its work and only keeps ownership until
+    // its TLS tail is flushed, so it holds no stream capacity.
+    fn draining(&self) -> bool {
+        self.direct
+            .as_ref()
+            .is_some_and(|direct| direct.claim == ClaimState::Draining)
+    }
+}
+
 pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
     let (global, per_node) = if data {
         (GLOBAL_LIMIT, NODE_LIMIT)
     } else {
         (MAX_STREAMS, MAX_STREAMS_PER_NODE)
     };
-    entries
+    let held = entries
         .values()
-        .filter(|entry| entry.ticket.operation.is_data() == data)
-        .count()
-        >= global
-        || entries
-            .values()
-            .filter(|entry| {
-                entry.ticket.operation.is_data() == data && entry.ticket.target.node == node
-            })
+        .filter(|entry| !entry.draining() && entry.ticket.operation.is_data() == data);
+    entries.len() >= MAX_ENTRIES
+        || held.clone().count() >= global
+        || held
+            .filter(|entry| entry.ticket.target.node == node)
             .count()
             >= per_node
 }
