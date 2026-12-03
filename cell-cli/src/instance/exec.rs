@@ -86,7 +86,9 @@ struct Detached {
 pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<ExitCode> {
     let instance: Instance = client.get(&path(&args.target)?).await?;
     if args.tty && json {
-        return Err(Error::invalid("--json reports output as events and cannot use -t"));
+        return Err(Error::invalid(
+            "--json reports output as events and cannot use -t",
+        ));
     }
 
     if let Some(request) = args.attach {
@@ -122,7 +124,9 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
     // streams, so its output is not cut to the captured limit.
     if !args.bundles.is_empty() {
         if args.output_offset != 0 {
-            return Err(Error::invalid("--output-offset does not apply with --bundle"));
+            return Err(Error::invalid(
+                "--output-offset does not apply with --bundle",
+            ));
         }
 
         bundle::Mount::validate_all(&args.bundles)?;
@@ -249,14 +253,19 @@ async fn captured(
                     let mut out = output::stdout();
                     for (stderr, bytes) in [(false, stdout), (true, stderr)] {
                         if !bytes.is_empty() {
-                            terminal::write_event(&mut out, &terminal::OutputEvent::data(stderr, 0, bytes))?;
+                            terminal::write_event(
+                                &mut out,
+                                &terminal::OutputEvent::data(stderr, 0, bytes),
+                            )?;
                         }
                     }
+
                     terminal::write_event(&mut out, &terminal::OutputEvent::Exit { outcome })?;
                 } else {
                     output::stdout().write_all(&stdout)?;
                     io::stderr().write_all(&stderr)?;
                 }
+
                 if truncated {
                     eprintln!("exec output exceeded retained history and was truncated");
                 }

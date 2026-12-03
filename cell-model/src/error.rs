@@ -141,10 +141,10 @@ pub enum Error {
     #[error("invalid OCI value")]
     Oci(#[from] cell_oci_spec::ValidationError),
 
-    #[error("invalid job schedule: {0}")]
+    #[error("invalid job schedule")]
     Schedule(#[from] croner::CronError),
 
-    #[error("invalid job time zone: {0}")]
+    #[error("invalid job time zone")]
     TimeZone(#[from] jiff::Error),
 }
 

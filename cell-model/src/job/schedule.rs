@@ -113,10 +113,7 @@ mod tests {
             schedule.due(base, base.after(5 * MINUTE + 1)),
             Some(base.after(5 * MINUTE))
         );
-        assert_eq!(
-            schedule.next_after(base.after(1)),
-            Some(base.after(MINUTE))
-        );
+        assert_eq!(schedule.next_after(base.after(1)), Some(base.after(MINUTE)));
         assert_eq!(schedule.due(base, base), None);
         Ok(())
     }

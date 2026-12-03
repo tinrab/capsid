@@ -82,6 +82,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             writeln!(out, "schedule_blocked	{blocked}")?;
         }
     }
+
     if let Some(http) = inspection
         .publication
         .as_ref()

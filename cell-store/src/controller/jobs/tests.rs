@@ -635,9 +635,15 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
     assert_eq!(runs(&store)?, 1);
 
     store.schedule_job(workload.id, minute(5), &boot)?;
-    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    let state = store
+        .find_workload(workload.id)?
+        .schedule
+        .ok_or("no schedule")?;
     assert_eq!((runs(&store)?, state.started), (2, 1));
-    assert_eq!(state.next_slot, Some(UnixMillis::from_ms(minute(6).as_ms() - 1)));
+    assert_eq!(
+        state.next_slot,
+        Some(UnixMillis::from_ms(minute(6).as_ms() - 1))
+    );
 
     // A controller that takes over at the same moment sees the slot handled.
     drop(store);
@@ -647,7 +653,10 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
 
     // The new run has not finished, so `skip` drops the next slot.
     store.schedule_job(workload.id, minute(6), &boot)?;
-    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    let state = store
+        .find_workload(workload.id)?
+        .schedule
+        .ok_or("no schedule")?;
     assert_eq!((runs(&store)?, state.skipped, state.pending), (2, 1, false));
     Ok(())
 }
@@ -671,7 +680,10 @@ fn test_a_queued_slot_starts_when_the_running_job_finishes() -> Result {
     };
     store.observe_job(&run, &finished)?;
     store.schedule_job(workload.id, minute(2), &boot)?;
-    let state = store.find_workload(workload.id)?.schedule.ok_or("no schedule")?;
+    let state = store
+        .find_workload(workload.id)?
+        .schedule
+        .ok_or("no schedule")?;
     assert_eq!((runs(&store)?, state.started, state.pending), (3, 2, false));
     Ok(())
 }

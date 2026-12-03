@@ -387,7 +387,10 @@ impl Exchange {
                     .checked_add(bytes.len() as u64)
                     .ok_or_else(|| Error::internal("output offset overflow"))?;
                 if self.events {
-                    write_event(&mut output::stdout(), &OutputEvent::data(stderr, start, bytes))?;
+                    write_event(
+                        &mut output::stdout(),
+                        &OutputEvent::data(stderr, start, bytes),
+                    )?;
                 } else if stderr {
                     let mut stderr = io::stderr();
                     stderr.write_all(&bytes)?;
@@ -411,6 +414,7 @@ impl Exchange {
                 } else {
                     eprintln!("exec output bytes {offset}..{first} exceeded retained history");
                 }
+
                 self.offset = first;
                 Ok(None)
             }

@@ -71,13 +71,13 @@ impl Settings {
                 "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
             ));
         }
-        if self.schedule.is_none()
-            && (self.timezone.is_some() || !self.concurrency.is_skip())
-        {
+
+        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
             return Err(Error::invalid(
                 "job timezone and concurrency apply only with a schedule",
             ));
         }
+
         self.scheduled()?;
         Ok(())
     }

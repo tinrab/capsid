@@ -93,7 +93,11 @@ httparse = "1.10.1"
 hyper = "1"
 hyper-util = "0.1"
 ipnet = "2.12.2"
-jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"] }
+jiff = { version = "1.1", default-features = false, features = [
+    "std",
+    "tz-fat",
+    "tzdb-bundle-always",
+] }
 jsonschema = { version = "0.59", default-features = false }
 kvm-ioctls = "0.25.1"
 libp2p = { version = "=0.57.1", default-features = false }

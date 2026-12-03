@@ -46,7 +46,10 @@ pub(crate) async fn fork(
     Path(target): Path<String>,
     Json(request): Json<ForkRequest>,
 ) -> Result<Json<Creation>> {
-    state.call(control::Fork { target, request }).await.map(Json)
+    state
+        .call(control::Fork { target, request })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn remove(

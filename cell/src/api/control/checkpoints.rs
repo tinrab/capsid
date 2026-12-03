@@ -178,8 +178,8 @@ impl Request for Fork {
         }
 
         worker.validate(&spec)?;
-        let creation =
-            store.create_instance(NewInstance::new(self.request.request_id, spec).fork(record.id))?;
+        let creation = store
+            .create_instance(NewInstance::new(self.request.request_id, spec).fork(record.id))?;
         worker.reserve_attempt(&creation.instance)?;
         Ok(creation)
     }

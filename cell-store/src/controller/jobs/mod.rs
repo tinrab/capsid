@@ -407,7 +407,8 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut workload = workloads::find_by_id(&tx, workload)?;
         let settings = workloads::revision(&tx, workload.revision)?.spec.job;
-        let (Some(settings), Some(id), Lifecycle::Active) = (settings, workload.job, workload.state)
+        let (Some(settings), Some(id), Lifecycle::Active) =
+            (settings, workload.job, workload.state)
         else {
             return Ok(());
         };
@@ -434,6 +435,7 @@ impl ControllerStore {
                 state.skipped += 1;
             }
         }
+
         if state.pending && finished {
             match retry_instance(&tx, &workload, &current) {
                 Ok(instance) => {
@@ -445,6 +447,7 @@ impl ControllerStore {
                 Err(error) => state.blocked = Some(reason::of(&error)),
             }
         }
+
         state.next_slot = schedule.next_after(state.last_slot.max(now));
         if before.as_ref() != Some(&state) {
             workload.schedule = Some(state);

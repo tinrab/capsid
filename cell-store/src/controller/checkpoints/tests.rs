@@ -175,7 +175,10 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
     let mut observed = stale;
     observed.state = State::Ready;
     store.observe_checkpoint(&observed)?;
-    assert_eq!(store.find_checkpoint("parked")?.restores, vec![fork.attempt]);
+    assert_eq!(
+        store.find_checkpoint("parked")?.restores,
+        vec![fork.attempt]
+    );
 
     let removing = store.remove_checkpoint("parked", RequestId::new())?;
     assert!(
