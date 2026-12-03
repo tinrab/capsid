@@ -124,8 +124,14 @@ fn test_a_guest_on_another_protocol_version_is_refused_with_both_versions() -> R
     .err()
     .ok_or_else(|| io::Error::other("a guest on another version was accepted"))?
     .to_string();
-    assert!(error.contains(&format!("guest protocol {}", VERSION + 1)), "{error}");
-    assert!(error.contains(&format!("this host speaks {VERSION}")), "{error}");
+    assert!(
+        error.contains(&format!("guest protocol {}", VERSION + 1)),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("this host speaks {VERSION}")),
+        "{error}"
+    );
     guest
         .join()
         .map_err(|_| io::Error::other("fake guest panicked"))??;

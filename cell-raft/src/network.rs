@@ -2,7 +2,9 @@ use std::{error, future::Future, io};
 
 use openraft::{
     SnapshotMeta, Vote,
-    error::{CheckIsLeaderError, InstallSnapshotError, RPCError, RaftError, RemoteError, Unreachable},
+    error::{
+        CheckIsLeaderError, InstallSnapshotError, RPCError, RaftError, RemoteError, Unreachable,
+    },
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{
         AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,

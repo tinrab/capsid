@@ -202,7 +202,9 @@ impl Group {
             Ok(Err(_)) => Err(StoreError::busy(
                 "the leader's latest changes were not applied in time",
             )),
-            Err(_) => Err(StoreError::authority("controller consensus runtime stopped")),
+            Err(_) => Err(StoreError::authority(
+                "controller consensus runtime stopped",
+            )),
         }
     }
 

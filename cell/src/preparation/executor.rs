@@ -45,10 +45,12 @@ use crate::{
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
+
 // The builder reads and unpacks every byte of its input disk. On a loaded host,
 // such as the test VM booting several guests, a large image like Postgres
 // takes longer than the base allowance, so each input byte adds time.
 const PREPARATION_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 

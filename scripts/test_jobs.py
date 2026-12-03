@@ -295,9 +295,9 @@ def main():
             )
         )
         failed = deploy(missing, expected=125)
-        assert failed["job_submission"]["state"].get("result", {}).get("kind") == "failed", (
-            failed["job_submission"]["state"]
-        )
+        assert (
+            failed["job_submission"]["state"].get("result", {}).get("kind") == "failed"
+        ), failed["job_submission"]["state"]
         wait("startup", expected=125)
         remove("startup")
         checked(
@@ -363,7 +363,10 @@ def main():
             settled = inspect("uncertain")
             raise AssertionError(
                 json.dumps(
-                    {"job": settled["job"]["state"], "instance": settled.get("instance")}
+                    {
+                        "job": settled["job"]["state"],
+                        "instance": settled.get("instance"),
+                    }
                 )
             ) from error
         # Nothing enforces the network lifetime of a VMM without its supervisor,

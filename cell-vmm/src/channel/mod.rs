@@ -237,7 +237,9 @@ impl Channel {
 
         let response: GuestResponse = decode_frame(&body)?;
         if response.attempt_id != attempt {
-            return Err(Error::internal("guest response has the wrong boot identity"));
+            return Err(Error::internal(
+                "guest response has the wrong boot identity",
+            ));
         }
 
         response.result.validate()?;

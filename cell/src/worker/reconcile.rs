@@ -664,14 +664,13 @@ impl Worker {
                 return Ok(true);
             };
             if !membership.lines().any(|line| {
-                    line.strip_prefix("0::").is_some_and(|path| {
-                        path == cgroup
-                            || path
-                                .strip_prefix(&cgroup)
-                                .is_some_and(|suffix| suffix.starts_with('/'))
-                    })
+                line.strip_prefix("0::").is_some_and(|path| {
+                    path == cgroup
+                        || path
+                            .strip_prefix(&cgroup)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
                 })
-            {
+            }) {
                 return Ok(false);
             }
         }

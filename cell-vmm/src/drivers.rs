@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use cell_model::{Isolation, Runtime};
 
