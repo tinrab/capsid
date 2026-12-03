@@ -9,7 +9,7 @@ use cell::{
 use cell_client::Client;
 use cell_model::{
     Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
-    api::{CacheUsage, route},
+    api::{CacheUsage, ShareRequest, route},
 };
 use clap::{Args, Subcommand};
 
@@ -62,6 +62,14 @@ pub(crate) enum ImageCommand {
 
     Inspect {
         name: String,
+    },
+
+    // Shares a name of the default project with every project; cluster admins only.
+    Share {
+        name: String,
+
+        #[arg(long)]
+        unshare: bool,
     },
 
     Usage,
@@ -183,15 +191,16 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
         ImageCommand::Ls => {
             let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
             output::show(json, &images, |out| {
-                writeln!(out, "NAME\tRUNTIME\tSTATE\tPREPARATION")?;
+                writeln!(out, "NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM")?;
                 for entry in &images {
                     writeln!(
                         out,
-                        "{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}",
                         entry.name,
                         entry.preparation.request.runtime,
                         preparation_name(&entry.preparation.state),
-                        entry.preparation.id
+                        entry.preparation.id,
+                        if entry.shared { "shared by default" } else { "project" }
                     )?;
                 }
                 Ok(())
@@ -199,6 +208,14 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
         }
         ImageCommand::Inspect { name } => {
             let image: ImageInspection = client.get(&image_route(&name)?).await?;
+            output::describe(json, &image)?;
+        }
+        ImageCommand::Share { name, unshare } => {
+            let request = ShareRequest {
+                name: Some(name),
+                shared: !unshare,
+            };
+            let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
             output::describe(json, &image)?;
         }
         ImageCommand::Usage => {

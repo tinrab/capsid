@@ -435,3 +435,31 @@ fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Res
     assert!(validate_source(&instance.spec).is_ok());
     Ok(())
 }
+
+#[test]
+fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
+    let mut store = testing::store()?;
+    let (_, record) = capture(&mut store)?;
+    let team = store.create_project(
+        &cell_model::project::CreateRequest {
+            request_id: RequestId::new(),
+            name: "team-a".into(),
+            quota: Default::default(),
+            policy: None,
+        },
+        cell_model::time::UnixMillis::from_ms(1),
+    )?;
+    store.set_scope(Some(team.id));
+    assert!(store.find_template("python").is_err());
+    assert!(store.find_template(record.id).is_err());
+    store.set_scope(None);
+    assert!(store.share_template("python", true)?.shared);
+    store.set_scope(Some(team.id));
+    assert_eq!(store.find_template("python")?.id, record.id);
+    assert!(store.inspect_template("python")?.record.shared);
+    store.set_scope(None);
+    store.share_template("python", false)?;
+    store.set_scope(Some(team.id));
+    assert!(store.find_template("python").is_err());
+    Ok(())
+}

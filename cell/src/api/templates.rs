@@ -1,11 +1,11 @@
 use axum::{
     Json, Router,
-    extract::{Path},
+    extract::Path,
     routing::{get, post},
 };
 use cell_model::{
     IdempotentRequest,
-    api::route,
+    api::{ShareRequest, route},
     template::{CreateRequest, Inspection},
 };
 
@@ -41,9 +41,24 @@ pub(crate) async fn remove(
         .map(Json)
 }
 
+pub(crate) async fn share(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<Inspection>> {
+    state
+        .call(control::Share {
+            target,
+            shared: request.shared,
+        })
+        .await
+        .map(Json)
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::TEMPLATES, get(list).post(create))
         .route(route::TEMPLATE, get(inspect))
         .route(route::TEMPLATE_REMOVE, post(remove))
+        .route(route::TEMPLATE_SHARE, post(share))
 }

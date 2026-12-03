@@ -135,6 +135,7 @@ pub(crate) fn start(
     };
     let selection = acquisition::select(
         images,
+        store.project(),
         &image,
         run.launch.runtime,
         run.launch.pull_policy,

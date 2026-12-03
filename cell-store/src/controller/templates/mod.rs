@@ -263,6 +263,7 @@ fn new_template(request: &CreateRequest, instance: Instance, reservation: u64) -
         manifest: None,
         blocked: None,
         deletion_request: None,
+        shared: false,
     }
 }
 
@@ -279,19 +280,46 @@ impl ControllerStore {
         records::list(&self.connection, OPERATIONS, [])
     }
 
+    // A template of the project, or one `default` shares with every project.
     pub fn find_template(
         &self,
         target: impl Into<Target<TemplateId>>,
     ) -> Result<Template, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        let target = target.into();
+        match records::find_named(&self.connection, self.scope, target.clone()) {
+            Err(StoreError::NotFound { .. }) if self.scope.is_some() => {
+                let shared: Template =
+                    records::find_named(&self.connection, Some(ProjectId::DEFAULT), target)?;
+                if shared.shared {
+                    Ok(shared)
+                } else {
+                    Err(StoreError::not_found(Resource::Template, shared.id.to_string()))
+                }
+            }
+            found => found,
+        }
+    }
+
+    // Shares a template of `default` with every project, or stops sharing it.
+    pub fn share_template(&mut self, target: &str, shared: bool) -> Result<Template, StoreError> {
+        let tx = self.connection.write()?;
+        let mut record: Template =
+            records::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
+        if record.shared != shared {
+            record.shared = shared;
+            save(&tx, &record)?;
+        }
+
+        tx.commit()?;
+        Ok(record)
     }
 
     pub fn inspect_template(
         &self,
         target: impl Into<Target<TemplateId>>,
     ) -> Result<Inspection, StoreError> {
+        let record = self.find_template(target)?;
         let tx = self.connection.snapshot()?;
-        let record: Template = records::find_named(&tx, self.scope, target)?;
         let revision_consumers = revision_consumers(&tx, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
             .iter()

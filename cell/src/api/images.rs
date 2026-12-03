@@ -8,7 +8,10 @@ use axum::{
     routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{PreparationId, ProjectId, RequestId, TransferId, api::route};
+use cell_model::{
+    PreparationId, ProjectId, RequestId, TransferId,
+    api::{ShareRequest, route},
+};
 use cell_protocol::ContentDigest;
 use serde::Serialize;
 use super::{
@@ -111,6 +114,22 @@ async fn stage(
         Ok((upload, permit))
     })
     .await?
+}
+
+pub(crate) async fn share_image(
+    state: ApiState,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<ImageInspection>> {
+    let name = request
+        .name
+        .ok_or_else(|| Error::invalid("an image share names the image"))?;
+    state
+        .call(control::Share {
+            name,
+            shared: request.shared,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn pull_image(
@@ -221,6 +240,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::IMAGE_IMPORTS, post(import_image))
         .route(route::IMAGE_CATALOG, get(image_list))
         .route(route::IMAGE, get(image_inspect))
+        .route(route::IMAGE_SHARES, post(share_image))
         .route(route::IMAGE_PULLS, post(pull_image))
         .route(route::IMAGE_PULL, get(pull_status))
         .route(route::IMAGE_PREPARATION, get(preparation))

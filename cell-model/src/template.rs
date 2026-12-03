@@ -93,6 +93,10 @@ pub struct Template {
     pub blocked: Option<String>,
 
     pub deletion_request: Option<RequestId>,
+
+    // Shared from `default` with every project; only a cluster admin sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

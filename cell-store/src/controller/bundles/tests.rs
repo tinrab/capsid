@@ -17,11 +17,47 @@ fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
     store.record_bundle(&bundle)?;
     assert_eq!(store.list_bundles()?, vec![bundle.clone()]);
 
-    store.remove_bundle(&bundle.id)?;
+    assert!(!store.remove_bundle(&bundle.id)?);
     assert!(store.list_bundles()?.is_empty());
     assert!(matches!(
         store.remove_bundle(&bundle.id),
         Err(StoreError::NotFound { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(
+        &cell_model::project::CreateRequest {
+            request_id: cell_model::RequestId::new(),
+            name: "team-a".into(),
+            quota: Default::default(),
+            policy: None,
+        },
+        cell_model::time::UnixMillis::from_ms(1),
+    )?;
+    let bundle = Bundle {
+        id: ContentDigest::of(b"code"),
+        size_bytes: 42,
+    };
+    let mounts = [cell_model::bundle::Mount {
+        bundle: bundle.id.clone(),
+        target: "/app".into(),
+    }];
+    store.set_scope(Some(cell_model::ProjectId::DEFAULT));
+    store.record_bundle(&bundle)?;
+    super::check(&store.connection, cell_model::ProjectId::DEFAULT, &mounts)?;
+    assert!(matches!(
+        super::check(&store.connection, team.id, &mounts),
+        Err(StoreError::NotFound { .. })
+    ));
+    store.set_scope(Some(team.id));
+    assert!(store.list_bundles()?.is_empty());
+    store.record_bundle(&bundle)?;
+    assert!(store.remove_bundle(&bundle.id)?);
+    store.set_scope(None);
+    assert_eq!(store.list_bundles()?, vec![bundle]);
     Ok(())
 }

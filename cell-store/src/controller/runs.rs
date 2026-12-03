@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
+    ControllerStore, bundles, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, checkpoints, drain, egress, failure, find_creation, find_instance, find_intent,
     insert_instance, insert_operation, job_groups, ledgers, placement, pools, private_network,
     projects::{policy, quota},
@@ -199,6 +199,7 @@ impl ControllerStore {
         } else {
             templates::admit_source(&tx, &source)?;
             policy::check(&tx, project, &run.launch)?;
+            bundles::check(&tx, project, &run.launch.bundles)?;
             quota::admit(&tx, project, &quota::replicas(&run.launch, 1))?;
         }
 
@@ -360,6 +361,7 @@ impl ControllerStore {
         // allowed; only its new worker is checked, in placement.
         if replaces.is_none() {
             policy::check(&tx, project, &spec)?;
+            bundles::check(&tx, project, &spec.bundles)?;
         }
 
         if replaces.is_none() && !quota::is_child(&tx, request)? {

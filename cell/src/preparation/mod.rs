@@ -19,7 +19,7 @@ pub use cache::ConversionKey;
 use cell_host::{PreparationDir, StateLayout, systemd};
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{
-    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode, time::BootId, versions,
+    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RequestId, Runtime, RuntimeMode, time::BootId, versions,
     worker::CleanupState,
 };
 use cell_protocol::{
@@ -179,6 +179,10 @@ pub enum Availability {
 pub struct CatalogEntry {
     pub name: String,
 
+    // Shared from `default` rather than the caller's project's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+
     pub preparation: Preparation,
 }
 
@@ -234,8 +238,8 @@ impl Controller {
         Ok(())
     }
 
-    pub fn import(&mut self, request: ImportRequest) -> Result<Preparation> {
-        self.import_inner(request, true)
+    pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
+        self.import_inner(request, Some(project))
     }
 
     pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
@@ -245,11 +249,17 @@ impl Controller {
                 "registry preparation requires a normalized reference",
             ));
         }
-        self.import_inner(request, false)
+        self.import_inner(request, None)
     }
 
-    fn import_inner(&mut self, request: ImportRequest, local_alias: bool) -> Result<Preparation> {
-        if local_alias {
+    // A local import binds its name in `alias`; a registry preparation's names
+    // are published once its pull finishes.
+    fn import_inner(
+        &mut self,
+        request: ImportRequest,
+        alias: Option<ProjectId>,
+    ) -> Result<Preparation> {
+        if alias.is_some() {
             validate_local(&request)?;
         }
 
@@ -288,8 +298,8 @@ impl Controller {
             availability: Availability::Available,
         });
         let transaction = self.catalog.transaction()?;
-        if local_alias {
-            check_name_owner(&transaction, &request, job.id)?;
+        if let Some(project) = alias {
+            check_name_owner(&transaction, project, &request, job.id)?;
         }
 
         if created {
@@ -312,8 +322,8 @@ impl Controller {
         }
 
         transaction.insert_import(request.request_id, &request, job.id)?;
-        if local_alias {
-            transaction.put_name(&request.name, request.runtime, job.id)?;
+        if let Some(project) = alias {
+            transaction.put_name(project, &request.name, request.runtime, job.id)?;
         }
 
         transaction.commit()?;
@@ -338,11 +348,27 @@ impl Controller {
 
     pub(crate) fn publish_registry_name(
         &self,
+        project: ProjectId,
         name: &str,
         runtime: Runtime,
         id: PreparationId,
     ) -> Result<()> {
-        Ok(self.catalog.put_name(name, runtime, id)?)
+        Ok(self.catalog.put_name(project, name, runtime, id)?)
+    }
+
+    // Shares a name of `default` with every project, or stops sharing it.
+    pub(crate) fn share(&self, name: &str, shared: bool) -> Result<()> {
+        if self.catalog.share(name, shared)? {
+            Ok(())
+        } else {
+            Err(Error::not_found(format!(
+                "image {name} is not named in the default project"
+            )))
+        }
+    }
+
+    pub(crate) fn holds(&self, project: ProjectId, id: PreparationId) -> Result<bool> {
+        Ok(self.catalog.holds(project, id)?)
     }
 
     pub fn get(&self, id: PreparationId) -> Result<Preparation> {
@@ -351,45 +377,67 @@ impl Controller {
             .ok_or_else(|| Error::not_found("image preparation not found"))
     }
 
-    pub fn list(&self) -> Result<Vec<CatalogEntry>> {
+    // The names a project sees, or every name when `project` is `None`.
+    pub fn list(&self, project: Option<ProjectId>) -> Result<Vec<CatalogEntry>> {
         Ok(self
             .catalog
-            .catalog()?
+            .catalog(project)?
             .into_iter()
-            .map(|(name, preparation)| CatalogEntry { name, preparation })
+            .map(|name| CatalogEntry {
+                name: name.name,
+                shared: name.shared,
+                preparation: name.record,
+            })
             .collect())
     }
 
-    pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> Result<CatalogEntry> {
-        let preparation = self
+    pub fn inspect(
+        &self,
+        project: ProjectId,
+        name: &str,
+        runtime: Option<Runtime>,
+    ) -> Result<CatalogEntry> {
+        let found = self
             .catalog
-            .resolve(name, runtime)?
+            .resolve(project, name, runtime)?
             .ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
-            name: name.to_owned(),
-            preparation,
+            name: found.name,
+            shared: found.shared,
+            preparation: found.record,
         })
     }
 
-    pub(crate) fn lookup(&self, name: &str, runtime: Option<Runtime>) -> Result<CatalogEntry> {
-        match self.inspect(name, runtime) {
+    pub(crate) fn lookup(
+        &self,
+        project: ProjectId,
+        name: &str,
+        runtime: Option<Runtime>,
+    ) -> Result<CatalogEntry> {
+        match self.inspect(project, name, runtime) {
             Ok(entry) => Ok(entry),
             Err(error) if error.is_not_found() => {
                 let reference = name.parse::<cell_model::RegistryReference>()?;
-                self.inspect(&reference.to_string(), runtime)
+                self.inspect(project, &reference.to_string(), runtime)
             }
             Err(error) => Err(error),
         }
     }
 
-    pub(crate) fn inspection(&self, name: &str) -> Result<ImageInspection> {
-        let entry = match self.lookup(name, None) {
+    pub(crate) fn inspection(&self, project: ProjectId, name: &str) -> Result<ImageInspection> {
+        let entry = match self.lookup(project, name, None) {
             Ok(entry) => entry,
             Err(error) if error.is_not_found() => {
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
+                // A preparation is visible only through a name the project sees.
+                if !self.catalog.holds(project, id)? {
+                    return Err(Error::not_found("image is not imported"));
+                }
+
                 let preparation = self.get(id)?;
                 CatalogEntry {
                     name: preparation.request.name.clone(),
+                    shared: false,
                     preparation,
                 }
             }
@@ -415,7 +463,7 @@ impl Controller {
     pub(crate) fn cache_roots(&self, all: bool) -> Result<Roots> {
         let mut roots = Roots::default();
         if !all {
-            for entry in self.list()? {
+            for entry in self.list(None)? {
                 if let State::Ready { image, .. } = entry.preparation.state {
                     roots.images.insert(image.id);
                 }
@@ -884,10 +932,11 @@ fn check_source(source: &Path) -> Result<()> {
 
 fn check_name_owner(
     transaction: &ImageTransaction<'_>,
+    project: ProjectId,
     request: &ImportRequest,
     id: PreparationId,
 ) -> Result<()> {
-    let owner = transaction.name_owner::<Preparation>(&request.name, request.runtime)?;
+    let owner = transaction.name_owner::<Preparation>(project, &request.name, request.runtime)?;
     let Some((_, current)) = owner.filter(|(owner, _)| *owner != id) else {
         return Ok(());
     };
@@ -942,15 +991,31 @@ mod tests {
             reference: None,
             runtime: Runtime::Firecracker,
         };
-        let first = store.import(request.clone())?;
-        let alias = store.import(ImportRequest {
+        let first = store.import(ProjectId::DEFAULT, request.clone())?;
+        let alias = store.import(ProjectId::DEFAULT, ImportRequest {
             request_id: RequestId::new(),
             name: "alias".to_owned(),
             ..request.clone()
         })?;
         assert_eq!(first.id, alias.id);
         assert_eq!(first.attempt, alias.attempt);
-        assert_eq!(store.list()?.len(), 2);
+        assert_eq!(store.list(None)?.len(), 2);
+
+        // Another project sees neither the names nor the preparation until
+        // `default` shares a name.
+        let team = ProjectId::new();
+        assert!(store.lookup(team, "first", None).is_err());
+        assert!(store.inspection(team, &first.id.to_string()).is_err());
+        assert!(store.list(Some(team))?.is_empty());
+        store.share("first", true)?;
+        let shared = store.lookup(team, "first", None)?;
+        assert!(shared.shared);
+        assert!(store.holds(team, first.id)?);
+        assert_eq!(store.list(Some(team))?.len(), 1);
+        assert!(!store.lookup(ProjectId::DEFAULT, "first", None)?.shared);
+        assert!(store.share("missing", true).is_err());
+        store.share("first", false)?;
+        assert!(store.lookup(team, "first", None).is_err());
         drop(store);
         let mut reopened = Controller::open(
             &root,
@@ -959,7 +1024,7 @@ mod tests {
             Some(&path),
             BuilderConcurrency::default(),
         )?;
-        let retry = reopened.import(request.clone())?;
+        let retry = reopened.import(ProjectId::DEFAULT, request.clone())?;
         assert_eq!(retry.id, first.id);
         assert_eq!(retry.attempt, first.attempt);
         let mut completed = retry.clone();
@@ -983,12 +1048,12 @@ mod tests {
         completed.cleanup = CleanupState::ResourcesRemoved;
         reopened.save(&completed)?;
         reopened.evict(&[completed.id])?;
-        assert!(reopened.list()?.is_empty());
-        let historical = reopened.import(request.clone())?;
+        assert!(reopened.list(None)?.is_empty());
+        let historical = reopened.import(ProjectId::DEFAULT, request.clone())?;
         assert_eq!(historical.id, first.id);
         assert_eq!(historical.availability, Availability::Evicted);
         assert!(matches!(historical.state, State::Ready { .. }));
-        let replacement = reopened.import(ImportRequest {
+        let replacement = reopened.import(ProjectId::DEFAULT, ImportRequest {
             request_id: RequestId::new(),
             ..request.clone()
         })?;
@@ -996,7 +1061,7 @@ mod tests {
         assert_eq!(replacement.availability, Availability::Available);
         assert!(
             reopened
-                .import(ImportRequest {
+                .import(ProjectId::DEFAULT, ImportRequest {
                     name: "changed".to_owned(),
                     ..request
                 })

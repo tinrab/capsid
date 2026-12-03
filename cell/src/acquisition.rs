@@ -36,12 +36,13 @@ pub(crate) enum Selection {
 // preparation, or a registry pull under `pull_request`.
 pub(crate) fn select(
     images: &preparation::Controller,
+    project: ProjectId,
     image: &str,
     runtime: Runtime,
     pull_policy: PullPolicy,
     pull_request: RequestId,
 ) -> Result<Selection> {
-    let entry = match images.lookup(image, Some(runtime)) {
+    let entry = match images.lookup(project, image, Some(runtime)) {
         Ok(entry) => entry,
         Err(error) if error.is_not_found() => {
             if pull_policy == PullPolicy::Never {

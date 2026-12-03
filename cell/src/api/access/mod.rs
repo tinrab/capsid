@@ -69,6 +69,8 @@ fn class(pattern: &str) -> Option<Class> {
         | CACHE_PRUNE
         | RELOCATIONS
         | RELOCATION
+        | IMAGE_SHARES
+        | TEMPLATE_SHARE
         | EGRESS_GRANT
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS

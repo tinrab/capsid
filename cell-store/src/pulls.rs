@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use cell_host::{IgnoreNotFound, StateLayout};
-use cell_model::RequestId;
+use cell_model::{ProjectId, RequestId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -19,10 +19,10 @@ const UPDATE: &str = "UPDATE pulls SET record=?1 WHERE request=?2";
 
 const INSERT: &str = "INSERT INTO pulls(request,record) VALUES(?1,?2)";
 
-const CLAIM_NAME: &str = "INSERT INTO registry_names(name,request) VALUES(?1,?2) ON CONFLICT(name)
-    DO UPDATE SET request=excluded.request";
+const CLAIM_NAME: &str = "INSERT INTO registry_names(project,name,request) VALUES(?1,?2,?3)
+    ON CONFLICT(project,name) DO UPDATE SET request=excluded.request";
 
-const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE name=?1";
+const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE project=?1 AND name=?2";
 
 pub struct PullJournal {
     connection: Connection,
@@ -63,22 +63,53 @@ impl PullJournal {
     pub fn insert<T: Serialize>(
         &mut self,
         request: RequestId,
+        project: ProjectId,
         name: &str,
         record: &T,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         tx.execute(INSERT, params![request, records::encode(record)?])?;
         // Acceptance order fences mutable-name publication, including across crashes.
-        tx.execute(CLAIM_NAME, params![name, request])?;
+        tx.execute(CLAIM_NAME, params![project, name, request])?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn name_owner(&self, name: &str) -> Result<Option<RequestId>, StoreError> {
+    pub fn name_owner(
+        &self,
+        project: ProjectId,
+        name: &str,
+    ) -> Result<Option<RequestId>, StoreError> {
         Ok(self
             .connection
             .prepare_cached(NAME_OWNER)?
-            .query_row([name], |row| row.get(0))
+            .query_row(params![project, name], |row| row.get(0))
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cell_model::{ProjectId, RequestId};
+
+    use super::PullJournal;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {
+        let root = tempfile::tempdir()?;
+        let mut journal = PullJournal::open(root.path())?;
+        let (team, other) = (ProjectId::new(), ProjectId::new());
+        let first = RequestId::new();
+        journal.insert(first, team, "registry.example/app:1", &"first")?;
+        assert_eq!(journal.name_owner(team, "registry.example/app:1")?, Some(first));
+        // Another project's pull of the same name is its own, fetched with its
+        // own login, and does not move the first project's name.
+        assert_eq!(journal.name_owner(other, "registry.example/app:1")?, None);
+        let second = RequestId::new();
+        journal.insert(second, other, "registry.example/app:1", &"second")?;
+        assert_eq!(journal.name_owner(team, "registry.example/app:1")?, Some(first));
+        assert_eq!(journal.name_owner(other, "registry.example/app:1")?, Some(second));
+        Ok(())
     }
 }

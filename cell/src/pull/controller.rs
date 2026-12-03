@@ -170,6 +170,7 @@ impl Controller {
         };
         self.journal.insert(
             operation.request.request_id,
+            operation.request.project.unwrap_or(ProjectId::DEFAULT),
             &operation.request.reference.to_string(),
             &operation,
         )?;
@@ -269,9 +270,11 @@ impl Controller {
         preparation: PreparationId,
     ) -> Result<()> {
         let reference = &job.request.reference;
-        let owner = self.journal.name_owner(&reference.to_string())?;
+        let project = job.request.project.unwrap_or(ProjectId::DEFAULT);
+        let owner = self.journal.name_owner(project, &reference.to_string())?;
         if owner == Some(job.request.request_id) {
             images.publish_registry_name(
+                project,
                 &reference.to_string(),
                 job.request.runtime,
                 preparation,
@@ -285,7 +288,7 @@ impl Controller {
                     reference.registry(),
                     reference.repository()
                 );
-                images.publish_registry_name(&name, job.request.runtime, preparation)?;
+                images.publish_registry_name(project, &name, job.request.runtime, preparation)?;
             }
         }
         Ok(())

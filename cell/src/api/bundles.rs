@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{self, Body},
-    extract::{Path},
+    extract::Path,
     routing::{get, post, put},
 };
 use cell_model::{
@@ -50,10 +50,12 @@ pub(crate) async fn remove(
     state: ApiState,
     Path(id): Path<ContentDigest>,
 ) -> Result<Json<ContentDigest>> {
-    let id = state.call(control::Remove { id }).await?;
-    let root = Arc::clone(&state.root);
-    let removed = id.clone();
-    tokio::task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+    let held = state.call(control::Remove { id: id.clone() }).await?;
+    if !held {
+        let root = Arc::clone(&state.root);
+        let removed = id.clone();
+        tokio::task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+    }
     Ok(Json(id))
 }
 

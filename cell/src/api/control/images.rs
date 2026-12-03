@@ -1,8 +1,8 @@
-use cell_model::{PreparationId, RequestId, TransferId};
+use cell_model::{PreparationId, ProjectId, RequestId, TransferId};
 
 use crate::{
     controller::{Context, Request},
-    error::Result,
+    error::{Error, Result},
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{PruneOperation, PruneRequest},
     pull::{PullOperation, PullRequest},
@@ -84,9 +84,17 @@ impl Request for Import {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, images, .. }: Context<'_>) -> Result<Preparation> {
+    fn run(
+        self,
+        Context {
+            root,
+            images,
+            store,
+            ..
+        }: Context<'_>,
+    ) -> Result<Preparation> {
         let mut guard = ArtifactCache::open(root).try_lock()?;
-        let job = images.import(self.request)?;
+        let job = images.import(store.project(), self.request)?;
         if let Some(transfer) = self.transfer {
             guard.consume(transfer)?;
         }
@@ -100,7 +108,22 @@ impl Request for List {
     type Reply = Vec<CatalogEntry>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<CatalogEntry>> {
-        context.images.list()
+        context.images.list(context.store.scope())
+    }
+}
+
+pub(crate) struct Share {
+    pub(crate) name: String,
+
+    pub(crate) shared: bool,
+}
+
+impl Request for Share {
+    type Reply = ImageInspection;
+
+    fn run(self, context: Context<'_>) -> Result<ImageInspection> {
+        context.images.share(&self.name, self.shared)?;
+        context.images.inspection(ProjectId::DEFAULT, &self.name)
     }
 }
 
@@ -112,7 +135,7 @@ impl Request for Get {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        context.images.inspection(&self.name)
+        context.images.inspection(context.store.project(), &self.name)
     }
 }
 
@@ -124,6 +147,12 @@ impl Request for GetPreparation {
     type Reply = Preparation;
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
+        // The caller sees a preparation only through a name its project sees.
+        if let Some(project) = context.store.scope()
+            && !context.images.holds(project, self.id)?
+        {
+            return Err(Error::not_found("image preparation not found"));
+        }
         context.images.get(self.id)
     }
 }

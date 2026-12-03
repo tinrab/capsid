@@ -294,8 +294,10 @@ const CONTROLLER: &str = "
         PRIMARY KEY(secret, revision)
     );
     CREATE TABLE IF NOT EXISTS bundles (
-        id TEXT PRIMARY KEY,
-        record TEXT NOT NULL
+        project TEXT NOT NULL,
+        id TEXT NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY(project, id)
     );
     CREATE TABLE IF NOT EXISTS registry_logins (
         project TEXT NOT NULL,
@@ -521,8 +523,10 @@ const WORKER: &str = "
 const PULLS: &str = "
     CREATE TABLE IF NOT EXISTS pulls (request TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS registry_names (
-        name TEXT PRIMARY KEY,
-        request TEXT NOT NULL REFERENCES pulls(request)
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        request TEXT NOT NULL REFERENCES pulls(request),
+        PRIMARY KEY(project, name)
     );";
 
 const PRUNES: &str = "
@@ -541,11 +545,14 @@ const IMAGES: &str = "
         preparation TEXT NOT NULL REFERENCES preparations(id)
     );
     CREATE TABLE IF NOT EXISTS image_names (
+        project TEXT NOT NULL,
         name TEXT NOT NULL,
         runtime TEXT NOT NULL,
         preparation TEXT NOT NULL REFERENCES preparations(id),
-        PRIMARY KEY(name, runtime)
-    );";
+        shared INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project, name, runtime)
+    );
+    CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Database {

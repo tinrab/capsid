@@ -115,6 +115,21 @@ impl Request for Get {
     }
 }
 
+pub(crate) struct Share {
+    pub(crate) target: String,
+
+    pub(crate) shared: bool,
+}
+
+impl Request for Share {
+    type Reply = Inspection;
+
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let record = context.store.share_template(&self.target, self.shared)?;
+        Ok(context.store.inspect_template(record.id)?)
+    }
+}
+
 pub(crate) struct Remove {
     pub(crate) target: String,
 

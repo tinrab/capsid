@@ -33,11 +33,11 @@ pub(crate) struct Remove {
     pub(crate) id: ContentDigest,
 }
 
+// Whether another project still holds the content.
 impl Request for Remove {
-    type Reply = ContentDigest;
+    type Reply = bool;
 
-    fn run(self, context: Context<'_>) -> Result<ContentDigest> {
-        context.store.remove_bundle(&self.id)?;
-        Ok(self.id)
+    fn run(self, context: Context<'_>) -> Result<bool> {
+        Ok(context.store.remove_bundle(&self.id)?)
     }
 }

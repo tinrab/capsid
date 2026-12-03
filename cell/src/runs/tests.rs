@@ -55,8 +55,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         rusqlite::params![id.to_string(), serde_json::to_string(&preparation)?],
     )?;
     catalog.execute(
-        "INSERT INTO image_names(name,runtime,preparation) VALUES('cached','firecracker',?1)",
-        [id.to_string()],
+        "INSERT INTO image_names(project,name,runtime,preparation) VALUES(?1,'cached','firecracker',?2)",
+        rusqlite::params![cell_model::ProjectId::DEFAULT, id.to_string()],
     )?;
     core.worker.admission_mut().auxiliary = Some(Reservations {
         memory_mib: admission::host_memory()?.total_mib,

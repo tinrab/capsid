@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use cell_host::StateLayout;
-use cell_model::{PreparationId, RequestId, Runtime};
+use cell_model::{PreparationId, ProjectId, RequestId, Runtime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -27,21 +27,52 @@ const IMPORT: &str = "SELECT spec,preparation FROM imports WHERE request=?1";
 
 const INSERT_IMPORT: &str = "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)";
 
-const PUT_NAME: &str = "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
-    CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation";
+const PUT_NAME: &str = "INSERT INTO image_names(project,name,runtime,preparation)
+    VALUES(?1,?2,?3,?4) ON CONFLICT(project,name,runtime)
+    DO UPDATE SET preparation=excluded.preparation";
 
-const NAME_OWNER: &str = "SELECT preparation FROM image_names WHERE name=?1 AND runtime=?2";
+const NAME_OWNER: &str = "SELECT preparation FROM image_names
+    WHERE project=?1 AND name=?2 AND runtime=?3";
 
 const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
 
-const CATALOG: &str = "SELECT image_names.name,preparations.record FROM image_names JOIN
-    preparations ON preparations.id=image_names.preparation ORDER BY
-    image_names.name, image_names.runtime";
+// A project sees its own names and the names `default` shares.
+const VISIBLE: &str = "(image_names.project=?1
+    OR (image_names.project=?2 AND image_names.shared=1))";
 
-const RESOLVE: &str = "SELECT preparations.record FROM image_names JOIN preparations ON
-    preparations.id=image_names.preparation WHERE image_names.name=?1 AND
-    (?2 IS NULL OR image_names.runtime=?2) ORDER BY
-    image_names.runtime!='firecracker' LIMIT 1";
+const CATALOG: &str = "SELECT image_names.name,image_names.project!=?1,preparations.record
+    FROM image_names JOIN preparations ON preparations.id=image_names.preparation
+    WHERE ?1 IS NULL OR (image_names.project=?1
+        OR (image_names.project=?2 AND image_names.shared=1))
+    ORDER BY image_names.name, image_names.runtime";
+
+const SHARE: &str = "UPDATE image_names SET shared=?3 WHERE project=?1 AND name=?2";
+
+// The project's own name comes before a shared one.
+fn resolve_query() -> String {
+    format!(
+        "SELECT image_names.project!=?1,preparations.record FROM image_names JOIN preparations ON
+        preparations.id=image_names.preparation WHERE {VISIBLE} AND image_names.name=?3 AND
+        (?4 IS NULL OR image_names.runtime=?4) ORDER BY image_names.project!=?1,
+        image_names.runtime!='firecracker' LIMIT 1"
+    )
+}
+
+fn holds_query() -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM image_names WHERE {VISIBLE}
+        AND image_names.preparation=?3)"
+    )
+}
+
+pub struct CatalogName<T> {
+    pub name: String,
+
+    // Shared from `default` rather than the project's own.
+    pub shared: bool,
+
+    pub record: T,
+}
 
 pub struct ImageCatalog {
     connection: Connection,
@@ -96,36 +127,86 @@ impl ImageCatalog {
 
     pub fn put_name(
         &self,
+        project: ProjectId,
         name: &str,
         runtime: Runtime,
         preparation: PreparationId,
     ) -> Result<(), StoreError> {
-        put_name(&self.connection, name, runtime, preparation)
+        put_name(&self.connection, project, name, runtime, preparation)
     }
 
-    pub fn catalog<T: DeserializeOwned>(&self) -> Result<Vec<(String, T)>, StoreError> {
+    // The names a project sees, or every name when `project` is `None`.
+    pub fn catalog<T: DeserializeOwned>(
+        &self,
+        project: Option<ProjectId>,
+    ) -> Result<Vec<CatalogName<T>>, StoreError> {
         let rows = self
             .connection
             .prepare_cached(CATALOG)?
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            .query_map(params![project, ProjectId::DEFAULT], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<bool>>(1)?.unwrap_or(false),
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(name, record)| Ok((name, records::decode(&record)?)))
+            .map(|(name, shared, record)| {
+                Ok(CatalogName {
+                    name,
+                    shared,
+                    record: records::decode(&record)?,
+                })
+            })
             .collect()
     }
 
     pub fn resolve<T: DeserializeOwned>(
         &self,
+        project: ProjectId,
         name: &str,
         runtime: Option<Runtime>,
-    ) -> Result<Option<T>, StoreError> {
-        records::get(
+    ) -> Result<Option<CatalogName<T>>, StoreError> {
+        let row: Option<(bool, String)> = self
+            .connection
+            .prepare(&resolve_query())?
+            .query_row(
+                params![
+                    project,
+                    ProjectId::DEFAULT,
+                    name,
+                    runtime.map(|runtime| runtime.to_string())
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(shared, record)| {
+            Ok(CatalogName {
+                name: name.to_owned(),
+                shared,
+                record: records::decode(&record)?,
+            })
+        })
+        .transpose()
+    }
+
+    // Whether the project, or a shared name, names this preparation.
+    pub fn holds(&self, project: ProjectId, preparation: PreparationId) -> Result<bool, StoreError> {
+        records::exists(
             &self.connection,
-            RESOLVE,
-            params![name, runtime.map(|runtime| runtime.to_string())],
+            &holds_query(),
+            params![project, ProjectId::DEFAULT, preparation],
         )
+    }
+
+    // Shares a name of `default` with every project, or stops sharing it.
+    pub fn share(&self, name: &str, shared: bool) -> Result<bool, StoreError> {
+        let changed = self.connection.execute(
+            SHARE,
+            params![ProjectId::DEFAULT, name, shared],
+        )?;
+        Ok(changed > 0)
     }
 }
 
@@ -134,13 +215,16 @@ pub struct ImageTransaction<'a>(rusqlite::Transaction<'a>);
 impl ImageTransaction<'_> {
     pub fn name_owner<T: DeserializeOwned>(
         &self,
+        project: ProjectId,
         name: &str,
         runtime: Runtime,
     ) -> Result<Option<(PreparationId, T)>, StoreError> {
         let owner: Option<PreparationId> = self
             .0
             .prepare_cached(NAME_OWNER)?
-            .query_row(params![name, runtime.to_string()], |row| row.get(0))
+            .query_row(params![project, name, runtime.to_string()], |row| {
+                row.get(0)
+            })
             .optional()?;
         let Some(owner) = owner else {
             return Ok(None);
@@ -187,11 +271,12 @@ impl ImageTransaction<'_> {
 
     pub fn put_name(
         &self,
+        project: ProjectId,
         name: &str,
         runtime: Runtime,
         preparation: PreparationId,
     ) -> Result<(), StoreError> {
-        put_name(&self.0, name, runtime, preparation)
+        put_name(&self.0, project, name, runtime, preparation)
     }
 
     pub fn remove_names(&self, preparation: PreparationId) -> Result<(), StoreError> {
@@ -217,11 +302,13 @@ fn put_preparation<T: Serialize>(
 
 fn put_name(
     connection: &Connection,
+    project: ProjectId,
     name: &str,
     runtime: Runtime,
     preparation: PreparationId,
 ) -> Result<(), StoreError> {
     connection.prepare_cached(PUT_NAME)?.execute(params![
+        project,
         name,
         runtime.to_string(),
         preparation

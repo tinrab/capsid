@@ -8,7 +8,7 @@ use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
     Category, IdempotentRequest,
-    api::route,
+    api::{ShareRequest, route},
     template::{CreateRequest, Inspection, State},
 };
 use cell_protocol::ErrorReport;
@@ -39,6 +39,14 @@ pub(crate) enum Command {
     Ls,
 
     Inspect(TargetArgs),
+
+    // Shares a template of the default project with every project; cluster admins only.
+    Share {
+        target: String,
+
+        #[arg(long)]
+        unshare: bool,
+    },
 
     Rm {
         target: String,
@@ -85,6 +93,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .get(&route::template(route::selector(&args.target)?))
                 .await?;
             output::describe(json, &value)?;
+        }
+        Command::Share { target, unshare } => {
+            let request = ShareRequest {
+                name: None,
+                shared: !unshare,
+            };
+            let path = route::template_share(route::selector(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            show(&inspection, json)?;
         }
         Command::Rm { target, request } => {
             let request = IdempotentRequest {

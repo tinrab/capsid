@@ -166,8 +166,10 @@ fn select(
         ));
     };
     let launch = &revision.spec.launch;
+    let project = store.find_workload(revision.workload)?.project;
     let selection = match acquisition::select(
         images,
+        project,
         image,
         launch.runtime,
         launch.pull_policy,

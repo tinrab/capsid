@@ -160,6 +160,17 @@ pub struct RegistryLogout {
     pub removed: bool,
 }
 
+// Shares an image name or a template of the default project with every
+// project, or stops sharing it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    pub shared: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Revocation {
     pub revoked: NodeId,

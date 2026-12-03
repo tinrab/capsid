@@ -16,7 +16,7 @@ use super::{
 use crate::{
     authority::Transaction,
     controller::{
-        autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
+        autoscale, autoscale_queue, bundles, egress, find_volume, job_groups, jobs, ledgers,
         private_network,
         projects::{policy, quota},
         resolve_mounts, validate_placed_mounts, workload_sources,
@@ -166,6 +166,7 @@ fn admit_deployment(
 ) -> Result<(), StoreError> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
     policy::check(tx, project, &spec.template.launch)?;
+    bundles::check(tx, project, &spec.template.launch.bundles)?;
     if spec.template.events {
         ledgers::ensure_events(tx, project, &ledgers::events_name(&spec.template.name))?;
     }

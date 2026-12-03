@@ -32,7 +32,7 @@ pub use controller::{
     Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
     Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,
 };
-pub use images::{ImageCatalog, ImageTransaction};
+pub use images::{CatalogName, ImageCatalog, ImageTransaction};
 pub use prunes::PruneJournal;
 pub use pulls::PullJournal;
 pub use recovery::OfflineDatabase;

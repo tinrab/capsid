@@ -40,6 +40,8 @@ pub const IMAGE_CATALOG: &str = "/v1/image-catalog";
 
 pub const IMAGE: &str = "/v1/image-catalog/{*name}";
 
+pub const IMAGE_SHARES: &str = "/v1/image-shares";
+
 pub const IMAGE_PULLS: &str = "/v1/image-pulls";
 
 pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
@@ -177,6 +179,7 @@ routes! {
 
     TEMPLATE, template = "/v1/templates/{target}" (target);
     TEMPLATE_REMOVE, template_remove = "/v1/templates/{target}/remove" (target);
+    TEMPLATE_SHARE, template_share = "/v1/templates/{target}/share" (target);
 
     POOL, pool = "/v1/pools/{target}" (target);
     POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
