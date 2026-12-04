@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_cluster_protocol::{BODY_LIMIT, HttpError, Route, Traffic};
+use capsid_cluster_protocol::{CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic};
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
@@ -92,7 +92,7 @@ impl ControllerConnections {
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
         let body = Bytes::from(serde_json::to_vec(body)?);
-        if body.len() > BODY_LIMIT {
+        if body.len() > CONTROLLER_BODY_LIMIT {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 

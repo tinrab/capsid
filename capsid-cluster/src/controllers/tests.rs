@@ -296,6 +296,33 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
+    let mut a = first().await?;
+    a.store_mut()?.create_ledger(
+        RequestId::new(),
+        Valid::create(Spec {
+            name: valid_name("tasks"),
+            limits: Default::default(),
+        })?,
+    )?;
+    let mut b = join(&a).await?;
+    wait(|| {
+        a.store()?.promote_controllers()?;
+        Ok(a.store()?.controllers().voters == [1, 2])
+    })
+    .await?;
+    // Raft carries the whole changeset, which can exceed the 32 KiB limit
+    // of member requests.
+    let large = json!("x".repeat(48 * 1024));
+    assert_eq!(append(a.store_mut()?, large.clone())?, 1);
+    wait(|| Ok(entries(b.store()?).is_ok_and(|e| e == [large.clone()]))).await?;
+    for controller in [&mut a, &mut b] {
+        controller.stop().await;
+    }
+    Ok(())
+}
+
 fn local_spec() -> Result<InstanceSpec> {
     Ok(serde_json::from_value(json!({
         "name": "local", "image": format!("sha256:{}", "a".repeat(64)), "argv": ["/bin/true"], "environment": {},

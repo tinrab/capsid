@@ -21,13 +21,11 @@ use capsid_host::{ServiceTask, net};
 use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, Instance, InstanceId, PendingReason, ProcessIdentity,
+    api::route,
+    cluster::{Role, WorkerSession},
     time::BootId,
     versions,
     worker::{CleanupState, WorkerRecord},
-};
-use capsid_model::{
-    api::route,
-    cluster::{Role, WorkerSession},
 };
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{

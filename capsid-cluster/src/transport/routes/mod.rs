@@ -6,11 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use capsid_cluster_protocol::{
-    CREDENTIAL_VERSION, LEADER_HEADER, Route,
+    CREDENTIAL_VERSION, Enrollment, LEADER_HEADER, Renewal, Route,
     route::{Audience, Traffic},
-};
-use capsid_cluster_protocol::{
-    Enrollment, Renewal,
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::Registry;
