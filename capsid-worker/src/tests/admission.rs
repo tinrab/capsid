@@ -229,7 +229,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     );
     let state = worker.root.clone();
     drop(worker);
-    let worker = crate::testing::worker(&state)?;
+    let worker = testing::worker(&state)?;
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
         reserved_memory_mib(&first.spec)?
@@ -473,7 +473,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(fs::read(worker.root.peer_config())?, retained);
     let root = worker.root.clone();
     drop(worker);
-    let reopened = crate::testing::worker(&root)?;
+    let reopened = testing::worker(&root)?;
     assert_eq!(reopened.inspect_node()?.peer_network, Some(expected));
     assert_eq!(
         reopened

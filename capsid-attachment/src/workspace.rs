@@ -99,9 +99,11 @@ pub fn check_destination(
 pub fn check_instance(instance: &Instance) -> Result<()> {
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
-        || !instance.spec.mounts.iter().any(|mount| {
-            mount.target == capsid_model::workspace::STORAGE_TARGET && !mount.read_only
-        })
+        || !instance
+            .spec
+            .mounts
+            .iter()
+            .any(|mount| mount.target == workspace::STORAGE_TARGET && !mount.read_only)
     {
         return Err(Error::denied(
             "workspace storage requires a running execution with its writable /storage volume",

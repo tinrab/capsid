@@ -65,7 +65,7 @@ mod tests {
     use super::List;
     use crate::tokens::Caller;
 
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    type TestResult<T = (), E = Box<dyn std::error::Error>> = Result<T, E>;
 
     use capsid_controller::{Core, execute};
 

@@ -39,7 +39,7 @@ fn uncreated_attempt(
 ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot)> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let worker = crate::testing::worker(&root)?;
+    let worker = testing::worker(&root)?;
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
         &root.controller_db(),
     )?)?;

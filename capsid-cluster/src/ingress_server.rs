@@ -39,7 +39,7 @@ pub fn server_capable(root: &Path) -> Result<bool> {
 pub async fn listen(
     root: PathBuf,
     endpoint: Endpoint,
-    direct: Option<crate::attachments::direct_worker::Context>,
+    direct: Option<direct_worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
@@ -67,7 +67,7 @@ pub async fn listen(
 pub async fn serve<T>(
     root: PathBuf,
     socket: T,
-    direct: Option<crate::attachments::direct_worker::Context>,
+    direct: Option<direct_worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
     origin: Option<Origin>,
 ) -> Result<()>

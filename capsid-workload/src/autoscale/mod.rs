@@ -148,6 +148,12 @@ impl Controller {
     }
 }
 
+impl Default for Controller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn connection_demand(
     root: &Path,
     store: &ControllerStore,

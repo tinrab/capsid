@@ -5,7 +5,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
 {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let mut worker = crate::testing::worker(&root)?;
+    let mut worker = testing::worker(&root)?;
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
         &root.controller_db(),
     )?)?;

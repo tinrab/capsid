@@ -750,7 +750,7 @@ impl Controller {
                 .arg(format!("--property=MemoryMax={BUILDER_MEMORY_MIB}M"))
                 .arg(format!("--property=CPUQuota={}%", BUILDER_VCPUS * 100))
                 .arg(format!("--unit={}", systemd::unit_name(job.attempt)))
-                .args(capsid_host::systemd::unit_environment())
+                .args(systemd::unit_environment())
                 .arg(&self.drivers.executable);
             command
         } else {

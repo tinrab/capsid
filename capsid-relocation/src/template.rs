@@ -126,6 +126,12 @@ impl Controller {
     }
 }
 
+impl Default for Controller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn delete(context: &mut Context<'_>, record: &Template) -> Result<()> {
     let inspection = context.store.inspect_template(record.id)?;
     let mut next = record.clone();

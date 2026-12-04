@@ -259,7 +259,7 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
+    Digest(#[from] DigestError),
 
     #[error(transparent)]
     Files(#[from] capsid_file::Error),
@@ -310,8 +310,8 @@ impl From<capsid_vmm::Error> for Error {
     }
 }
 
-impl From<capsid_vmm::ArtifactError> for Error {
-    fn from(error: capsid_vmm::ArtifactError) -> Self {
+impl From<ArtifactError> for Error {
+    fn from(error: ArtifactError) -> Self {
         Self::Image(error.into())
     }
 }

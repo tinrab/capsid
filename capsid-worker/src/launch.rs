@@ -316,7 +316,7 @@ impl Worker {
                     "--property=CPUQuota={}%",
                     u32::from(spec.resources.vcpus) * 100
                 ))
-                .args(capsid_host::systemd::unit_environment())
+                .args(systemd::unit_environment())
                 .arg(&self.drivers.executable);
         } else {
             command = Command::new(&self.drivers.executable);

@@ -366,7 +366,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
 fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let mut worker = crate::testing::worker(&root)?;
+    let mut worker = testing::worker(&root)?;
     let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
         &root.controller_db(),
     )?)?;
@@ -429,7 +429,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     drop(worker);
-    let mut reopened = crate::testing::worker(&root)?;
+    let mut reopened = testing::worker(&root)?;
     reopened.reconcile(&mut store)?;
     assert!(store.list_instances()?.is_empty());
     assert!(!directory.exists());

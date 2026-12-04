@@ -31,7 +31,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let worker = crate::testing::worker(&root.path().join("worker"))?;
+        let worker = testing::worker(&root.path().join("worker"))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
         let mut source = ControllerStore::open(&capsid_authority::Authority::isolated(
