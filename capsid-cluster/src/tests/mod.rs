@@ -13,8 +13,7 @@ mod tokens;
 
 use capsid_cluster_protocol::{Grant, Route};
 use capsid_cluster_registry::Registry;
-use capsid_host::StateLayout;
-use capsid_host::testing::free_address;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::Credentials;
 use capsid_model::{Category, ClusterId, RequestId, cluster::Role, versions};
 use capsid_protocol::encoding;

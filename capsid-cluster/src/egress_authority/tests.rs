@@ -12,10 +12,9 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Capacity};
-use capsid_store::testing::reporting;
 use capsid_store::{
     NewInstance,
-    testing::{spec, valid_name},
+    testing::{reporting, spec, valid_name},
 };
 
 use super::*;

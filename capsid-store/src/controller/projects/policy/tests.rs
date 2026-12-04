@@ -43,12 +43,12 @@ fn update(store: &mut ControllerStore, update: UpdateRequest) -> Result {
     Ok(())
 }
 
-fn create(store: &mut ControllerStore, spec: InstanceSpec) -> std::result::Result<(), StoreError> {
+fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::Result<()> {
     store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     Ok(())
 }
 
-fn denied(result: std::result::Result<(), StoreError>) -> Result<String> {
+fn denied(result: capsid_database::Result<()>) -> Result<String> {
     match result {
         Err(StoreError::Denied(message)) => Ok(message.into_owned()),
         Err(error) => Err(error.into()),

@@ -121,7 +121,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     )?;
     store.observe_replica(workload.id, first.id, &State::Pending, State::Removed)?;
     assert_eq!(store.find_workload(workload.id)?.replicas[0].state, failure);
-    let deleting = store.remove_workload(&workload.id.to_string(), RequestId::new())?;
+    let deleting = store.remove_workload(workload.id.to_string(), RequestId::new())?;
     for replica in &deleting.replicas {
         assert!(matches!(
             store
@@ -161,7 +161,7 @@ fn spec() -> Result<Spec, serde_json::Error> {
     )
 }
 
-fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, StoreError> {
+fn launch(store: &ControllerStore, revision: RevisionId) -> capsid_database::Result<RequestId> {
     let request: String = store.connection.query_row(
         "SELECT request FROM workload_launches WHERE revision=?1 ORDER BY rowid DESC LIMIT 1",
         [revision],

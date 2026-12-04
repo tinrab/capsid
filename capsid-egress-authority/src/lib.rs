@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod testing;
+
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,

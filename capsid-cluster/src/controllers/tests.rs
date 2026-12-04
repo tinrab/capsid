@@ -7,8 +7,7 @@ use std::{
 
 use capsid_authority::Authority;
 use capsid_database::StoreError;
-use capsid_host::StateLayout;
-use capsid_host::testing::free_address;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_model::{
     InstanceSpec, LeaseToken, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
@@ -111,10 +110,7 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
     Err("condition was not reached within 15 seconds".into())
 }
 
-fn append(
-    store: &mut ControllerStore,
-    data: serde_json::Value,
-) -> std::result::Result<u64, StoreError> {
+fn append(store: &mut ControllerStore, data: serde_json::Value) -> capsid_database::Result<u64> {
     let ledger = store.find_ledger("tasks")?.id;
     let request = AppendRequest {
         request_id: RequestId::new(),
@@ -132,7 +128,7 @@ fn append_leased(
     request_id: RequestId,
     data: serde_json::Value,
     token: Option<LeaseToken>,
-) -> std::result::Result<u64, StoreError> {
+) -> capsid_database::Result<u64> {
     let ledger = store.find_ledger("tasks")?.id;
     let request = AppendRequest {
         request_id,
@@ -353,7 +349,7 @@ fn load(authority: &Authority, writers: usize, each: usize) -> Result<(Duration,
     let threads: Vec<_> = (0..writers)
         .map(|_| {
             let authority = authority.clone();
-            thread::spawn(move || -> std::result::Result<Duration, StoreError> {
+            thread::spawn(move || -> capsid_database::Result<Duration> {
                 let mut store = ControllerStore::open(&authority)?;
                 let mut slowest = Duration::ZERO;
                 for index in 0..each {

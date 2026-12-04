@@ -27,7 +27,9 @@ ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
-    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument(
+        "--image", type=Path, default=REPO / "fixtures/oci/ledger.oci.tar"
+    )
     parser.add_argument("--enrolled", action="store_true")
     parser.add_argument(
         "--runtime", choices=["firecracker", "docker"], default="firecracker"

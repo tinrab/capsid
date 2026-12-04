@@ -28,7 +28,7 @@ fn observations(store: &ControllerStore, terminated: bool) -> Result<Vec<Observa
         .map(|member| {
             let workload = store.find_workload(member.workload)?;
             let run =
-                store.find_job_run(&workload.id.to_string(), workload.job.ok_or("missing run")?)?;
+                store.find_job_run(workload.id.to_string(), workload.job.ok_or("missing run")?)?;
             let instance = store
                 .get_creation(workload.job_replica().ok_or("missing replica")?.run_request)?
                 .map(|creation| creation.instance);
@@ -45,7 +45,7 @@ fn observations(store: &ControllerStore, terminated: bool) -> Result<Vec<Observa
 fn submit(store: &mut ControllerStore, group: &Group, count: usize) -> Result {
     for index in 0..count {
         store.submit_group_job(
-            &group.id.to_string(),
+            group.id.to_string(),
             RequestId::new(),
             Valid::create(job(&format!("{}-{index}", group.spec.name))?)?,
         )?;
@@ -182,7 +182,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     let remove = RequestId::new();
     store.remove_job_group("batch", remove)?;
     for member in members(&store.connection, Some(group.id))? {
-        let workload = store.remove_workload(&member.workload.to_string(), member.remove)?;
+        let workload = store.remove_workload(member.workload.to_string(), member.remove)?;
         let replica = workload.job_replica().ok_or("missing replica")?;
         store.observe_replica(
             workload.id,
@@ -240,11 +240,7 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
         group
     );
     assert_eq!(
-        store.submit_group_job(
-            &group.id.to_string(),
-            submit,
-            Valid::create(job("member")?)?
-        )?,
+        store.submit_group_job(group.id.to_string(), submit, Valid::create(job("member")?)?)?,
         workload
     );
     let membership = membership(&store.connection, workload.id)?.ok_or("missing membership")?;
@@ -306,7 +302,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     let remove = RequestId::new();
     let group = store.remove_job_group("batch", remove)?;
     for member in members(&store.connection, Some(group.id))? {
-        let workload = store.remove_workload(&member.workload.to_string(), member.remove)?;
+        let workload = store.remove_workload(member.workload.to_string(), member.remove)?;
         let replica = workload.job_replica().ok_or("missing replica")?;
         store.observe_replica(
             workload.id,
@@ -353,16 +349,16 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         .is_none()
     );
     let first = RequestId::new();
-    store.remove_workload(&workload.id.to_string(), first)?;
+    store.remove_workload(workload.id.to_string(), first)?;
     for _ in 2..group::MAX_MEMBER_REQUESTS {
-        store.remove_workload(&workload.id.to_string(), RequestId::new())?;
+        store.remove_workload(workload.id.to_string(), RequestId::new())?;
     }
     assert!(
         store
-            .remove_workload(&workload.id.to_string(), RequestId::new())
+            .remove_workload(workload.id.to_string(), RequestId::new())
             .is_err()
     );
-    let deleting = store.remove_workload(&workload.id.to_string(), first)?;
+    let deleting = store.remove_workload(workload.id.to_string(), first)?;
     let replica = deleting.job_replica().ok_or("missing replica")?;
     store.observe_replica(
         deleting.id,

@@ -16,6 +16,8 @@ use capsid_model::{
     workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
+pub(crate) use deploy::deploy_with_source;
+pub(crate) use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -28,9 +30,6 @@ use crate::{
     named::{self, Named},
     receipts::{self, RequestKind},
 };
-
-pub(crate) use deploy::deploy_with_source;
-pub(crate) use rollout::{retire_selected, scale_in_transaction};
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w
@@ -339,7 +338,7 @@ impl ControllerStore {
         self.list_workloads()?
             .into_iter()
             .map(|workload| {
-                let revisions = self.list_workload_revisions(&workload.id.to_string())?;
+                let revisions = self.list_workload_revisions(workload.id.to_string())?;
                 Ok(revisions
                     .iter()
                     .any(|revision| revision.mounts.iter().any(|mount| mount.volume == volume))

@@ -1,10 +1,12 @@
+mod testing;
+
 use std::{fs, io::Cursor, path::Path};
 
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::ContentDigest;
 use serde_json::{Value, json};
 
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::testing::Result;
 
 fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     let digest = ContentDigest::read(bytes)?;

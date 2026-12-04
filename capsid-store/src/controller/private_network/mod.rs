@@ -395,6 +395,7 @@ impl ControllerStore {
         )? {
             return Ok(network);
         }
+
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)",

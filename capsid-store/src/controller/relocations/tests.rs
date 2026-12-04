@@ -177,7 +177,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     assert_eq!(moves[0].1.id, source.id);
 
     let record = store.create_relocation(
-        &source.id.to_string(),
+        source.id.to_string(),
         &MoveRequest {
             request_id: RequestId::new(),
             node: None,

@@ -7,16 +7,14 @@ use std::{
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Enrollment;
 use capsid_cluster_registry::Registry;
-use capsid_host::StateLayout;
-use capsid_host::testing::free_address;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
 };
 use capsid_membership::{
     credential_recovery::{Pending, *},
-    lock,
+    load_membership, lock, verify,
 };
-use capsid_membership::{load_membership, verify};
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;

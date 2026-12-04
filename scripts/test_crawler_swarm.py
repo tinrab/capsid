@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import suite_parser
+from acceptance_arguments import REPO, suite_parser
 from acceptance_network import namespaced
 from acceptance_process import process, remember, wait_until
 from acceptance_report import Report
@@ -47,7 +47,9 @@ URLS = [
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument(
+        "--image", type=Path, default=REPO / "fixtures/oci/crawler.oci.tar"
+    )
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
         "--pages", type=int, default=1, help="load each site this many times"

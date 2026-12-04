@@ -8,7 +8,7 @@ use crate::{
     testing::{self, Result, spec},
 };
 
-fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
+fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
         argv: vec!["/app/session".into()],
         restart: Policy::UnlessStopped,
@@ -31,7 +31,7 @@ fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreErr
 fn complete_capture(
     store: &mut ControllerStore,
     mut record: Checkpoint,
-) -> Result<Checkpoint, StoreError> {
+) -> capsid_database::Result<Checkpoint> {
     // This unit covers accepted lifecycle transactions. Native probes supply
     // the independent file and VMM evidence used by the runtime observer.
     record.state = State::Captured;

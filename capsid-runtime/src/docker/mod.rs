@@ -162,6 +162,7 @@ impl Engine {
         if gpus > 0 {
             assign_gpus(&client, &owner, available, gpus, &mut body).await?;
         }
+
         client
             .create_container(
                 Some(CreateContainerOptions {

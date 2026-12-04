@@ -25,7 +25,7 @@ fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
         .instance)
 }
 
-fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, StoreError> {
+fn schedule(store: &mut ControllerStore, instance: &Instance) -> capsid_database::Result<Plan> {
     let mut control = instance.restart.clone();
     control.consecutive = control.consecutive.saturating_add(1);
     let delay_ms = delay_ms(control.consecutive);

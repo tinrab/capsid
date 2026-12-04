@@ -259,9 +259,7 @@ def generate(group, models, aliases):
             "    fn validate(&self) -> Result<(), ValidationError> {",
         ]
         names = ", ".join(json.dumps(f["wire"]) for f in fields)
-        lines += [
-            f"        extensions(&self.extensions, &[{names}])?;"
-        ]
+        lines += [f"        extensions(&self.extensions, &[{names}])?;"]
         for field in fields:
             lines.append(
                 f'        self.{field["name"]}.validate().map_err(|error| error.at("{field["wire"]}"))?;'

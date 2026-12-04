@@ -70,7 +70,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             .pop()
             .ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[crate::controller::job_groups::Observation {
+            &[job_groups::Observation {
                 member,
                 run,
                 instance: Some(store.find_instance(instance.id)?),
@@ -94,7 +94,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             .pop()
             .ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[crate::controller::job_groups::Observation {
+            &[job_groups::Observation {
                 member,
                 run: run.clone(),
                 instance: Some(store.find_instance(instance.id)?),
@@ -103,7 +103,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             &now,
         )?;
         assert_eq!(store.inspect_job_group("group")?.occupied, 1);
-        assert!(crate::controller::job_groups::dormant(
+        assert!(job_groups::dormant(
             &store.connection,
             &store.find_instance(instance.id)?
         )?);
@@ -195,7 +195,7 @@ fn setup_spec(
             .ok_or("missing member")?;
         let run = store.find_job_run("batch", workload.job.ok_or("missing run")?)?;
         store.reconcile_job_groups(
-            &[crate::controller::job_groups::Observation {
+            &[job_groups::Observation {
                 member,
                 run,
                 instance: None,

@@ -29,7 +29,14 @@ rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "sync",
+    "time",
+] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 

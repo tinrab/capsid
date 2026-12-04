@@ -10,8 +10,6 @@ use std::{
 
 use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
 use capsid_cluster_protocol::{Binding, relay::Plan};
-use capsid_error as error;
-use capsid_error::Error;
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
@@ -25,6 +23,7 @@ use capsid_model::{
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
 use uuid::Uuid;
+use {capsid_error as error, capsid_error::Error};
 
 use crate::testing::{Cluster, Result};
 

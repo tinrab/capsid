@@ -107,11 +107,11 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
         let mut dead_owner = capsid_host::process_identity(process::id())?;
         dead_owner.start_ticks += 1;
         capsid_host::atomic_json(
-            &directory.join("guard.json"),
+            &directory.guard(),
             &serde_json::json!({
-                "schema_version":1,"id":id,"attempt":AttemptId::new(),"host_boot_id":capsid_host::boot_id()?,
+                "schema_version":1,"id":id,"attempt":AttemptId::new(),
                 "owner":dead_owner,"worker":capsid_host::process_identity(worker.id())?,
-                "deadline_uptime_ms":1,"outcome":null
+                "deadline":{"boot_id":capsid_host::boot_id()?,"ms":1},"outcome":null
             }),
         )?;
         inspect(root.path())

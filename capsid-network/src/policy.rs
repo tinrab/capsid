@@ -163,8 +163,7 @@ mod tests {
     use capsid_attempt::network::blocked_networks;
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
     fn test_embedded_limits_parse() {

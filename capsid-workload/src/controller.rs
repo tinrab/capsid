@@ -3,7 +3,6 @@ use std::path::Path;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::Context;
-use capsid_database::StoreError;
 use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_model::{
@@ -69,7 +68,7 @@ pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Resu
 fn inspect_replica(
     store: &ControllerStore,
     replica: &Replica,
-) -> Result<ReplicaInspection, StoreError> {
+) -> capsid_database::Result<ReplicaInspection> {
     let instance = store
         .get_creation(replica.run_request)?
         .map(|creation| creation.instance);

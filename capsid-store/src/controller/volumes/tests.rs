@@ -58,7 +58,7 @@ impl Fixture {
         })
     }
 
-    fn snapshot(&self) -> std::result::Result<Snapshot, StoreError> {
+    fn snapshot(&self) -> capsid_database::Result<Snapshot> {
         self.source.volume_snapshot(self.cluster, self.session.node)
     }
 }
@@ -188,7 +188,7 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     assert!(
         f.source
-            .move_volume(&f.volume.id.to_string(), &request, NodeId::new(), None)
+            .move_volume(f.volume.id.to_string(), &request, NodeId::new(), None)
             .is_err()
     );
 

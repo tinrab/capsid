@@ -544,7 +544,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     assert_eq!(found[0].id, replica.id);
 
     let record = store.create_relocation(
-        &replica.id.to_string(),
+        replica.id.to_string(),
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(other),
@@ -557,7 +557,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     assert!(store.recovery_moves()?.is_empty());
 
     let restored = store.restore_volume(
-        &data.id.to_string(),
+        data.id.to_string(),
         &RestoreRequest {
             request_id: record.volumes[0].request_id,
             backup: backup.id.to_string(),
@@ -619,7 +619,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
     assert!(!store.volume_movable(&data, None)?);
 
     let record = store.create_relocation(
-        &replica.id.to_string(),
+        replica.id.to_string(),
         &MoveRequest {
             request_id: RequestId::new(),
             node: Some(to),
@@ -635,7 +635,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
     )?;
     assert!(store.volume_movable(&data, Some(replica.id))?);
     let moved = store.move_volume(
-        &data.id.to_string(),
+        data.id.to_string(),
         &MoveRequest {
             request_id: record.volumes[0].request_id,
             node: Some(to),

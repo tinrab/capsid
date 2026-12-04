@@ -181,7 +181,7 @@ impl ControllerStore {
                     claim.state,
                     ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
                 ) {
-                    self.end_pool_claim(&claim.id.to_string(), End::Cancelled, None)?;
+                    self.end_pool_claim(claim.id.to_string(), End::Cancelled, None)?;
                 }
             }
         }

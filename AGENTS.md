@@ -84,7 +84,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Host primitives
 
-- `capsid-host`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+- `capsid-host`: durable and atomic files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
@@ -127,7 +127,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Cluster
 
-- `capsid-cluster-protocol`: the wire protocol between nodes: the route table, the request client, enrollment, grant, renewal, recovery, and session messages, relay plans, and their limits and ALPN names.
+- `capsid-cluster-protocol`: the wire protocol between nodes: the route table, the request client and its TLS connections, enrollment, grant, renewal, recovery, peer binding, and session messages, relay plans, and their limits and ALPN names.
 - `capsid-membership`: a member's side of the cluster: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime with its authority checks.
 - `capsid-cluster-registry`: the controller's record of members: enrollment tokens, certificates, peer bindings, worker sessions, relays, and the placement helpers that read them.
 - `capsid-egress-authority`: the egress authority service a worker runs: the local socket its egress gateway asks for grants, accounting, and credentials, which it forwards to the controller.
@@ -141,7 +141,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Controllers
 
-- `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests, `Channel`, and pending replies, with no domain logic.
+- `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests with the instance helpers the domains share, `Channel`, `ExecutionHandle`, and the waiters for pool claims, with no domain logic.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
 - `capsid-job`: jobs, job groups, and function runs.
 - `capsid-relocation`: checkpoint capture, automatic restarts, sandbox moves, and the template controller.

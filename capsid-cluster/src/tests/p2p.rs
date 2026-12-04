@@ -1,11 +1,9 @@
 use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL};
-use capsid_cluster_protocol::{Route, Traffic};
+use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, Route, Traffic};
 use capsid_error::{self as error, Error};
-use capsid_host::testing::free_address;
-use capsid_host::{StateLayout, net};
+use capsid_host::{StateLayout, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
 use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
 use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis, versions};

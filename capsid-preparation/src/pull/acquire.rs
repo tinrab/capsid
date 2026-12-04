@@ -200,6 +200,7 @@ fn pack(
     for (name, bytes) in layout_files(image.manifest().clone())? {
         fs::write(layout.join(name), bytes)?;
     }
+
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
     pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
     file.sync_all()?;

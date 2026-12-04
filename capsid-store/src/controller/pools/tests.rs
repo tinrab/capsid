@@ -179,20 +179,16 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
     assert!(
         fixture
             .store
-            .end_pool_claim(
-                &active.id.to_string(),
-                End::Released,
-                Some(AttemptId::new())
-            )
+            .end_pool_claim(active.id.to_string(), End::Released, Some(AttemptId::new()))
             .is_err()
     );
     let released = fixture.store.end_pool_claim(
-        &active.id.to_string(),
+        active.id.to_string(),
         End::Released,
         Some(selection.attempt),
     )?;
     let repeated = fixture.store.end_pool_claim(
-        &active.id.to_string(),
+        active.id.to_string(),
         End::Released,
         Some(selection.attempt),
     )?;
@@ -276,7 +272,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
     )?;
     let cancelled = fixture
         .store
-        .end_pool_claim(&waiting.id.to_string(), End::Cancelled, None)?;
+        .end_pool_claim(waiting.id.to_string(), End::Cancelled, None)?;
     assert!(matches!(
         cancelled.state,
         ClaimState::Ended {
@@ -292,7 +288,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
     let after_disconnect =
         fixture
             .store
-            .end_pool_claim(&active.id.to_string(), End::Cancelled, None)?;
+            .end_pool_claim(active.id.to_string(), End::Cancelled, None)?;
     assert_eq!(after_disconnect.state, active.state);
     assert_eq!(
         fixture
@@ -324,7 +320,7 @@ fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result 
             .is_err()
     );
     fixture.store.end_pool_claim(
-        &reserved.id.to_string(),
+        reserved.id.to_string(),
         End::Released,
         Some(instance.attempt),
     )?;

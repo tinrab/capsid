@@ -149,6 +149,7 @@ fn moving_volumes(
         let replacement = start(store, context.root, record, source)?;
         record.replacement = Some(replacement.id);
     }
+
     record.state = State::Starting;
     Ok(())
 }

@@ -32,10 +32,7 @@ impl TestGuest {
         socket.set_write_timeout(Some(Duration::from_secs(3)))?;
         let request = testing::accept_forwarding(&mut socket)?;
         assert_eq!(request.attempt, attempt);
-        capsid_protocol::write_frame(
-            &mut socket,
-            &capsid_protocol::forwarding::Response::new(attempt, true),
-        )?;
+        capsid_protocol::write_frame(&mut socket, &forwarding::Response::new(attempt, true))?;
         let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -327,7 +324,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     });
     let mut leases = Vec::new();
     let mut cursor = 0;
-    for _ in 0..capsid_protocol::forwarding::MAX_CONNECTIONS {
+    for _ in 0..forwarding::MAX_CONNECTIONS {
         let mut lease = ports
             .shared
             .admit()

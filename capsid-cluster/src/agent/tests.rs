@@ -2,8 +2,7 @@ use std::{collections::BTreeSet, net::SocketAddr};
 
 use capsid_cluster_protocol::{Enrollment, Renewal, Route, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker};
-use capsid_host::StateLayout;
-use capsid_host::testing::free_address;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
 use capsid_membership::{RENEW_BEFORE, load_membership};
 use capsid_model::{

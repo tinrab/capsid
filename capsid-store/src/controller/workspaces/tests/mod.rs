@@ -332,7 +332,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     ));
     assert!(
         f.store
-            .remove_volume(&f.workspace.volume.to_string(), RequestId::new())
+            .remove_volume(f.workspace.volume.to_string(), RequestId::new())
             .is_err()
     );
     f.store.observe_instance(

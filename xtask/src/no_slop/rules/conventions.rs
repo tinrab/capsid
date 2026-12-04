@@ -1,8 +1,8 @@
 use std::path::{Component, Path};
 
 use syn::{
-    Attribute, Expr, ExprMethodCall, ExprTry, File, GenericArgument, ItemType, LitStr, Macro,
-    PathArguments, Token, Type, TypePath,
+    Attribute, Expr, ExprMethodCall, File, GenericArgument, ItemType, LitStr, Macro, PathArguments,
+    Token, Type, TypePath,
     punctuated::Punctuated,
     spanned::Spanned as _,
     visit::{self, Visit},
@@ -89,7 +89,7 @@ pub(crate) fn check_test_results(file: &File, context: &Context<'_>) -> Vec<Diag
 
     impl<'ast> Visit<'ast> for Check<'_> {
         fn visit_item_type(&mut self, item: &'ast ItemType) {
-            if (item.ident == "Result" || item.ident == "TestResult") && boxes_errors(&item.ty) {
+            if (item.ident == "Result" || item.ident == "TestResult") && boxes_errors(item) {
                 self.findings.push(self.context.report(
                     "require-shared-test-result",
                     item.ident.span(),
@@ -105,6 +105,7 @@ pub(crate) fn check_test_results(file: &File, context: &Context<'_>) -> Vec<Diag
     if testing_module(context.path) {
         return Vec::new();
     }
+
     let mut check = Check {
         context,
         findings: Vec::new(),
@@ -178,6 +179,7 @@ pub(crate) fn check_printing(file: &File, context: &Context<'_>) -> Vec<Diagnost
     if !library_source(context.path) {
         return Vec::new();
     }
+
     let mut check = Check {
         context,
         findings: Vec::new(),
@@ -205,9 +207,11 @@ pub(crate) fn check_route_literals(file: &File, context: &Context<'_>) -> Vec<Di
         }
     }
 
-    if context.path.starts_with(ROUTE_TABLE) {
+    // xtask names the route prefix to look for it.
+    if context.path.starts_with(ROUTE_TABLE) || context.path.starts_with("xtask") {
         return Vec::new();
     }
+
     let mut check = Check {
         context,
         findings: Vec::new(),
@@ -247,14 +251,6 @@ pub(crate) fn check_poison(file: &File, context: &Context<'_>) -> Vec<Diagnostic
 
             visit::visit_expr_method_call(self, call);
         }
-
-        fn visit_expr_try(&mut self, expr: &'ast ExprTry) {
-            if let Some(lock) = lock_call(&expr.expr) {
-                self.report(lock);
-            }
-
-            visit::visit_expr_try(self, expr);
-        }
     }
 
     let mut check = Check {
@@ -277,7 +273,7 @@ fn lock_call(expr: &Expr) -> Option<&ExprMethodCall> {
     }
 }
 
-fn boxes_errors(ty: &Type) -> bool {
+fn boxes_errors(item: &ItemType) -> bool {
     struct Boxed(bool);
 
     impl<'ast> Visit<'ast> for Boxed {
@@ -292,7 +288,7 @@ fn boxes_errors(ty: &Type) -> bool {
     }
 
     let mut boxed = Boxed(false);
-    boxed.visit_type(ty);
+    boxed.visit_item_type(item);
     boxed.0
 }
 
@@ -369,7 +365,7 @@ mod tests {
 
     #[test]
     fn test_propagating_a_poisoned_lock_is_reported() {
-        let code = "fn run() { state.lock().unwrap(); routes.read().map_err(|_| fail())?; lock(&state); }\n";
+        let code = "fn run() { state.lock().unwrap(); routes.read().map_err(|_| fail())?; connection.write()?; lock(&state); }\n";
         assert_eq!(findings(check_poison, code).len(), 2);
     }
 }

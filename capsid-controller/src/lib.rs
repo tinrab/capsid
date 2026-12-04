@@ -24,12 +24,14 @@ use capsid_template::files;
 use capsid_volume as volume;
 use capsid_worker::{Worker, management};
 
-pub use crate::channel::{Channel, ExecutionHandle};
-pub use crate::creation::Destination;
-pub use crate::pool_claims::PoolClaimWaiters;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::request::execute;
-pub use crate::request::{InstanceUse, Job, Reply, Request, reject_internal};
+pub use crate::{
+    channel::{Channel, ExecutionHandle},
+    creation::Destination,
+    pool_claims::PoolClaimWaiters,
+    request::{InstanceUse, Job, Reply, Request, reject_internal},
+};
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {

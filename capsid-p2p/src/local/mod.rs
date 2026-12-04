@@ -20,13 +20,12 @@ use tokio::{
     time::error::Elapsed,
 };
 use tokio_util::sync::CancellationToken;
+pub use tunnel::Tunnel;
 
 use crate::{
     Error, Event, GossipMessage, Handle, IdentityStore, LOCAL_API_VERSION, PeerId, Result, Status,
     VERSION, config::StreamClass,
 };
-
-pub use tunnel::Tunnel;
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 

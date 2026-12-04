@@ -141,18 +141,12 @@ impl Fixture {
             Action::Close { .. } => "close",
             _ => "",
         };
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| io::Error::other("fixture authority poisoned"))?;
+        let mut store = capsid_host::lock(&self.store);
         let now_ms = now()?;
         let response = store
             .egress_request(&self.handle, action, now_ms)
             .map_err(StoreError::into_io)?;
-        let mut loss = self
-            .loss
-            .lock()
-            .map_err(|_| io::Error::other("fixture reply loss poisoned"))?;
+        let mut loss = capsid_host::lock(&self.loss);
         if matches!(*loss, ReplyLoss::Armed(selected) if selected == stage) {
             let Reply::Reservation(reservation) = response.reply else {
                 return Err(io::Error::other("selected action returned no reservation"));
@@ -332,10 +326,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     stop.cancel();
     serving.await?;
     print(
-        &authority
-            .store
-            .lock()
-            .map_err(|_| io::Error::other("fixture poisoned"))?
+        &capsid_host::lock(&authority.store)
             .find_egress_grant(id)
             .map_err(io::Error::other)?,
         "stopped",

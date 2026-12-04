@@ -12,6 +12,7 @@ use capsid_model::{
         Intent, State, Workspace,
     },
 };
+pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +21,6 @@ use crate::{
     named::{self, Named},
     receipts::{self, RequestKind},
 };
-
-pub use observations::GrantReport;
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(

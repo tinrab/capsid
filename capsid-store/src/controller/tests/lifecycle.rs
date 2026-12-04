@@ -109,7 +109,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
         id
     );
     assert_eq!(
-        store.find_attempt(&id.to_string(), attempt)?.observed,
+        store.find_attempt(id.to_string(), attempt)?.observed,
         observed
     );
     assert_eq!(

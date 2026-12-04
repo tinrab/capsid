@@ -111,6 +111,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
                 if !json {
                     eprintln!("pull {}: {stage}", request.request_id);
                 }
+
                 previous = stage;
             }
 
@@ -318,6 +319,7 @@ async fn wait_preparation(
                 if !json {
                     eprintln!("image preparation {id}: {progress}");
                 }
+
                 previous = progress.to_owned();
             }
 

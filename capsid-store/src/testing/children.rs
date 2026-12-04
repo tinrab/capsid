@@ -1,4 +1,3 @@
-use capsid_database::StoreError;
 use capsid_model::{
     ChildBudget, Instance, InstanceSpec, Isolation, Name, NamedCreation, RequestId, Runtime,
     ledger::{Access, Binding},
@@ -14,7 +13,7 @@ use crate::{
 pub fn parent(
     store: &mut ControllerStore,
     children: Option<ChildBudget>,
-) -> std::result::Result<Instance, StoreError> {
+) -> capsid_database::Result<Instance> {
     parent_on(store, children, Runtime::Firecracker, Isolation::Standard)
 }
 
@@ -23,7 +22,7 @@ pub fn parent_on(
     children: Option<ChildBudget>,
     runtime: Runtime,
     isolation: Isolation,
-) -> std::result::Result<Instance, StoreError> {
+) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
         lifetime_ms: None,
         isolation,

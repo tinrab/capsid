@@ -3,12 +3,10 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use capsid_model::AttemptId;
 
 use super::*;
-use crate::Uplink;
-
-type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{Uplink, testing::Result};
 
 #[test]
-fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> TestResult {
+fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> Result {
     let root = tempfile::tempdir()?;
     let first = Ipv4Addr::new(1, 2, 3, 4);
     let second = Ipv4Addr::new(5, 6, 7, 8);
@@ -21,7 +19,7 @@ fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> TestResult
 }
 
 #[test]
-fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> TestResult {
+fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().network_protection();
     assert!(read(root.path()).is_err());
@@ -53,7 +51,7 @@ fn ruleset(value: serde_json::Value) -> Result<Ruleset> {
 }
 
 #[test]
-fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> TestResult {
+fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> Result {
     let lease = LeaseRecord {
         schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),

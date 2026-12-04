@@ -92,7 +92,7 @@ impl ControllerStore {
 
         let group = Group {
             id: JobGroupId::new(),
-            project: project,
+            project,
             spec: spec.clone(),
             state: State::Active,
             last_dispatch: 0,

@@ -7,7 +7,6 @@ pub mod workspace;
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
-use capsid_database::StoreError;
 use capsid_model::{
     ClusterId, InstanceSpec, Name, NodeId, Resources, Runtime,
     cluster::{Role, WorkerSession},
@@ -79,13 +78,13 @@ pub fn fix_clock(store: &ControllerStore, boot: BootTime, wall: UnixMillis) {
 }
 
 // A controller store in its own temporary directory, for tests that never reopen it.
-pub fn store() -> Result<ControllerStore, StoreError> {
+pub fn store() -> capsid_database::Result<ControllerStore> {
     ControllerStore::open(&Authority::ephemeral()?)
 }
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster
 // that has accepted the first controller epoch, and returns its session.
-pub fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSession), StoreError> {
+pub fn enrolled_journal(path: &Path) -> capsid_database::Result<(WorkerJournal, WorkerSession)> {
     let mut journal = WorkerJournal::open(path)?;
     let cluster = ClusterId::new();
     journal.join_cluster(cluster, &ContentDigest::of(b"cluster CA"), Role::Worker)?;

@@ -17,9 +17,8 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
-use crate::testing::Result;
 use crate::{
-    testing::{authority, enrollment},
+    testing::{Result, authority, enrollment},
     transport::{Connection, Operations},
 };
 

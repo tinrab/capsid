@@ -477,7 +477,7 @@ impl Upload<'_> {
         let publication = match snapshot.publish(root, path, owner, self.durability) {
             Ok(publication) => publication,
             Err(error) => {
-                let message = capsid_guest::diagnostic(&error);
+                let message = diagnostic(&error);
                 record.state = State::Uncertain {
                     message: message.clone(),
                 };

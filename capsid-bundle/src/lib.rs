@@ -1,7 +1,5 @@
 #[cfg(test)]
 mod testing;
-#[cfg(test)]
-mod tests;
 
 use std::{
     collections::BTreeSet,
@@ -213,3 +211,6 @@ fn refused(mount: &Mount, reply: Response) -> Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

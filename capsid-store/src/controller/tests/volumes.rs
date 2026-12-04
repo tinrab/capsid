@@ -242,7 +242,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
     assert_eq!(
         store
-            .remove_volume(&first.id.to_string(), removed_request)?
+            .remove_volume(first.id.to_string(), removed_request)?
             .id,
         first.id
     );

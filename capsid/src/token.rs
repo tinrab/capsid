@@ -167,6 +167,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                         path.display()
                     );
                 }
+
                 output::describe(json, &created.token)?;
             } else if json {
                 output::describe(json, &created)?;

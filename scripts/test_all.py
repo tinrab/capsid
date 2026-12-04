@@ -100,13 +100,13 @@ ROOT = [
         "guest-protocol",
         "root",
         "test_guest_protocol.py",
-        ["--image", "fixtures/oci/ledger.oci.tar"],
+        [],
     ),
     (
         "guest-protocol-enrolled",
         "root",
         "test_guest_protocol.py",
-        ["--image", "fixtures/oci/ledger.oci.tar", "--enrolled"],
+        ["--enrolled"],
     ),
     (
         "restricted-network",
@@ -118,7 +118,7 @@ ROOT = [
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
-        ["--jailed", "--kill-worker", "--image", "fixtures/oci/crawler.oci.tar"],
+        ["--jailed", "--kill-worker"],
     ),
     # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
     ("ha-jailed", "jailed", "test_ha.py", []),

@@ -43,7 +43,7 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
             .is_err()
     );
     assert_eq!(store.find_project("default")?.id, ProjectId::DEFAULT);
-    assert_eq!(store.find_project(&project.id.to_string())?, project);
+    assert_eq!(store.find_project(project.id.to_string())?, project);
     let names: Vec<_> = store
         .list_projects()?
         .into_iter()
@@ -214,7 +214,7 @@ fn limited(
     )?)
 }
 
-fn refused<T>(result: std::result::Result<T, StoreError>) -> Result<String> {
+fn refused<T>(result: capsid_database::Result<T>) -> Result<String> {
     match result {
         Err(StoreError::QuotaExceeded(message)) => Ok(message.into_owned()),
         Err(error) => Err(error.into()),

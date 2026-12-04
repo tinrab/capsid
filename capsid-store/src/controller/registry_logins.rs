@@ -25,6 +25,7 @@ impl ControllerStore {
                 login.secret
             )));
         }
+
         let tx = self.connection.write()?;
         tx.execute(
             PUT_LOGIN,

@@ -83,7 +83,7 @@ impl ControllerStore {
         let record = Pool {
             created_by: self.actor.clone(),
             id: PoolId::new(),
-            project: project,
+            project,
             request_id: request,
             spec,
             template,

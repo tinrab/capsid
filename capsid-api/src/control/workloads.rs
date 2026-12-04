@@ -149,7 +149,7 @@ impl Request for Revisions {
                     revision,
                 })
             })
-            .collect::<Result<_, StoreError>>()?)
+            .collect::<capsid_database::Result<_>>()?)
     }
 }
 

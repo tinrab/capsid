@@ -40,7 +40,7 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
     let output = child.wait_with_output()?;
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("not an owned Unix socket"),
+        String::from_utf8_lossy(&output.stderr).contains("is not a socket owned by its user"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

@@ -254,6 +254,7 @@ impl ControllerStore {
         )? {
             return Ok(ledger);
         }
+
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)",

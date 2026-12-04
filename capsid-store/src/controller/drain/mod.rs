@@ -270,7 +270,7 @@ impl ControllerStore {
         };
         let workload = self.find_workload(id)?;
         if let Some(job) = workload.job {
-            let run = self.find_job_run(&workload.id.to_string(), job)?;
+            let run = self.find_job_run(workload.id.to_string(), job)?;
             return Ok(Blocker::Job {
                 instance: instance.id,
                 active: !matches!(run.state, State::Unknown { .. } | State::Finished { .. }),

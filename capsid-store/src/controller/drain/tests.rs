@@ -254,7 +254,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         DesiredState::Running
     );
     let job = workload.job.ok_or("missing finite run")?;
-    let run = store.find_job_run(&workload.id.to_string(), job)?;
+    let run = store.find_job_run(workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
     finished.state = capsid_model::job::State::Finished {
@@ -281,7 +281,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     );
     assert!(matches!(
         store.retry_job(
-            &workload.id.to_string(),
+            workload.id.to_string(),
             &RetryRequest {
                 request_id: RequestId::new(),
                 allow_unknown: false,
@@ -290,7 +290,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         ),
         Err(StoreError::Busy(_))
     ));
-    assert_eq!(store.list_job_runs(&workload.id.to_string())?.len(), 1);
+    assert_eq!(store.list_job_runs(workload.id.to_string())?.len(), 1);
     Ok(())
 }
 

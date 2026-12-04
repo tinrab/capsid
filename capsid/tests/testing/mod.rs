@@ -6,6 +6,7 @@
 use std::{
     error::Error,
     fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -17,7 +18,9 @@ pub(crate) fn tools(root: &Path) -> io::Result<PathBuf> {
     let binaries = root.join("bin");
     fs::create_dir(&binaries)?;
     for name in ["firecracker", "jailer"] {
-        fs::write(binaries.join(name), b"unused tool fixture")?;
+        let tool = binaries.join(name);
+        fs::write(&tool, b"unused tool fixture")?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
     }
     Ok(binaries)
 }

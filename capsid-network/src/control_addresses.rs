@@ -51,12 +51,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
-    fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> TestResult
-    {
+    fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> Result {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().peer())?;
         let remote = capsid_p2p::Identity::generate().peer_id();

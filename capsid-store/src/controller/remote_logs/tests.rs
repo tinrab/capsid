@@ -121,7 +121,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.observe_instance(first.id, next.attempt, ObservedState::Removed)?;
     assert!(
         store
-            .find_attempt(&first.id.to_string(), first.attempt)
+            .find_attempt(first.id.to_string(), first.attempt)
             .is_err()
     );
     assert_eq!(

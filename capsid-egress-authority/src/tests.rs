@@ -6,8 +6,9 @@ use capsid_model::{
 };
 
 use super::*;
+use crate::testing::Result;
 
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+const PENDING_DEADLINE: Duration = Duration::from_secs(3);
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error::find::<PendingReason>(error).copied()
@@ -79,7 +80,7 @@ impl Fixture {
         capsid_host::lock(&self.source.shared).pending.insert(
             self.work(launch).key(),
             Pending {
-                deadline: Instant::now() + Duration::from_secs(3),
+                deadline: Instant::now() + PENDING_DEADLINE,
                 reply,
                 stop: CancellationToken::new(),
             },

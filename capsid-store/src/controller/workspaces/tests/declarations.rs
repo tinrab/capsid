@@ -127,7 +127,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         "workspaces":[requested(Access::ReadWrite)]
     }))?;
     let workload = f.store.submit_group_job(
-        &group.id.to_string(),
+        group.id.to_string(),
         RequestId::new(),
         Valid::create(definition)?,
     )?;
@@ -144,7 +144,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     ));
     let removed = f
         .store
-        .remove_workload(&workload.id.to_string(), RequestId::new())?;
+        .remove_workload(workload.id.to_string(), RequestId::new())?;
     for replica in removed.replicas {
         f.store
             .observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;

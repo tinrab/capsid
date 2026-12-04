@@ -49,7 +49,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         "id":id,"attempt":capsid_model::AttemptId::new(),
         "request":{"request_id":RequestId::new(),"archive":format!("sha256:{}", "c".repeat(64)),"name":"cached","reference":null},
         "state":if cached { prepared.clone() } else { serde_json::json!({"kind":"queued"}) },
-        "cleanup":"resources_removed"
+        "cleanup":"resources_removed","availability":"available"
     });
     let mut catalog = ImageCatalog::open(root)?;
     let transaction = catalog.transaction()?;

@@ -291,7 +291,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let request = RequestId::new();
     let (definition, source) = job_source(&store, &record, "first")?;
     let first = store.submit_group_job_with_source(
-        &group.id.to_string(),
+        group.id.to_string(),
         request,
         Valid::create(definition.clone())?,
         Some(source),
@@ -321,7 +321,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     assert_eq!(
         store
             .submit_group_job_with_source(
-                &group.id.to_string(),
+                group.id.to_string(),
                 request,
                 Valid::create(definition)?,
                 None
@@ -332,7 +332,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let (definition, source) = job_source(&store, &record, "rejected")?;
     assert!(matches!(
         store.submit_group_job_with_source(
-            &group.id.to_string(),
+            group.id.to_string(),
             RequestId::new(),
             Valid::create(definition)?,
             Some(source)
@@ -387,7 +387,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
         store.inspect_template("python")?.workload_consumers,
         vec![workload.id]
     );
-    let deleting = store.remove_workload(&workload.id.to_string(), RequestId::new())?;
+    let deleting = store.remove_workload(workload.id.to_string(), RequestId::new())?;
     let replica = deleting.job_replica().ok_or("missing replica")?;
     store.observe_replica(
         deleting.id,

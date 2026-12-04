@@ -1,10 +1,8 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_cluster_registry::Registry;
-use capsid_cluster_registry::Worker;
+use capsid_cluster_registry::{Registry, Worker};
 use capsid_error as error;
-use capsid_host::StateLayout;
-use capsid_host::testing::free_address;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
     AgentId, AgentTag, AttemptId, Category, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
@@ -231,7 +229,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     fixture.send(&poll)?;
     fixture
         .store
-        .remove_workload(&fixture.workload.to_string(), RequestId::new())?;
+        .remove_workload(fixture.workload.to_string(), RequestId::new())?;
     assert!(!capsid_workload::publishers::stopped(
         &fixture.store,
         fixture.cluster.path(),

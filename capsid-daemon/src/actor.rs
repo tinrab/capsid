@@ -141,6 +141,7 @@ impl Actor {
             *bundles_swept = Some(Instant::now());
             report("unused bundles and snapshots", sweep(&context));
         }
+
         let helpers = context.refresh_admission();
         report("registry acquisition", poll_pulls(&mut context));
         context.worker.admission_mut().acquisitions = context.pulls.reservations();

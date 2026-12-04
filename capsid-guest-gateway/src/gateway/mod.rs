@@ -182,6 +182,7 @@ async fn accept(
     if let Err(error) = result {
         diagnostic::error!("guest gateway: {error}");
     }
+
     let _ = fs::remove_file(path);
 }
 

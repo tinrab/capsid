@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod testing;
+
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -297,11 +300,6 @@ impl Flags {
             start_ticks: self.take(OWNER_START_TICKS)?,
         })
     }
-}
-
-#[cfg(test)]
-mod testing {
-    pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 }
 
 #[cfg(test)]

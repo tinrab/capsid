@@ -1,3 +1,7 @@
+mod dispatch;
+mod manage;
+mod submit;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
@@ -15,11 +19,7 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-mod dispatch;
-mod manage;
-mod submit;
-
-pub use dispatch::Observation;
+pub use self::dispatch::Observation;
 
 #[derive(Debug, Clone)]
 pub struct Membership {

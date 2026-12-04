@@ -18,16 +18,15 @@ use std::{
 };
 
 use capsid_protocol::duration_ms;
-use openraft::{Config, SnapshotPolicy};
-
-use crate::{database::DatabaseStore, network::Network};
-
 pub use command::{Command, Outcome};
 pub use database::{applied_index, caught_up, replicated_tables};
 pub use error::{Error, Result};
 pub use log::LogStore;
 pub use network::{Request, Response, Transport, serve};
 pub use openraft::{BasicNode, ChangeMembers, ServerState};
+use openraft::{Config, SnapshotPolicy};
+
+use crate::{database::DatabaseStore, network::Network};
 
 openraft::declare_raft_types!(
     pub TypeConfig:

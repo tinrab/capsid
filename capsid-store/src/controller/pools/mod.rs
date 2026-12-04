@@ -7,6 +7,9 @@ use capsid_model::{
     PoolId, ProjectId, RequestId, TemplateId,
     pool::{self, Pool, State},
 };
+pub use claims::PoolAccess;
+pub(crate) use claims::access;
+pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -14,10 +17,6 @@ use crate::{
     named::{self, Named},
     receipts::{self, RequestKind},
 };
-
-pub use claims::PoolAccess;
-pub(crate) use claims::access;
-pub(crate) use members::launch_source;
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";

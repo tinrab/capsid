@@ -458,6 +458,7 @@ impl ControllerStore {
                 return Err(StoreError::conflict("the backup is not ready"));
             }
         }
+
         quota::admit(
             &tx,
             project,
