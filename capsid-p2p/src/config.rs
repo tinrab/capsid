@@ -47,7 +47,7 @@ const MAX_DURATION: Duration = Duration::from_secs(3600);
 
 const MIN_RELAY_DURATION: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StreamClass {
     Application,
 
@@ -56,7 +56,7 @@ pub(crate) enum StreamClass {
     Priority,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub connections: u32,
@@ -131,7 +131,7 @@ impl Limits {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayLimits {
     pub reservations: usize,
@@ -182,7 +182,7 @@ impl RelayLimits {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
     pub id: PeerId,
@@ -194,7 +194,7 @@ pub struct Peer {
     pub gossip: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Management {
     pub domain: String,
@@ -205,7 +205,7 @@ pub struct Management {
     pub priority_protocols: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub network: String,

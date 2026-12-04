@@ -42,7 +42,7 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 pub type Validator =
     Arc<dyn Fn(GossipMessage) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GossipMessage {
     pub source: PeerId,
 
@@ -56,7 +56,7 @@ pub struct GossipMessage {
     pub data: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
     Gossip(GossipMessage),
@@ -70,7 +70,7 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Connection {
     pub peer: PeerId,
 
@@ -81,14 +81,14 @@ pub struct Connection {
     pub network_verified: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetryStatus {
     pub peer: PeerId,
 
     pub after_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Status {
     pub peer: PeerId,
 

@@ -19,35 +19,38 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-placement.workspace = true
 capsid-api.workspace = true
-capsid-cluster.workspace = true
-capsid-workload.workspace = true
-capsid-recovery.workspace = true
-capsid-proxy.workspace = true
-capsid-cluster-registry.workspace = true
-capsid-attachment.workspace = true
-capsid-membership.workspace = true
-capsid-cluster-protocol.workspace = true
-capsid-preparation.workspace = true
 capsid-artifact.workspace = true
+capsid-attachment.workspace = true
 capsid-attempt.workspace = true
-capsid-task.workspace = true
-capsid-error.workspace = true
-capsid-daemon.workspace = true
-capsid-worker.workspace = true
+capsid-authority.workspace = true
 capsid-client.workspace = true
+capsid-cluster.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-daemon.workspace = true
 capsid-egress.workspace = true
+capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
+capsid-membership.workspace = true
 capsid-model.workspace = true
-capsid-runtime.workspace = true
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-recovery.workspace = true
+capsid-runtime.workspace = true
+capsid-task.workspace = true
+capsid-worker.workspace = true
+capsid-workload.workspace = true
 clap.workspace = true
 futures-util.workspace = true
-serde_json.workspace = true
+rustix = { workspace = true, features = ["fs", "termios"] }
 serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "time",
@@ -58,9 +61,6 @@ tokio = { workspace = true, features = [
     "macros",
     "process",
 ] }
-capsid-protocol.workspace = true
-rustix = { workspace = true, features = ["fs", "termios"] }
-tempfile.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 
 [lints]

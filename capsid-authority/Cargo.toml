@@ -27,7 +27,5 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
-[dev-dependencies]
-
 [lints]
 workspace = true

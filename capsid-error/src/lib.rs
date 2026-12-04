@@ -114,10 +114,10 @@ pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
             };
         }
 
-        if let Some(vmm) = error.downcast_ref::<capsid_runtime::Error>() {
-            return match vmm {
+        if let Some(runtime) = error.downcast_ref::<capsid_runtime::Error>() {
+            return match runtime {
                 capsid_runtime::Error::Io(_) => None,
-                vmm => Some(vmm.category()),
+                runtime => Some(runtime.category()),
             };
         }
 
@@ -172,8 +172,8 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
         return egress.inner();
     }
 
-    if let Some(vmm) = error.downcast_ref::<capsid_runtime::Error>() {
-        return vmm.inner();
+    if let Some(runtime) = error.downcast_ref::<capsid_runtime::Error>() {
+        return runtime.inner();
     }
 
     match error.downcast_ref::<Error>() {
@@ -280,7 +280,7 @@ pub enum Error {
     Egress(capsid_egress::Error),
 
     #[error(transparent)]
-    Vmm(capsid_runtime::Error),
+    Runtime(capsid_runtime::Error),
 
     #[error(transparent)]
     Identity(capsid_identity::Error),
@@ -305,7 +305,7 @@ impl From<capsid_runtime::Error> for Error {
             capsid_runtime::Error::Digest(error) => Self::Digest(error),
             capsid_runtime::Error::Host(error) => error.into(),
             capsid_runtime::Error::Artifact(error) => error.into(),
-            error => Self::Vmm(error),
+            error => Self::Runtime(error),
         }
     }
 }
@@ -467,7 +467,7 @@ impl Error {
             Self::Client(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
-            Self::Vmm(error) => error.category(),
+            Self::Runtime(error) => error.category(),
             Self::Identity(error) => error.category(),
         }
     }
@@ -490,7 +490,7 @@ impl Error {
             Self::Client(error) => Some(error),
             Self::Host(error) => Some(error),
             Self::Egress(error) => Some(error),
-            Self::Vmm(error) => error.inner(),
+            Self::Runtime(error) => error.inner(),
             Self::Identity(error) => Some(error),
         }
     }

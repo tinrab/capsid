@@ -34,7 +34,5 @@ tokio = { workspace = true, features = [
     "io-std",
 ] }
 
-[dev-dependencies]
-
 [lints]
 workspace = true

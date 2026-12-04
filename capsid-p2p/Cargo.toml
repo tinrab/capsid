@@ -13,6 +13,8 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
+capsid-protocol.workspace = true
+futures-util = { workspace = true, features = ["io"] }
 libp2p = { workspace = true, features = [
     "tokio",
     "tcp",
@@ -25,18 +27,16 @@ libp2p = { workspace = true, features = [
     "serde",
     "ed25519",
 ] }
-capsid-protocol.workspace = true
-yamux.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 sha2.workspace = true
-zeroize.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "process"] }
-uuid = { workspace = true, features = ["v4", "serde"] }
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "fs", "io-util", "sync", "time", "macros"] }
 tokio-util = { workspace = true, features = ["compat", "rt"] }
-futures-util = { workspace = true, features = ["io"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+yamux.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 libp2p = { workspace = true, features = ["yamux"] }

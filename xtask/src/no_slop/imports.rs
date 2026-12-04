@@ -8,7 +8,7 @@ use syn::{
 
 use super::{fix, source};
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Import {
     pub path: Vec<String>,
     pub alias: Option<String>,
@@ -155,7 +155,7 @@ pub(crate) fn range(run: &[&ItemUse]) -> Range<usize> {
     start..end
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Token {
     Written(String),
     Imports(Vec<Import>),

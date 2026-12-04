@@ -13,8 +13,6 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-image-catalog.workspace = true
-capsid-placement.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-bundle.workspace = true
@@ -23,13 +21,15 @@ capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-image.workspace = true
+capsid-image-catalog.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-registry.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-task.workspace = true
-capsid-runtime.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -51,8 +51,8 @@ zeroize.workspace = true
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
-capsid-store = { workspace = true, features = ["testing"] }
 capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

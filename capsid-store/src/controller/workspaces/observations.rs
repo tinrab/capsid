@@ -10,7 +10,7 @@ use crate::controller::workspaces::{
     records, save, save_attachment,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantReport {
     Active,
     Revoked,

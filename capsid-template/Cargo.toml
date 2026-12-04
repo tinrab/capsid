@@ -13,7 +13,6 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-placement.workspace = true
 capsid-artifact.workspace = true
 capsid-checkpoint.workspace = true
 capsid-disk.workspace = true
@@ -21,10 +20,11 @@ capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-transfer.workspace = true
-capsid-runtime.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde_json.workspace = true
 tempfile.workspace = true
@@ -40,8 +40,6 @@ tokio = { workspace = true, features = [
     "process",
     "io-std",
 ] }
-
-[dev-dependencies]
 
 [lints]
 workspace = true

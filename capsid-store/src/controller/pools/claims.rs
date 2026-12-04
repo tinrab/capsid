@@ -68,7 +68,7 @@ fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> 
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum PoolAccess<'a> {
     Lifecycle,
 

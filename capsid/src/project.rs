@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::{cli::RequestArgs, daemon, output};
 
-#[derive(Args, Default)]
+#[derive(Default, Args)]
 pub(crate) struct QuotaArgs {
     #[arg(long)]
     vcpus: Option<u64>,

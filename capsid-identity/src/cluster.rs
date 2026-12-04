@@ -17,7 +17,7 @@ use crate::{
 
 pub const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlTransport {
     #[default]

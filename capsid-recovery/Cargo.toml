@@ -31,10 +31,10 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
-capsid-worker-journal.workspace = true
-capsid-image-catalog.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-image-catalog.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker-journal.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 
 [lints]

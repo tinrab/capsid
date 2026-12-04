@@ -14,7 +14,7 @@ const INSERT: &str =
 
 const COUNT: &str = "SELECT COUNT(*) FROM requests WHERE kind=?1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestKind {
     Checkpoint,
     Egress,

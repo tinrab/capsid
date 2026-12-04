@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Level {
     Off,
@@ -11,14 +11,14 @@ pub(crate) enum Level {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct Position {
     pub line: usize,
     pub column: usize,
     pub byte: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Diagnostic {
     pub rule: &'static str,
     pub level: Level,
@@ -32,7 +32,7 @@ pub(crate) struct Diagnostic {
     pub fix: Option<TextEdit>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TextEdit {
     pub start: usize,
     pub end: usize,
@@ -75,7 +75,7 @@ fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S:
     serializer.collect_str(&path.display())
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct Summary {
     pub scanned: usize,
 
@@ -85,7 +85,7 @@ pub(crate) struct Summary {
     pub files_would_change: usize,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub failures: Vec<Failure>,

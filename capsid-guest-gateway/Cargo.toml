@@ -13,10 +13,10 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-authority.workspace = true
 axum.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
+capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-egress.workspace = true
@@ -52,8 +52,8 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

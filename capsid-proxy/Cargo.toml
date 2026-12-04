@@ -13,8 +13,6 @@ categories = ["network-programming", "web-programming::http-server"]
 include.workspace = true
 
 [dependencies]
-capsid-worker-journal.workspace = true
-capsid-placement.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-client.workspace = true
@@ -26,10 +24,12 @@ capsid-identity = { workspace = true, features = ["sql"] }
 capsid-membership.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-publication.workspace = true
-capsid-store.workspace = true
 capsid-runtime.workspace = true
+capsid-store.workspace = true
+capsid-worker-journal.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
@@ -48,8 +48,6 @@ tokio = { workspace = true, features = [
 ] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
-
-[dev-dependencies]
 
 [lints]
 workspace = true

@@ -26,9 +26,9 @@ capsid-model = { workspace = true, features = ["sql"] }
 capsid-network.workspace = true
 capsid-protocol.workspace = true
 capsid-publication.workspace = true
+capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
-capsid-runtime.workspace = true
 capsid-volume.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true

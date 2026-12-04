@@ -4,7 +4,7 @@ use capsid_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Run
 
 const HEADROOM_MIB: u64 = 512;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reservations {
     pub memory_mib: u64,
     pub disk_bytes: u64,

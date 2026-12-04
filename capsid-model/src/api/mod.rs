@@ -135,7 +135,7 @@ pub struct CopyRequest {
     pub action: capsid_protocol::copy::Action,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretMetadata {
     pub name: String,

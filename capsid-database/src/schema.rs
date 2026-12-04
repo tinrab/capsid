@@ -563,7 +563,7 @@ const IMAGES: &str = "
     );
     CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Database {
     Controller,
     Registry,

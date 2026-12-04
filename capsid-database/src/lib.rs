@@ -270,7 +270,7 @@ fn io_category(error: &io::Error) -> Category {
         .unwrap_or_else(|| Category::from_io_kind(error.kind()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityEpoch(uuid::Uuid);
 
 impl fmt::Display for AuthorityEpoch {

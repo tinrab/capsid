@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
     pub instance: InstanceId,
@@ -29,7 +29,7 @@ pub struct Context {
     pub gateway_kind: GatewayKind,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GatewayKind {
     #[default]
@@ -80,7 +80,7 @@ pub fn verify_source(
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub service: ServiceId,

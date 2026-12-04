@@ -13,15 +13,12 @@ categories = ["web-programming::http-server"]
 include.workspace = true
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-worker-journal.workspace = true
-capsid-database.workspace = true
-capsid-placement.workspace = true
 aws-lc-rs.workspace = true
 axum.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
+capsid-authority.workspace = true
 capsid-bundle.workspace = true
 capsid-checkpoint.workspace = true
 capsid-client.workspace = true
@@ -29,6 +26,7 @@ capsid-cluster.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
+capsid-database.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
@@ -42,16 +40,18 @@ capsid-membership.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-network.workspace = true
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-relocation.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-template.workspace = true
-capsid-runtime.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }

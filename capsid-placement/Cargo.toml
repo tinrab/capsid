@@ -18,7 +18,5 @@ capsid-model = { workspace = true, features = ["sql"] }
 capsid-p2p.workspace = true
 serde.workspace = true
 
-[dev-dependencies]
-
 [lints]
 workspace = true

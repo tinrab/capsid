@@ -29,7 +29,7 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
 const LEASE_SET: &str = "lease4";
 const PROTECTED_SET: &str = "protected4";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     version: u32,

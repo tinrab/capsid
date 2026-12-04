@@ -16,8 +16,8 @@ publish = false
 capsid-guest.workspace = true
 capsid-image.workspace = true
 capsid-protocol.workspace = true
-serde_json.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

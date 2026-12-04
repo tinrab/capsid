@@ -6,7 +6,7 @@ pub trait Validate {
     fn validate(&self) -> Result<(), Self::Error>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Valid<T>(T);
 
 impl<T: Validate> Valid<T> {

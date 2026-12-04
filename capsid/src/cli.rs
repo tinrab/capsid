@@ -229,7 +229,7 @@ impl Cli {
     }
 }
 
-#[derive(Args, Clone, Copy)]
+#[derive(Clone, Copy, Args)]
 pub(crate) struct RequestArgs {
     #[arg(long)]
     request_id: Option<RequestId>,

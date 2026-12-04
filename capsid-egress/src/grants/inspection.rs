@@ -63,7 +63,7 @@ pub struct Inspection {
     pub open_operations: Vec<Reservation>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationFilter {
     #[default]

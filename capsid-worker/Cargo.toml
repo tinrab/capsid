@@ -16,11 +16,9 @@ include.workspace = true
 testing = ["capsid-runtime/testing"]
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-worker-journal.workspace = true
-capsid-placement.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
+capsid-authority.workspace = true
 capsid-bundle.workspace = true
 capsid-checkpoint.workspace = true
 capsid-disk.workspace = true
@@ -33,14 +31,16 @@ capsid-membership.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-network.workspace = true
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
 capsid-transfer.workspace = true
-capsid-runtime.workspace = true
 capsid-volume.workspace = true
+capsid-worker-journal.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true

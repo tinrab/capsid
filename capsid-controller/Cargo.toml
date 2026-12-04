@@ -16,17 +16,17 @@ include.workspace = true
 testing = ["capsid-runtime/testing", "capsid-worker/testing"]
 
 [dependencies]
+capsid-artifact.workspace = true
 capsid-authority.workspace = true
 capsid-database.workspace = true
-capsid-placement.workspace = true
-capsid-artifact.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
-capsid-store.workspace = true
 capsid-runtime.workspace = true
+capsid-store.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true

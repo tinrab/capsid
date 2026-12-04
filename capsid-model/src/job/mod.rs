@@ -14,7 +14,7 @@ use crate::{
 
 const MAX_RETRY_DELAY_MS: u64 = 60_000;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryPolicy {
     #[default]

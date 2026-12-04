@@ -4,7 +4,7 @@ use super::*;
 use crate::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorResponse {
     #[serde(rename = "errors")]
     pub errors: Vec<ErrorInfo>,
@@ -20,7 +20,7 @@ impl Validate for ErrorResponse {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
     #[serde(rename = "code")]
     pub code: ErrorCode,
@@ -46,7 +46,7 @@ impl Validate for ErrorInfo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagList {
     #[serde(rename = "name")]
     pub name: String,

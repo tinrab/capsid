@@ -210,7 +210,7 @@ async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> Runti
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRequest {
     pub expected: PeerId,
@@ -304,7 +304,7 @@ pub fn replacement_proof(
     )
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindRequest {
     pub version: u32,
@@ -383,7 +383,7 @@ impl BindRequest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub version: u32,
@@ -405,7 +405,7 @@ pub struct Binding {
     pub revoked: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub version: u32,

@@ -13,7 +13,6 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
-capsid-placement.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-client.workspace = true
@@ -23,9 +22,10 @@ capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
-capsid-store.workspace = true
 capsid-runtime.workspace = true
+capsid-store.workspace = true
 capsid-worker.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
@@ -50,8 +50,8 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 [dev-dependencies]
 capsid-authority.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
-capsid-store = { workspace = true, features = ["testing"] }
 capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

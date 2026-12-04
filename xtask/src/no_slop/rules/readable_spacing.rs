@@ -8,7 +8,7 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic, fix};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Imports,
     Modules,

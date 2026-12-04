@@ -38,14 +38,14 @@ const CLIENT_GRACE: Duration = Duration::from_secs(1);
 
 const HANGUP_POLL: Duration = Duration::from_millis(20);
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<T> {
     version: u32,
     body: T,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalRequest {
     Inspect,
@@ -81,7 +81,7 @@ pub enum LocalRequest {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalReply {
     Inspected(Box<Inspection>),
@@ -111,7 +111,7 @@ pub enum LocalReply {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Inspection {
     pub capability_version: u32,
 

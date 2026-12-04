@@ -7,7 +7,7 @@ pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
 
 pub const COMPLETION_RETENTION: usize = 128;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogStream {
     #[default]
@@ -33,7 +33,7 @@ impl LogStream {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetainedLog {
     pub start: u64,
 

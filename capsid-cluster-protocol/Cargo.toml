@@ -13,7 +13,6 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
-capsid-placement.workspace = true
 capsid-client.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
@@ -21,6 +20,7 @@ capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
 http-body-util.workspace = true
@@ -44,8 +44,6 @@ tokio = { workspace = true, features = [
 ] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
-
-[dev-dependencies]
 
 [lints]
 workspace = true

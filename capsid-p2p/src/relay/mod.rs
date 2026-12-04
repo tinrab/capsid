@@ -19,7 +19,7 @@ use tokio::time::{Instant, Sleep};
 
 use crate::{Error, PeerId, RelayLimits};
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RelayTraffic {
     pub bytes_read: u64,
 
@@ -30,7 +30,7 @@ pub struct RelayTraffic {
     pub idle_timeouts: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
     pub limits: RelayLimits,
 

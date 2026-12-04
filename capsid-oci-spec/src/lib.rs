@@ -20,7 +20,7 @@ macro_rules! string_enum {
     (@check $value:expr; $check:path) => { $check($value) };
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $wire:literal,)* } $(check = $check:path;)? ) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub enum $name {
             $(#[doc = $wire] $variant,)*
 

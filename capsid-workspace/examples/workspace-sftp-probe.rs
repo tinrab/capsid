@@ -107,7 +107,7 @@ struct JournalView {
     sessions: BTreeMap<String, SessionView>,
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SessionView {
     pid: u32,
     start_ticks: u64,

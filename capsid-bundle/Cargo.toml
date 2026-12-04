@@ -18,11 +18,9 @@ capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
-capsid-store.workspace = true
 capsid-runtime.workspace = true
+capsid-store.workspace = true
 tempfile.workspace = true
-
-[dev-dependencies]
 
 [lints]
 workspace = true

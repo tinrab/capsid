@@ -16,18 +16,16 @@ include.workspace = true
 fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-worker-journal.workspace = true
-capsid-database.workspace = true
-capsid-placement.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
+capsid-authority.workspace = true
 capsid-bundle.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
+capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-egress-authority.workspace = true
 capsid-error.workspace = true
@@ -40,18 +38,20 @@ capsid-membership.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-network.workspace = true
 capsid-p2p.workspace = true
+capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-raft.workspace = true
 capsid-recovery.workspace = true
 capsid-relocation.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-template.workspace = true
 capsid-transfer.workspace = true
-capsid-runtime.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
 capsid-workspace-host.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
@@ -83,12 +83,12 @@ zeroize.workspace = true
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
-capsid-store = { workspace = true, features = ["testing"] }
-capsid-runtime = { workspace = true, features = ["testing"] }
-capsid-worker = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["test-util"] }
 capsid-publication.workspace = true
+capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
 capsid-workload.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

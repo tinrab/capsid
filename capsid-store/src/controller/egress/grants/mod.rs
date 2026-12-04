@@ -39,7 +39,7 @@ const PENDING_OPERATIONS: &str = "
 
 const MAX_PENDING_OPERATIONS: usize = 64;
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
     Issue { scope: Scope },

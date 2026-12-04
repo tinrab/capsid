@@ -27,7 +27,7 @@ const HEADER: &[u8; 8] = b"CAPSIDS1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
     authority: Uuid,
     secret: Uuid,

@@ -20,7 +20,5 @@ rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hook
 serde.workspace = true
 tempfile.workspace = true
 
-[dev-dependencies]
-
 [lints]
 workspace = true

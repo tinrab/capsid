@@ -154,7 +154,7 @@ async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Att
 }
 
 // How a relay accepts the connections it carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RelayConnectivity {
     Tcp {

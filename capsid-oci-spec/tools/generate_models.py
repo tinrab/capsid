@@ -204,7 +204,7 @@ def generate(group, models, aliases):
         default = ", Default" if all(f["optional"] for f in fields) else ""
         lines += [
             "",
-            f"#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize{default})]",
+            f"#[derive(Debug, Clone{default}, PartialEq, Eq, Serialize, Deserialize)]",
             f"pub struct {name} {{",
         ]
         for field in fields:

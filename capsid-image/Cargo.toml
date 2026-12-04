@@ -13,14 +13,14 @@ categories = ["encoding"]
 include.workspace = true
 
 [dependencies]
-capsid-protocol.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 capsid-oci-spec = { workspace = true, default-features = false, features = ["image"] }
-tar.workspace = true
+capsid-protocol.workspace = true
 flate2.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

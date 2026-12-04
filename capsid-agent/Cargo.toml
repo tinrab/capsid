@@ -13,14 +13,11 @@ include.workspace = true
 publish = false
 
 [dependencies]
-socket2.workspace = true
 capsid-file.workspace = true
 capsid-guest.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true
 clap.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 httparse.workspace = true
 nix = { workspace = true, features = [
     "process",
@@ -41,6 +38,9 @@ rustix = { workspace = true, features = [
     "mount",
     "time",
 ] }
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

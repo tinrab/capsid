@@ -21,42 +21,47 @@ fault-injection = [
 ]
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-placement.workspace = true
+axum.workspace = true
 capsid-api.workspace = true
-capsid-cluster.workspace = true
-capsid-guest-gateway.workspace = true
-capsid-workload.workspace = true
-capsid-relocation.workspace = true
-capsid-job.workspace = true
-capsid-workspace-host.workspace = true
-capsid-recovery.workspace = true
-capsid-proxy.workspace = true
-capsid-controller.workspace = true
-capsid-worker.workspace = true
-capsid-egress-authority.workspace = true
-capsid-preparation.workspace = true
-capsid-supervisor.workspace = true
-capsid-volume.workspace = true
-capsid-publication.workspace = true
-capsid-network.workspace = true
 capsid-artifact.workspace = true
-capsid-disk.workspace = true
 capsid-attempt.workspace = true
-capsid-task.workspace = true
-capsid-fault.workspace = true
+capsid-authority.workspace = true
+capsid-client.workspace = true
+capsid-cluster.workspace = true
+capsid-controller.workspace = true
+capsid-disk.workspace = true
+capsid-egress.workspace = true
+capsid-egress-authority.workspace = true
 capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-guest-gateway.workspace = true
+capsid-host.workspace = true
+capsid-job.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-network.workspace = true
+capsid-placement.workspace = true
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-publication.workspace = true
+capsid-recovery.workspace = true
+capsid-registry.workspace = true
+capsid-relocation.workspace = true
+capsid-runtime.workspace = true
+capsid-store.workspace = true
+capsid-supervisor.workspace = true
+capsid-task.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+capsid-workload.workspace = true
+capsid-workspace-host.workspace = true
+goblin.workspace = true
+kvm-ioctls.workspace = true
+nix = { workspace = true, features = ["sched", "net"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-capsid-protocol.workspace = true
-capsid-client.workspace = true
-capsid-egress.workspace = true
-capsid-runtime.workspace = true
-capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
-capsid-registry.workspace = true
-capsid-store.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",
@@ -69,16 +74,11 @@ tokio = { workspace = true, features = [
     "process",
     "io-std",
 ] }
-axum.workspace = true
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
-kvm-ioctls.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
-goblin.workspace = true
-nix = { workspace = true, features = ["sched", "net"] }
 
 [dev-dependencies]
-capsid-worker-journal.workspace = true
 capsid-database.workspace = true
+capsid-worker-journal.workspace = true
 
 [lints]
 workspace = true

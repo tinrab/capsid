@@ -13,9 +13,9 @@ categories = ["rust-patterns"]
 include.workspace = true
 
 [dependencies]
-capsid-database.workspace = true
 axum.workspace = true
 capsid-client.workspace = true
+capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-file.workspace = true
 capsid-host.workspace = true
@@ -46,8 +46,6 @@ tokio = { workspace = true, features = [
     "io-std",
 ] }
 uuid = { workspace = true, features = ["v4", "serde"] }
-
-[dev-dependencies]
 
 [lints]
 workspace = true

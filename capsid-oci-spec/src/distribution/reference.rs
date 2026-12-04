@@ -7,7 +7,7 @@ use crate::{Digest, Validate, ValidationError, validation::invalid};
 macro_rules! checked_string {
     ($name:ident, $validate:ident, $doc:literal) => {
         #[doc=$doc]
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $name(String);
         impl $name {
             pub fn as_str(&self) -> &str {
@@ -183,7 +183,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Selector {
     Unspecified,
 
@@ -194,7 +194,7 @@ pub enum Selector {
     TagAndDigest { tag: Tag, digest: Digest },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reference {
     registry: Option<Registry>,
     repository: RepositoryName,

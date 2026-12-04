@@ -8,7 +8,7 @@ pub(crate) const STREAM_WINDOW_BYTES: usize = 256 * 1024;
 pub(crate) const GOSSIP_CONTROL_BYTES: usize = 16 * 1024;
 const RUNTIME_MIB: u64 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryReservation {
     pub version: u32,
