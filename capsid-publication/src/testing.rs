@@ -20,4 +20,3 @@ pub(crate) fn accept_forwarding(
     stream.write_all(b"OK 1026\n")?;
     capsid_protocol::read_frame(stream)
 }
-

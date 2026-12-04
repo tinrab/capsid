@@ -8,6 +8,7 @@ use capsid_vmm::Channel;
 use super::*;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use crate::controller::tests::fixture as workspace_fixture;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {

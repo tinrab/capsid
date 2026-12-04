@@ -3,15 +3,15 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     TransferId,
     api::{CacheUsage, route},
 };
+use capsid_supervisor::snapshot;
 use serde::Serialize;
 
 use super::ApiState;
-use capsid_error::{Error, Result};
-use capsid_supervisor::snapshot;
 
 pub(crate) async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);

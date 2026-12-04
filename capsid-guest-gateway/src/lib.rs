@@ -4,6 +4,7 @@ pub mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
+use capsid_authority::commits::Commits;
 use capsid_egress::{
     access::Destination,
     gateway::proxy_address,
@@ -16,7 +17,6 @@ use capsid_model::{
     time::UnixMillis,
     workload::Spec,
 };
-use capsid_authority::commits::Commits;
 use capsid_store::ControllerStore;
 use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
@@ -222,10 +222,7 @@ where
     }
 }
 
-pub async fn attach(
-    reply: GuestReply,
-    broker: &Arc<attachment::Broker>,
-) -> Result<GuestReply> {
+pub async fn attach(reply: GuestReply, broker: &Arc<attachment::Broker>) -> Result<GuestReply> {
     match reply {
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),

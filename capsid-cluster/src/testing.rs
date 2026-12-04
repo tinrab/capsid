@@ -1,5 +1,12 @@
 use std::{net::SocketAddr, num::NonZeroU64, path::Path};
 
+use capsid_authority::Authority;
+use capsid_cluster_protocol::{
+    Enrollment, Grant,
+    sessions::{Connect, Heartbeat},
+};
+use capsid_cluster_registry::Registry;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
@@ -8,14 +15,10 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_authority::Authority;
-use capsid_store::ControllerStore;
 use capsid_placement::node::Report;
+use capsid_store::ControllerStore;
 
-use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};
 use super::initialize;
-use capsid_cluster_registry::Registry;
-use capsid_error::{Error, Result};
 
 const LOOPBACK: &str = "127.0.0.1:19000";
 
@@ -46,11 +49,7 @@ pub fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment>
     })
 }
 
-pub fn enroll(
-    registry: &mut Registry,
-    role: Role,
-    current: UnixMillis,
-) -> Result<Certificate> {
+pub fn enroll(registry: &mut Registry, role: Role, current: UnixMillis) -> Result<Certificate> {
     let grant = registry.token(role, 900, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
@@ -141,11 +140,7 @@ impl Cluster {
 
     // Enrolls a worker and connects it in `epoch` with the report's boot ID;
     // the report is sent as the session's first heartbeat under the new node ID.
-    pub fn connect_worker(
-        &self,
-        epoch: NonZeroU64,
-        mut report: Report,
-    ) -> Result<ConnectedWorker> {
+    pub fn connect_worker(&self, epoch: NonZeroU64, mut report: Report) -> Result<ConnectedWorker> {
         let member = self.worker()?;
         let mut registry = self.registry()?;
         let current = UnixMillis::now();

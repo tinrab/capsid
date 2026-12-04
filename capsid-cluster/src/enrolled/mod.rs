@@ -10,6 +10,7 @@ use std::{
 };
 
 use capsid_egress::grants::{Handle, Scope};
+use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout, diagnostic,
     secret::{HostKey, LaunchEnvironment},
@@ -18,16 +19,18 @@ use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
     logs::RetainedLog, worker::WorkerRecord,
 };
+use capsid_placement::{
+    node::{Capability, Report},
+    reservation::Reservations,
+};
 use capsid_protocol::ErrorReport;
+use capsid_relocation::capture;
+use capsid_volume::{self as volume, Controller as Volumes};
+use capsid_worker::{IntentStore, Worker};
 use capsid_worker_journal::WorkerJournal;
-use capsid_placement::{node::{Capability, Report}, reservation::Reservations};
 pub use management::Handle as ManagementHandle;
 
-use capsid_worker::{IntentStore, Worker};
-use capsid_relocation::capture;
 use crate::secret_environment;
-use capsid_volume::{self as volume, Controller as Volumes};
-use capsid_error::{Error, Result};
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 

@@ -3,8 +3,8 @@ use capsid_model::cluster::Role;
 use hyper::http::Method;
 
 use crate::{
-    BODY_LIMIT, CONTROLLER_BODY_LIMIT, EGRESS_BODY_LIMIT, EGRESS_RESPONSE_LIMIT, EXECUTION_BODY_LIMIT,
-    UPLOAD_BODY_LIMIT,
+    BODY_LIMIT, CONTROLLER_BODY_LIMIT, EGRESS_BODY_LIMIT, EGRESS_RESPONSE_LIMIT,
+    EXECUTION_BODY_LIMIT, UPLOAD_BODY_LIMIT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,12 +94,7 @@ const fn execution(path: &'static str) -> Attributes {
 }
 
 const fn controller(path: &'static str, traffic: Traffic) -> Attributes {
-    post(
-        path,
-        Audience::Controllers,
-        traffic,
-        CONTROLLER_BODY_LIMIT,
-    )
+    post(path, Audience::Controllers, traffic, CONTROLLER_BODY_LIMIT)
 }
 
 const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'static str {
@@ -187,12 +182,7 @@ impl Route {
             Self::SecretEnvironment => execution("/worker/v1/secret-environment"),
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,
-                ..post(
-                    "/worker/v1/egress",
-                    Leader,
-                    Bulk,
-                    EGRESS_BODY_LIMIT,
-                )
+                ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)
             },
             Self::EgressCredential => Attributes {
                 response_limit: MAX_CREDENTIAL_BYTES,

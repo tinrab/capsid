@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State, worker::CleanupState,
@@ -8,7 +9,6 @@ use capsid_store::OfflineDatabase;
 use serde::Serialize;
 
 use super::Blocker;
-use capsid_error::{Error, Result};
 
 #[derive(Debug, Serialize)]
 pub struct RemoteInstance {

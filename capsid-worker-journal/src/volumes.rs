@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use capsid_database::records;
 use capsid_model::{
     DesiredState, Instance, NodeId, Validate, VolumeId,
     cluster::WorkerSession,
@@ -12,7 +13,6 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{StoreError, Transactions, WorkerJournal, agent, node};
-use capsid_database::records;
 
 const UPSERT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)

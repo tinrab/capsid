@@ -7,16 +7,15 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_error::{self as error, ImageError};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{
-    ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_process_input,
-    validate_secret_bindings,
+    ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
 };
 use capsid_protocol::{ContentDigest, read_bounded};
 use capsid_vmm::{Artifact, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 
-use capsid_error::{self as error, ImageError};
 use crate::{ManifestSpec, ObjectSpec, Writer};
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
@@ -71,12 +70,7 @@ pub fn transfer_manifest(
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub fn test_manifest(
-    path: &str,
-    digest: &ContentDigest,
-    size_bytes: u64,
-    argv: &str,
-) -> Vec<u8> {
+pub fn test_manifest(path: &str, digest: &ContentDigest, size_bytes: u64, argv: &str) -> Vec<u8> {
     let artifact = || Artifact {
         path: path.into(),
         digest: digest.clone(),
@@ -251,10 +245,7 @@ pub fn check_prepared(
     Ok(())
 }
 
-pub fn container_image(
-    state: &Path,
-    id: &ContentDigest,
-) -> Result<ContainerImage, ImageError> {
+pub fn container_image(state: &Path, id: &ContentDigest) -> Result<ContainerImage, ImageError> {
     let directory = state.image(id);
     match Prepared::parse(&read_manifest_file(&directory.manifest())?)? {
         Prepared::Container(container) => Ok(ContainerImage {
@@ -280,10 +271,7 @@ fn cache_object(artifact: &Artifact) -> Result<ObjectSpec, ImageError> {
     Ok(object(artifact))
 }
 
-pub fn management_runtime(
-    root: &Path,
-    bytes: &[u8],
-) -> Result<ManagementRuntime, ImageError> {
+pub fn management_runtime(root: &Path, bytes: &[u8]) -> Result<ManagementRuntime, ImageError> {
     let manifest = parse_manifest(bytes)?;
     let root = fs::canonicalize(root).map_err(io_error(root))?;
     let resolve = |artifact: &Artifact| {
@@ -379,10 +367,7 @@ pub fn resolve_run(
     })
 }
 
-pub fn transfer_objects(
-    id: &ContentDigest,
-    bytes: &[u8],
-) -> Result<Vec<ObjectSpec>, ImageError> {
+pub fn transfer_objects(id: &ContentDigest, bytes: &[u8]) -> Result<Vec<ObjectSpec>, ImageError> {
     let manifest = transport_manifest(id, bytes)?;
     let mut objects = BTreeMap::new();
     for artifact in manifest.artifacts() {

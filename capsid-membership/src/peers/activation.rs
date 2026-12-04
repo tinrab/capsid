@@ -1,14 +1,13 @@
 use std::path::Path;
 
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
-use capsid_identity::private_read;
+use capsid_identity::{Connectivity, private_read};
 use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
-use capsid_identity::Connectivity;
 use crate::p2p::{self, PeerTraffic};
-use capsid_error::{Error, Result};
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
     let _node = crate::lock(root)?;
@@ -84,12 +83,7 @@ pub fn activate(
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
-    p2p::resolve_peer_profile(
-        &mut config,
-        &membership.cluster,
-        peer,
-        PeerTraffic::Control,
-    )?;
+    p2p::resolve_peer_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
     config.memory_reservation()?;
     let desired = Activation {
         version: versions::STATE_RECORD,

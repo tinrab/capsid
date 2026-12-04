@@ -7,8 +7,8 @@ use capsid_store::PoolAccess;
 use uuid::Uuid;
 
 use capsid_controller::{Context, Request};
-use capsid_worker::IntentStore;
 use capsid_error::{Error, Result};
+use capsid_worker::IntentStore;
 
 pub(crate) struct Move {
     pub target: String,

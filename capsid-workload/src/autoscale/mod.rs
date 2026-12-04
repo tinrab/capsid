@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_database::StoreError;
 use capsid_host::diagnostic;
 use capsid_model::{
     DesiredState, ObservedState,
@@ -16,11 +17,10 @@ use capsid_model::{
 };
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::ControllerStore;
-use capsid_database::StoreError;
 
 use capsid_controller::Context;
-use capsid_publication as publication;
 use capsid_error::{Error, Result};
+use capsid_publication as publication;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 

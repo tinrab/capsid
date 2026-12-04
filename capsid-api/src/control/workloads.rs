@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_database::{Resource, StoreError};
 use capsid_model::{
     IdempotentRequest, JobRunId, RequestId, Valid,
     autoscale::{self, queue},
@@ -11,12 +12,11 @@ use capsid_model::{
     },
 };
 use capsid_store::ControllerStore;
-use capsid_database::{Resource, StoreError};
 
 use capsid_controller::{Context, Request};
-use capsid_workload::{controller, sources};
-use capsid_network as netns;
 use capsid_error::Result;
+use capsid_network as netns;
+use capsid_workload::{controller, sources};
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(

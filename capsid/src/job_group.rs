@@ -6,15 +6,15 @@ use std::{
     time::Duration,
 };
 
-use capsid_error::Result;
-use capsid_workload::read_definition;
 use capsid_client::Client;
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Validate,
     api::route,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::Inspection as WorkloadInspection,
 };
+use capsid_workload::read_definition;
 use clap::Subcommand;
 
 use crate::{

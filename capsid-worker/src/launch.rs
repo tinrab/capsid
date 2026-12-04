@@ -7,7 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::image;
+use capsid_attempt::{
+    SupervisorConfig,
+    private_network::{self, GatewayKind},
+};
+use capsid_bundle as bundle;
 use capsid_egress::gateway::{self, Proxied};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{
     StateLayout,
     secret::{self, LaunchEnvironment},
@@ -17,18 +25,13 @@ use capsid_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
     Runtime, RuntimeMode, private_network::Network,
 };
+use capsid_network as netns;
+use capsid_task::{Invocation, Task};
 use capsid_vmm::{Channel, Purpose};
+use capsid_volume as volume;
 
 use super::Worker;
-use capsid_bundle as bundle;
 use crate::IntentStore;
-use capsid_volume as volume;
-use capsid_network as netns;
-use capsid_artifact::image;
-use capsid_attempt::{private_network::{self, GatewayKind}, SupervisorConfig};
-use capsid_task::{Invocation, Task};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -241,11 +244,7 @@ impl Worker {
         }))
     }
 
-    pub fn retry_bootstrap(
-        &mut self,
-        instance: &Instance,
-        store: &impl IntentStore,
-    ) -> Result<()> {
+    pub fn retry_bootstrap(&mut self, instance: &Instance, store: &impl IntentStore) -> Result<()> {
         // The supervisor's lock and durable status claim permit retrying only
         // bootstrap. A claimed attempt is never launched a second time.
         let now = Instant::now();
@@ -285,11 +284,7 @@ impl Worker {
         )
     }
 
-    pub fn launch_supervisor(
-        &mut self,
-        attempt: AttemptId,
-        spec: &InstanceSpec,
-    ) -> Result<()> {
+    pub fn launch_supervisor(&mut self, attempt: AttemptId, spec: &InstanceSpec) -> Result<()> {
         self.launch_supervisor_input(attempt, spec, None)
     }
 

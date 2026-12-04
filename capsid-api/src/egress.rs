@@ -14,13 +14,13 @@ use capsid_egress::{
         Response as Granted,
     },
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, api::route,
 };
 use serde::Deserialize;
 
 use super::{ApiState, control::egress as control};
-use capsid_error::{Error, Result};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 

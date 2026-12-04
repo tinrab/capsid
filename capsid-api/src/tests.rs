@@ -18,8 +18,13 @@ use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
 use super::*;
-use crate::control::{egress::{InspectGrant, Local, Operations, Status}, instances::{Create, Run}};
+use crate::control::{
+    egress::{InspectGrant, Local, Operations, Status},
+    instances::{Create, Run},
+};
+
 type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_controller::{Core, Request, execute};
 
 fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply> {

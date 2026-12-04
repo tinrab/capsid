@@ -4,19 +4,31 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::{
+    Broker, Operation, Target,
+    direct::{Delegation, Held},
+};
+use capsid_authority::Authority;
+use capsid_cluster_protocol::{
+    Grant, RecoveryCertificate, RecoveryRequest, present, sessions::Node,
+};
+use capsid_cluster_registry::Registry;
+use capsid_controller::ExecutionHandle;
+use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
     net::{self, ErrorLog},
 };
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
+use capsid_membership::{p2p, peers};
 use capsid_model::{
     NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_p2p::PeerId;
-use capsid_authority::Authority;
 use capsid_placement::node::NodeAddress;
+use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -26,14 +38,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
-use capsid_attachment::{Broker, Operation, Target, direct::{Delegation, Held}};
 use crate::{ConfigurePeer, initialize};
-use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
-use capsid_controller::ExecutionHandle;
-use capsid_cluster_registry::Registry;
-use capsid_membership::{p2p, peers};
-use capsid_cluster_protocol::{Grant, sessions::Node, RecoveryCertificate, RecoveryRequest, present};
-use capsid_error::{Error, Result};
 
 const MAX_PEER_STREAMS: usize = 32;
 
@@ -115,7 +120,8 @@ impl Service {
                     ));
                 }
 
-                let actor = capsid_cluster_registry::relay::peer_actor(&registry.connection, proxy, peer)?;
+                let actor =
+                    capsid_cluster_registry::relay::peer_actor(&registry.connection, proxy, peer)?;
                 Ok((binding, actor))
             }
         };
@@ -281,7 +287,10 @@ impl Service {
         self.registry(move |registry| registry.forget(node)).await
     }
 
-    pub async fn attachment_plan(&self, worker: NodeId) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
+    pub async fn attachment_plan(
+        &self,
+        worker: NodeId,
+    ) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
         self.registry(move |registry| capsid_cluster_registry::relay::select(registry, worker))
             .await
     }
@@ -301,7 +310,8 @@ impl Service {
     }
 
     pub async fn relays(&self) -> Result<Vec<capsid_cluster_registry::relay::Inspection>> {
-        self.registry(|registry| capsid_cluster_registry::relay::inspect(registry)).await
+        self.registry(|registry| capsid_cluster_registry::relay::inspect(registry))
+            .await
     }
 
     pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
@@ -309,11 +319,7 @@ impl Service {
             .await
     }
 
-    pub async fn fence_proxy(
-        &self,
-        node: NodeId,
-        request: FenceRequest,
-    ) -> Result<FenceReceipt> {
+    pub async fn fence_proxy(&self, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
         self.registry(move |registry| proxy::routes::fencing::fence(registry, node, request))
             .await
     }
@@ -330,7 +336,9 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use capsid_host::testing::free_address;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

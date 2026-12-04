@@ -6,14 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};
 
-use capsid_attempt::network::NetworkOptions;
-use super::{command::{self, Element, Namespace, Ruleset}, daemons, lease::LeaseRecord, policy, slots::SLOTS};
-use capsid_attempt::{ProcessState, Snapshot as Status};
-use capsid_error::{Error, Result};
+use super::{
+    command::{self, Element, Namespace, Ruleset},
+    daemons,
+    lease::LeaseRecord,
+    policy,
+    slots::SLOTS,
+};
+use crate::control_addresses::protected_addresses;
 
 const MAX_ADDRESSES: usize = 1024;
 const MAX_TABLE_ELEMENTS: usize = 4096;
@@ -80,7 +86,7 @@ pub fn publish(
 ) -> Result<()> {
     let _lock = lock(root)?;
     let mut addresses = read_optional(root)?;
-    addresses.extend(crate::control_addresses::protected_addresses(root)?);
+    addresses.extend(protected_addresses(root)?);
     addresses.extend(extra);
     if addresses.len() > MAX_ADDRESSES {
         return Err(Error::invalid("too many protected destinations"));

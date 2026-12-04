@@ -14,14 +14,14 @@ use capsid_model::{
     relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
 };
+use capsid_placement::node::Capability;
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_placement::node::Capability;
 
 use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
 use capsid_controller::Context;
-use capsid_volume::{transfer as volumes, backup as volume_backup};
 use capsid_error::{Error, Result};
+use capsid_volume::{backup as volume_backup, transfer as volumes};
 
 // Starts the moves that drains ask for and advances every move by a step.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {

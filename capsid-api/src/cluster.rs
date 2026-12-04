@@ -5,8 +5,14 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_authority::ControllerStatus;
+use capsid_cluster_protocol::{
+    Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest, sessions::Node,
+};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Info};
+use capsid_membership::peers::{Binding, ReplaceRequest};
 use capsid_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
@@ -14,15 +20,11 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Mode},
     failure::{ForgetRequest, LostWorker},
 };
-use capsid_authority::ControllerStatus;
 use capsid_placement::node::{self, NodeAddress};
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
-use capsid_membership::peers::{Binding, ReplaceRequest};
-use capsid_cluster_protocol::{Grant, InitRequest, sessions::Node, RecoveryCertificate, RecoveryRequest, TokenRequest};
-use capsid_error::{Error, Result};
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -241,7 +243,9 @@ pub(crate) async fn cluster_fence_proxy(
     Ok(Json(state.cluster.fence_proxy(node, request).await?))
 }
 
-pub(crate) async fn cluster_relays(state: ApiState) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
+pub(crate) async fn cluster_relays(
+    state: ApiState,
+) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
     Ok(Json(state.cluster.relays().await?))
 }
 

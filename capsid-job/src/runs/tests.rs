@@ -5,13 +5,14 @@ use capsid_model::{
     template::{self, CreateRequest, Manifest},
     versions,
 };
-use capsid_protocol::ContentDigest;
 use capsid_placement::reservation::Reservations;
+use capsid_protocol::ContentDigest;
 use capsid_store::testing::valid_name;
 
 use super::*;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_worker::admission;
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {

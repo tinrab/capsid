@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query},
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest,
     api::route,
@@ -15,7 +16,6 @@ use capsid_model::{
 use serde::Deserialize;
 
 use super::{ApiState, control::volumes as control};
-use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

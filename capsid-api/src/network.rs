@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_identity::Identity;
 use capsid_model::time::UnixMillis;
@@ -22,7 +23,6 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
 use super::PeerSocket;
-use capsid_error::{Error, Result};
 
 const MAX_CONNECTIONS: usize = 256;
 

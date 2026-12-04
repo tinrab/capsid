@@ -14,11 +14,11 @@ use capsid_model::{
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 
-use capsid_proxy::routes;
 use capsid_controller::Context;
+use capsid_error::Result;
+use capsid_proxy::routes;
 use capsid_publication as publication;
 use capsid_task::{Invocation, Task};
-use capsid_error::Result;
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -118,7 +118,11 @@ impl Publishers {
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
         let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            capsid_cluster_registry::placement::placement_candidates(store, &self.root, &Default::default())?
+            capsid_cluster_registry::placement::placement_candidates(
+                store,
+                &self.root,
+                &Default::default(),
+            )?
         } else {
             Vec::new()
         };
@@ -251,9 +255,9 @@ mod tests {
 
     use capsid_host::StateLayout;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
+    use capsid_publication::wire::{Snapshot, load_route};
 
     use super::*;
-    use capsid_publication::wire::{Snapshot, load_route};
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

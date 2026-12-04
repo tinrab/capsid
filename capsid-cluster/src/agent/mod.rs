@@ -5,35 +5,46 @@ use std::{
     time::Duration,
 };
 
+use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_cluster_protocol::{
+    Route,
+    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
+};
+use capsid_error::{Error, Result};
+use capsid_guest_gateway as guest;
 use capsid_host::{ServiceTask, StateLayout, diagnostic};
-use capsid_identity::{PeerDigest, private_read};
+use capsid_identity::{Connectivity, Membership, PeerDigest, private_read};
+use capsid_membership::{
+    self as membership, Renewer,
+    p2p::{Network, PeerTraffic},
+    renew_locked,
+};
 use capsid_model::{
     AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_protocol::{ErrorReport, reason};
-use capsid_worker_journal::WorkerJournal;
+use capsid_network::protection;
 use capsid_placement::node::{Capability, Ingress, Report};
+use capsid_protocol::{ErrorReport, reason};
+use capsid_recovery as recovery;
 use capsid_vmm::Drivers;
+use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig};
+use capsid_worker_journal::WorkerJournal;
+use capsid_workspace_host as workspace;
+use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
 
-use capsid_identity::{Connectivity, Membership};
-use peer_ingress::PeerIngress;
-use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, private_services, secret_environment, workspaces};
-use capsid_membership::{self as membership, Renewer, renew_locked, p2p::{Network, PeerTraffic}};
-use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
-use capsid_worker::Host;
-use capsid_guest_gateway as guest;
-use crate::enrolled::{Authority, Enrolled};
-use capsid_workspace_host as workspace;
-use capsid_recovery as recovery;
-use capsid_worker::{PrivateGateway, Worker, WorkerConfig};
-use capsid_network::protection;
-use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
-use crate::ingress_server;
-use capsid_error::{Error, Result};
+use super::{
+    attachments::worker::Attachments,
+    delivery::{Assignment, Delivery},
+    private_services, secret_environment, workspaces,
+};
+use crate::{
+    enrolled::{Authority, Enrolled},
+    ingress_server,
+};
 
 const STATUS: &str = "agent-status.json";
 

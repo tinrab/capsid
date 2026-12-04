@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, IdempotentRequest, WorkspaceAttachmentId,
     api::route,

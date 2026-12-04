@@ -1,18 +1,18 @@
 use std::{cmp::Ordering, path::Path};
 
+use capsid_error::Error;
 use capsid_model::{
     autoscale::{Control, Demand, Direction, HttpDemand, Policy, Progress, Source},
     publication::SAMPLE_MAX_AGE_MS,
     time::BootTime,
     workload::Workload,
 };
+use capsid_publication as publication;
 use capsid_store::ControllerStore;
 
 use super::{Blocked, waiting};
-use capsid_error::Error;
-use capsid_publication as publication;
 
-pub(super) fn observe(
+pub(crate) fn observe(
     root: &Path,
     store: &ControllerStore,
     workload: &Workload,
@@ -127,6 +127,7 @@ mod tests {
     use super::*;
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use crate::autoscale::Controller;
 
     #[test]

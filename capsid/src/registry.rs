@@ -1,7 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
 use clap::Subcommand;
 

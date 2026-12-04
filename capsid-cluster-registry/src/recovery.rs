@@ -1,10 +1,10 @@
+use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest, digest};
+use capsid_error::{Error, Result};
 use capsid_identity::Certificate;
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
-use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest, digest};
-use capsid_error::{Error, Result};
 
 const MAX_CSR_BYTES: usize = 16 * 1024;
 

@@ -1,26 +1,28 @@
 use capsid_egress::access;
-
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
     OperationKind, RequestId, Valid,
+    cluster::WorkerSession,
     execution::{self, Command},
     time::UnixMillis,
     versions,
 };
-use capsid_store::{NewInstance, testing::{spec, valid_name}};
 use capsid_placement::node::{Capability, Capacity};
-
-use capsid_model::cluster::WorkerSession;
+use capsid_store::{
+    NewInstance,
+    testing::{spec, valid_name},
+};
 
 use super::*;
 use crate::testing::Cluster;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-use capsid_cluster_registry::Worker;
-use capsid_store::testing::reporting;
+
 use capsid_cluster_protocol::sessions;
+use capsid_cluster_registry::Worker;
 use capsid_error as error;
+use capsid_store::testing::reporting;
 
 struct Fixture {
     cluster: Cluster,
@@ -132,8 +134,9 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(&self.store, self.cluster.path())?
-            .ok_or("missing inventory")?;
+        let (_, nodes) =
+            capsid_cluster_registry::placement::worker_inventory(&self.store, self.cluster.path())?
+                .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
@@ -427,8 +430,11 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(&fixture.store, fixture.cluster.path())?
-        .ok_or("missing inventory")?;
+    let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(
+        &fixture.store,
+        fixture.cluster.path(),
+    )?
+    .ok_or("missing inventory")?;
     let report = nodes
         .into_iter()
         .find(|node| node.id == fixture.session.node)

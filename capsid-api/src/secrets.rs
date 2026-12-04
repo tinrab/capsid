@@ -1,11 +1,11 @@
 use axum::{Json, Router, body::Bytes, extract::Path, http::HeaderMap, routing::get};
+use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
     api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route},
 };
 
 use super::{ApiState, control::secrets as control};
-use capsid_error::{Error, Result};
 
 pub(crate) async fn put(
     state: ApiState,

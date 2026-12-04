@@ -4,8 +4,6 @@ mod receipts;
 mod recovery;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-#[cfg(test)]
-mod tests;
 
 use std::path::Path;
 
@@ -52,3 +50,6 @@ pub fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

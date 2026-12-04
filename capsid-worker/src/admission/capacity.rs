@@ -1,19 +1,22 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
     StartupStage,
     worker::{CleanupState, WorkerRecord},
 };
+use capsid_network::protection;
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
+use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
 use rustix::fs::MetadataExt;
 
-use crate::{Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}};
-use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
-use capsid_network::protection;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
+use crate::{
+    Worker,
+    admission::{self, Admission, UploadAllocation, reserved_memory_mib},
+};
 
 impl AcquisitionAdmission for Worker {
     fn reserve_acquisitions(&mut self, reservations: Reservations) {
@@ -135,11 +138,7 @@ impl Worker {
         )
     }
 
-    pub fn admit_replacement(
-        &self,
-        footprint: Footprint<'_>,
-        all: &[Instance],
-    ) -> Result<()> {
+    pub fn admit_replacement(&self, footprint: Footprint<'_>, all: &[Instance]) -> Result<()> {
         crate::admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
@@ -256,11 +255,7 @@ impl Worker {
         Ok(resources)
     }
 
-    pub fn reserve_upload(
-        &mut self,
-        bytes: u64,
-        all: &[Instance],
-    ) -> Result<UploadAllocation> {
+    pub fn reserve_upload(&mut self, bytes: u64, all: &[Instance]) -> Result<UploadAllocation> {
         let auxiliary = self.auxiliary().ok_or_else(|| Error::busy("shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
         let disk = rustix::fs::statvfs(&self.root)?;
@@ -280,11 +275,7 @@ impl Worker {
         self.admission.uploads.claim(bytes, reserved)
     }
 
-    pub fn reserved_cpus(
-        &self,
-        all: &[Instance],
-        exclude: Option<InstanceId>,
-    ) -> Result<u64> {
+    pub fn reserved_cpus(&self, all: &[Instance], exclude: Option<InstanceId>) -> Result<u64> {
         let local = self.journal.node_id()?;
         let mut cpus = 0u64;
         for instance in all {
@@ -454,12 +445,7 @@ impl Worker {
         )
     }
 
-    pub fn admit_capacity(
-        &self,
-        needed: u64,
-        reserved: Reservations,
-        disk_mib: u64,
-    ) -> Result<()> {
+    pub fn admit_capacity(&self, needed: u64, reserved: Reservations, disk_mib: u64) -> Result<()> {
         let auxiliary = self
             .auxiliary()
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;

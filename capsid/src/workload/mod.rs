@@ -4,9 +4,8 @@ mod follow;
 
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_error::{Error, Result};
-use capsid_workload::read_definition;
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, JobRunId, NodeId, RevisionId,
     api::route,
@@ -17,6 +16,7 @@ use capsid_model::{
         Workload,
     },
 };
+use capsid_workload::read_definition;
 use clap::{Args, Subcommand};
 
 use crate::{

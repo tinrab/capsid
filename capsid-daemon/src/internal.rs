@@ -1,12 +1,12 @@
 use std::ffi::OsString;
 
-use capsid_error::{Error, Result};
-use capsid_task::{Invocation, Task};
-
 use capsid_disk as disk;
-use crate::helper_process;
+use capsid_error::{Error, Result};
 use capsid_preparation as preparation;
+use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
+
+use crate::helper_process;
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let Invocation { state_dir, task } = Invocation::parse(args)
@@ -29,4 +29,3 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::NetworkDns { attempt } => helper_process::run_dns(state, attempt),
     }
 }
-

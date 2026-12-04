@@ -1,16 +1,17 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use capsid_cluster_protocol::{
+    digest,
+    relay::{Plan, RelayPoll, Snapshot},
+};
+use capsid_error::{Error, Result};
 use capsid_identity::{MemberInfo, PeerDigest};
 use capsid_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis, versions};
 use capsid_placement::node::{Capability, Ingress, NodeAddress};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use capsid_cluster_protocol::digest;
 use super::{Registry, authorize, authorize_peer};
-
-use capsid_cluster_protocol::relay::{Plan, RelayPoll, Snapshot};
-use capsid_error::{Error, Result};
 
 const LEASE_MS: u64 = 4000;
 
@@ -344,4 +345,3 @@ pub fn peer_actor(
     }
     Ok(record.request.agent)
 }
-

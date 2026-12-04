@@ -11,6 +11,12 @@ use std::{
     time::Duration,
 };
 
+use capsid_database::{
+    AuthorityEpoch, StoreError,
+    clock::Clock,
+    schema::{self, Database},
+    sql::Transactions,
+};
 use capsid_host::{FileKind, StateLayout, file_kind};
 use capsid_raft::{
     BasicNode, LogStore, NodeId, Request, Response, Transport, applied_index, caught_up,
@@ -22,7 +28,6 @@ use rusqlite::Connection as Sqlite;
 pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
-use capsid_database::{AuthorityEpoch, clock::Clock, StoreError, sql::Transactions, schema::{self, Database}};
 use crate::commits::Commits;
 
 pub const FIRST_MEMBER: NodeId = 1;
@@ -76,10 +81,7 @@ fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
     AuthorityEpoch::from_record(&value)
 }
 
-pub fn check_bound_epoch(
-    controller: &Path,
-    expected: &AuthorityEpoch,
-) -> Result<(), StoreError> {
+pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result<(), StoreError> {
     let path = log_path(controller);
     if !regular(&path)? {
         return Err(StoreError::authority(
@@ -202,7 +204,12 @@ impl Authority {
 impl Replica {
     #[cfg(any(test, feature = "testing"))]
     pub fn purged_index(&self) -> Option<u64> {
-        self.group.raft.metrics().borrow().purged.map(|log_id| log_id.index)
+        self.group
+            .raft
+            .metrics()
+            .borrow()
+            .purged
+            .map(|log_id| log_id.index)
     }
 
     fn leader(&self) -> bool {
@@ -351,4 +358,3 @@ fn start(
         _ephemeral: ephemeral,
     })
 }
-

@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, net::TcpListener as StdTcpListener, num::NonZeroU16, sync::Arc};
 
+use capsid_error::Result;
 use capsid_host::net;
 use capsid_model::{AttemptId, PublishedPort};
 use capsid_protocol::forwarding;
@@ -11,7 +12,6 @@ use super::{
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
-use capsid_error::Result;
 
 // Published TCP ports that relay each connection to one routed attempt.
 pub struct TcpPorts {

@@ -3,12 +3,14 @@ use capsid_model::{
     workload::{Lifecycle, State, Workload},
 };
 
-use crate::controller::workloads::{
-    ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id, receipts,
-    save,
-};
 use crate::{
-    controller::{autoscale, find_intent, job_groups, jobs, save_intent},
+    controller::{
+        autoscale, find_intent, job_groups, jobs, save_intent,
+        workloads::{
+            ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id,
+            receipts, save,
+        },
+    },
     receipts::RequestKind,
 };
 

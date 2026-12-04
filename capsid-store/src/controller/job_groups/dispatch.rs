@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     DesiredState, Instance, JobRunId, ObservedState,
     job::{
@@ -9,12 +10,13 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::controller::job_groups::{
-    ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
-    save, workloads,
+use crate::controller::{
+    job_groups::{
+        ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
+        save, workloads,
+    },
+    jobs,
 };
-use capsid_authority::Transaction;
-use crate::controller::jobs;
 
 pub struct Observation {
     pub member: Membership,

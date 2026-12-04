@@ -4,33 +4,31 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_attempt::private_network;
 use capsid_client::Stream;
+use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, Route};
+use capsid_cluster_registry::{Registry, Worker};
+use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateLayout,
     net::{self, read_frame, write_frame},
 };
 use capsid_identity::PeerDigest;
+use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, ServiceId,
     cluster::{Role, WorkerSession},
     private_network::ConnectRequest,
 };
+use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::forwarding;
+use capsid_proxy::backend::Backend;
 use capsid_store::Backends;
 use capsid_worker_journal::WorkerJournal;
-use capsid_placement::node::{Capability, Ingress, Report};
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
-use capsid_proxy::backend::Backend;
 use super::dispatch::Reply;
-use capsid_cluster_registry::Worker;
-use capsid_cluster_registry::Registry;
-use capsid_membership::{load_membership, p2p};
-use capsid_cluster_protocol::Route;
-use capsid_attempt::private_network;
-use capsid_cluster_protocol::PRIVATE_SERVICE_ALPN;
-use capsid_error::{Error, Result};
 
 const PLAN_MS: u64 = 5_000;
 

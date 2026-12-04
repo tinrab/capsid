@@ -5,6 +5,8 @@ use std::{
     time::Instant,
 };
 
+use capsid_cluster_protocol::Claim;
+use capsid_error::{Error, Result};
 use capsid_model::{NodeId, WorkspaceGrantId, cluster::WorkerSession};
 use capsid_placement::node::Report;
 use serde::{Deserialize, Serialize};
@@ -12,9 +14,10 @@ use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
-use super::{Access, Channel, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket};
-use capsid_cluster_protocol::Claim;
-use capsid_error::{Error, Result};
+use super::{
+    Access, Channel, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation,
+    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
+};
 use crate::workspace::{GLOBAL_LIMIT, NODE_LIMIT};
 
 pub struct Entry {
@@ -148,11 +151,7 @@ impl Broker {
         })
     }
 
-    pub async fn open(
-        self: &Arc<Self>,
-        target: Target,
-        operation: Operation,
-    ) -> Result<Channel> {
+    pub async fn open(self: &Arc<Self>, target: Target, operation: Operation) -> Result<Channel> {
         if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
             return Err(Error::invalid("attachment request exceeds 32 KiB"));
         }

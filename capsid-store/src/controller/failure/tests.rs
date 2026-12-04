@@ -1,5 +1,6 @@
 use std::{fs, slice};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
@@ -7,9 +8,11 @@ use capsid_model::{
     workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
 
-use crate::controller::failure::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, valid_name}};
+use crate::{
+    NewInstance,
+    controller::failure::*,
+    testing::{self, Result, valid_name},
+};
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
     WorkerPresence {

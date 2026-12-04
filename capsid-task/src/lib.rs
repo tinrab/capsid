@@ -11,7 +11,6 @@ use capsid_model::{
     AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
 };
 
-
 pub const SUBCOMMAND: &str = "internal";
 
 // A helper re-executes through this link, which keeps the exact executable

@@ -8,11 +8,11 @@ use std::{
     },
 };
 
+use capsid_error::{Error, Result};
 use capsid_model::AttemptId;
 use ipnet::Ipv4Net;
 
 use super::command::{self, Namespace, Route};
-use capsid_error::{Error, Result};
 
 pub(crate) const SLOTS: u16 = 16384;
 

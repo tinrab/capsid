@@ -6,6 +6,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use capsid_checkpoint::open_file;
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     TemplateId,
@@ -13,11 +15,11 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::ContentDigest;
+use capsid_transfer::{
+    self as transfer, Part, Staging, Step, receive as receive_upload, upload as send_upload,
+};
 
 use super::files::{Lock, directory};
-use capsid_error::{Error, Result};
-use capsid_checkpoint::open_file;
-use capsid_transfer::{self as transfer, Part, Staging, Step, receive as receive_upload, upload as send_upload};
 
 pub const DISK: &str = "private.ext4";
 
@@ -67,11 +69,7 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub fn create(
-        root: &Path,
-        expected: &Expected<'_>,
-        manifest_bytes: Vec<u8>,
-    ) -> Result<Self> {
+    pub fn create(root: &Path, expected: &Expected<'_>, manifest_bytes: Vec<u8>) -> Result<Self> {
         let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
         let id = match expected {
             Expected::Instance(disk) if ContentDigest::of(&manifest_bytes) == disk.manifest => {
@@ -238,6 +236,7 @@ mod tests {
     use super::*;
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use capsid_transfer::EXTENT_BYTES;
 
     #[test]

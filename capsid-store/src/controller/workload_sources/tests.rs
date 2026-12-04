@@ -1,9 +1,12 @@
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{NamedCreation, Valid, workload::Spec};
 
-use crate::controller::workload_sources::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result}};
+use crate::{
+    NewInstance,
+    controller::workload_sources::*,
+    testing::{self, Result},
+};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

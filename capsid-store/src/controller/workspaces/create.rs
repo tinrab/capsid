@@ -7,10 +7,12 @@ use capsid_model::{
 use capsid_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
 
-use crate::named;
-use crate::controller::workspaces::{
-    ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
-    VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
+use crate::{
+    controller::workspaces::{
+        ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
+        VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
+    },
+    named,
 };
 
 const RESERVE_UIDS: &str = "

@@ -1,3 +1,5 @@
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
 use capsid_model::{
     access::{Grant, Role},
     activity::{DEFAULT_LIMIT, Entry, MAX_LIMIT, Query},
@@ -5,8 +7,6 @@ use capsid_model::{
 use capsid_store::controller::activity::Filter;
 
 use crate::tokens::Caller;
-use capsid_controller::{Context, Request};
-use capsid_error::Result;
 
 pub(crate) struct Record {
     pub entry: Entry,
@@ -64,7 +64,9 @@ mod tests {
 
     use super::List;
     use crate::tokens::Caller;
+
     type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use capsid_controller::{Core, execute};
 
     fn entry(principal: &Principal, project: ProjectId) -> Entry {

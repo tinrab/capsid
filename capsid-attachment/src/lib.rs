@@ -7,20 +7,18 @@ pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
-pub use broker::AttachmentUsage;
-pub use broker::{Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
+pub use broker::{AttachmentUsage, Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, WorkspaceAttachmentId,
     WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
     time::UnixMillis,
 };
-use capsid_store::ControllerStore;
 use capsid_placement::node::Capability;
+use capsid_store::ControllerStore;
 pub use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-use capsid_error::{Error, Result};
 
 pub const MAX_STREAMS: usize = 32;
 

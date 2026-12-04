@@ -13,10 +13,12 @@ use capsid_model::{
     volume,
     worker::{CleanupState, WorkerRecord},
 };
-
-use crate::controller::*;
 use capsid_worker_journal::WorkerJournal;
-use crate::testing::{self, Result, spec, valid_name};
+
+use crate::{
+    controller::*,
+    testing::{self, Result, spec, valid_name},
+};
 
 fn named(name: &str) -> Result<NamedCreation> {
     Ok(NamedCreation {

@@ -1,5 +1,6 @@
 use std::{fs, mem, num::NonZeroU64};
 
+use capsid_database::StoreError;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
@@ -7,9 +8,11 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{ControllerStore, NewInstance, testing::{Result, enrolled_journal, image_id, spec}};
-use capsid_worker_journal::{WorkerJournal, HISTORY_CAPACITY};
-use capsid_database::StoreError;
+use capsid_store::{
+    ControllerStore, NewInstance,
+    testing::{Result, enrolled_journal, image_id, spec},
+};
+use capsid_worker_journal::{HISTORY_CAPACITY, WorkerJournal};
 
 use super::*;
 use crate::Worker;

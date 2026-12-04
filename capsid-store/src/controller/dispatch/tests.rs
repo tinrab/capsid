@@ -1,5 +1,7 @@
 use std::fs;
 
+use capsid_authority::Authority;
+use capsid_database::schema::{self, Database};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId, SecretReference,
@@ -8,10 +10,11 @@ use capsid_model::{
     worker::WorkerRecord,
 };
 
-use crate::controller::dispatch::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, small_spec, valid_name}};
-use capsid_database::schema::{self, Database};
+use crate::{
+    NewInstance,
+    controller::dispatch::*,
+    testing::{self, Result, small_spec, valid_name},
+};
 
 #[test]
 fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {

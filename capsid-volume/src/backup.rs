@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use capsid_attempt::SupervisorConfig;
+use capsid_disk::{Disk, DiskLease, Holder};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     BackupId, Category,
@@ -8,10 +11,7 @@ use capsid_model::{
 use capsid_protocol::{GuestAction, GuestResult};
 use capsid_vmm::{Channel, RuntimeConfig, label};
 
-use capsid_disk::{Disk, DiskLease, Holder};
 use super::transfer;
-use capsid_attempt::SupervisorConfig;
-use capsid_error::{Error, Result};
 
 // Copies a volume's data for a backup. A volume nothing runs with is copied
 // under its lease lock, which keeps an instance from starting with it; one

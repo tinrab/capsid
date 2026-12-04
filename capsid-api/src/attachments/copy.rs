@@ -5,6 +5,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use capsid_attachment::{self as attachment, Operation, Target};
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{
     AttemptId,
@@ -16,9 +18,13 @@ use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Client, Held, UPGRADE_TIMEOUT};
-use crate::{ApiState, GuestEndpoint, client_disconnected, control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted}, files, proxy_session, sessions::Permit, switching_protocols};
-use capsid_attachment::{self as attachment, Operation, Target};
-use capsid_error::{Error, Result};
+use crate::{
+    ApiState, GuestEndpoint, client_disconnected,
+    control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
+    files, proxy_session,
+    sessions::Permit,
+    switching_protocols,
+};
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);
 const STOPPED_POLL_INTERVAL: Duration = Duration::from_millis(50);

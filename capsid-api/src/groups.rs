@@ -3,6 +3,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, Valid,
     api::route,
@@ -10,7 +11,6 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::groups as control};
-use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

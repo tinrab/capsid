@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use axum::{extract::Path, response::Response};
+use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::{NodeId, api::PEER_DATA_PROTOCOL};
 
 use super::{ApiState, switching_protocols};
-use capsid_error::{Error, Result};
 
 pub(crate) async fn data(
     state: ApiState,

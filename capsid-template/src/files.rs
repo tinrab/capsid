@@ -6,6 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::{ArtifactCache, image::PreparedImage};
+use capsid_checkpoint::{open_file, verify_artifact};
+use capsid_disk::{Disk, DiskLease};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     InstanceSpec, RunSpec, TemplateId,
@@ -13,16 +18,11 @@ use capsid_model::{
     template::{self, Manifest, State, Template},
     versions,
 };
+use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, Hasher};
 use capsid_store::ControllerStore;
-use capsid_placement::reservation::Reservations;
 
 use super::DISK_HEADROOM;
-use capsid_disk::{Disk, DiskLease};
-use capsid_artifact::{image::PreparedImage, ArtifactCache};
-use capsid_checkpoint::{open_file, verify_artifact};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 

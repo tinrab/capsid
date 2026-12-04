@@ -1,3 +1,4 @@
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, WorkspaceAttachmentId,
     WorkspaceGrantId,
@@ -7,7 +8,6 @@ use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
 
 use crate::Target;
-use capsid_error::{Error, Result};
 
 pub const GLOBAL_LIMIT: usize = 128;
 pub const NODE_LIMIT: usize = 64;

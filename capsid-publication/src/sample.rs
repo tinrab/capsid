@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
@@ -12,7 +13,6 @@ use super::{
     state::{alive, read_snapshot},
     wire,
 };
-use capsid_error::{Error, Result};
 
 pub struct ConnectionSample {
     pub http: Option<HttpInspection>,

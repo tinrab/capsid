@@ -8,17 +8,23 @@ use std::{
     time::Duration,
 };
 
+use capsid_attempt::{network::NetworkOptions, private_network};
 use capsid_egress::gateway;
+use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, time::BootId, versions};
 use capsid_protocol::network;
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
-use super::{Checkpoint, cleanup, command::{self, Namespace}, daemons::{self, Daemon, Kind}, policy, preflight, protection, slots::{self, SLOTS}, uplink};
-use capsid_attempt::network::NetworkOptions;
-use capsid_error::{Error, Result};
-use capsid_attempt::private_network;
+use super::{
+    Checkpoint, cleanup,
+    command::{self, Namespace},
+    daemons::{self, Daemon, Kind},
+    policy, preflight, protection,
+    slots::{self, SLOTS},
+    uplink,
+};
 
 pub const PROXY_STOP: &str = "proxy-stop.json";
 

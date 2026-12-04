@@ -1,5 +1,6 @@
 use std::{fs, num::NonZeroU64};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     NodeId, ObservedState, OperationKind, RequestId,
@@ -8,9 +9,11 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use crate::controller::remote_logs::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, small_spec}};
+use crate::{
+    NewInstance,
+    controller::remote_logs::*,
+    testing::{self, Result, small_spec},
+};
 
 fn completion(text: &str) -> Result<Completion> {
     let mut application = RetainedLog::default();

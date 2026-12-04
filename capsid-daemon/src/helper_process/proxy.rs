@@ -6,22 +6,22 @@ use std::{
     time::Duration,
 };
 
+use capsid_attempt::network::NetworkOptions;
 use capsid_egress::{
     gateway::{self, Authority as _, Listeners},
     grants::Action,
     resolver::{LiveProtection, Resolver},
 };
+use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use capsid_model::{AttemptId, RequestId};
+use capsid_network::{self as netns, PROXY_STOP, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
 
 use super::LocalAuthority;
-use capsid_error::{Error, Result};
-use capsid_network::{self as netns, PROXY_STOP, protection};
-use capsid_attempt::network::NetworkOptions;
 
 const MAX_DESCRIPTORS: u64 = 512;
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(25);

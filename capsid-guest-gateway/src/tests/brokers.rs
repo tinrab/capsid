@@ -1,11 +1,18 @@
+use capsid_authority::Authority;
 use capsid_egress::{
     access::{BrokerRoute, Definition, Destination, Limits},
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
-use capsid_authority::Authority;
-use capsid_store::{NewInstance, testing::{Result, egress::{Fixture, fixture}, spec}};
+use capsid_store::{
+    NewInstance,
+    testing::{
+        Result,
+        egress::{Fixture, fixture},
+        spec,
+    },
+};
 
 use super::*;
 

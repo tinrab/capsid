@@ -9,6 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_disk::{Disk, DiskLease};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout, systemd};
 use capsid_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
@@ -22,10 +26,6 @@ use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib};
-use capsid_disk::{Disk, DiskLease};
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
     capsid_protocol::copy::MAX_BYTES

@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     PublishedPort, WorkloadId,
@@ -17,7 +18,6 @@ use super::{
     http,
     wire::{self, Snapshot},
 };
-use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

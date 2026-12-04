@@ -15,13 +15,13 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::ContentDigest;
+use capsid_worker_journal::COLLECTION_BATCH;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
     ControllerStore, StoreError, authority::Transaction, find_instance, put_instance, records,
 };
-use capsid_worker_journal::COLLECTION_BATCH;
 
 const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.spec.image') FROM instances

@@ -1,11 +1,11 @@
 use std::{fs, path::Path};
 
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::Category;
 
 use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
-use capsid_error::{Error, Result};
-use capsid_attempt::SupervisorConfig;
 
 pub fn reserve(root: &Path, additional: u64) -> Result<()> {
     let directory = root.join("checkpoints");

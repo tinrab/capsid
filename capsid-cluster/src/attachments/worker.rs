@@ -8,10 +8,18 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::{
+    self as attachment, AttachmentPoll, Failure, Operation, Ticket, direct::Handshake,
+    workspace::NODE_LIMIT,
+};
+use capsid_attempt::{Snapshot, SupervisorConfig};
+use capsid_cluster_protocol::{Claim, Route};
+use capsid_error::{Error, Result};
 use capsid_host::{
     IgnoreNotFound, StateLayout, diagnostic,
     net::{self, write_frame},
 };
+use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::{Role, WorkerSession},
@@ -20,22 +28,20 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
-use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::{Channel, DeadlineStream};
+use capsid_worker::management::transfer;
+use capsid_worker_journal::WorkerJournal;
+use capsid_workspace_host::{data, storage};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use capsid_attachment::{AttachmentPoll, Failure, direct::Handshake};
-use capsid_attachment::{self as attachment, Operation, Ticket, workspace::NODE_LIMIT};
-use crate::{polling::{SessionPoller, SessionWork}, enrolled::ManagementHandle};
-use capsid_workspace_host::{data, storage};
-use capsid_worker::management::transfer;
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::{Claim, Route};
-use capsid_attempt::{Snapshot, SupervisorConfig};
-use capsid_error::{Error, Result};
+use crate::{
+    attachments::direct_worker,
+    enrolled::ManagementHandle,
+    polling::{SessionPoller, SessionWork},
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -63,8 +69,8 @@ impl Attachments {
         }
     }
 
-    pub fn direct(&self, management: ManagementHandle) -> crate::attachments::direct_worker::Context {
-        crate::attachments::direct_worker::Context {
+    pub fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
+        direct_worker::Context {
             current: self.poller.subscribe(),
             management,
         }
@@ -450,9 +456,7 @@ async fn serve(
     answer(root, session, ticket, channel, management).await
 }
 
-pub async fn answer<
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
->(
+pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
     root: &Path,
     session: WorkerSession,
     ticket: Ticket,

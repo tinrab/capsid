@@ -13,13 +13,16 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
-use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::{Channel, ManagementRuntime};
+use capsid_worker_journal::WorkerJournal;
 use tokio_util::sync::CancellationToken;
 
-use capsid_error::{Error, Result};
 use capsid_artifact::image;
-use capsid_worker::{management::{self, Controller}, Worker};
+use capsid_error::{Error, Result};
+use capsid_worker::{
+    Worker,
+    management::{self, Controller},
+};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -59,7 +62,7 @@ impl Owner {
     }
 }
 
-pub(super) struct Status {
+pub(crate) struct Status {
     pub guest: management::State,
     pub confirmed: bool,
 }
@@ -186,14 +189,14 @@ impl Session {
     }
 }
 
-pub(super) struct Coordinator {
+pub(crate) struct Coordinator {
     jobs: Controller,
     owners: HashMap<AttemptId, Owner>,
     recovered: HashSet<AttemptId>,
 }
 
 impl Coordinator {
-    pub(super) fn shutdown(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) {
+    pub(crate) fn shutdown(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) {
         for owner in self.owners.values() {
             owner.cancel.cancel();
         }
@@ -226,7 +229,7 @@ impl Coordinator {
         }
     }
 
-    pub(super) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
+    pub(crate) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
         let jobs = Controller::open(
             &worker.root,
             worker.mode,
@@ -284,7 +287,7 @@ impl Coordinator {
         })
     }
 
-    pub(super) fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         message: Message,
         worker: &mut Worker,
@@ -347,7 +350,7 @@ impl Coordinator {
         let _ = message.reply.send(result);
     }
 
-    pub(super) fn poll(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) -> Result<()> {
+    pub(crate) fn poll(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) -> Result<()> {
         let intents = journal.list_management_intents()?;
         let mut failed = None;
         for intent in &intents {

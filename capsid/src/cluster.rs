@@ -7,12 +7,15 @@ use std::{
     time::Duration,
 };
 
-use capsid_cluster_protocol::{sessions::{Availability, Node}, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest};
-use capsid_membership::peers::{BindRequest, Binding, ReplaceRequest};
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
-use capsid_error::{Error, Result};
+use capsid_authority::ControllerStatus;
 use capsid_client::Client;
+use capsid_cluster_protocol::{
+    Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest,
+    sessions::{Availability, Node},
+};
+use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info};
+use capsid_membership::peers::{BindRequest, Binding, ReplaceRequest};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},
@@ -20,7 +23,7 @@ use capsid_model::{
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::{ForgetRequest, LostWorker},
 };
-use capsid_authority::ControllerStatus;
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use clap::Subcommand;
 
 use crate::{
@@ -188,7 +191,8 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             .await?
         }
         Command::Relays => {
-            let relays: Vec<capsid_cluster_registry::relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
+            let relays: Vec<capsid_cluster_registry::relay::Inspection> =
+                client.get(route::CLUSTER_RELAYS).await?;
             output::describe(json, &relays)?;
         }
         Command::Inspect => {

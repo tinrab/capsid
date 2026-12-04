@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{PublisherDir, StateLayout};
 use capsid_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
@@ -23,9 +26,6 @@ use super::{
     tcp::TcpPorts,
     wire::{self, ConnectionMetrics, Snapshot},
 };
-use capsid_error::{Error, Result};
-use capsid_fault as fault;
-use capsid_attempt::SupervisorConfig;
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -35,11 +35,7 @@ const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
 
 // Serves one workload's published ports until `stop.json` appears. `remotes`
 // opens the routes to attempts on other workers.
-pub fn serve_publisher(
-    root: &Path,
-    id: WorkloadId,
-    remotes: &dyn RemoteConnector,
-) -> Result<()> {
+pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnector) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = root.publisher(id);
     capsid_host::private_directory(&dir)?;

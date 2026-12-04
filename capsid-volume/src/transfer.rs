@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_checkpoint::inspect_artifact;
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     AttemptId, BackupId, VolumeId,
@@ -12,11 +14,11 @@ use capsid_model::{
     versions,
     volume::{Source, Volume, backup::Backup},
 };
+use capsid_transfer::{
+    Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload,
+};
 use serde::{Deserialize, Serialize};
 
-use capsid_transfer::{Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload};
-use capsid_error::{Error, Result};
-use capsid_checkpoint::inspect_artifact;
 use super::{directory as volume_directory, provision};
 
 const DATA: &str = "data.ext4";

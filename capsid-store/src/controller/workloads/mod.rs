@@ -13,19 +13,21 @@ use capsid_model::{
     restart::Origin,
     workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
+use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
 pub use deploy::deploy_with_source;
 pub use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target,
-    authority::Transaction,
-    receipts::{self, RequestKind},
-    records,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target,
+        authority::Transaction,
+        receipts::{self, RequestKind},
+        records,
+    },
+    named::{self, Named},
 };
-use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w

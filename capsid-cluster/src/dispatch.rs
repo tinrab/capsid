@@ -6,7 +6,16 @@ use std::{
     sync::Arc,
 };
 
+use capsid_artifact::image;
+use capsid_attachment::{self as attachment, Access, Broker, Target, direct, workspace::Source};
+use capsid_bundle as bundle;
+use capsid_cluster_protocol::CHUNK_BYTES;
+use capsid_cluster_registry::{Registry, Worker};
+use capsid_controller::{Context, Request};
+use capsid_database::StoreError;
 use capsid_egress::grants::{self, Handle};
+use capsid_error::{Error, Result};
+use capsid_guest_gateway::{self as guest, GuestReply, calls};
 use capsid_host::{
     StateLayout,
     secret::{self, HostKey},
@@ -27,30 +36,18 @@ use capsid_model::{
         remote::{self, Snapshot},
     },
 };
-use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, ManagementLease};
-use capsid_database::StoreError;
 use capsid_placement::node::{Capability, Report};
+use capsid_protocol::ContentDigest;
+use capsid_proxy::routes as proxy_routes;
+use capsid_store::{ControllerStore, ManagementLease};
+use capsid_template::transfer;
+use capsid_transfer::{Part, Step, checkpoint as checkpoints};
+use capsid_volume::transfer as volumes;
+use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use capsid_attachment::direct;
 use super::{egress_authority, private_services, secret_environment, workspaces};
-use capsid_guest_gateway::calls;
-use capsid_proxy::routes as proxy_routes;
-use capsid_cluster_registry::{Registry, Worker};
-use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
-use capsid_controller::{Context, Request};
-use capsid_guest_gateway::{self as guest, GuestReply};
-use capsid_workspace_host::data;
-use capsid_template::transfer;
-use capsid_volume::transfer as volumes;
-use capsid_transfer::{Part, Step, checkpoint as checkpoints};
-use capsid_bundle as bundle;
-use capsid_artifact::image;
-use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_error::{Error, Result};
-
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,7 +290,12 @@ impl Request for WorkspaceDataCheck {
             ));
         }
 
-        capsid_attachment::workspace::authorize(context.store, self.source, Some(self.node), false)?;
+        capsid_attachment::workspace::authorize(
+            context.store,
+            self.source,
+            Some(self.node),
+            false,
+        )?;
         Ok(())
     }
 }
@@ -357,18 +359,19 @@ fn execute(worker: Worker<'_>, call: Call, secret_key: Option<&HostKey>) -> Resu
         Call::WorkspaceData(request) => workspaces::execute(worker, request).map(Reply::Plan),
         Call::PrivateServices(request) => private_services::execute(worker, request),
         Call::Guest(request) => guest(worker, request).map(Reply::Guest),
-        Call::SecretEnvironment(request) => secret_environment(worker, request, secret_key)
-            .map(Reply::Bytes),
+        Call::SecretEnvironment(request) => {
+            secret_environment(worker, request, secret_key).map(Reply::Bytes)
+        }
         Call::DirectAttachment { request, broker } => {
             direct_attachment(worker, &request, &broker).map(Reply::Direct)
         }
-        Call::ProxyRoutes(request) => proxy_routes::execute(worker, request)
-            .map(|snapshot| Reply::Routes(Box::new(snapshot))),
+        Call::ProxyRoutes(request) => {
+            proxy_routes::execute(worker, request).map(|snapshot| Reply::Routes(Box::new(snapshot)))
+        }
         Call::ProxyClose(request) => {
             proxy_routes::close(worker.registry, worker.peer, request).map(Reply::Released)
         }
-        Call::Poll(request) => poll(worker, *request)
-            .map(|polled| Reply::Polled(Box::new(polled))),
+        Call::Poll(request) => poll(worker, *request).map(|polled| Reply::Polled(Box::new(polled))),
         Call::Asset(Artifact::Image(request)) => asset(worker, &request).map(Reply::Bytes),
         Call::Asset(Artifact::Bundle(request)) => bundle(worker, &request).map(Reply::Bytes),
         Call::Asset(Artifact::Template(request)) => template(worker, &request).map(Reply::Bytes),
@@ -443,10 +446,9 @@ fn direct_attachment(
         epoch,
         ..
     } = worker;
-    let (target, access, plan) =
-        registry.with_execution(peer, request.session, epoch, |_| {
-            broker.direct_target(request)
-        })?;
+    let (target, access, plan) = registry.with_execution(peer, request.session, epoch, |_| {
+        broker.direct_target(request)
+    })?;
     let closing = matches!(request.action, direct::Action::Close);
     registry.with_attachment_execution(
         peer,
@@ -667,8 +669,7 @@ fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8>> {
         match store.find_volume(request.volume)?.source {
             Some(volume::Source::Volume { id }) => {
                 let source = store.volume_import(id, node)?;
-                if source.moving.as_ref().map(|moving| moving.export)
-                    != Some(volume::Export::Ready)
+                if source.moving.as_ref().map(|moving| moving.export) != Some(volume::Export::Ready)
                 {
                     return Err(Error::busy(
                         "the moving volume is still being exported to the controllers",
@@ -699,14 +700,13 @@ fn upload(worker: Worker<'_>, request: Upload) -> Result<Vec<u8>> {
         ..
     } = worker;
     let node = request.session.node;
-    let finished = registry.with_execution(peer, request.session, epoch, |_| match request
-        .subject
-    {
-        Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
-        Subject::Template { id } => receive_template(root, store, node, id, request.step),
-        Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
-        Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
-    })?;
+    let finished =
+        registry.with_execution(peer, request.session, epoch, |_| match request.subject {
+            Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
+            Subject::Template { id } => receive_template(root, store, node, id, request.step),
+            Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
+            Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
+        })?;
     Ok(serde_json::to_vec(&finished)?)
 }
 

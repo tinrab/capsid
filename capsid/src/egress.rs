@@ -1,11 +1,11 @@
 use std::{fs::File, path::PathBuf, process::ExitCode};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_egress::{
     access::{Definition, Entry, PutRequest, RemoveRequest},
     grants::{Grant, Inspection, OperationFilter, OperationPage},
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, Validate,
     api::route,

@@ -1,3 +1,5 @@
+use capsid_authority::Authority;
+use capsid_controller::Core;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Handle, Issue, Scope, Target},
@@ -8,18 +10,15 @@ use capsid_model::{
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
-use capsid_authority::Authority;
 use capsid_store::{NewInstance, Placement, controller::failure::WorkerPresence};
 
 use super::*;
-use capsid_controller::Core;
 
 #[cfg(feature = "fault-injection")]
 use capsid_model::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
 use std::{path::PathBuf, slice};
-
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

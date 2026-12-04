@@ -2,11 +2,15 @@ use std::{
     fs,
     ops::ControlFlow,
     path::Path,
-
     thread,
     time::{Duration, Instant},
 };
 
+use capsid_attempt::{DEADLINE_FILE, ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_bundle as bundle;
+use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
@@ -15,18 +19,16 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
+use capsid_network::NetworkLease;
 use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
+use capsid_publication::TcpPorts;
 use capsid_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use super::{boot::{Attempt, instance_directory}, snapshot::{self, Failure, Use}, startup};
-use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
-use capsid_bundle as bundle;
-use capsid_attempt::DEADLINE_FILE;
-use capsid_publication::TcpPorts;
-use capsid_network::NetworkLease;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
+use super::{
+    boot::{Attempt, instance_directory},
+    snapshot::{self, Failure, Use},
+    startup,
+};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(2);

@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::{lock, net};
 use capsid_model::{
     AttemptId, PublishedPort,
@@ -31,7 +32,6 @@ use super::{
     listener::{self, ServerThread},
     routing::{Endpoint, Routing},
 };
-use capsid_error::{Error, Result};
 
 type Clock = Arc<Mutex<Instant>>;
 

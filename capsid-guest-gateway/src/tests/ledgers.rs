@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use capsid_database::StoreError;
+use capsid_error::Error;
 use capsid_host::Categorized;
 use capsid_model::{
     AttemptId, Category, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId,
@@ -10,12 +12,13 @@ use capsid_model::{
     },
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, NewInstance, testing::{Result, store, valid_name}};
-use capsid_database::StoreError;
+use capsid_store::{
+    ControllerStore, NewInstance,
+    testing::{Result, store, valid_name},
+};
 use serde_json::{Value, json};
 
 use super::*;
-use capsid_error::Error;
 
 fn conflicted<E: Categorized>(result: std::result::Result<LedgerReply, E>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)

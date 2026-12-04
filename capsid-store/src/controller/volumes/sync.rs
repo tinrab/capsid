@@ -7,10 +7,15 @@ use capsid_model::{
         remote::{self as protocol, Snapshot},
     },
 };
-
-use crate::controller::volumes::{ControllerStore, StoreError, management_reservations, records, reservations};
-use capsid_placement::{node::Report, reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB}};
+use capsid_placement::{
+    node::Report,
+    reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
+};
 use capsid_worker_journal::volumes::compatible;
+
+use crate::controller::volumes::{
+    ControllerStore, StoreError, management_reservations, records, reservations,
+};
 
 const PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";

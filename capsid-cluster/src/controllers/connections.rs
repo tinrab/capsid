@@ -6,6 +6,8 @@ use std::{
     time::Duration,
 };
 
+use capsid_cluster_protocol::{BODY_LIMIT, HttpError, Route, Traffic};
+use capsid_error::{Error, Result};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_raft::{
@@ -23,9 +25,6 @@ use serde::Serialize;
 use tokio_rustls::TlsConnector;
 
 use super::{controller_address, peer_info};
-use capsid_cluster_protocol::{HttpError, Route, Traffic};
-use capsid_cluster_protocol::BODY_LIMIT;
-use capsid_error::{Error, Result};
 
 type Sender = SendRequest<Full<Bytes>>;
 
@@ -131,7 +130,8 @@ impl ControllerConnections {
         let issued = self.credentials(identity)?;
         let config = Arc::new(capsid_identity::client(&info, Some(issued.credentials()))?);
         let stream =
-            capsid_cluster_protocol::connect(&self.root, &info, info.primary()?, Traffic::Control).await?;
+            capsid_cluster_protocol::connect(&self.root, &info, info.primary()?, Traffic::Control)
+                .await?;
         let name = ServerName::IpAddress(address.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))
@@ -171,26 +171,30 @@ async fn exchange(
     route: Route,
     body: Bytes,
 ) -> Result<(Sender, StatusCode, Bytes)> {
-    capsid_host::with_deadline(capsid_cluster_protocol::REQUEST_TIMEOUT, "controller request", async {
-        sender.ready().await.map_err(HttpError::from)?;
-        let request = Request::builder()
-            .method(route.method())
-            .uri(route.path())
-            .header("host", "capsid-cluster")
-            .header("content-type", "application/json")
-            .body(Full::new(body))
-            .map_err(HttpError::from)?;
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(HttpError::from)?;
-        let status = response.status();
-        let bytes = Limited::new(response.into_body(), route.response_limit())
-            .collect()
-            .await
-            .map_err(HttpError::Body)?
-            .to_bytes();
-        Ok::<_, Error>((sender, status, bytes))
-    })
+    capsid_host::with_deadline(
+        capsid_cluster_protocol::REQUEST_TIMEOUT,
+        "controller request",
+        async {
+            sender.ready().await.map_err(HttpError::from)?;
+            let request = Request::builder()
+                .method(route.method())
+                .uri(route.path())
+                .header("host", "capsid-cluster")
+                .header("content-type", "application/json")
+                .body(Full::new(body))
+                .map_err(HttpError::from)?;
+            let response = sender
+                .send_request(request)
+                .await
+                .map_err(HttpError::from)?;
+            let status = response.status();
+            let bytes = Limited::new(response.into_body(), route.response_limit())
+                .collect()
+                .await
+                .map_err(HttpError::Body)?
+                .to_bytes();
+            Ok::<_, Error>((sender, status, bytes))
+        },
+    )
     .await?
 }

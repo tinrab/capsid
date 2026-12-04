@@ -1,12 +1,12 @@
 use std::{fmt::Display, path::Path};
 
+use capsid_database::{StoreError, records, schema};
 use capsid_host::{FileKind, file_kind};
 use capsid_model::{Attempt, Instance, versions, volume::Volume, worker::WorkerRecord};
 use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
 
 use crate::ManagementLease;
-use capsid_database::{StoreError, records, schema};
 
 const ATTEMPT_HISTORY: &str = "SELECT id,record FROM attempt_history";
 

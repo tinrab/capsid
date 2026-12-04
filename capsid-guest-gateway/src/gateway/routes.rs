@@ -7,6 +7,8 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
+use capsid_authority::commits::MAX_READ_WAIT;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
@@ -23,7 +25,6 @@ use capsid_protocol::{
     ContentDigest, ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
 };
-use capsid_authority::commits::MAX_READ_WAIT;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
@@ -31,7 +32,6 @@ use super::{
     ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, LEASE_HEADER,
     MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
-use capsid_error::{Error, Result};
 use crate::{Broker, Child, ChildCommand, ChildLogs};
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
@@ -97,7 +97,7 @@ struct CommandStatus {
     command: ChildCommand,
 }
 
-pub(super) fn router(context: Arc<Context>) -> Router {
+pub(crate) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
         .route("/result", post(result))

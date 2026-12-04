@@ -1,7 +1,7 @@
+use capsid_database::StoreError;
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
-use capsid_database::StoreError;
 use crate::testing::{self, Result};
 
 #[test]

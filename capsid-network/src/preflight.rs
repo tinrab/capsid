@@ -1,7 +1,8 @@
 use std::{fs, os::unix::fs::MetadataExt};
 
-use super::Uplink;
 use capsid_error::{Error, Result};
+
+use super::Uplink;
 
 const CAP_NET_ADMIN: u32 = 12;
 const CAP_SYS_ADMIN: u32 = 21;

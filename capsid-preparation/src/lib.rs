@@ -20,18 +20,22 @@ use std::{
 
 use assets::Assets;
 pub use cache::ConversionKey;
-use capsid_host::{PreparationDir, StateLayout, systemd};
+use capsid_artifact::Roots;
+use capsid_attempt::ProcessState;
+use capsid_error::{Error, Result};
+use capsid_host::{HostMemory, PreparationDir, StateLayout, systemd};
 use capsid_image::MAX_SOURCE_BYTES;
+use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RequestId, Runtime, RuntimeMode,
     time::BootId, versions, worker::CleanupState,
 };
+use capsid_placement::reservation::Reservations;
 use capsid_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
-use capsid_image_catalog::{ImageCatalog, ImageTransaction};
-use capsid_placement::reservation::Reservations;
+use capsid_task::{Invocation, Task};
 use capsid_vmm::{Drivers, ManagementRuntime};
 pub use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
@@ -40,12 +44,6 @@ pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
 };
 use serde::{Deserialize, Serialize};
-
-use capsid_error::{Error, Result};
-use capsid_task::{Invocation, Task};
-use capsid_host::HostMemory;
-use capsid_artifact::Roots;
-use capsid_attempt::ProcessState;
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -497,10 +495,7 @@ impl Controller {
         Ok(roots)
     }
 
-    pub fn eviction_candidates(
-        &self,
-        images: &[ContentDigest],
-    ) -> Result<Vec<PreparationId>> {
+    pub fn eviction_candidates(&self, images: &[ContentDigest]) -> Result<Vec<PreparationId>> {
         Ok(self
             .jobs()?
             .into_iter()
@@ -511,10 +506,7 @@ impl Controller {
             .collect())
     }
 
-    pub fn newer_cache_roots(
-        &self,
-        evicted: &[PreparationId],
-    ) -> Result<Vec<ContentDigest>> {
+    pub fn newer_cache_roots(&self, evicted: &[PreparationId]) -> Result<Vec<ContentDigest>> {
         Ok(self
             .jobs()?
             .into_iter()

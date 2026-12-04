@@ -1,20 +1,12 @@
 pub mod client;
-pub mod route;
 pub mod relay;
+pub mod route;
 pub mod sessions;
 
-pub use client::{any_controller, attachment_connect, connect_worker, request, request_bytes};
-pub use route::{Audience, Route, Traffic};
-
-use std::{
-    error::Error as StdError,
-    fs,
-    net::SocketAddr,
-    path::Path,
-    time::Duration,
-};
+use std::{error::Error as StdError, fs, net::SocketAddr, path::Path, time::Duration};
 
 use capsid_client::Attachment;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_identity::{Certificate, ControlTransport, Info, private_read};
 use capsid_model::{
@@ -23,13 +15,13 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_p2p::PeerId;
-use capsid_protocol::ContentDigest;
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::ContentDigest;
+pub use client::{any_controller, attachment_connect, connect_worker, request, request_bytes};
+pub use route::{Audience, Route, Traffic};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use uuid::Uuid;
-
-use capsid_error::{Error, Result};
 
 pub const BODY_LIMIT: usize = 32 * 1024;
 
@@ -274,4 +266,3 @@ pub struct Claim {
     pub session: WorkerSession,
     pub ticket: Uuid,
 }
-

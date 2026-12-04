@@ -1,3 +1,4 @@
+use capsid_database::StoreError;
 use capsid_model::{
     JobGroupId, ProjectId, RequestId, Valid,
     job::group::{self, Group, State},
@@ -6,12 +7,14 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::job_groups::{
-    INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
-    workloads,
+use crate::{
+    ControllerStore,
+    controller::job_groups::{
+        INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
+        workloads,
+    },
+    receipts::RequestKind,
 };
-use crate::{ControllerStore, receipts::RequestKind};
-use capsid_database::StoreError;
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 

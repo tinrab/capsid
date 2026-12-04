@@ -1,21 +1,27 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
+use capsid_cluster_protocol::Route;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_identity::private_read;
+use capsid_membership::{
+    self as membership, Renewer,
+    p2p::{Network, PeerTraffic},
+};
 use capsid_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
     cluster::Role, time::BootId, versions,
 };
 use capsid_protocol::reason;
+use capsid_publication::{
+    TcpPorts,
+    routing::{Backends, Endpoint, Routing, Upstream},
+};
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
 use crate::ingress::{self, Remote};
-use capsid_membership::{self as membership, Renewer, p2p::{Network, PeerTraffic}};
-use capsid_cluster_protocol::Route;
-use capsid_publication::{TcpPorts, routing::{Backends, Endpoint, Routing, Upstream}};
-use capsid_error::{Error, Result};
 
 const STATUS: &str = "proxy-status.json";
 

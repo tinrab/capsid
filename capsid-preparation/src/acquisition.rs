@@ -1,6 +1,9 @@
 use std::path::Path;
 
+use capsid_artifact::Roots;
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
+use capsid_image_catalog::pulls::PullJournal;
 use capsid_model::{
     Category, PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
     run::{RunSource, RunStage},
@@ -8,11 +11,11 @@ use capsid_model::{
 };
 use capsid_protocol::image::FailureCategory;
 use capsid_store::ControllerStore;
-use capsid_image_catalog::pulls::PullJournal;
 
-use capsid_error::{Error, Result};
-use crate::{Availability, Preparation, PreparedRecord, pull::{self, PullOperation, PullRequest}};
-use capsid_artifact::Roots;
+use crate::{
+    Availability, Preparation, PreparedRecord, State,
+    pull::{self, PullOperation, PullRequest},
+};
 
 // Where a run or a workload revision stands in getting its prepared image.
 pub enum Progress<T> {
@@ -114,21 +117,15 @@ fn pulled(pull: &PullOperation) -> Result<Progress<PreparationId>> {
 // Returns the prepared image once its preparation is ready and still cached.
 pub fn prepared(preparation: Preparation) -> Result<Progress<Box<PreparedRecord>>> {
     match preparation.state {
-        crate::State::Ready { image, .. }
-            if preparation.availability == Availability::Available =>
-        {
+        State::Ready { image, .. } if preparation.availability == Availability::Available => {
             Ok(Progress::Ready(image))
         }
-        crate::State::Queued | crate::State::Preparing { .. } => {
-            Ok(Progress::Waiting(RunStage::Preparing))
-        }
-        crate::State::Failed { reason, category } => {
-            Err(failed(category, "image preparation", &reason))
-        }
-        crate::State::Unknown { reason } => Err(Error::internal(format!(
+        State::Queued | State::Preparing { .. } => Ok(Progress::Waiting(RunStage::Preparing)),
+        State::Failed { reason, category } => Err(failed(category, "image preparation", &reason)),
+        State::Unknown { reason } => Err(Error::internal(format!(
             "image preparation is unavailable: {reason}"
         ))),
-        crate::State::Ready { .. } => Err(Error::conflict(
+        State::Ready { .. } => Err(Error::conflict(
             "image preparation was evicted from the cache; use a fresh pull or import request",
         )),
     }
@@ -184,7 +181,7 @@ fn protect(
     if let Some(id) = preparation {
         let prepared = images.get(id)?;
         roots.preparations.push((prepared.id, prepared.attempt));
-        if let crate::State::Ready { image, .. } = prepared.state {
+        if let State::Ready { image, .. } = prepared.state {
             roots.images.insert(image.id);
         }
     }

@@ -1,11 +1,16 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
+use capsid_attachment::{
+    Broker, Operation, Target,
+    workspace::{Source, authorize, check_destination, denied},
+};
 use capsid_client::Attachment;
+use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::NodeId;
+use capsid_placement::node::Capability;
 use capsid_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use capsid_store::ControllerStore;
-use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -15,10 +20,6 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-
-use capsid_attachment::{Broker, Operation, Target};
-use capsid_attachment::workspace::{Source, authorize, check_destination, denied};
-use capsid_error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 

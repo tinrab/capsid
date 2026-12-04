@@ -59,22 +59,14 @@ pub fn values<T: rusqlite::types::FromSql>(
         .collect::<Result<_, _>>()?)
 }
 
-pub fn count(
-    connection: &Connection,
-    sql: &str,
-    params: impl Params,
-) -> Result<u64, StoreError> {
+pub fn count(connection: &Connection, sql: &str, params: impl Params) -> Result<u64, StoreError> {
     let count: i64 = connection
         .prepare_cached(sql)?
         .query_row(params, |row| row.get(0))?;
     u64::try_from(count).map_err(|_| StoreError::corrupt("negative row count"))
 }
 
-pub fn exists(
-    connection: &Connection,
-    sql: &str,
-    params: impl Params,
-) -> Result<bool, StoreError> {
+pub fn exists(connection: &Connection, sql: &str, params: impl Params) -> Result<bool, StoreError> {
     Ok(connection
         .prepare_cached(sql)?
         .query_row(params, |row| row.get(0))?)

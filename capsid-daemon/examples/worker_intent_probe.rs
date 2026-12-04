@@ -3,15 +3,15 @@ use std::{
     path::PathBuf,
 };
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId,
     execution::Delivery,
 };
-use capsid_authority::Authority;
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::Channel;
+use capsid_worker_journal::WorkerJournal;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

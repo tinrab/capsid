@@ -1,7 +1,7 @@
 use std::{io::Write, process::ExitCode, time::Duration};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, NodeId, Runtime, Validate,
     api::route,

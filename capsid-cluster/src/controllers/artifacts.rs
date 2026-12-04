@@ -6,6 +6,14 @@ use std::{
     time::Duration,
 };
 
+use capsid_artifact::{
+    ArtifactCache, ManifestSpec, WriterKind,
+    image::{file_digest, import_manifest, transfer_objects},
+};
+use capsid_authority::{Authority, ReplicatedConnection};
+use capsid_bundle as bundle;
+use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::Identity;
 use capsid_model::{
@@ -15,19 +23,14 @@ use capsid_model::{
     volume::backup,
 };
 use capsid_protocol::{ContentDigest, ErrorReport};
-use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_store::{ControllerStore, referenced_images};
+use capsid_template::transfer;
+use capsid_transfer::{Part, checkpoint as checkpoints};
+use capsid_volume::transfer as volumes;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::ControllerConnections;
-use capsid_bundle as bundle;
-use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_template::transfer;
-use capsid_volume::transfer as volumes;
-use capsid_transfer::{Part, checkpoint as checkpoints};
-use capsid_artifact::{image::{file_digest, import_manifest, transfer_objects}, ArtifactCache, ManifestSpec, WriterKind};
-use capsid_error::{Error, Result};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -116,11 +119,7 @@ pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub async fn run(
-    root: PathBuf,
-    authority: Authority,
-    connections: Arc<ControllerConnections>,
-) {
+pub async fn run(root: PathBuf, authority: Authority, connections: Arc<ControllerConnections>) {
     let mut last = None;
     loop {
         let error = replicate(&root, &authority, &connections)

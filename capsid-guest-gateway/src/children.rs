@@ -1,7 +1,12 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+use capsid_attachment::{
+    Broker, Operation, Target, result,
+    selection::{Purpose, Selection, select},
+};
+use capsid_attempt::logs::local;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-
 use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,
@@ -10,14 +15,10 @@ use capsid_model::{
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use capsid_store::{ChildDefinition, ControllerStore};
+use capsid_workload::{controller::inspect, sources::template_source};
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
-use capsid_attachment::selection::{Purpose, Selection, select};
-use capsid_attempt::logs::local;
-use capsid_workload::{controller::inspect, sources::template_source};
-use capsid_attachment::{Broker, Operation, Target, result};
-use capsid_error::{Error, Result};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 

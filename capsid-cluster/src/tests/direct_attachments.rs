@@ -1,35 +1,35 @@
 use std::{
     net::IpAddr,
     num::NonZeroU64,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use capsid_host::net::{read_frame, write_frame};
-use capsid_identity::{PeerDigest, SigningRequest};
-use capsid_model::{
-    AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, logs::LogStream,
-    time::UnixMillis, versions,
-};
-use capsid_placement::node::{Capability, NodeAddress};
-
-use capsid_attachment::direct::*;
-use capsid_attachment::MAX_STREAMS_PER_NODE;
-use crate::testing::Cluster;
-
-use std::{sync::Arc, time::Instant};
-
-use capsid_attachment::{Broker, Operation, Target};
+use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
 use capsid_cluster_protocol::relay::Plan;
 use capsid_error::Error;
-use capsid_identity::ScopedGrant;
+use capsid_host::net::{read_frame, write_frame};
+use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::{p2p, peers};
-use capsid_model::{ClusterId, NodeId, cluster::WorkerSession};
+use capsid_model::{
+    AgentId, AgentTag, AttemptId, Category, ClusterId, InstanceId, NodeId,
+    cluster::{Role, WorkerSession},
+    logs::LogStream,
+    time::UnixMillis,
+    versions,
+};
+use capsid_placement::node::{Capability, NodeAddress};
 use uuid::Uuid;
 
+use crate::testing::Cluster;
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-use capsid_store::testing::reporting;
+
 use capsid_error as error;
+use capsid_store::testing::reporting;
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {

@@ -63,12 +63,7 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
 // The stored stream frames every entry, so it is longer than the content.
 pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
 
-pub fn read_chunk(
-    root: &Path,
-    id: &ContentDigest,
-    offset: u64,
-    limit: usize,
-) -> Result<Vec<u8>> {
+pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
     let mut file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
     if offset > file.metadata()?.len() {
         return Err(Error::invalid("bundle offset exceeds its stream"));
@@ -161,12 +156,7 @@ pub fn check(root: &Path, mounts: &[Mount]) -> Result<()> {
 
 // Uploads a stored bundle through the guest copy port. The stored file is the
 // snapshot stream the guest expects, verified when it was stored.
-pub fn deliver(
-    channel: &Channel,
-    attempt: AttemptId,
-    root: &Path,
-    mount: &Mount,
-) -> Result<()> {
+pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount) -> Result<()> {
     let mut file =
         File::open(root.bundle(&mount.bundle)).map_err(|error| missing(&mount.bundle, error))?;
     let request = copy::Request {

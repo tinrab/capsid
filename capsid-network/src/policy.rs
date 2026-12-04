@@ -84,7 +84,6 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
         .join(", ")
 }
 
-
 pub(crate) struct Node<'a> {
     pub table: &'a str,
     pub owner: &'a str,

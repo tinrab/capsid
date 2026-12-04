@@ -4,11 +4,11 @@ use std::{
     path::Path,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity, versions};
 
 use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
-use capsid_error::{Error, Result};
 
 pub(crate) fn preparation_group(
     root: &Path,

@@ -1,3 +1,4 @@
+use capsid_database::{StoreError, records};
 use capsid_model::{
     Instance, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
@@ -9,12 +10,13 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::projects::{
-    ControllerStore,
-    quota::{self, MIB},
+use crate::controller::{
+    projects::{
+        ControllerStore,
+        quota::{self, MIB},
+    },
+    workloads::revision,
 };
-use capsid_database::{StoreError, records};
-use crate::controller::workloads::revision;
 
 // Children draw from their parent's budget, which the parent was charged for.
 const INSTANCES: &str = "

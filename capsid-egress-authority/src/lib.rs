@@ -9,6 +9,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_cluster_protocol::Route;
+use capsid_egress::{
+    gateway, grants as wire,
+    grants::{Handle, Scope},
+};
+use capsid_error::{Error, Result, retained_category};
+#[cfg(feature = "fault-injection")]
+use capsid_fault as fault;
+use capsid_host::{ServiceTask, net};
+use capsid_membership::load_membership;
+use capsid_model::{
+    AttemptId, Instance, InstanceId, PendingReason, ProcessIdentity,
+    time::BootId,
+    versions,
+    worker::{CleanupState, WorkerRecord},
+};
 use capsid_model::{
     api::route,
     cluster::{Role, WorkerSession},
@@ -20,6 +36,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Deserialize, Serialize};
 use tokio::{
     net::UnixStream,
     sync::{mpsc, oneshot},
@@ -27,26 +44,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
-
-use capsid_error::retained_category;
-#[cfg(feature = "fault-injection")]
-use capsid_fault as fault;
-use capsid_egress::{
-    gateway,
-    grants::{Handle, Scope},
-};
-use capsid_host::{ServiceTask, net};
-use capsid_model::{
-    AttemptId, Instance, InstanceId, PendingReason, versions,
-    worker::{CleanupState, WorkerRecord},
-};
-
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::Route;
-use capsid_egress::grants as wire;
-use capsid_model::{ProcessIdentity, time::BootId};
-use serde::{Deserialize, Serialize};
-use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -426,11 +423,14 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     }
 
     let path = request.uri().path().to_owned();
-    let bytes = Limited::new(request.into_body(), capsid_cluster_protocol::EGRESS_BODY_LIMIT)
-        .collect()
-        .await
-        .map_err(|_| unavailable())?
-        .to_bytes();
+    let bytes = Limited::new(
+        request.into_body(),
+        capsid_cluster_protocol::EGRESS_BODY_LIMIT,
+    )
+    .collect()
+    .await
+    .map_err(|_| unavailable())?
+    .to_bytes();
     let credential = path == route::EGRESS_CREDENTIAL;
     let action = match path.as_str() {
         route::EGRESS_LOCAL => Action::Account {

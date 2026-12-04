@@ -1,7 +1,6 @@
-use capsid_cluster_protocol::Renewal;
-
 use std::{net::SocketAddr, time::Duration};
 
+use capsid_cluster_protocol::Renewal;
 use capsid_identity::SigningRequest;
 use capsid_model::time::UnixMillis;
 

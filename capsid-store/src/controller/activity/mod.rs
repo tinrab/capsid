@@ -1,3 +1,4 @@
+use capsid_database::records::{decode, encode};
 use capsid_model::{
     ProjectId,
     access::{Principal, TokenId},
@@ -8,7 +9,6 @@ use capsid_model::{
 use rusqlite::params;
 
 use crate::controller::{ControllerStore, StoreError};
-use capsid_database::records::{decode, encode};
 
 // Which entries a reader sees; the API narrows it to what the caller's role
 // allows before the store runs it.

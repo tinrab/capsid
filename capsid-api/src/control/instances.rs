@@ -1,6 +1,16 @@
 use std::{num::NonZeroU16, path::PathBuf};
 
+use capsid_artifact::ArtifactCache;
+use capsid_attachment::{
+    self as attachment, Access, Target,
+    selection::{Purpose, Selection},
+};
+use capsid_attempt::SupervisorConfig;
+use capsid_cluster as cluster;
+use capsid_controller::{Context, InstanceUse, Request};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
+use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, PublishedPort, RequestId, TransferId,
@@ -8,21 +18,17 @@ use capsid_model::{
     management::{self as remote, Desired},
     run::{RunIntent, RunResponse},
 };
+use capsid_placement::node::Capability;
 use capsid_protocol::copy;
 use capsid_store::{NewInstance, Placement};
-use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
+use capsid_worker::{
+    self as worker,
+    admission::UploadAllocation,
+    management::{self, Disposal, staging},
+};
 
 use crate::GuestEndpoint;
-use capsid_cluster::{self as cluster};
-use capsid_attachment::selection::{Purpose, Selection};
-use capsid_job::runs;
-use capsid_controller::{Context, InstanceUse, Request};
-use capsid_worker::{self as worker, management::{self, Disposal, staging}, admission::UploadAllocation};
-use capsid_attachment::{self as attachment, Access, Target};
-use capsid_artifact::ArtifactCache;
-use capsid_attempt::SupervisorConfig;
-use capsid_error::{Error, Result};
 
 fn remote_attachment_guard(instance: &Instance) -> Result<()> {
     if instance.worker.is_some() {
@@ -460,7 +466,12 @@ fn run(
         && store.get_creation(request.request_id)?.is_none()
         && store.get_run_intent(request.request_id)?.is_none()
     {
-        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(
+            store,
+            root,
+            node,
+            &[Capability::Execution],
+        )?;
         cluster::egress_authority::require(store, root, node, request.run.launch.egress)?;
         if !request.run.launch.secret_environment.is_empty() {
             capsid_cluster_registry::placement::require_worker(
@@ -505,7 +516,12 @@ fn create(
 
     store.validate_private_attachment(request.spec.private_network.as_ref())?;
     if let Some(node) = request.worker {
-        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(
+            store,
+            root,
+            node,
+            &[Capability::Execution],
+        )?;
         cluster::egress_authority::require(store, root, node, request.spec.egress)?;
         if request.spec.private_network.is_some() {
             capsid_cluster_registry::placement::require_private_worker(store, root, node)?;
@@ -610,7 +626,12 @@ fn start(
     }
 
     if let Some(node) = instance.worker {
-        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(
+            store,
+            root,
+            node,
+            &[Capability::Execution],
+        )?;
         cluster::egress_authority::require(store, root, node, instance.spec.egress)?;
         if instance.spec.private_network.is_some() {
             capsid_cluster_registry::placement::require_private_worker(store, root, node)?;
@@ -741,13 +762,18 @@ fn stopped_remote_copy_target(
         ));
     }
 
-    let report = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
-        .into_iter()
-        .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
-        .ok_or_else(|| {
-            Error::conflict("stopped remote copy requires an online worker with management support")
-        })?
-        .report;
+    let report =
+        capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
+            .into_iter()
+            .find(|candidate| {
+                candidate.node == node && candidate.report.has(Capability::Management)
+            })
+            .ok_or_else(|| {
+                Error::conflict(
+                    "stopped remote copy requires an online worker with management support",
+                )
+            })?
+            .report;
     if !store.remote_restart_ready(instance)? {
         return Ok(CopyTarget::Waiting {
             instance: instance.id,

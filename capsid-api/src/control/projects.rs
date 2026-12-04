@@ -1,11 +1,11 @@
+use capsid_controller::{Context, Request};
+use capsid_error::{Error, Result};
 use capsid_model::{
     access::{Grant, Permission, Whoami},
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
 use crate::tokens::Caller;
-use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
 
 // A project token sees only its own project.
 fn visible(caller: &Caller, project: &Project) -> Result<()> {

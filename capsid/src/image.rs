@@ -1,11 +1,15 @@
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
-use capsid_error::{Error, Result};
-use capsid_preparation::{self as preparation, Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, pruning::{self, PruneOperation, PruneRequest}, pull::{self, PullOperation, PullRequest}};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
     api::{CacheUsage, ShareRequest, route},
+};
+use capsid_preparation::{
+    self as preparation, Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation,
+    pruning::{self, PruneOperation, PruneRequest},
+    pull::{self, PullOperation, PullRequest},
 };
 use clap::{Args, Subcommand};
 

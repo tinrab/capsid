@@ -1,3 +1,4 @@
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{ProjectId, RequestId, access::Principal};
 use capsid_protocol::ErrorReport;
@@ -5,7 +6,6 @@ use capsid_store::PoolAccess;
 use tokio::sync::oneshot;
 
 use super::Context;
-use capsid_error::{Error, Result};
 
 pub type Reply<T> = oneshot::Sender<Result<T>>;
 

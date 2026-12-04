@@ -1,9 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::api::RegistryLogin;
 use capsid_registry::RegistryClient;
-use capsid_authority::Authority;
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

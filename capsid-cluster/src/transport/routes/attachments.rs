@@ -1,5 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
+use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
+use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, HttpError, Route};
+use capsid_cluster_registry::Registry;
+use capsid_error::{Error, Result};
 use capsid_host::{
     diagnostic,
     net::{self, hop, read_frame},
@@ -17,17 +21,13 @@ use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 
 use super::parse;
-use capsid_attachment::{Access, Claimed, PREPARE_TTL, Target, AttachmentPoll, direct::Handshake};
 use crate::{dispatch::AttachmentCheck, transport::Context};
-use capsid_cluster_registry::Registry;
-use capsid_cluster_protocol::{Claim, ATTACHMENT_PROTOCOL, HttpError, Route};
-use capsid_error::{Error, Result};
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-pub(super) async fn serve(
+pub(crate) async fn serve(
     mut request: Request<Incoming>,
     route: Route,
     peer: PeerDigest,

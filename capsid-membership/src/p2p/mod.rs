@@ -17,7 +17,9 @@ use capsid_placement::{node::Ingress, reservation::Reservations};
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination, present};
+use capsid_cluster_protocol::{
+    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination, present,
+};
 use capsid_error::{Error, Result};
 use capsid_network::protection;
 
@@ -113,11 +115,7 @@ pub fn prepare_profile(
     Ok(PreparedProfile { config, memory })
 }
 
-pub fn install_prepared(
-    root: &Path,
-    identity: &Identity,
-    profile: &PreparedProfile,
-) -> Result<()> {
+pub fn install_prepared(root: &Path, identity: &Identity, profile: &PreparedProfile) -> Result<()> {
     let directory = root.peer_directory();
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
@@ -217,9 +215,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     )?)
 }
 
-pub fn peer_memory_reservation(
-    root: &Path,
-) -> Result<Option<capsid_p2p::MemoryReservation>> {
+pub fn peer_memory_reservation(root: &Path) -> Result<Option<capsid_p2p::MemoryReservation>> {
     if !configured(root)? {
         return Ok(None);
     }
@@ -228,11 +224,7 @@ pub fn peer_memory_reservation(
     Ok(Some(config.memory_reservation()?))
 }
 
-pub fn runtime_belongs_to(
-    status: &capsid_p2p::Status,
-    peer: PeerId,
-    cluster: ClusterId,
-) -> bool {
+pub fn runtime_belongs_to(status: &capsid_p2p::Status, peer: PeerId, cluster: ClusterId) -> bool {
     status.peer == peer
         && status
             .management
@@ -477,4 +469,3 @@ pub fn resolve_peer_profile(
 pub fn local_directory(root: &Path) -> PathBuf {
     root.peer_directory()
 }
-

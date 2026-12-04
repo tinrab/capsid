@@ -1,12 +1,12 @@
+use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Runtime,
     project::{Project, RuntimeChoice},
 };
+use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
 
 use crate::controller::projects::find;
-use capsid_database::StoreError;
-use capsid_placement::{Candidate, labels_match};
 
 // The parts of a spec that a project's policy constrains.
 pub(crate) struct Shape<'a> {

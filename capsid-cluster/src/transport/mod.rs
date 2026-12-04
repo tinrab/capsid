@@ -9,8 +9,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use capsid_identity::Identity;
 use capsid_authority::Authority;
+use capsid_identity::Identity;
 pub use service::Service;
 use tokio::sync::Semaphore;
 

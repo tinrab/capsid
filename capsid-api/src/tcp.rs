@@ -4,6 +4,8 @@ use axum::{
     extract::{Path, Request},
     response::Response,
 };
+use capsid_attachment::{Operation, direct::Held};
+use capsid_error::{Error, Result};
 use capsid_host::net::{self, hop};
 use capsid_model::api::TCP_PROTOCOL;
 use hyper_util::rt::TokioIo;
@@ -13,8 +15,6 @@ use super::{
     control::instances::{TcpAttach, TcpTarget},
     switching_protocols,
 };
-use capsid_attachment::{Operation, direct::Held};
-use capsid_error::{Error, Result};
 
 pub(crate) async fn attach(
     state: ApiState,

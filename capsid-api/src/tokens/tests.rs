@@ -1,3 +1,4 @@
+use capsid_error::Error;
 use capsid_model::{
     ProjectId, RequestId,
     access::{Bearer, Grant, Permission, Principal, Role, Token, TokenId},
@@ -7,7 +8,6 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Caller, authenticate, secret_digest};
-use capsid_error::Error;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

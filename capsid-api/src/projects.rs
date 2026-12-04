@@ -3,6 +3,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_identity::Identity;
 use capsid_model::{
     access::{CreateTokenRequest, Created, Token, Whoami},
@@ -15,7 +16,6 @@ use super::{
     control::{cluster, projects as control},
 };
 use crate::tokens::{CreateToken, InspectToken, ListTokens, RevokeToken};
-use capsid_error::Result;
 
 async fn list(state: ApiState) -> Result<Json<Vec<Project>>> {
     let caller = state.caller()?.clone();

@@ -1,12 +1,15 @@
+use capsid_database::StoreError;
 use capsid_model::{
     IdempotentRequest, InstanceSpec, RequestId, Runtime,
     ledger::{Limits, MAX_ENTRY_BYTES, SnapshotRequest},
     time::UnixMillis,
 };
 
-use crate::controller::ledgers::*;
-use crate::{NewInstance, testing::{self, Result, valid_name}};
-use capsid_database::StoreError;
+use crate::{
+    NewInstance,
+    controller::ledgers::*,
+    testing::{self, Result, valid_name},
+};
 
 fn spec(name: &str) -> Spec {
     Spec {

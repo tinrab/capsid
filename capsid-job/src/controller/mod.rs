@@ -1,3 +1,4 @@
+use capsid_database::StoreError;
 use capsid_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
     cluster::Labels,
@@ -6,14 +7,13 @@ use capsid_model::{
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
+use capsid_placement::node::Capability;
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
-use capsid_database::StoreError;
-use capsid_placement::node::Capability;
 
 use capsid_controller::Context;
-use capsid_fault as fault;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
 
 struct Step<'a> {
     run: &'a Run,
@@ -478,7 +478,11 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match capsid_cluster_registry::placement::placement_candidates(context.store, context.root, &Labels::default()) {
+        match capsid_cluster_registry::placement::placement_candidates(
+            context.store,
+            context.root,
+            &Labels::default(),
+        ) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
@@ -528,8 +532,13 @@ fn retry_blocker(
         if context.store.worker_lost(node)? {
             Ok(true)
         } else {
-            capsid_cluster_registry::placement::require_worker(context.store, context.root, node, &[Capability::Execution])
-                .map(|_| true)
+            capsid_cluster_registry::placement::require_worker(
+                context.store,
+                context.root,
+                node,
+                &[Capability::Execution],
+            )
+            .map(|_| true)
         }
     } else {
         context.worker.restart_ready(instance)

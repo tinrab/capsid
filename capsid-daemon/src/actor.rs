@@ -5,18 +5,18 @@ use std::{
 };
 
 use capsid_host::diagnostic;
-use capsid_protocol::ErrorReport;
 use capsid_placement::reservation::Reservations;
+use capsid_protocol::ErrorReport;
 
 use capsid_controller::{Context, Core, Job};
-use capsid_relocation::{self as relocation, capture, restart};
-use capsid_guest_gateway::children;
-use capsid_workload::{self as workload, pool};
-use capsid_job::{self as job, runs};
-use capsid_workspace_host as workspace;
-use capsid_preparation::{pruning, pull};
-use capsid_volume as volume;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::children;
+use capsid_job::{self as job, runs};
+use capsid_preparation::{pruning, pull};
+use capsid_relocation::{self as relocation, capture, restart};
+use capsid_volume as volume;
+use capsid_workload::{self as workload, pool};
+use capsid_workspace_host as workspace;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -189,7 +189,10 @@ fn reconcile_controllers(
         context.store.expire_management(context.wall),
     );
     report("file management", context.management.poll(context.worker));
-    report("volume provisioning", volumes.poll_admitted(context.store, |_, _| Ok(true)));
+    report(
+        "volume provisioning",
+        volumes.poll_admitted(context.store, |_, _| Ok(true)),
+    );
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));
     report("checkpoint reconciliation", capture::poll(context));

@@ -3,10 +3,10 @@ use std::{
     time::Duration,
 };
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
 use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
-use capsid_authority::Authority;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
@@ -14,12 +14,16 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
-use crate::{testing::{authority, enrollment}, transport::{Context, Operations}};
+use crate::{
+    testing::{authority, enrollment},
+    transport::{Context, Operations},
+};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_cluster_registry::Registry;
-use capsid_membership::peers::BindRequest;
 use capsid_error::Error;
+use capsid_membership::peers::BindRequest;
 
 fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     let root = tempfile::tempdir()?;

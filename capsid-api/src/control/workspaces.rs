@@ -3,10 +3,10 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
-use capsid_controller::{Context, InstanceUse, Request};
-use capsid_workspace_host::data::{self, Plan};
 use capsid_attachment::workspace::Source;
+use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::Result;
+use capsid_workspace_host::data::{self, Plan};
 
 pub(crate) struct DataPlan {
     pub source: Source,

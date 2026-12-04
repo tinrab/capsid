@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_error::{Error, Result};
 use capsid_client::{Client, Credentials, Server};
+use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
     access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, TokenId, Whoami},

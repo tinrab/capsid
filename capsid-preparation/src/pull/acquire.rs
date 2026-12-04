@@ -5,6 +5,9 @@ use std::{
     sync::mpsc::{self, SyncSender},
 };
 
+use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_image::pack_layout;
 use capsid_model::TransferId;
@@ -12,9 +15,6 @@ use capsid_protocol::ContentDigest;
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
 use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
-use capsid_error::{Error, Result};
-use capsid_fault as fault;
-use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind};
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {
@@ -57,7 +57,7 @@ fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) async fn acquire(
+pub(crate) async fn acquire(
     root: &Path,
     client: &RegistryClient,
     job: &PullOperation,

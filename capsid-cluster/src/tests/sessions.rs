@@ -1,24 +1,21 @@
-use std::collections::BTreeSet;
-
-use capsid_host::StateLayout;
-use capsid_identity::PeerDigest;
-use capsid_model::{
-    AgentId, Category, RequestId, Runtime,
-    time::{BootId, UnixMillis},
-};
-use capsid_placement::node::Ingress;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_cluster_protocol::sessions::*;
-
+use capsid_host::StateLayout;
+use capsid_identity::PeerDigest;
 use capsid_membership::peers;
+use capsid_model::{
+    AgentId, AgentTag, Category, NodeId, RequestId, Runtime,
+    cluster::{Role, WorkerSession},
+    time::{BootId, UnixMillis},
+    versions,
+};
+use capsid_placement::node::{Capability, Ingress, Report};
+
 use crate::testing::Cluster;
 
-use std::num::NonZeroU64;
-
-use capsid_model::{AgentTag, NodeId, cluster::{Role, WorkerSession}, versions};
-use capsid_placement::node::{Capability, Report};
-
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_error::Error;
 
 #[test]

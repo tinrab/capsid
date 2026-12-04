@@ -1,11 +1,13 @@
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
+use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use capsid_model::SecretReference;
 
-use crate::controller::secrets::*;
-use capsid_authority::Authority;
-use crate::testing::{self, Result};
+use crate::{
+    controller::secrets::*,
+    testing::{self, Result},
+};
 
 fn key(root: &Path, byte: u8) -> Result<HostKey> {
     let path = root.join(format!("key-{byte}"));

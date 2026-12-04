@@ -9,21 +9,22 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use capsid_client::Stream;
-use capsid_host::net::hop;
-use capsid_model::{
-    AttemptId, NodeId, api::DELEGATION_HEADER,
+use capsid_attachment::{
+    self as attachment, Operation, Target,
+    direct::{self, Held},
+    selection::{Purpose, Selection},
 };
+use capsid_client::Stream;
+use capsid_cluster_protocol::relay::Plan;
+use capsid_error::{Error, Result};
+use capsid_host::net::hop;
+use capsid_model::{AttemptId, NodeId, api::DELEGATION_HEADER};
 use capsid_placement::node::NodeAddress;
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
 pub(crate) use session::attach_session;
 
 use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
-use capsid_attachment::{self as attachment, Operation, Target, direct::{self, Held}};
-use capsid_cluster_protocol::relay::Plan;
-use capsid_attachment::selection::{Selection, Purpose};
-use capsid_error::{Error, Result};
 
 const REMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 

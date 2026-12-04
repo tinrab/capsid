@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     InstanceId, ReplicaId, RevisionId,
     workload::{Replica, State, UpdatePhase, Workload},
@@ -5,9 +6,10 @@ use capsid_model::{
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use crate::controller::workloads::StoreError;
-use capsid_authority::Transaction;
-use crate::controller::ledgers::{events_name, record_event};
+use crate::controller::{
+    ledgers::{events_name, record_event},
+    workloads::StoreError,
+};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";

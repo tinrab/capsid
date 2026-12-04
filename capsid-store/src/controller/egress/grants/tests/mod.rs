@@ -2,6 +2,7 @@ mod inspection;
 
 use std::fs;
 
+use capsid_authority::Authority;
 use capsid_egress::{
     access::{Destination, Operation},
     grants::{Issue, OperationState, Outcome},
@@ -9,9 +10,14 @@ use capsid_egress::{
 use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
-use crate::controller::egress::grants::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, egress::{Fixture, fixture, fixture_with_requests}}};
+use crate::{
+    NewInstance,
+    controller::egress::grants::*,
+    testing::{
+        self, Result,
+        egress::{Fixture, fixture, fixture_with_requests},
+    },
+};
 
 fn target() -> Result<Target> {
     Ok(Target::Proxy {

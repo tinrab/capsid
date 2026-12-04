@@ -1,8 +1,8 @@
 use capsid_model::{Attempt, AttemptId, Instance, InstanceId, Operation};
+use capsid_worker_journal::{COLLECTION_BATCH, HISTORY_CAPACITY};
 use rusqlite::params;
 
 use crate::controller::{ControllerStore, StoreError, put_instance, records};
-use capsid_worker_journal::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const REMOTE_CANDIDATES: &str = "
     SELECT h.id FROM attempt_history h

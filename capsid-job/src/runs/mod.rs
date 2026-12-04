@@ -1,24 +1,28 @@
 use std::path::Path;
 
+use capsid_database::StoreError;
 use capsid_model::{
     Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Source, VolumeMount,
     WorkspaceMount,
     api::Creation,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
+use capsid_placement::reservation::Footprint;
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_database::StoreError;
-use capsid_placement::reservation::Footprint;
 
-use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, pull};
+use capsid_artifact::{ArtifactCache, image};
 use capsid_controller::Context;
-use capsid_worker::Worker;
-use capsid_template::files;
-use capsid_network as netns;
-use capsid_artifact::{image, ArtifactCache};
-use capsid_fault as fault;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
+use capsid_network as netns;
+use capsid_preparation::{
+    self as preparation,
+    acquisition::{self, Progress, Selection},
+    pull,
+};
+use capsid_template::files;
+use capsid_worker::Worker;
 
 pub fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
     if let Some(creation) = store.get_creation(request)? {
@@ -69,7 +73,11 @@ fn try_create(
 ) -> Result<Option<Creation>, Error> {
     if let Some(node) = target {
         worker.validate_image(&spec)?;
-        let candidates = match capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default()) {
+        let candidates = match capsid_cluster_registry::placement::placement_candidates(
+            store,
+            root,
+            &Default::default(),
+        ) {
             Ok(candidates) => candidates,
             Err(error) if error.category() == Category::Busy => return Ok(None),
             Err(error) => return Err(error),

@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime,
     restart::{Policy, delay_ms},
 };
 
-use crate::controller::restarts::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, image_id, spec}};
+use crate::{
+    NewInstance,
+    controller::restarts::*,
+    testing::{self, Result, image_id, spec},
+};
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
     let spec = InstanceSpec {

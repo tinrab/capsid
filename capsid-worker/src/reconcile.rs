@@ -3,7 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_checkpoint::restore;
+use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_egress::grants::Scope;
+use capsid_error::{Error, Result, find, retained_category};
+use capsid_fault as fault;
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, systemd};
 use capsid_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
@@ -13,18 +18,13 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
+use capsid_network as netns;
 use capsid_protocol::{ErrorReport, reason};
+use capsid_template::transfer;
+use capsid_transfer::checkpoint as checkpoints;
 
 use super::Worker;
-use capsid_disk::{self as disk, Disk, DiskLease};
-use capsid_network as netns;
-use capsid_template::transfer;
 use crate::IntentStore;
-use capsid_transfer::checkpoint as checkpoints;
-use capsid_checkpoint::restore;
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_fault as fault;
-use capsid_error::{Error, Result, find, retained_category};
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 
@@ -677,11 +677,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn finish_egress(
-        &self,
-        instance: &Instance,
-        store: &mut impl IntentStore,
-    ) -> Result<()> {
+    pub fn finish_egress(&self, instance: &Instance, store: &mut impl IntentStore) -> Result<()> {
         if instance.spec.egress.policy().is_some() {
             let scope = Scope {
                 cluster: None,

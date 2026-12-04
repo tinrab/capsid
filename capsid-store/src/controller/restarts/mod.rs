@@ -3,9 +3,11 @@ use capsid_model::{
     restart::{Control, Decision, Origin, Phase, Plan, decision},
     time::BootTime,
 };
-
-use crate::controller::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
 use capsid_placement::Candidate;
+
+use crate::controller::{
+    ControllerStore, StoreError, placement, put_instance, request_in_transaction,
+};
 
 impl ControllerStore {
     pub fn observe_restart(

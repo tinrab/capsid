@@ -1,19 +1,21 @@
 use std::collections::BTreeSet;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime,
     execution::{Command, Delivery},
-    management::{self as protocol},
+    management as protocol,
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
-
-use crate::testing::{Result, enrolled_journal, image_id, small_spec};
-use capsid_authority::Authority;
-use crate::{ControllerStore, ManagementLease, NewInstance};
-use capsid_worker_journal::WorkerJournal;
 use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
+use capsid_worker_journal::WorkerJournal;
+
+use crate::{
+    ControllerStore, ManagementLease, NewInstance,
+    testing::{Result, enrolled_journal, image_id, small_spec},
+};
 
 pub struct Fixture {
     pub root: tempfile::TempDir,

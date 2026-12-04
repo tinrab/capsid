@@ -13,12 +13,13 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target,
-    receipts::{self, RequestKind},
-    records,
-    workloads,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target,
+        receipts::{self, RequestKind},
+        records, workloads,
+    },
+    named::{self, Named},
 };
 
 #[derive(Debug, Clone)]

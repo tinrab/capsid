@@ -8,28 +8,34 @@ use std::{
     thread,
 };
 
-use capsid_host::{StateLayout, secret::HostKey};
-use capsid_model::RuntimeMode;
-use capsid_registry::RegistryOptions;
-use capsid_authority::Authority;
-use capsid_store::ControllerStore;
-use capsid_vmm::Drivers;
-use tokio::{signal::unix::SignalKind, sync::Semaphore};
-
 use capsid_api as api;
-use crate::actor::Actor;
-use capsid_cluster::{self as cluster, Service, controllers::{ControllerConnections, RaftPeers}};
-use capsid_guest_gateway as guest;
-use capsid_workload::{self as workload};
-use capsid_workspace_host as workspace;
-use capsid_recovery as recovery;
-use capsid_controller::{Channel, Core};
-use capsid_worker::{management::{self, Disposal}, Host, PrivateGateway, Worker, WorkerConfig};
-use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
-use capsid_volume as volume;
 use capsid_artifact::ArtifactCache;
 use capsid_attempt::private_network::GatewayKind;
+use capsid_authority::Authority;
+use capsid_cluster::{
+    self as cluster, Service,
+    controllers::{ControllerConnections, RaftPeers},
+};
+use capsid_controller::{Channel, Core};
 use capsid_error::{Error, Result};
+use capsid_guest_gateway as guest;
+use capsid_host::{StateLayout, secret::HostKey};
+use capsid_model::RuntimeMode;
+use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
+use capsid_recovery as recovery;
+use capsid_registry::RegistryOptions;
+use capsid_store::ControllerStore;
+use capsid_vmm::Drivers;
+use capsid_volume as volume;
+use capsid_worker::{
+    Host, PrivateGateway, Worker, WorkerConfig,
+    management::{self, Disposal},
+};
+use capsid_workload as workload;
+use capsid_workspace_host as workspace;
+use tokio::{signal::unix::SignalKind, sync::Semaphore};
+
+use crate::actor::Actor;
 
 // What every host process, controller daemon or enrolled worker, starts from.
 pub struct Config {

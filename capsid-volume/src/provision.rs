@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
@@ -17,9 +20,6 @@ use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::{check_backend, directory};
-use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.

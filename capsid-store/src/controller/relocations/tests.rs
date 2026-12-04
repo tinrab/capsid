@@ -5,9 +5,9 @@ use capsid_model::{
     restart::Policy,
 };
 
-use crate::controller::relocations::*;
 use crate::{
     NewInstance, Placement,
+    controller::relocations::*,
     testing::{self, Result, spec},
 };
 

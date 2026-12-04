@@ -5,8 +5,8 @@ use std::{
 };
 
 use capsid_api::Health;
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_host::secret::{HostKey, Value};
 use capsid_model::{
     SECRET_NAME, SecretBindings, SecretReference,

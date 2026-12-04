@@ -1,5 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
+use capsid_authority::Authority;
+use capsid_disk::{Disk, DiskClaims};
 use capsid_host::StateLayout;
 use capsid_model::{
     ObservedState, OperationKind, RequestId, Valid,
@@ -7,11 +9,12 @@ use capsid_model::{
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_authority::Authority;
-use capsid_store::{ControllerStore, NewInstance, testing::{small_spec, valid_name}};
+use capsid_store::{
+    ControllerStore, NewInstance,
+    testing::{small_spec, valid_name},
+};
 
 use super::*;
-use capsid_disk::{Disk, DiskClaims};
 use crate::{Blocker, tests};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

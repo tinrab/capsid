@@ -7,10 +7,12 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::named;
-use crate::controller::{
-    ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
-    workloads::{self, moves},
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
+        workloads::{self, moves},
+    },
+    named,
 };
 
 const INSERT: &str = "

@@ -35,6 +35,8 @@ mod workspaces;
 
 use std::sync::Arc;
 
+use capsid_authority::{self as authority, Authority, ControllerStatus, commits::Commits};
+use capsid_database::{AuthorityEpoch, Resource, StoreError, records, target::Target};
 use capsid_model::{Instance, InstanceId, ProjectId, VolumeId, access::Principal, volume::Volume};
 pub use children::ChildDefinition;
 pub use dispatch::{recovery_ownership, referenced_images};
@@ -50,11 +52,7 @@ pub use private_network::{Backend, Backends};
 pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
-use capsid_authority::{self as authority, Authority, ControllerStatus};
-use crate::named;
-use crate::receipts;
-use capsid_database::{AuthorityEpoch, Resource, StoreError, target::Target, records};
-use capsid_authority::commits::Commits;
+use crate::{named, receipts};
 
 pub struct ControllerStore {
     pub(crate) connection: authority::ReplicatedConnection,

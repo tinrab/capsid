@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_identity::{
     Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
@@ -11,16 +12,16 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::encoding;
-use capsid_authority::Authority;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::Service;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+use capsid_cluster_protocol::{Enrollment, Renewal, Route, digest};
 use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;
 use capsid_membership as membership;
-use capsid_cluster_protocol::{Enrollment, Renewal, digest, Route};
 
 fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)
@@ -55,9 +56,20 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
             .certificate_sha256,
         first.certificate_sha256
     );
-    assert_eq!(capsid_membership::probe(&state, Role::Proxy).await?.node, first.node);
-    assert!(capsid_membership::probe(&state, Role::Worker).await.is_err());
-    assert!(capsid_membership::renew(&state, Role::Worker).await.is_err());
+    assert_eq!(
+        capsid_membership::probe(&state, Role::Proxy).await?.node,
+        first.node
+    );
+    assert!(
+        capsid_membership::probe(&state, Role::Worker)
+            .await
+            .is_err()
+    );
+    assert!(
+        capsid_membership::renew(&state, Role::Worker)
+            .await
+            .is_err()
+    );
     let before = membership::load_membership(&state, Role::Proxy)?;
     let der = capsid_identity::certificates(&before.certificate.certificate)?;
     let parsed = capsid_identity::inspect(der[0].as_ref())?;
@@ -141,7 +153,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr,
     };
     let accepted: Certificate =
-        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &enrollment).await?;
+        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &enrollment)
+            .await?;
     assert!(!state.membership().exists());
     assert_eq!(
         capsid_membership::join(&state, &file, None, Role::Proxy)
@@ -205,7 +218,11 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
     capsid_host::atomic_json(&state.membership(), &member)?;
-    assert!(capsid_membership::probe(&state, Role::Worker).await.is_err());
+    assert!(
+        capsid_membership::probe(&state, Role::Worker)
+            .await
+            .is_err()
+    );
     fs::remove_file(state.membership())?;
     assert!(
         capsid_membership::join(&state, &worker_file, None, Role::Worker)

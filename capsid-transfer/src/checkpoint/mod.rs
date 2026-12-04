@@ -7,6 +7,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use capsid_checkpoint::{directory, open_file};
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     checkpoint::{Artifact, Manifest},
@@ -17,8 +19,6 @@ use uuid::Uuid;
 use super::{
     Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload,
 };
-use capsid_error::{Error, Result};
-use capsid_checkpoint::{directory, open_file};
 
 // The manifest carries the instance spec, whose environment and arguments
 // are bounded by the API's request limits.

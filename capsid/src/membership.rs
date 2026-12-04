@@ -1,8 +1,8 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_membership::credential_recovery::PendingRequest;
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
+use capsid_membership::credential_recovery::PendingRequest;
 use capsid_model::cluster::Role;
 use clap::Subcommand;
 
@@ -71,7 +71,9 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             } else {
                 PendingRequest::Resume
             };
-            let request = capsid_membership::credential_recovery::recovery_request(&state_dir, pending, role)?;
+            let request = capsid_membership::credential_recovery::recovery_request(
+                &state_dir, pending, role,
+            )?;
             file.publish(&request)?;
             writeln!(
                 output::stdout(),

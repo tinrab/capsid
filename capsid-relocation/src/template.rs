@@ -9,9 +9,9 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 
-use capsid_template::files;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
+use capsid_template::files;
 
 const CAPTURE_INTERVAL: Duration = Duration::from_secs(1);
 

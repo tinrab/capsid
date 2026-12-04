@@ -5,6 +5,8 @@ use std::{
     slice,
 };
 
+use capsid_authority::Authority;
+use capsid_database::Resource;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
@@ -12,12 +14,17 @@ use capsid_model::{
     job::Outcome, private_network::Attachment, run::RunSource, time::UnixMillis, versions,
     workload::Placement,
 };
+use capsid_placement::{
+    labels_match,
+    node::{Capability, Capacity, Ingress, Report, Scheduling},
+    reservation::Reservations,
+};
 
-use crate::controller::placement::*;
-use capsid_authority::Authority;
-use crate::{ControllerStore, NewInstance, testing::{self, Result, valid_name}};
-use capsid_database::Resource;
-use capsid_placement::{node::{Capability, Capacity, Ingress, Report, Scheduling}, labels_match, reservation::Reservations};
+use crate::{
+    ControllerStore, NewInstance,
+    controller::placement::*,
+    testing::{self, Result, valid_name},
+};
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {

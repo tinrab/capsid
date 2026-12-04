@@ -5,37 +5,37 @@ use std::{
 };
 
 use capsid_client::Stream;
+use capsid_cluster_protocol::REQUEST_TIMEOUT;
+use capsid_cluster_registry::Registry;
+use capsid_error::{Error, Result};
 use capsid_host::net::{DRAIN_TIMEOUT, splice};
+use capsid_membership::peers::Binding;
 use capsid_model::time::UnixMillis;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, listener::serve_connection};
-use capsid_cluster_protocol::REQUEST_TIMEOUT;
-use capsid_membership::peers::Binding;
-use capsid_cluster_registry::Registry;
-use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 
 const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
-pub(super) struct Peer {
+pub(crate) struct Peer {
     pub id: capsid_p2p::PeerId,
     binding: Arc<OnceLock<Binding>>,
 }
 
 impl Peer {
-    pub(super) fn new(id: capsid_p2p::PeerId) -> Self {
+    pub(crate) fn new(id: capsid_p2p::PeerId) -> Self {
         Self {
             id,
             binding: Arc::new(OnceLock::new()),
         }
     }
 
-    pub(super) fn arm(&self, binding: Binding) {
+    pub(crate) fn arm(&self, binding: Binding) {
         // Keep the first accepted authority for this connection. Enrollment and
         // binding bootstrap do not arm a lease that could interrupt their own reply.
         self.binding.get_or_init(|| binding);
@@ -69,7 +69,7 @@ impl Peer {
     }
 }
 
-pub(super) async fn serve<T: Stream + 'static>(
+pub(crate) async fn serve<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,

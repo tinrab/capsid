@@ -4,15 +4,18 @@ use capsid_model::{
     volume::{Export, Moving, Source, State, Volume, remote::CAPACITY},
 };
 
-use crate::controller::volumes::{
-    ControllerStore, StoreError,
-    backups::reassign_backups,
-    catalog::{RETAINED_ON_WORKER, Receipt},
-    drain, failure, find_volume, insert_volume, put_volume,
-    receipts::{self, RequestKind},
-    records,
+use crate::controller::{
+    find_instance, put_instance,
+    volumes::{
+        ControllerStore, StoreError,
+        backups::reassign_backups,
+        catalog::{RETAINED_ON_WORKER, Receipt},
+        drain, failure, find_volume, insert_volume, put_volume,
+        receipts::{self, RequestKind},
+        records,
+    },
+    workloads,
 };
-use crate::controller::{find_instance, put_instance, workloads};
 
 const MOVING: &str = "
     SELECT record FROM volumes

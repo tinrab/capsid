@@ -13,19 +13,19 @@ use std::{
 use capsid_model::time::{BootTime, UnixMillis};
 
 use capsid_host::secret::HostKey;
-use capsid_store::ControllerStore;
 use capsid_placement::reservation::Reservations;
+use capsid_store::ControllerStore;
 pub use channel::{Channel, ExecutionHandle};
+pub use pending::Pending;
 #[cfg(any(test, feature = "testing"))]
 pub use request::execute;
 pub use request::{InstanceUse, Job, Reply, Request};
-pub use pending::Pending;
 
 use capsid_error::Result;
-use capsid_worker::{management, Worker};
 use capsid_preparation::{self as preparation, pruning, pull};
 use capsid_template::files;
 use capsid_volume as volume;
+use capsid_worker::{Worker, management};
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {

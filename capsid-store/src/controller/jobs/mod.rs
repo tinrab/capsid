@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
     OperationKind, ProjectId, RequestId, WorkloadId,
@@ -9,6 +10,7 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
+use capsid_placement::Candidate;
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
@@ -17,8 +19,6 @@ use crate::controller::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use capsid_authority::Transaction;
-use capsid_placement::Candidate;
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(

@@ -1,18 +1,18 @@
 use std::io;
 
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::StateLayout;
 use capsid_model::{
     Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     logs::{LogStream, RetainedLog},
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
-use capsid_protocol::reason;
 use capsid_placement::reservation::Footprint;
+use capsid_protocol::reason;
 
 use super::{infrastructure, publishers};
-use capsid_controller::Context;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 pub fn remove_launch(
     context: &mut Context<'_>,
@@ -111,11 +111,7 @@ impl Update<'_> {
     }
 }
 
-pub fn poll(
-    context: &mut Context<'_>,
-    workload: &Workload,
-    replica: &Replica,
-) -> Result<()> {
+pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
     let Some(rollout) = &replica.rollout else {
         return Ok(());
     };

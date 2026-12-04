@@ -5,18 +5,18 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_identity::Connectivity;
+use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 use capsid_cluster as cluster;
 use capsid_daemon::daemon;
-use capsid_worker::Host;
-use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
-use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 use capsid_error::{Error, Result};
+use capsid_identity::Connectivity;
 use capsid_model::{
     Isolation, RuntimeMode,
     cluster::{Endpoint, Labels},
 };
+use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
 use capsid_vmm::{Docker, Drivers};
+use capsid_worker::Host;
 use clap::Args;
 
 use crate::context;

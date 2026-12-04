@@ -1,23 +1,27 @@
 use std::{collections::BTreeMap, path::Path};
 
+use capsid_artifact::{ArtifactCache, image};
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     Category, Name, NamedCreation, RequestId, RevisionId, Source, Valid, VolumeMountRequest,
     api::Creation,
     run::{RunSource, RunStage},
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
+use capsid_placement::reservation::Footprint;
+use capsid_preparation::{
+    self as preparation, PreparedRecord,
+    acquisition::{self, Progress, Selection},
+    pull,
+};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_placement::reservation::Footprint;
+use capsid_template::files;
+use capsid_worker::Worker;
 
 use super::infrastructure;
-use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, PreparedRecord, pull};
-use capsid_controller::Context;
-use capsid_worker::Worker;
-use capsid_template::files;
-use capsid_artifact::{image, ArtifactCache};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 pub fn select_template(
     root: &Path,
@@ -250,7 +254,8 @@ pub fn launch(
         }
         Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
-            let candidates = capsid_cluster_registry::placement::placement_candidates(store, root, labels)?;
+            let candidates =
+                capsid_cluster_registry::placement::placement_candidates(store, root, labels)?;
             Ok(Some(
                 store.create_instance(
                     NewInstance::new(request, spec)

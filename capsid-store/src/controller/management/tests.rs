@@ -1,5 +1,6 @@
 use std::{fs, slice};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     OperationKind, RequestId,
@@ -7,12 +8,13 @@ use capsid_model::{
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
-
-use crate::controller::management::*;
-use capsid_authority::Authority;
-use crate::{controller::placement, testing::{Result, management::Fixture}};
+use capsid_placement::{Candidate, node::Capability};
 use capsid_worker_journal::{WorkerJournal, execution};
-use capsid_placement::{node::Capability, Candidate};
+
+use crate::{
+    controller::{management::*, placement},
+    testing::{Result, management::Fixture},
+};
 
 #[test]
 fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_result()

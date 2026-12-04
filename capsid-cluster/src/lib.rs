@@ -2,9 +2,9 @@ pub mod agent;
 pub mod attachments;
 pub mod controllers;
 mod delivery;
-pub mod enrolled;
 mod dispatch;
 pub mod egress_authority;
+pub mod enrolled;
 pub mod ingress_server;
 mod polling;
 pub mod private_services;
@@ -17,21 +17,23 @@ use std::{
     path::Path,
 };
 
-use capsid_host::StateLayout;
-use capsid_identity::{ControlTransport, Identity, private_read};
-use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
 use capsid_authority::Authority;
-pub use controllers::join_controller;
-pub use capsid_membership::credential_recovery::{PendingRequest, recover, recovery_request};
-pub use dispatch::ConfigurePeer;
-pub use capsid_membership::{join, probe, renew};
-pub use capsid_membership::p2p::{install_peer_profile, normalize_peer_profile, peer_memory_reservation};
-pub use transport::Service;
-
 use capsid_cluster_protocol::present;
 use capsid_cluster_registry as registry;
-use capsid_membership::p2p;
 use capsid_error::{Error, Result};
+use capsid_host::StateLayout;
+use capsid_identity::{ControlTransport, Identity, private_read};
+use capsid_membership::p2p;
+pub use capsid_membership::{
+    credential_recovery::{PendingRequest, recover, recovery_request},
+    join,
+    p2p::{install_peer_profile, normalize_peer_profile, peer_memory_reservation},
+    probe, renew,
+};
+use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
+pub use controllers::join_controller;
+pub use dispatch::ConfigurePeer;
+pub use transport::Service;
 
 pub fn check_standalone(root: &Path) -> Result<()> {
     if capsid_worker_journal::cluster_worker(root)?

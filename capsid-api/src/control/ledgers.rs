@@ -4,8 +4,8 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, Request};
-use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_error::Result;
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 
 pub(crate) struct Create {
     pub request_id: RequestId,

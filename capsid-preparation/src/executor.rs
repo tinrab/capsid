@@ -8,6 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::{ArtifactCache, Writer, WriterKind, image};
+use capsid_attempt::ProcessState;
+use capsid_disk::{self as disk, Ext4};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{PreparationDir, StateLayout};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
@@ -35,11 +40,6 @@ use super::{
     assets::Assets,
     cache::{Conversion, ConversionKey},
 };
-use capsid_disk::{self as disk, Ext4};
-use capsid_artifact::{image, ArtifactCache, Writer, WriterKind};
-use capsid_attempt::ProcessState;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
@@ -404,7 +404,11 @@ fn run_builder(
             .stderr
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
-        capture = Some(capsid_host::output::capture(stdout, stderr, directory.serial()));
+        capture = Some(capsid_host::output::capture(
+            stdout,
+            stderr,
+            directory.serial(),
+        ));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();

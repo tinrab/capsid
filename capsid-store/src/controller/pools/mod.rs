@@ -12,13 +12,14 @@ pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, INSTANCE_BY_CREATION, Resource, StoreError, Target, find_instance,
-    find_intent,
-    receipts::{self, RequestKind},
-    records,
-    templates,
+use crate::{
+    controller::{
+        ControllerStore, INSTANCE_BY_CREATION, Resource, StoreError, Target, find_instance,
+        find_intent,
+        receipts::{self, RequestKind},
+        records, templates,
+    },
+    named::{self, Named},
 };
 
 const TEMPLATE_CONSUMERS: &str = "

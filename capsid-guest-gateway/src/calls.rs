@@ -1,12 +1,12 @@
 use std::path::Path;
 
+use capsid_cluster_protocol::Route;
+use capsid_error::Result;
+use capsid_membership::load_membership;
 use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::Route;
 use crate::{GuestCall, GuestReply};
-use capsid_error::Result;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,11 +15,7 @@ pub struct GuestCallRequest {
     pub call: GuestCall,
 }
 
-pub async fn call(
-    root: &Path,
-    session: WorkerSession,
-    call: GuestCall,
-) -> Result<GuestReply> {
+pub async fn call(root: &Path, session: WorkerSession, call: GuestCall) -> Result<GuestReply> {
     let member = load_membership(root, Role::Worker)?;
     capsid_cluster_protocol::request(
         root,

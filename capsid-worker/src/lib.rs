@@ -2,12 +2,12 @@ pub mod management;
 
 pub mod admission;
 mod feed;
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
 mod intent;
 mod launch;
 mod reconcile;
 mod retention;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -29,19 +29,22 @@ use capsid_model::{
     AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, Runtime, RuntimeMode,
     checkpoint::Compatibility, private_network::Network, time::BootId,
 };
+use capsid_placement::{
+    node::{Capability, Capacity, Report, Scheduling},
+    reservation::SUPERVISOR_MEMORY_MIB,
+};
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
-use capsid_worker_journal::WorkerJournal;
-use capsid_placement::{node::{Capability, Capacity, Report, Scheduling}, reservation::SUPERVISOR_MEMORY_MIB};
 use capsid_vmm::{DockerDriver, Drivers};
+use capsid_worker_journal::WorkerJournal;
 pub use feed::InstanceFeed;
 pub use intent::IntentStore;
 pub use retention::admit_metadata;
 
-use capsid_network::{self as netns, Budget, protection};
-use capsid_checkpoint as checkpoint;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_checkpoint as checkpoint;
 use capsid_error::{Error, Result, retained_category};
+use capsid_network::{self as netns, Budget, protection};
 
 // Keeps only the Docker features this host's engine can run.
 fn probe_docker(probes: &Path, docker: &mut DockerDriver) {

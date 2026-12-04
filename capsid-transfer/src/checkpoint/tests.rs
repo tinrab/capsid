@@ -14,6 +14,7 @@ use capsid_store::testing::valid_name;
 use super::*;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use crate::EXTENT_BYTES;
 
 fn spec() -> InstanceSpec {

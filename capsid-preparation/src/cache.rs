@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_artifact::image::{self, PreparedImage};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_protocol::{
     ContentDigest,
@@ -11,8 +13,6 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::PreparedRecord;
-use capsid_error::{Error, Result};
-use capsid_artifact::image::{self, PreparedImage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]

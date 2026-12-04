@@ -5,7 +5,11 @@ use capsid_model::{ProjectId, RequestId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use capsid_database::{StoreError, sql::Transactions, records, schema::{self, Database}};
+use capsid_database::{
+    StoreError, records,
+    schema::{self, Database},
+    sql::Transactions,
+};
 
 const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
 

@@ -10,8 +10,8 @@ use std::{
 };
 
 use capsid_attachment::direct::delegated::Delegator;
-use capsid_error::{Error, Result};
 use capsid_client::{Client, Credentials, ssh};
+use capsid_error::{Error, Result};
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};

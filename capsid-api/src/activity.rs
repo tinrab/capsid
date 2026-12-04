@@ -8,6 +8,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use capsid_error::Result;
 use capsid_model::{
     Category, RequestId,
     access::Permission,
@@ -18,7 +19,6 @@ use capsid_model::{
 
 use super::{ApiState, access, control::activity as control};
 use crate::tokens::Caller;
-use capsid_error::Result;
 
 tokio::task_local! {
     // The ID of the control request a handler sent, which the entry for its

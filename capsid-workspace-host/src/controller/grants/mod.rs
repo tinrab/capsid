@@ -5,6 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
@@ -17,9 +20,6 @@ use capsid_store::{ControllerStore, GrantReport};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
-use capsid_controller::Context;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -46,7 +46,7 @@ struct Pending {
     task: JoinHandle<()>,
 }
 
-pub(super) struct Controller {
+pub(crate) struct Controller {
     handle: Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -81,7 +81,7 @@ pub fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
 }
 
 impl Controller {
-    pub(super) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
+    pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -91,7 +91,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         observe_terminations(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;

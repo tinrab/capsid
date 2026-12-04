@@ -6,8 +6,9 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let mut worker = crate::testing::worker(&root)?;
-    let mut store =
-        ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
+        &root.controller_db(),
+    )?)?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"completed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/app"],"environment":{},"resources":Resources::default()}),
     )?;

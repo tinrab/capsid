@@ -2,11 +2,13 @@ use std::num::NonZeroU64;
 
 use capsid_model::{ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding};
 
-use crate::controller::children::*;
-use crate::testing::{
-    self, Result,
-    children::{bind, budget, child, parent, parent_on},
-    valid_name,
+use crate::{
+    controller::children::*,
+    testing::{
+        self, Result,
+        children::{bind, budget, child, parent, parent_on},
+        valid_name,
+    },
 };
 
 fn spawn(

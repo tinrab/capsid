@@ -9,9 +9,9 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_worker_journal::WorkerJournal;
 
-use capsid_controller::Context;
-use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest};
+use capsid_controller::Context;
 use capsid_error::{Error, Result};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {

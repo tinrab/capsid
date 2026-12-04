@@ -1,9 +1,12 @@
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{Valid, workload::Kind};
 
-use crate::controller::job_groups::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, valid_name}};
+use crate::{
+    NewInstance,
+    controller::job_groups::*,
+    testing::{self, Result, valid_name},
+};
 
 fn spec(name: &str) -> Result<group::Spec> {
     Ok(group::Spec {

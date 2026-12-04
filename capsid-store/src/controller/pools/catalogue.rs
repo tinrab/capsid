@@ -5,12 +5,17 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::named;
-use crate::controller::pools::{
-    ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
-    claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
+use crate::{
+    controller::{
+        pools::{
+            ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target,
+            budget, claims, find_intent, find_pool, members, previous, receipts, records, save,
+            templates,
+        },
+        projects::policy,
+    },
+    named,
 };
-use crate::controller::projects::policy;
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {

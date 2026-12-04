@@ -5,21 +5,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_authority::Authority;
+use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     time::UnixMillis,
 };
-use capsid_authority::Authority;
 use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
-use capsid_database::StoreError;
 use serde_json::json;
 
 use super::*;
 use crate::Service;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_host::testing::free_address;
 
 fn address() -> Result<SocketAddr> {

@@ -1,12 +1,11 @@
 use std::{path::Path, time::Duration};
 
+use capsid_error::{Error, Result};
 use capsid_identity::PeerDigest;
+use capsid_model::cluster::Role;
 use capsid_p2p::PeerId;
 
-use capsid_model::cluster::Role;
-
 use crate::{load_membership, peers};
-use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 

@@ -11,8 +11,8 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use capsid_controller::{Context, Request};
-use capsid_worker::Worker;
 use capsid_error::{Error, Result};
+use capsid_worker::Worker;
 
 fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Result<()> {
     let node = worker.inspect_node()?.id;

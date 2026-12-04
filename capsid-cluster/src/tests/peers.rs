@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use capsid_host::StateLayout;
-use capsid_identity::SigningRequest;
-use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_authority::Authority;
-
-use capsid_membership::peers::BindRequest;
-use capsid_p2p::Identity as PeerIdentity;
 use capsid_cluster_protocol::Renewal;
 use capsid_cluster_registry::Registry;
+use capsid_host::StateLayout;
+use capsid_identity::SigningRequest;
+use capsid_membership::peers::BindRequest;
+use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
+use capsid_p2p::Identity as PeerIdentity;
+
 use crate::testing::{authority, enroll};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

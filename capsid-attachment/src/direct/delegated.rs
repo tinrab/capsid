@@ -1,6 +1,8 @@
 use std::{num::NonZeroU16, time::Duration};
 
 use capsid_client::{Attachment, Client, Delegate, DelegatedCopy, Handoff};
+use capsid_cluster_protocol::{DATA_PROTOCOL, connect_destination};
+use capsid_error::{Error, Result};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_model::{InstanceId, api::CopyRequest};
 use capsid_placement::node::NodeAddress;
@@ -8,8 +10,6 @@ use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;
 use crate::Operation;
-use capsid_cluster_protocol::{connect_destination, DATA_PROTOCOL};
-use capsid_error::{Error, Result};
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 

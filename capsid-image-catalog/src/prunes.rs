@@ -5,7 +5,10 @@ use capsid_model::RequestId;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use capsid_database::{StoreError, records, schema::{self, Database}};
+use capsid_database::{
+    StoreError, records,
+    schema::{self, Database},
+};
 
 const SELECT: &str = "SELECT record FROM prunes WHERE request=?1";
 

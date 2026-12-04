@@ -7,23 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_artifact::{ObjectSpec, Roots};
+use capsid_error::{Error, Result};
 use capsid_host::secret::HostKey;
 use capsid_image::MAX_SOURCE_BYTES;
+use capsid_image_catalog::pulls::PullJournal;
 use capsid_model::{
     PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
 };
+use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use capsid_registry::{Credentials, RegistryOptions};
 use capsid_store::ControllerStore;
-use capsid_image_catalog::pulls::PullJournal;
-use capsid_placement::reservation::Reservations;
 pub use controller::{AcquisitionAdmission, Controller, Launch};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use capsid_error::{Error, Result};
-
-use capsid_artifact::{ObjectSpec, Roots};
+use crate as preparation;
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
 const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
@@ -150,11 +150,7 @@ pub fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
-pub fn cache_roots(
-    root: &Path,
-    images: &crate::Controller,
-    roots: &mut Roots,
-) -> Result<()> {
+pub fn cache_roots(root: &Path, images: &crate::Controller, roots: &mut Roots) -> Result<()> {
     let Some(journal) = PullJournal::open_existing(root)? else {
         return Ok(());
     };
@@ -174,7 +170,7 @@ pub fn cache_roots(
             roots.objects.insert(archive.digest);
         }
         if let Some(preparation) = job.preparation
-            && let crate::State::Ready { image, .. } = images.get(preparation)?.state
+            && let preparation::State::Ready { image, .. } = images.get(preparation)?.state
         {
             roots.images.insert(image.id);
         }

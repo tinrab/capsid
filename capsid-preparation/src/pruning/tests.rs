@@ -3,15 +3,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::{ObjectSpec, WriterKind};
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
-use capsid_authority::Authority;
 use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 use crate as preparation;
-use capsid_artifact::{ObjectSpec, WriterKind};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

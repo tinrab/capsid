@@ -3,13 +3,13 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_model::{
     api::{ClaimRelease, route},
     pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Inspection, Pool},
 };
 
 use super::{ApiState, control::pools as control};
-use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

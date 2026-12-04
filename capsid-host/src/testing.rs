@@ -28,6 +28,7 @@ pub fn free_address() -> io::Result<SocketAddr> {
             return listener.local_addr();
         }
     }
+    // no-slop-allow: no-literal-io-errors -- a test fixture that only tests call
     Err(io::Error::new(
         io::ErrorKind::AddrInUse,
         "no free loopback test port",

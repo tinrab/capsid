@@ -8,21 +8,21 @@ use std::{
     time::Instant,
 };
 
+use capsid_artifact::{ArtifactCache, CacheLock, Roots, image};
+use capsid_attempt::SupervisorConfig;
+use capsid_bundle as bundle;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_image_catalog::prunes::PruneJournal;
 use capsid_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
 use capsid_protocol::{ContentDigest, read_bounded, reason};
 use capsid_store::ControllerStore;
-use capsid_image_catalog::prunes::PruneJournal;
+use capsid_supervisor::snapshot;
 use capsid_vmm::docker;
 use serde::{Deserialize, Serialize};
 
-use crate::{acquisition, PreparedRecord};
-use capsid_supervisor::snapshot;
-use capsid_bundle as bundle;
-use capsid_artifact::{image, ArtifactCache, CacheLock, Roots};
-use capsid_attempt::SupervisorConfig;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
+use crate::{PreparedRecord, acquisition};
 
 // Runs pending prunes and, at most every SWEEP_INTERVAL, sweeps unused bundles
 // and boot snapshots.

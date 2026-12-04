@@ -5,14 +5,14 @@ use capsid_model::{
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
     cluster::Labels,
 };
-use capsid_store::{NewInstance, Placement, PoolAccess};
 use capsid_placement::node::Capability;
+use capsid_store::{NewInstance, Placement, PoolAccess};
 
-use capsid_controller::{Context, Request};
-use capsid_worker::IntentStore;
-use capsid_checkpoint::{quota, verify_manifest};
 use capsid_attempt::SupervisorConfig;
+use capsid_checkpoint::{quota, verify_manifest};
+use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_worker::IntentStore;
 
 pub(crate) struct Create {
     pub request: checkpoint::CreateRequest,
@@ -213,15 +213,24 @@ impl Request for Fork {
             // Without a placement the fork starts beside its source, which
             // holds the checkpoint's files.
             (None, None) => {
-                capsid_cluster_registry::placement::require_worker(store, root, source_worker, &[Capability::Execution])?;
+                capsid_cluster_registry::placement::require_worker(
+                    store,
+                    root,
+                    source_worker,
+                    &[Capability::Execution],
+                )?;
                 store.create_instance(NewInstance {
                     placement: Placement::Worker(source_worker),
                     ..new
                 })?
             }
             (Some(node), _) => {
-                let candidates =
-                    capsid_cluster_registry::placement::restore_candidates(store, root, &Labels::default(), manifest)?;
+                let candidates = capsid_cluster_registry::placement::restore_candidates(
+                    store,
+                    root,
+                    &Labels::default(),
+                    manifest,
+                )?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"
@@ -230,7 +239,9 @@ impl Request for Fork {
                 store.create_instance(new.targeted(node, &candidates))?
             }
             (None, Some(labels)) => {
-                let candidates = capsid_cluster_registry::placement::restore_candidates(store, root, labels, manifest)?;
+                let candidates = capsid_cluster_registry::placement::restore_candidates(
+                    store, root, labels, manifest,
+                )?;
                 if candidates.is_empty() {
                     return Err(Error::busy(
                         "no online worker with these labels can restore this checkpoint",

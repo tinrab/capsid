@@ -6,8 +6,10 @@ use capsid_model::{
     versions,
 };
 
-use crate::testing::{Result, image_id, valid_name};
-use crate::{ControllerStore, NewInstance};
+use crate::{
+    ControllerStore, NewInstance,
+    testing::{Result, image_id, valid_name},
+};
 
 pub fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

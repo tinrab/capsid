@@ -7,6 +7,7 @@ use capsid_model::{
     restart::Control,
     run::{RunIntent, RunSource, RunStage},
 };
+use capsid_placement::Candidate;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -19,7 +20,6 @@ use crate::controller::{
     put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
     workloads, workspaces,
 };
-use capsid_placement::Candidate;
 
 const MAX_PENDING_RUNS: u64 = 128;
 

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 

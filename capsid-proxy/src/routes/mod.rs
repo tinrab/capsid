@@ -2,6 +2,9 @@ pub mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
+use capsid_cluster_protocol::digest;
+use capsid_cluster_registry::{self as registry, Registry, Worker, controllers};
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_identity::{Certificate, Identity, PeerDigest};
 use capsid_model::{
@@ -12,16 +15,12 @@ use capsid_model::{
     versions,
     workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Workload},
 };
+use capsid_publication::wire::load_route;
 use capsid_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use capsid_cluster_protocol::digest;
-use capsid_cluster_registry::Worker;
 use crate::ingress::{self, Configuration};
-use capsid_cluster_registry::{self as registry, Registry, controllers};
-use capsid_publication::wire::load_route;
-use capsid_error::{Error, Result};
 
 const MAX_SERVICE_BYTES: usize = 128;
 
@@ -410,11 +409,7 @@ fn ingress(
         .collect()
 }
 
-pub fn close(
-    registry: &mut Registry,
-    peer: &PeerDigest,
-    request: Close,
-) -> Result<Released> {
+pub fn close(registry: &mut Registry, peer: &PeerDigest, request: Close) -> Result<Released> {
     // Revocation can remove authority but must not prevent proof of listener release.
     let record: Option<String> = registry
         .connection
@@ -471,4 +466,3 @@ pub fn close(
     tx.commit()?;
     Ok(Released {})
 }
-

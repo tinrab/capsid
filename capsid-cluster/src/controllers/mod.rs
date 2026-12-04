@@ -3,6 +3,10 @@ mod connections;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
+use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
+use capsid_cluster_protocol::{Route, present};
+use capsid_cluster_registry::Registry;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
 use capsid_model::{
@@ -10,16 +14,10 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
 use capsid_store::{ControllerStore, has_local_instances};
 use capsid_worker_journal::WorkerJournal;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
-
-use capsid_cluster_protocol::present;
-use capsid_cluster_registry::Registry;
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,11 +55,7 @@ pub fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
         .map_err(|_| Error::denied("not a controller of this cluster"))
 }
 
-pub fn check_removed(
-    authority: &Authority,
-    identity: &Arc<Identity>,
-    node: NodeId,
-) -> Result<()> {
+pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
     let Ok(registry) = Registry::open(authority, Arc::clone(identity)) else {
         return Ok(());
     };

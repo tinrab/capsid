@@ -5,25 +5,28 @@ use std::{
     thread,
 };
 
+use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
+use capsid_error::{self as error, Error, Result};
+use capsid_fault as fault;
 use capsid_host::secret::HostKey;
+use capsid_image_catalog::pulls::PullJournal;
 use capsid_model::{Category, Instance, PendingReason, PreparationId, ProjectId, RequestId};
+use capsid_placement::reservation::Reservations;
 use capsid_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
 use capsid_store::ControllerStore;
-use capsid_image_catalog::pulls::PullJournal;
-use capsid_placement::reservation::Reservations;
 
 use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
     PullRequest, Selection, State, acquire::acquire, get, registry_login,
 };
-use crate::{Availability, ImportRequest};
-use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
-use capsid_fault as fault;
-use capsid_error::{self as error, Error, Result};
+use {
+    crate as preparation,
+    crate::{Availability, ImportRequest},
+};
 
 // The worker's admission as an acquisition sees it: it records what running
 // acquisitions reserve and decides whether another may start.
@@ -55,7 +58,7 @@ impl Launch<'_> {
     }
 }
 
-pub(super) enum Event {
+pub(crate) enum Event {
     Resolved(Selection, SyncSender<()>),
     Acquired(ObjectSpec, Vec<Writer>),
     Failed(ImageFailure),
@@ -207,7 +210,7 @@ impl Controller {
     ) -> Result<()> {
         let prepared = images.get(preparation)?;
         match prepared.state {
-            crate::State::Ready { image, .. } => {
+            preparation::State::Ready { image, .. } => {
                 let Some(_guard) = self.try_lock_cache()? else {
                     return Ok(());
                 };
@@ -235,10 +238,10 @@ impl Controller {
                 job.state = State::Ready;
                 Ok(self.save(&job)?)
             }
-            crate::State::Failed { reason, category } => {
+            preparation::State::Failed { reason, category } => {
                 self.fail(job, ImageFailure { category, reason })
             }
-            crate::State::Unknown { reason } => self.fail(
+            preparation::State::Unknown { reason } => self.fail(
                 job,
                 ImageFailure {
                     category: FailureCategory::UnknownOutcome,
@@ -302,11 +305,7 @@ impl Controller {
         }
     }
 
-    fn receive(
-        &mut self,
-        images: &mut crate::Controller,
-        mut job: PullOperation,
-    ) -> Result<()> {
+    fn receive(&mut self, images: &mut crate::Controller, mut job: PullOperation) -> Result<()> {
         let id = job.request.request_id;
         let Some(event) = self.next_event(id) else {
             return Ok(());

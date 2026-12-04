@@ -11,6 +11,7 @@ use std::{
     process, thread,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
@@ -23,7 +24,6 @@ use serde::{Deserialize, Serialize};
 pub use upload::Upload;
 use uuid::Uuid;
 
-use capsid_error::{Error, Result};
 use crate::image::MAX_MANIFEST_BYTES;
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
@@ -227,11 +227,7 @@ impl ArtifactCache {
     // Whether this transfer finished uploading every object. An upload reads and
     // hashes its whole body even when the content is cached, so holding the
     // objects proves the caller has their bytes.
-    pub fn transfer_holds(
-        &self,
-        transfer: TransferId,
-        objects: &[ObjectSpec],
-    ) -> Result<bool> {
+    pub fn transfer_holds(&self, transfer: TransferId, objects: &[ObjectSpec]) -> Result<bool> {
         let mut guard = self.lock()?;
         guard.reap()?;
         let uploaded: Vec<ObjectSpec> = guard
@@ -249,11 +245,7 @@ impl ArtifactCache {
         }))
     }
 
-    pub fn reuse(
-        &self,
-        transfer: TransferId,
-        object: &ObjectSpec,
-    ) -> Result<Option<Writer>> {
+    pub fn reuse(&self, transfer: TransferId, object: &ObjectSpec) -> Result<Option<Writer>> {
         let mut guard = self.lock()?;
         let path = self.root.artifact(&object.digest);
         match fs::symlink_metadata(&path).ignore_not_found()? {

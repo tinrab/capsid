@@ -367,8 +367,9 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let mut worker = crate::testing::worker(&root)?;
-    let mut store =
-        ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
+        &root.controller_db(),
+    )?)?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

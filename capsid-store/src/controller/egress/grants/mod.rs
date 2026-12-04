@@ -2,6 +2,7 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
+use capsid_database::Resource;
 use capsid_egress::{
     access::{Definition, Limits, Policy},
     grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
@@ -12,13 +13,14 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::egress::{
-    ControllerStore, StoreError,
-    receipts::{self, RequestKind},
-    records, resolve, validate_selection,
+use crate::controller::{
+    egress::{
+        ControllerStore, StoreError,
+        receipts::{self, RequestKind},
+        records, resolve, validate_selection,
+    },
+    find_instance,
 };
-use capsid_database::Resource;
-use crate::controller::find_instance;
 
 const PUT_GRANT: &str = "
     INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)

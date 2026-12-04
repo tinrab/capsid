@@ -5,24 +5,26 @@ use std::{
     sync::Arc,
 };
 
+use capsid_attachment::direct;
 use capsid_client::Stream;
+use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net};
 use capsid_identity::{PeerDigest, ScopedGrant};
+use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
 use capsid_protocol::forwarding;
+use capsid_proxy::{
+    backend::Backend,
+    ingress::credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
+};
 use capsid_vmm::Purpose;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
 
-use capsid_proxy::ingress::credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant};
-use capsid_attachment::direct;
-use capsid_proxy::backend::Backend;
-use crate::private_services;
-use capsid_membership::{load_membership, p2p::Origin};
-use capsid_error::{Error, Result};
+use crate::{attachments::direct_worker, private_services};
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -80,7 +82,9 @@ where
         vec![capsid_cluster_protocol::INGRESS_ALPN.to_vec()],
     )?;
     if private.is_some() {
-        config.alpn_protocols.push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
+        config
+            .alpn_protocols
+            .push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
     }
 
     if direct.is_some() {
@@ -111,11 +115,13 @@ where
 
     if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {
         let direct = direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
-        return Box::pin(crate::attachments::direct_worker::serve(root, stream, direct, origin)).await;
+        return Box::pin(direct_worker::serve(root, stream, direct, origin)).await;
     }
 
     if stream.get_ref().1.alpn_protocol() != Some(capsid_cluster_protocol::INGRESS_ALPN) {
-        return Err(Error::denied("ingress capsid_cluster_protocol::INGRESS_ALPN required"));
+        return Err(Error::denied(
+            "ingress capsid_cluster_protocol::INGRESS_ALPN required",
+        ));
     }
 
     if let Some(origin) = &origin {

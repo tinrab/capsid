@@ -5,6 +5,17 @@ mod workspaces;
 use std::path::Path;
 use std::sync::Arc;
 
+use capsid_cluster_protocol::{
+    CREDENTIAL_VERSION, LEADER_HEADER, Route,
+    route::{Audience, Traffic},
+};
+use capsid_cluster_protocol::{
+    Enrollment, Renewal,
+    sessions::{Connect, Disconnect, Heartbeat},
+};
+use capsid_cluster_registry::Registry;
+use capsid_controller as controller;
+use capsid_error::{self as error, Error, Result};
 use capsid_identity::PeerDigest;
 #[cfg(feature = "fault-injection")]
 use capsid_model::AttemptId;
@@ -19,20 +30,17 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
 
-use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, Route, route::{Audience, Traffic}};
 use super::Context;
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
+use capsid_guest_gateway::{attach, calls, decide_waiting};
+use capsid_membership::peers;
 use capsid_model::versions;
 
-use capsid_cluster_protocol::{Enrollment, Renewal, sessions::{Connect, Disconnect, Heartbeat}};
-use crate::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}};
-use capsid_guest_gateway::calls;
-use capsid_guest_gateway::{attach, decide_waiting};
-use capsid_controller as controller;
-use capsid_cluster_registry::Registry;
-use capsid_membership::peers;
-use capsid_error::{self as error, Error, Result};
+use crate::{
+    controllers::{self, artifacts},
+    dispatch::{Call, Caller, Reply, WorkerRequest},
+};
 
 struct SecretBytes {
     bytes: Zeroizing<Vec<u8>>,
@@ -45,7 +53,7 @@ impl AsRef<[u8]> for SecretBytes {
     }
 }
 
-pub(super) async fn handle(
+pub(crate) async fn handle(
     request: Request<Incoming>,
     peer: Option<PeerDigest>,
     context: Context,
@@ -357,7 +365,9 @@ async fn grant_faults(root: &Path, reply: &Reply, termination: Option<AttemptId>
 }
 
 fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
-    protocol.is_none_or(|protocol| (protocol == capsid_cluster_protocol::BULK_PROTOCOL) == (traffic == Traffic::Bulk))
+    protocol.is_none_or(|protocol| {
+        (protocol == capsid_cluster_protocol::BULK_PROTOCOL) == (traffic == Traffic::Bulk)
+    })
 }
 
 async fn controller(
@@ -530,7 +540,10 @@ mod tests {
                 Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
                 route.traffic()
             ));
-            assert!(traffic_allows(Some(capsid_cluster_protocol::BULK_PROTOCOL), route.traffic()));
+            assert!(traffic_allows(
+                Some(capsid_cluster_protocol::BULK_PROTOCOL),
+                route.traffic()
+            ));
         }
         for traffic in [Traffic::Control, Traffic::Bulk] {
             assert!(traffic_allows(None, traffic));
@@ -543,7 +556,10 @@ mod tests {
             Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
             Traffic::Bulk
         ));
-        assert!(traffic_allows(Some(capsid_cluster_protocol::BULK_PROTOCOL), Traffic::Bulk));
+        assert!(traffic_allows(
+            Some(capsid_cluster_protocol::BULK_PROTOCOL),
+            Traffic::Bulk
+        ));
         assert!(!traffic_allows(
             Some(capsid_cluster_protocol::BULK_PROTOCOL),
             Traffic::Control

@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::TransferId;
 use capsid_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
@@ -11,8 +13,6 @@ use hyper::body::Bytes;
 use tokio::io::AsyncWriteExt;
 
 use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
-use capsid_error::{Error, Result};
-use capsid_fault as fault;
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 

@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, sync::Arc};
 
+use capsid_authority::{ControllerStatus, ReplicatedConnection};
 use capsid_identity::Identity;
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
@@ -7,12 +8,11 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Policy},
     failure::{Loss, LostWorker},
 };
-use capsid_authority::{ControllerStatus, ReplicatedConnection};
 use capsid_placement::node::Report;
 
 use capsid_cluster::controllers;
-use capsid_controller::{Context, Request};
 use capsid_cluster_registry::{self as registry, Registry};
+use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
 pub(crate) struct Controllers;

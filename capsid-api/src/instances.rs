@@ -7,6 +7,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use capsid_attachment::{
+    self as attachment, Operation as AttachmentOperation, Target,
+    direct::Held,
+    selection::{Purpose, Selection},
+};
+use capsid_attempt::logs;
+use capsid_bundle as bundle;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
@@ -19,8 +27,8 @@ use capsid_model::{
     publication::MAX_ROUTED_ATTEMPTS,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
-use capsid_worker_journal::HISTORY_CAPACITY;
 use capsid_vmm::label;
+use capsid_worker_journal::HISTORY_CAPACITY;
 use serde::Deserialize;
 
 use super::{
@@ -29,11 +37,6 @@ use super::{
     tcp,
 };
 use crate::attachments::Client;
-use capsid_attachment::selection::{Purpose, Selection};
-use capsid_attempt::logs;
-use capsid_attachment::{self as attachment, Operation as AttachmentOperation, Target, direct::Held};
-use capsid_bundle as bundle;
-use capsid_error::{Error, Result};
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 

@@ -1,10 +1,10 @@
 use std::path::Path;
 
+use capsid_error::{Error, Result};
 use capsid_model::{AttemptId, time::BootTime, versions};
 use serde::{Deserialize, Serialize};
 
 use super::snapshot::Use;
-use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

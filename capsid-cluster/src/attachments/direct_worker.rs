@@ -4,21 +4,23 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::{
+    Operation, Ticket,
+    direct::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply},
+};
 use capsid_client::Stream;
+use capsid_cluster_protocol::Route;
+use capsid_error::{Error, Result};
 use capsid_host::net::{self, read_frame};
 use capsid_identity::PeerDigest;
+use capsid_membership::load_membership;
 use capsid_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
 };
 use tokio::sync::watch;
 
-use capsid_attachment::direct::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
-use capsid_attachment::{Operation, Ticket};
-use crate::enrolled::ManagementHandle;
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
+use crate::{attachments::worker::answer, enrolled::ManagementHandle};
 
 const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -158,7 +160,7 @@ where
     request.action = Action::Check;
     let disconnect_on_fin = !matches!(&ticket.operation, Operation::Tcp { .. });
     let work = async {
-        crate::attachments::worker::answer(&root, session, ticket, stream, context.management)
+        answer(&root, session, ticket, stream, context.management)
             .await
             .map_err(|error| error.context("serving attachment"))
     };

@@ -7,9 +7,9 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, Reply, Request};
-use capsid_workload::pool::controller;
-use capsid_template::files;
 use capsid_error::{Error, Result};
+use capsid_template::files;
+use capsid_workload::pool::controller;
 
 pub(crate) struct Create {
     pub request: CreateRequest,

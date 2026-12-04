@@ -5,8 +5,11 @@ use capsid_model::TransferId;
 use capsid_protocol::{ContentDigest, ErrorReport};
 use capsid_vmm::ManagementRuntime;
 
+use capsid_artifact::{
+    ArtifactCache, ManifestSpec, WriterKind,
+    image::{self, PreparedImage},
+};
 use capsid_error::{Error, Result};
-use capsid_artifact::{image::{self, PreparedImage}, ArtifactCache, ManifestSpec, WriterKind};
 
 pub struct Prepared {
     pub image: Option<ContentDigest>,

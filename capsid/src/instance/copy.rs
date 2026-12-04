@@ -1,7 +1,7 @@
 use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{AttemptId, Instance, api::route};
 use clap::Args;
 

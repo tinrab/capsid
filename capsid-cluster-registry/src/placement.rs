@@ -1,13 +1,16 @@
 use std::path::Path;
 
-use capsid_identity::Identity;
-use capsid_model::{NodeId, cluster::Labels};
-use capsid_store::ControllerStore;
-use capsid_placement::{self as placement, node::{Capability, Report}, Candidate};
-
-use crate::{Registry, accepted_epoch};
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
+use capsid_identity::Identity;
+use capsid_model::{NodeId, cluster::Labels};
+use capsid_placement::{
+    self as placement, Candidate,
+    node::{Capability, Report},
+};
+use capsid_store::ControllerStore;
+
+use crate::{Registry, accepted_epoch};
 
 // The capability gate for work aimed at one worker; it may be offline.
 pub fn require_worker(
@@ -29,10 +32,7 @@ pub fn require_online_worker(
     Registry::load(store, root)?.require_online_worker(node, required)
 }
 
-pub fn worker_inventory(
-    store: &ControllerStore,
-    root: &Path,
-) -> Result<Option<(u64, Vec<Node>)>> {
+pub fn worker_inventory(store: &ControllerStore, root: &Path) -> Result<Option<(u64, Vec<Node>)>> {
     let Some(identity) = Identity::load_if_present(root)? else {
         return Ok(None);
     };

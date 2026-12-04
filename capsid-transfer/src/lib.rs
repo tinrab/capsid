@@ -12,8 +12,8 @@ use capsid_host::IgnoreNotFound;
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
 
-use capsid_error::{Error, Result};
 use capsid_checkpoint::{open_file, verify_artifact};
+use capsid_error::{Error, Result};
 
 // A reply is a marker byte and its extent, within the 1 MiB that the cluster
 // artifact route allows a response (dispatch::CHUNK_BYTES).

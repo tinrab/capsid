@@ -4,8 +4,8 @@ use std::{
     str::FromStr,
 };
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{DesiredState, Instance, InstanceId, ObservedState};
 use capsid_protocol::ErrorReport;
 use clap::Args;

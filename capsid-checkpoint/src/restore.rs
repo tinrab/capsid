@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     RuntimeMode,
@@ -18,8 +20,6 @@ use capsid_protocol::{
 use capsid_vmm::{firecracker, firecracker::VmState};
 
 use super::{capture, directory, open_file, validate, verify_manifest};
-use capsid_error::{Error, Result};
-use capsid_attempt::SupervisorConfig;
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);

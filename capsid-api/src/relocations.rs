@@ -3,6 +3,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_model::{
     api::route,
     relocation::{MoveRequest, Relocation},
@@ -10,7 +11,6 @@ use capsid_model::{
 use uuid::Uuid;
 
 use super::{ApiState, control::relocations as control};
-use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

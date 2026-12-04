@@ -5,9 +5,9 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, Request};
-use capsid_workload::{controller, sources};
-use capsid_network as netns;
 use capsid_error::Result;
+use capsid_network as netns;
+use capsid_workload::{controller, sources};
 
 pub(crate) struct Create {
     pub request_id: RequestId,

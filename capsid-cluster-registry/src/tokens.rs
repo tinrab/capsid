@@ -1,12 +1,12 @@
 use std::{net::SocketAddr, time::Duration};
 
+use capsid_cluster_protocol::{Enrollment, Grant, digest};
+use capsid_error::{Error, Result};
 use capsid_identity::{CERT_TTL, Certificate, Identity};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
-use capsid_cluster_protocol::{Enrollment, Grant, digest};
-use capsid_error::{Error, Result};
 
 const MAX_TOKENS: u32 = 4096;
 
@@ -154,11 +154,7 @@ impl Registry {
         })
     }
 
-    pub fn enroll(
-        &mut self,
-        request: &Enrollment,
-        current: UnixMillis,
-    ) -> Result<Certificate> {
+    pub fn enroll(&mut self, request: &Enrollment, current: UnixMillis) -> Result<Certificate> {
         if request.cluster != self.identity.info.id || request.token.len() != TOKEN_LENGTH {
             return Err(Error::denied("enrollment cluster or credential is invalid"));
         }

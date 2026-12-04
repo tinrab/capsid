@@ -2,13 +2,13 @@ use axum::{
     Json, Router,
     routing::{get, post},
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     RegistryReference,
     api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
 };
 
 use super::{ApiState, control::registry_logins as control};
-use capsid_error::{Error, Result};
 
 fn normalize(registry: &str) -> Result<String> {
     let invalid = || Error::invalid("invalid registry host");

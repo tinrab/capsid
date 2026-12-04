@@ -6,6 +6,9 @@ use std::{
     time::Instant,
 };
 
+use capsid_artifact::image::PreparedImage;
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
@@ -24,9 +27,6 @@ use capsid_vmm::{
 use super::{
     CaptureIntent, TIMEOUT, compatibility, directory, inspect_artifact, open_file, quota, validate,
 };
-use capsid_error::{Error, Result};
-use capsid_artifact::image::PreparedImage;
-use capsid_attempt::SupervisorConfig;
 
 const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
@@ -242,11 +242,7 @@ pub fn guest(
     }
 }
 
-pub fn cancel_capture(
-    config: &SupervisorConfig,
-    vm: &Path,
-    intent: &CaptureIntent,
-) -> Result<()> {
+pub fn cancel_capture(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
     // No guest barrier or VMM mutation can precede this directory.
     if !vm.join("checkpoint-stage").try_exists()? {
         return Ok(());

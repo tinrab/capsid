@@ -1,26 +1,26 @@
-use capsid_host::StateLayout;
-use capsid_identity::{PeerDigest, private_read};
-use capsid_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versions};
-use capsid_placement::node::NodeAddress;
-
-use capsid_proxy::routes::*;
-use crate::testing::Cluster;
-
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_registry::Registry;
-use capsid_identity::Identity;
+use capsid_host::StateLayout;
+use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
-    AgentTag, AttemptId, NodeId, PublishedPort, WorkloadId,
+    AgentId, AgentTag, AttemptId, Category, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
+    time::UnixMillis,
+    versions,
 };
+use capsid_placement::node::NodeAddress;
+use capsid_proxy::routes::*;
 use capsid_store::ControllerStore;
 
+use crate::testing::Cluster;
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+use capsid_cluster_registry::Worker;
+use capsid_error as error;
 use capsid_host::testing::free_address;
 use capsid_publication::wire::save_route;
-use capsid_error as error;
-use capsid_cluster_registry::Worker;
 
 struct Fixture {
     cluster: Cluster,

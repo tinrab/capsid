@@ -10,10 +10,10 @@ pub mod relay;
 use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
 pub use bindings::authorize_peer;
+use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_host::StateLayout;
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::{NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
-use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_store::ControllerStore;
 pub use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};

@@ -1,3 +1,7 @@
+use capsid_database::{
+    Resource,
+    records::{self, encode, list},
+};
 use capsid_model::{
     ProjectId,
     bundle::{Bundle, Mount},
@@ -6,7 +10,6 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
 use crate::controller::{ControllerStore, StoreError};
-use capsid_database::{Resource, records::{self, encode, list}};
 
 const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND id = ?2)";
 

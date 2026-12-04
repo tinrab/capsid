@@ -2,14 +2,17 @@ mod declarations;
 
 use std::fs;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::workspace::{
     Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
 };
 
-use crate::controller::workspaces::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{Result, spec, valid_name, workspace::Fixture}};
+use crate::{
+    NewInstance,
+    controller::workspaces::*,
+    testing::{Result, spec, valid_name, workspace::Fixture},
+};
 
 #[test]
 fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {

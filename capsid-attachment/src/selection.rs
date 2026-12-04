@@ -2,15 +2,15 @@ use std::path::Path;
 
 use capsid_attempt::SupervisorConfig;
 use capsid_cluster_registry::placement::require_online_worker;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, Instance, ObservedState, logs::LogStream};
-use capsid_store::{ControllerStore, PoolAccess};
 use capsid_placement::node::Capability;
+use capsid_store::{ControllerStore, PoolAccess};
 use capsid_vmm::Channel;
 use serde::{Deserialize, Serialize};
 
 use crate::{Access, Target, check};
-use capsid_error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -4,11 +4,9 @@ use std::{
     path::Path,
 };
 
-use capsid_host::StateLayout;
-use capsid_host::IgnoreNotFound;
-use capsid_identity::{Connectivity, Identity, Membership, private_read};
-
 use capsid_error::Result;
+use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_identity::{Connectivity, Identity, Membership, private_read};
 
 pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
@@ -48,7 +46,9 @@ pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
 }
 
 fn present(path: &Path) -> Result<bool> {
-    Ok(std::fs::symlink_metadata(path).ignore_not_found()?.is_some())
+    Ok(std::fs::symlink_metadata(path)
+        .ignore_not_found()?
+        .is_some())
 }
 
 #[cfg(test)]
@@ -58,8 +58,8 @@ mod tests {
     type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
-    fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials()
-    -> TestResult {
+    fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> TestResult
+    {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().peer_directory())?;
         let remote = capsid_p2p::Identity::generate().peer_id();

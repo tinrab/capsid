@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use capsid_database::{Resource, records};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState,
     execution::Command,
@@ -10,7 +11,6 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{StoreError, Transactions, WorkerJournal};
-use capsid_database::{Resource, records};
 
 const WORKER_TABLES: &str = "
     SELECT EXISTS(

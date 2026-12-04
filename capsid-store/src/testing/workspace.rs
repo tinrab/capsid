@@ -1,3 +1,4 @@
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, RequestId, Valid, VolumeMount,
@@ -7,9 +8,10 @@ use capsid_model::{
     },
 };
 
-use crate::testing::{Result, spec, valid_name};
-use capsid_authority::Authority;
-use crate::{ControllerStore, GrantReport, NewInstance};
+use crate::{
+    ControllerStore, GrantReport, NewInstance,
+    testing::{Result, spec, valid_name},
+};
 
 pub struct Fixture {
     pub root: tempfile::TempDir,

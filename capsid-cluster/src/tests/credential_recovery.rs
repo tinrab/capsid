@@ -1,27 +1,29 @@
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use capsid_host::StateLayout;
-use capsid_identity::{CERT_TTL, ControlTransport, Identity, SigningRequest, SubjectName};
-use capsid_model::time::UnixMillis;
 use capsid_authority::Authority;
+use capsid_host::StateLayout;
+use capsid_identity::{
+    CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
+};
+use capsid_membership::{
+    credential_recovery::{Pending, *},
+    lock,
+};
+use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_worker_journal::WorkerJournal;
 
-use capsid_identity::Membership;
-use capsid_membership::credential_recovery::*;
 use crate::Service;
 
-use std::path::Path;
-
-use capsid_identity::private_read;
-use capsid_membership::credential_recovery::Pending;
-use capsid_membership::lock;
-use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role};
-
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+use capsid_cluster_protocol::{Enrollment, digest};
 use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;
 use capsid_membership::{load_membership, verify};
-use capsid_cluster_protocol::{Enrollment, digest};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_as(age, Role::Worker).await
@@ -79,8 +81,11 @@ async fn fixture_transport(
     )?;
     if peer {
         let peer = capsid_p2p::Identity::load(&worker.peer_directory())?;
-        let request =
-            capsid_membership::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
+        let request = capsid_membership::peers::BindRequest::sign(
+            &peer,
+            &certificate.member,
+            RequestId::new(),
+        )?;
         registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
     }
     capsid_host::atomic_json(
@@ -217,8 +222,16 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     let (_root, service, worker) = fixture(2 * CERT_TTL).await?;
     let before = load_membership(&worker, Role::Worker)?;
     let journal = fs::read(worker.worker_db())?;
-    assert!(capsid_membership::probe(&worker, Role::Worker).await.is_err());
-    assert!(capsid_membership::renew(&worker, Role::Worker).await.is_err());
+    assert!(
+        capsid_membership::probe(&worker, Role::Worker)
+            .await
+            .is_err()
+    );
+    assert!(
+        capsid_membership::renew(&worker, Role::Worker)
+            .await
+            .is_err()
+    );
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     assert!(recovery_request(&worker, PendingRequest::Resume, Role::Worker)? == request);
     let pending = fs::read(worker.recovery_pending())?;

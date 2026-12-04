@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_cluster_protocol::{Enrollment, Grant, Renewal, Route, digest, present};
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
 use capsid_identity::{Certificate, Info, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{
@@ -20,10 +22,7 @@ use capsid_protocol::{ErrorReport, reason};
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
-use capsid_cluster_protocol::{Enrollment, Grant, Renewal, digest, present};
 use crate::p2p::{Network, PeerTraffic};
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
 
 pub const RENEW_BEFORE: Duration = Duration::from_secs(3600);
 
@@ -207,11 +206,7 @@ pub fn lock_node(root: &Path) -> Result<EnrollmentLock> {
 
 // Starts the node's peer runtime and brings its credentials and peer binding up
 // to date. The runtime is stopped again if that fails.
-pub async fn start_peer(
-    root: &Path,
-    role: Role,
-    traffic: PeerTraffic,
-) -> Result<Option<Network>> {
+pub async fn start_peer(root: &Path, role: Role, traffic: PeerTraffic) -> Result<Option<Network>> {
     let member = load_membership(root, role)?;
     let network = Network::start(root, &member.cluster, traffic)?;
     let current = async {
@@ -455,8 +450,14 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         token: pending.grant.token.clone(),
         csr: pending.csr,
     };
-    let certificate: Certificate =
-        capsid_cluster_protocol::request(&root, &pending.grant.cluster, None, Route::Enroll, &request).await?;
+    let certificate: Certificate = capsid_cluster_protocol::request(
+        &root,
+        &pending.grant.cluster,
+        None,
+        Route::Enroll,
+        &request,
+    )
+    .await?;
     if certificate.member.cluster != pending.grant.cluster.id
         || certificate.member.node != node
         || certificate.member.role != role

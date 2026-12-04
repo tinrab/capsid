@@ -1,11 +1,11 @@
 mod admission;
 mod reconcile;
-mod retention;
 mod remote_history;
+mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, host_memory};
 use capsid_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
@@ -15,12 +15,13 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{NewInstance, testing::valid_name};
 use capsid_placement::reservation::Reservations;
+use capsid_store::{NewInstance, testing::valid_name};
 
-use capsid_host::host_memory;
 use super::{admission::reserved_memory_mib, *};
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 
@@ -39,8 +40,9 @@ fn uncreated_attempt(
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let worker = crate::testing::worker(&root)?;
-    let mut store =
-        ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
+        &root.controller_db(),
+    )?)?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

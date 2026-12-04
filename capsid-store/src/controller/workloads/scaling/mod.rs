@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use capsid_authority::Transaction;
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
     restart::Phase,
@@ -10,12 +11,13 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::workloads::{
-    StoreError, created, manual_stop, revision,
-    rollout::{begin_rollout, insert_launch},
+use crate::controller::{
+    failure, find_instance, find_intent, put_instance, save_intent,
+    workloads::{
+        StoreError, created, manual_stop, revision,
+        rollout::{begin_rollout, insert_launch},
+    },
 };
-use capsid_authority::Transaction;
-use crate::controller::{failure, find_instance, find_intent, put_instance, save_intent};
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
     DesiredSelection {

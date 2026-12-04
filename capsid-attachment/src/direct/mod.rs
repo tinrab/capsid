@@ -7,8 +7,11 @@ use std::{
 };
 
 use capsid_client::Attachment;
+use capsid_cluster_protocol::{REQUEST_TIMEOUT, relay::Plan};
+use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant};
+use capsid_membership::p2p::Origin;
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
@@ -18,10 +21,6 @@ use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
 use crate::{Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket};
-use capsid_cluster_protocol::relay::Plan;
-use capsid_cluster_protocol::REQUEST_TIMEOUT;
-use capsid_membership::p2p::Origin;
-use capsid_error::{Error, Result};
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
@@ -78,10 +77,7 @@ impl DirectGrant {
 impl DirectGrant {
     // Reads the grant a client presented and checks that the authenticated data
     // peer, when there is one, is the proxy the grant delegates to.
-    pub fn read_from(
-        origin: Option<&Origin>,
-        certificate: &[u8],
-    ) -> Result<(Self, UnixMillis)> {
+    pub fn read_from(origin: Option<&Origin>, certificate: &[u8]) -> Result<(Self, UnixMillis)> {
         let (grant, expires) = Self::read(certificate)?;
         if let Some(origin) = origin {
             origin.proxy(Some(grant.proxy))?;
@@ -439,10 +435,7 @@ impl Broker {
     }
 }
 
-pub async fn connect(
-    delegation: &Delegation,
-    socket: Attachment,
-) -> Result<TlsStream<Attachment>> {
+pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
     let mut stream = capsid_host::with_deadline(
         HANDSHAKE_TIMEOUT,
@@ -463,4 +456,3 @@ pub async fn connect(
     }
     Ok(stream)
 }
-

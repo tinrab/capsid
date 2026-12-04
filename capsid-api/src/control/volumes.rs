@@ -8,14 +8,14 @@ use capsid_model::{
         backup::{self, Backup, PolicyRequest, RestoreRequest},
     },
 };
-use capsid_store::ControllerStore;
 use capsid_placement::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
+use capsid_store::ControllerStore;
 
-use capsid_relocation as relocation;
 use capsid_controller::{Context, Request};
-use capsid_volume as volume;
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
+use capsid_relocation as relocation;
+use capsid_volume as volume;
 
 pub(crate) struct Create {
     pub request: CreateRequest,
@@ -64,16 +64,18 @@ impl Request for Create {
         }
 
         if let Some(node) = request.worker {
-            let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
-                .into_iter()
-                .find(|candidate| {
-                    candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-                })
-                .ok_or_else(|| {
-                    Error::busy(
-                        "volume creation requires the owning worker online with volume support",
-                    )
-                })?;
+            let candidate = capsid_cluster_registry::placement::placement_candidates(
+                store,
+                root,
+                &Default::default(),
+            )?
+            .into_iter()
+            .find(|candidate| {
+                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+            })
+            .ok_or_else(|| {
+                Error::busy("volume creation requires the owning worker online with volume support")
+            })?;
             store.admit_remote_volume(node, &candidate.report, spec.size_mib)?;
             return Ok(store.create_volume_with(
                 request.request_id,
@@ -181,14 +183,18 @@ impl Request for Move {
         let volume = store.find_volume(&self.target)?;
         let node = match self.request.node {
             Some(node) => {
-                let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
-                    .into_iter()
-                    .find(|candidate| {
-                        candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-                    })
-                    .ok_or_else(|| {
-                        Error::busy("a volume moves only to an online worker with volume support")
-                    })?;
+                let candidate = capsid_cluster_registry::placement::placement_candidates(
+                    store,
+                    root,
+                    &Default::default(),
+                )?
+                .into_iter()
+                .find(|candidate| {
+                    candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+                })
+                .ok_or_else(|| {
+                    Error::busy("a volume moves only to an online worker with volume support")
+                })?;
                 if volume.moving.is_none() {
                     store.admit_remote_volume(node, &candidate.report, volume.spec.size_mib)?;
                 }
@@ -332,10 +338,13 @@ impl Request for Restore {
 }
 
 fn admit_on(store: &ControllerStore, root: &Path, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
-        .into_iter()
-        .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
-        .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+    let candidate =
+        capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
+            .into_iter()
+            .find(|candidate| {
+                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+            })
+            .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
     store.admit_remote_volume(node, &candidate.report, size_mib)?;
     Ok(node)
 }

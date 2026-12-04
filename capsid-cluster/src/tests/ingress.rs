@@ -1,5 +1,6 @@
 use std::{fs, net::TcpListener, slice, time::Duration};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, private_read};
 use capsid_model::{
@@ -9,10 +10,12 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_authority::Authority;
 use capsid_placement::node::Ingress;
+use capsid_proxy::ingress::{
+    credentials::{IngressGrant, path},
+    *,
+};
 
-use capsid_proxy::ingress::{credentials::{IngressGrant, path}, *};
 use crate::initialize;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

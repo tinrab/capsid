@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_authority::Authority;
 use capsid_host::{StateLayout, boot_time};
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
@@ -10,9 +11,11 @@ use capsid_model::{
     workload::{Spec, State, UpdatePhase, Workload},
 };
 
-use crate::controller::drain::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result, small_spec, valid_name}};
+use crate::{
+    NewInstance,
+    controller::drain::*,
+    testing::{self, Result, small_spec, valid_name},
+};
 
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {

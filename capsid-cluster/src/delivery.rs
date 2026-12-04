@@ -5,7 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
+use capsid_bundle as bundle;
+use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
+use capsid_identity::Membership;
+use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, ObservedState, TransferId,
     cluster::{Role, WorkerSession},
@@ -16,21 +22,21 @@ use capsid_model::{
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
+use capsid_supervisor::snapshot;
+use capsid_template::{files, transfer};
+use capsid_transfer::{Part, Step, checkpoint as checkpoints};
+use capsid_volume::{backup as volume_backup, directory as volume_directory, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use capsid_identity::Membership;
-use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}};
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_bundle as bundle;
-use capsid_supervisor::snapshot;
-use capsid_template::{files, transfer};
-use capsid_volume::{transfer as volumes, backup as volume_backup, directory as volume_directory};
-use capsid_transfer::{Part, Step, checkpoint as checkpoints};
-use capsid_artifact::{image, ArtifactCache, ManifestSpec, WriterKind};
-use capsid_error::{Error, Result};
+use super::{
+    dispatch::{
+        Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk,
+        Upload, VolumeChunk, WorkerPoll,
+    },
+    polling::{SessionPoller, SessionWork},
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -863,6 +869,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
     type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

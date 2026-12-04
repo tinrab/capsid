@@ -5,16 +5,15 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use capsid_database::StoreError;
 use capsid_host::Categorized;
 use capsid_model::{Category, PendingReason, Runtime, api::ErrorBody};
 use capsid_protocol::{
     DigestError, ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_database::StoreError;
 use capsid_vmm::ArtifactError;
 use serde::{Serialize, Serializer};
-
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -89,7 +88,6 @@ impl ImageError {
         }
     }
 }
-
 
 const MAX_CHAIN_DEPTH: usize = 16;
 
@@ -195,9 +193,7 @@ fn files_category(error: &capsid_file::Error) -> Category {
     }
 }
 
-pub fn find<'a, T: StdError + 'static>(
-    error: &'a (dyn StdError + 'static),
-) -> Option<&'a T> {
+pub fn find<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {
     chain(error).find_map(|error| error.downcast_ref::<T>())
 }
 

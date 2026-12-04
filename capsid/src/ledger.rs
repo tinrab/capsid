@@ -4,8 +4,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, Validate,
     api::route,

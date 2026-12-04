@@ -13,13 +13,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target,
-    authority::Transaction,
-    find_instance,
-    receipts::{self, RequestKind},
-    records,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target,
+        authority::Transaction,
+        find_instance,
+        receipts::{self, RequestKind},
+        records,
+    },
+    named::{self, Named},
 };
 
 const EVENTS_KEPT: u64 = 1000;

@@ -1,5 +1,4 @@
 mod access;
-mod tokens;
 mod activity;
 mod attachments;
 mod bundles;
@@ -26,6 +25,7 @@ mod server;
 mod sessions;
 mod tcp;
 mod templates;
+mod tokens;
 mod transfers;
 mod volumes;
 mod workloads;
@@ -43,20 +43,20 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use capsid_artifact::ArtifactCache;
+pub use capsid_attachment::AttachmentUsage;
+use capsid_authority::commits::Commits;
 use capsid_client::Stream;
+use capsid_cluster::Service;
+use capsid_controller::{self as controller, Request};
+use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
-use capsid_authority::commits::Commits;
 use serde::{Deserialize, Serialize};
 pub use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
-pub use capsid_attachment::AttachmentUsage;
 use crate::tokens::Caller;
-use capsid_cluster::Service;
-use capsid_controller::{self as controller, Request};
-use capsid_artifact::ArtifactCache;
-use capsid_error::{Error, Result};
 
 pub const UPLOAD_CONCURRENCY: u32 = 2;
 

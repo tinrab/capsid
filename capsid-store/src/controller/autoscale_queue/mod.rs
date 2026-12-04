@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     DesiredState, ObservedState, ProjectId, RequestId, WorkloadId,
     autoscale::{
@@ -15,7 +16,6 @@ use crate::controller::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use capsid_authority::Transaction;
 
 const PUT: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)

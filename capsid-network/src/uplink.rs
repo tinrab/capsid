@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fs::File, net::Ipv4Addr};
 
+use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
     lease::LeaseRecord,
     policy,
 };
-use capsid_error::{Error, Result};
 
 const MAX_PROTECTED: usize = 1024;
 const MAX_INTERFACE_NAME: usize = 15;

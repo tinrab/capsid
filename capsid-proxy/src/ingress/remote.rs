@@ -5,16 +5,14 @@ use std::{
 };
 
 use capsid_client::Attachment;
+use capsid_error::{Error, Result};
 use capsid_identity::private_read;
+use capsid_membership::p2p;
 use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use capsid_protocol::forwarding;
-
-use super::{
-    credentials::{Configuration, path},
-};
-use capsid_membership::p2p;
 use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
-use capsid_error::{Error, Result};
+
+use super::credentials::{Configuration, path};
 
 // Opens publisher routes to attempts on other workers.
 pub struct Remotes;

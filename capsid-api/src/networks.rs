@@ -3,6 +3,8 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_attempt::private_network::Route;
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, Valid,
     api::route,
@@ -10,8 +12,6 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::networks as control};
-use capsid_error::Result;
-use capsid_attempt::private_network::Route;
 
 pub(crate) async fn create(
     state: ApiState,

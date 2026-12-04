@@ -8,24 +8,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attachment::{
+    self as attachment, Access, Broker, Operation, Target, workspace::check_instance,
+};
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     AttemptId, Instance, WorkspaceId,
     workspace::{State, Workspace},
 };
+use capsid_placement::node::Capability;
 use capsid_protocol::{
     VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use capsid_store::ControllerStore;
-use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
-
-use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
-use capsid_controller::Context;
-use capsid_fault as fault;
-use capsid_attachment::workspace::check_instance;
-use capsid_error::{Error, Result};
 
 const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);

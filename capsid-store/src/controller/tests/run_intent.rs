@@ -5,8 +5,10 @@ use capsid_model::{
     run::{RunSource, RunStage},
 };
 
-use crate::controller::tests::*;
-use crate::testing::{Result, valid_name};
+use crate::{
+    controller::tests::*,
+    testing::{Result, valid_name},
+};
 
 fn input(name: &str) -> RunSpec {
     RunSpec {

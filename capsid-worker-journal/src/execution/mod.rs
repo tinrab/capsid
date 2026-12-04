@@ -12,8 +12,9 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{StoreError, Transactions, WorkerJournal, agent, records};
-use crate::{COLLECTION_BATCH, HISTORY_CAPACITY};
+use crate::{
+    COLLECTION_BATCH, HISTORY_CAPACITY, StoreError, Transactions, WorkerJournal, agent, records,
+};
 
 const PROJECTION_TABLES: &str = "
     SELECT COUNT(*) FROM sqlite_schema

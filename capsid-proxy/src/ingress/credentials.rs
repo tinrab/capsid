@@ -174,11 +174,7 @@ pub fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
         .join(format!("{attempt}.json"))
 }
 
-pub fn retain(
-    root: &Path,
-    workload: WorkloadId,
-    targets: &[PublicationTarget],
-) -> Result<()> {
+pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) -> Result<()> {
     let directory = root.publisher(workload).ingress();
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());

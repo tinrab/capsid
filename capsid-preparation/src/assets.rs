@@ -4,8 +4,8 @@ use capsid_protocol::ContentDigest;
 use capsid_vmm::Artifact;
 use serde::{Deserialize, Serialize};
 
-use capsid_error::{Error, Result};
 use capsid_artifact::image;
+use capsid_error::{Error, Result};
 
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 

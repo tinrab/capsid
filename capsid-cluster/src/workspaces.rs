@@ -9,12 +9,12 @@ use capsid_placement::node::Capability;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
-use capsid_cluster_registry::Worker;
-use capsid_membership::load_membership;
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
-use capsid_workspace_host::{data, gateway::Connector};
 use capsid_attachment::workspace::Source;
+use capsid_cluster_protocol::Route;
+use capsid_cluster_registry::Worker;
+use capsid_error::{Error, Result};
+use capsid_membership::load_membership;
+use capsid_workspace_host::{data, gateway::Connector};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +62,8 @@ async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<
         let config = Arc::clone(&config);
         async move {
             let route = Route::WorkspaceData;
-            let stream = capsid_cluster_protocol::connect(root, info, target, route.traffic()).await?;
+            let stream =
+                capsid_cluster_protocol::connect(root, info, target, route.traffic()).await?;
             let name = rustls::pki_types::ServerName::IpAddress(target.address().ip().into());
             let tls = TlsConnector::from(config).connect(name, stream).await?;
             data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await

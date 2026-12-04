@@ -1,14 +1,13 @@
 use std::path::Path;
 
+use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest, present};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{MemberInfo, SigningRequest, private_read};
 use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
 use crate::{load_membership, lock, remove_synced, verify};
-use capsid_cluster_protocol::present;
-use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
-use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 pub struct Pending {
@@ -112,4 +111,3 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
     .await;
     super::p2p::Network::finish(network, result).await
 }
-

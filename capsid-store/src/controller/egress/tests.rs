@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_authority::Authority;
 use capsid_egress::access::{Destination, Limits, Operation, Permission, Policy};
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -7,9 +8,11 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use crate::controller::egress::*;
-use capsid_authority::Authority;
-use crate::{NewInstance, testing::{self, Result}};
+use crate::{
+    NewInstance,
+    controller::egress::*,
+    testing::{self, Result},
+};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {

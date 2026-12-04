@@ -2,10 +2,11 @@ mod activation;
 
 use std::{path::Path, time::Duration};
 
-pub use activation::check_start as check_activation;
-pub use activation::{Activation, activate, configure_profile};
+pub use activation::{Activation, activate, check_start as check_activation, configure_profile};
+use capsid_cluster_protocol::{RelayConnectivity, Route, present};
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{ControlTransport, MemberInfo, PeerDigest, private_read};
+use capsid_identity::{Connectivity, ControlTransport, MemberInfo, PeerDigest, private_read};
 use capsid_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -13,16 +14,11 @@ use capsid_model::{
     versions,
 };
 use capsid_p2p::{Identity as PeerIdentity, PeerId};
-use capsid_protocol::reason;
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
-use capsid_identity::Connectivity;
 use crate::p2p::{self, Network};
-use capsid_cluster_protocol::{RelayConnectivity, present};
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
-
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -458,4 +454,3 @@ pub async fn local_binding(root: &Path, member: &capsid_identity::Membership) ->
     }
     Ok(binding)
 }
-

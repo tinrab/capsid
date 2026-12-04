@@ -6,17 +6,17 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use capsid_attachment::workspace::Source;
+use capsid_error::Result;
 use capsid_host::net;
 use capsid_model::{
     IdempotentRequest, WorkspaceAttachmentId,
     api::route,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
+use capsid_workspace_host::data;
 
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
-use capsid_error::Result;
-use capsid_workspace_host::data;
-use capsid_attachment::workspace::Source;
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 

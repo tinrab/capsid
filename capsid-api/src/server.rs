@@ -15,13 +15,17 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use capsid_artifact::ArtifactCache;
+use capsid_authority::{Leadership, commits::Commits};
+use capsid_cluster::Service;
+use capsid_controller::Channel;
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
 use capsid_protocol::ErrorReport;
-use capsid_authority::{commits::Commits, Leadership};
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
@@ -32,10 +36,6 @@ use super::{
     egress, groups, images, instances, ledgers, network, networks, pools, projects,
     registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
-use capsid_cluster::Service;
-use capsid_controller::Channel;
-use capsid_artifact::ArtifactCache;
-use capsid_error::{Error, Result};
 
 const MAX_EGRESS_CALLS: usize = 16;
 

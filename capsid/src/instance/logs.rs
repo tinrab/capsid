@@ -1,7 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{Attempt, AttemptId, Instance, ObservedState, RequestId, api::route};
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;

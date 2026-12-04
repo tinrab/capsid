@@ -1,11 +1,11 @@
 use std::io;
 
+use capsid_error::{self as error, retained_category};
 use capsid_model::{
     AgentId, AgentTag, Category, NodeId, ObservedState, PendingReason, worker::CleanupState,
 };
 
 use super::*;
-use capsid_error::{self as error, retained_category};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

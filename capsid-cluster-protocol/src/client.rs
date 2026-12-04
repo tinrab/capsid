@@ -1,5 +1,6 @@
 use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
+use capsid_error::{self as error, Error, Result};
 use capsid_host::ServiceTask;
 use capsid_identity::{ControlTransport, Credentials, Info};
 use capsid_model::{NodeId, cluster::Endpoint};
@@ -16,9 +17,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-use crate::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
-use crate::{Claim, ATTACHMENT_PROTOCOL};
-use capsid_error::{self as error, Error, Result};
+use crate::{
+    ATTACHMENT_PROTOCOL, CREDENTIAL_VERSION, Claim, HttpError, LEADER_HEADER, REQUEST_TIMEOUT,
+    Route, connect,
+};
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -37,10 +39,7 @@ pub async fn attachment_connect(
 }
 
 // Tries each known controller in order and returns the first success.
-pub async fn any_controller<T, F>(
-    info: &Info,
-    mut attempt: impl FnMut(Endpoint) -> F,
-) -> Result<T>
+pub async fn any_controller<T, F>(info: &Info, mut attempt: impl FnMut(Endpoint) -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {

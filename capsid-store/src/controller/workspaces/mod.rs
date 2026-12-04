@@ -16,11 +16,13 @@ pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target, find_instance, find_volume,
-    receipts::{self, RequestKind},
-    records,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target, find_instance, find_volume,
+        receipts::{self, RequestKind},
+        records,
+    },
+    named::{self, Named},
 };
 
 const REFERENCES_ATTEMPT: &str = "

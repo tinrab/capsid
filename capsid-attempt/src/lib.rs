@@ -134,4 +134,3 @@ pub struct StopIntent {
 
     pub grace_ms: u64,
 }
-

@@ -1,8 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_error::{Error, Result};
-use capsid_workload::pool::read_definition;
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, RequestId,
     api::{ClaimRelease, route},
@@ -10,6 +9,7 @@ use capsid_model::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
     },
 };
+use capsid_workload::pool::read_definition;
 use clap::Subcommand;
 
 use crate::{

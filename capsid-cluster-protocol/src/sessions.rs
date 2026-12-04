@@ -9,8 +9,8 @@ use capsid_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use capsid_store::controller::failure::WorkerPresence;
 use capsid_placement::node::{Capability, Report};
+use capsid_store::controller::failure::WorkerPresence;
 
 pub const LIVE_MS: u64 = 10_000;
 
@@ -138,4 +138,3 @@ impl Node {
         })
     }
 }
-

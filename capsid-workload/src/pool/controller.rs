@@ -1,5 +1,9 @@
 use std::path::Path;
 
+use capsid_attempt::{DEADLINE_FILE, ProcessState, Snapshot, SupervisorConfig};
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, ObservedState,
@@ -9,12 +13,7 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 
-use capsid_controller::Context;
 use crate::updates;
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_fault as fault;
-use capsid_attempt::DEADLINE_FILE;
-use capsid_error::{Error, Result};
 
 const REPLENISH_BACKOFF: Backoff = Backoff {
     initial_ms: 1_000,
@@ -73,11 +72,7 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
     }
 }
 
-pub fn commit_claim(
-    root: &Path,
-    store: &mut ControllerStore,
-    claim: Claim,
-) -> Result<Claim> {
+pub fn commit_claim(root: &Path, store: &mut ControllerStore, claim: Claim) -> Result<Claim> {
     if let ClaimState::Reserved { ref selection } = claim.state {
         let now = capsid_host::boot_time()?;
         if selection.deadline.boot_id != now.boot_id || selection.deadline.reached_by(&now) {

@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_error::{Error, Result};
 use capsid_artifact::image::PreparedImage;
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
     ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,

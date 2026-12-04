@@ -1,11 +1,11 @@
 use std::num::NonZeroU64;
 
+use capsid_error::{Error, Result};
 use capsid_model::{AgentTag, NodeId, WorkloadId, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Registry, digest, load};
-use capsid_error::{Error, Result};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,11 +108,7 @@ pub fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
     })
 }
 
-pub fn fence(
-    registry: &mut Registry,
-    node: NodeId,
-    request: FenceRequest,
-) -> Result<FenceReceipt> {
+pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
     if request.expected_sha256.len() != 64
         || !request
             .expected_sha256

@@ -1,15 +1,14 @@
 use std::{fs, os::unix::fs::PermissionsExt};
 
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_host::{StateLayout, private_directory};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
 };
 use capsid_store::testing::valid_name;
-use capsid_vmm::{Firecracker, RuntimeConfig};
+use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_vmm::Purpose;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

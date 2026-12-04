@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use capsid_error::Error;
 use capsid_model::{
     autoscale::queue::{Observation, Phase, Retirement, State},
     time::BootTime,
@@ -8,9 +9,8 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting};
-use capsid_error::Error;
 
-pub(super) fn observe(
+pub(crate) fn observe(
     store: &mut ControllerStore,
     workload: &Workload,
     control: &mut Control,

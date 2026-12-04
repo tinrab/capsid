@@ -1,9 +1,11 @@
 use std::{path::PathBuf, time::Duration};
 
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{AttemptId, api::CopyRequest};
 use capsid_protocol::ErrorReport;
 use capsid_vmm::Channel;
+use capsid_worker::management;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
@@ -11,8 +13,6 @@ use super::{
     ApiState,
     control::instances::{DisposeManagement, InspectManagement},
 };
-use capsid_error::{Error, Result};
-use capsid_worker::management;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);

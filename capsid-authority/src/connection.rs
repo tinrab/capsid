@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use capsid_database::{clock::Clock, schema};
 use capsid_model::LedgerId;
 use capsid_protocol::ErrorReport;
 use capsid_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
@@ -17,9 +18,10 @@ use rusqlite::{
     session::Session,
 };
 
-use crate::{Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica, StoreError};
-use capsid_database::{clock::Clock, schema};
-use crate::{commits::Commits, group::Proposal};
+use crate::{
+    Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
+    Replica, StoreError, commits::Commits, group::Proposal,
+};
 
 pub struct ReplicatedConnection {
     pub projection: Sqlite,

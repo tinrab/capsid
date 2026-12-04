@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
     drain::Mode,
@@ -11,12 +12,14 @@ use capsid_model::{
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
-use crate::controller::workloads::{
-    ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision, save,
-    scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
+use crate::controller::{
+    drain, find_instance, find_intent, save_intent,
+    workloads::{
+        ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision,
+        save,
+        scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
+    },
 };
-use capsid_authority::Transaction;
-use crate::controller::{drain, find_instance, find_intent, save_intent};
 
 pub(crate) fn insert_launch(
     connection: &Connection,

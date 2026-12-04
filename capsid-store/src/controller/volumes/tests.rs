@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     ClusterId, RequestId, Valid,
@@ -12,11 +13,12 @@ use capsid_model::{
         remote::Snapshot,
     },
 };
-
-use crate::controller::volumes::*;
-use capsid_authority::Authority;
-use crate::testing::{Result, enrolled_journal, valid_name};
 use capsid_worker_journal::WorkerJournal;
+
+use crate::{
+    controller::volumes::*,
+    testing::{Result, enrolled_journal, valid_name},
+};
 
 struct Fixture {
     root: tempfile::TempDir,

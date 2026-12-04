@@ -7,26 +7,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_disk::{Disk, DiskLease};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
     Category, ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{Source, State, Volume},
 };
+use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
-use capsid_worker_journal::WorkerJournal;
-use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
+use capsid_task::{Invocation, Task};
 use capsid_vmm::Drivers;
+use capsid_worker_journal::WorkerJournal;
 
 use super::{
     check_backend, directory,
     provision::{self, Config, Publication},
+    transfer as volumes,
 };
-use super::transfer as volumes;
-use capsid_disk::{Disk, DiskLease};
-use capsid_task::{Invocation, Task};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -318,6 +318,7 @@ impl Controller {
 mod tests {
     use std::process::Command;
 
+    use capsid_disk::DiskClaims;
     use capsid_host::StateLayout;
     use capsid_model::{
         AttemptId, NodeId, ProcessIdentity, RequestId, Valid,
@@ -326,9 +327,9 @@ mod tests {
     use capsid_store::testing::valid_name;
 
     use super::*;
-    use capsid_disk::DiskClaims;
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use crate::provision::WorkerStatus;
 
     #[test]

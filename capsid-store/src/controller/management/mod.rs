@@ -5,11 +5,14 @@ use capsid_model::{
     management::{self as protocol, Desired, Intent, Observation, State},
     time::UnixMillis,
 };
+use capsid_placement::{
+    node::{Capability, Report},
+    reservation::Reservations,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{ControllerStore, Resource, StoreError, records};
-use capsid_placement::{node::{Capability, Report}, reservation::Reservations};
 
 const LEASES: &str = "
     SELECT record FROM remote_management

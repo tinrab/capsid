@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_api::Health;
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_model::api::{self, route};
 use clap::Args;
 

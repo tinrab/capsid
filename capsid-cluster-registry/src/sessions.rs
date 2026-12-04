@@ -1,5 +1,10 @@
 use std::num::NonZeroU64;
 
+use capsid_cluster_protocol::{
+    digest,
+    sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
+};
+use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
     AgentTag, Category, NodeId,
@@ -11,10 +16,7 @@ use capsid_placement::node::{Capability, Ingress, Report};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
-use capsid_cluster_protocol::{digest, sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node}};
-use super::relay;
-use capsid_error::{Error, Result};
+use super::{Registry, authorize, authorize_peer, controller_epoch, controllers, relay};
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
@@ -420,11 +422,7 @@ impl Registry {
     }
 
     // Like `require_worker`, for work that needs the worker online now.
-    pub fn require_online_worker(
-        &self,
-        id: NodeId,
-        required: &[Capability],
-    ) -> Result<Report> {
+    pub fn require_online_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
         let node = self
             .node(id, capsid_host::boot_time()?.ms)?
             .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;

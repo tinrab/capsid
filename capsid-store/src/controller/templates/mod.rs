@@ -13,13 +13,14 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target, find_instance,
-    projects::quota,
-    receipts::{self, RequestKind},
-    records,
-    workloads,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target, find_instance,
+        projects::quota,
+        receipts::{self, RequestKind},
+        records, workloads,
+    },
+    named::{self, Named},
 };
 
 const OPERATION_BUSY: &str = "

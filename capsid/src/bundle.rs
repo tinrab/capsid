@@ -1,7 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_error::Result;
 use capsid_client::Client;
+use capsid_error::Result;
 use capsid_model::{api::route, bundle::Bundle};
 use capsid_protocol::ContentDigest;
 use clap::Subcommand;

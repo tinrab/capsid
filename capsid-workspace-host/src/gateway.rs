@@ -8,16 +8,18 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::workspace::{GLOBAL_LIMIT, Source};
 use capsid_client::Attachment;
+use capsid_error::{Error, Result};
 use capsid_host::{diagnostic, net};
 use capsid_model::{
-    AttemptId, Instance, ProcessIdentity, RuntimeMode, api::route,
-    cluster::WorkerSession,
+    AttemptId, Instance, ProcessIdentity, RuntimeMode, api::route, cluster::WorkerSession,
 };
 use capsid_protocol::{
     ErrorReport,
     workspace::{self, ClientRequest, DataResponse},
 };
+use capsid_worker::InstanceFeed;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
@@ -26,15 +28,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use capsid_attachment::workspace::Source;
-use capsid_worker::InstanceFeed;
-use capsid_attachment::workspace::GLOBAL_LIMIT;
-use capsid_error::{Error, Result};
-
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
 const MAX_LISTENERS: usize = 128;
-
 
 pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 

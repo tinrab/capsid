@@ -7,6 +7,10 @@ use std::{
     time::Instant,
 };
 
+use capsid_artifact::image::PreparedImage;
+use capsid_authority::Authority;
+use capsid_database::StoreError;
+use capsid_error::{self as error, Error};
 use capsid_host::StateLayout;
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
@@ -17,24 +21,22 @@ use capsid_model::{
     versions,
     worker::CleanupState,
 };
-use capsid_protocol::ContentDigest;
-use capsid_authority::Authority;
-use capsid_store::{ControllerStore, NewInstance};
-use capsid_database::StoreError;
 use capsid_placement::node::Capability;
+use capsid_protocol::ContentDigest;
+use capsid_store::{ControllerStore, NewInstance};
 use capsid_vmm::{Channel, Drivers, Firecracker};
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
     image, management, protocol,
 };
-use capsid_error::{self as error, Error};
-use capsid_artifact::image::PreparedImage;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-use crate::enrolled::Enrolled;
-use capsid_worker::WorkerConfig;
+
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_worker::WorkerConfig;
+
+use crate::enrolled::Enrolled;
 
 struct Owned {
     root: PathBuf,

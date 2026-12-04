@@ -11,13 +11,20 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::Broker;
+use capsid_authority::{Authority, Leadership, ReplicatedConnection};
 use capsid_client::Stream;
+use capsid_cluster_protocol::HttpError;
+use capsid_cluster_registry::Registry;
+use capsid_controller::ExecutionHandle;
+use capsid_error::{self as error, Error, Result};
 use capsid_host::{ServiceTask, StateLayout, diagnostic};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
+use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
+use capsid_network::protection;
 use capsid_p2p::Incoming;
 use capsid_protocol::reason;
-use capsid_authority::{Authority, Leadership, ReplicatedConnection};
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
@@ -29,14 +36,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, Operations, control, routes::handle};
-use capsid_cluster_protocol::HttpError;
-use capsid_attachment::Broker;
 use crate::controllers::{self, artifacts};
-use capsid_controller::ExecutionHandle;
-use capsid_cluster_registry::Registry;
-use capsid_membership::p2p::{self, Network, PeerTraffic};
-use capsid_network::protection;
-use capsid_error::{self as error, Error, Result};
 
 const MAX_CLIENTS: usize = 32;
 
@@ -44,7 +44,7 @@ const LEADERSHIP_RETRY: Duration = Duration::from_millis(250);
 
 const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
-pub(super) struct Listener {
+pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
     task: ServiceTask<Error>,
 }
@@ -59,7 +59,7 @@ struct Accepting {
 }
 
 impl Listener {
-    pub(super) async fn start(
+    pub(crate) async fn start(
         root: PathBuf,
         authority: Authority,
         identity: Arc<Identity>,
@@ -129,7 +129,7 @@ impl Listener {
         Ok(Self { artifacts, task })
     }
 
-    pub(super) async fn shutdown(self) {
+    pub(crate) async fn shutdown(self) {
         if let Err(error) = self.task.shutdown().await {
             diagnostic::error!("cluster listener shutdown: {}", reason::for_log(&error));
         }
@@ -284,7 +284,7 @@ async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStrea
     }
 }
 
-pub(super) async fn serve_connection<T: Stream + 'static>(
+pub(crate) async fn serve_connection<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,

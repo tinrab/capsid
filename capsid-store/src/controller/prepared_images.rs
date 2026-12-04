@@ -1,9 +1,9 @@
+use capsid_database::records;
 use capsid_model::ProjectId;
 use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
 use crate::controller::{ControllerStore, StoreError};
-use capsid_database::records;
 
 impl ControllerStore {
     // A project may name a prepared image by digest once it published it.

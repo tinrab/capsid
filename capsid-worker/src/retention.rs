@@ -1,5 +1,9 @@
 use std::{fs, io, path::Path};
 
+use capsid_attempt::{ProcessState, Snapshot};
+use capsid_disk as disk;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
     Attempt, versions,
@@ -10,10 +14,6 @@ use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 
 use super::Worker;
-use capsid_disk as disk;
-use capsid_attempt::{ProcessState, Snapshot};
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
@@ -142,13 +142,13 @@ mod tests {
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
     use capsid_store::NewInstance;
-    use capsid_worker_journal::HISTORY_CAPACITY;
     use capsid_vmm::{Drivers, Firecracker};
+    use capsid_worker_journal::HISTORY_CAPACITY;
 
     use super::*;
-    
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
     use crate::WorkerConfig;
 
     #[test]
@@ -158,8 +158,9 @@ mod tests {
         let state = directory.path().join("state");
         capsid_host::private_directory(&state)?;
         let root = state.as_path();
-        let mut store =
-            ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
+        let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
+            &root.controller_db(),
+        )?)?;
         let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,

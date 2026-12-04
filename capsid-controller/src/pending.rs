@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
+use capsid_database::StoreError;
 use capsid_model::{
     RequestId,
     pool::{Claim, ClaimState, End},
 };
 use capsid_store::ControllerStore;
-use capsid_database::StoreError;
 
 use crate::Reply;
 
@@ -37,10 +37,7 @@ impl Pending {
             .collect()
     }
 
-    pub fn cancel_disconnected(
-        &mut self,
-        store: &mut ControllerStore,
-    ) -> Result<(), StoreError> {
+    pub fn cancel_disconnected(&mut self, store: &mut ControllerStore) -> Result<(), StoreError> {
         for request in self.disconnected() {
             store.end_pool_claim(&request.to_string(), End::Cancelled, None)?;
             self.replies.remove(&request);

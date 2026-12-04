@@ -13,6 +13,7 @@ use std::{
     process,
 };
 
+use capsid_authority::Authority;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
@@ -22,18 +23,17 @@ use capsid_model::{
     worker::CleanupState,
 };
 use capsid_protocol::{ErrorReport, read_bounded};
-use capsid_authority::Authority;
 use capsid_store::{ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use capsid_proxy::routes;
-use capsid_worker::management;
-use capsid_preparation::{self as preparation, Preparation};
-use capsid_volume as volume;
-use capsid_publication as publication;
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
+use capsid_preparation::{self as preparation, Preparation};
+use capsid_proxy::routes;
+use capsid_publication as publication;
+use capsid_volume as volume;
+use capsid_worker::management;
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
 

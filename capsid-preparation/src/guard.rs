@@ -8,9 +8,12 @@ use std::{
     time::Duration,
 };
 
+use capsid_attempt::ProcessState;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, PreparationDir, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId, versions};
 use capsid_protocol::image::{FailureCategory, ImageFailure};
+use capsid_task::{Invocation, Task};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +21,6 @@ use super::{
     PreparationId,
     executor::{Config, FormatterState, Snapshot},
 };
-use capsid_error::{Error, Result};
-use capsid_task::{Invocation, Task};
-use capsid_attempt::ProcessState;
 
 const PIPELINE_SECONDS: u64 = 300;
 const WATCH_INTERVAL: Duration = Duration::from_millis(20);

@@ -8,9 +8,9 @@ use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
+use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_error::{Error, Result};
 use capsid_network as netns;
-use capsid_attempt::private_network::{Context, GatewayKind, Route};
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVICE_NETWORK: [u8; 2] = [198, 19];

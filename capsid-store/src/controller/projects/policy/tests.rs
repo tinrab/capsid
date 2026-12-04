@@ -4,16 +4,22 @@ use std::{
     num::NonZeroU16,
 };
 
+use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
     project::{CreateRequest, EgressMode, PortRange, Quota, UpdateRequest},
     time::UnixMillis,
 };
+use capsid_placement::{
+    Candidate,
+    node::{Capability, Capacity, Report, Scheduling},
+};
 
-use crate::{ControllerStore, NewInstance, testing::{self, Result}};
-use capsid_database::StoreError;
-use capsid_placement::{node::{Capability, Capacity, Report, Scheduling}, Candidate};
+use crate::{
+    ControllerStore, NewInstance,
+    testing::{self, Result},
+};
 
 fn project(store: &mut ControllerStore) -> Result {
     let team = store.create_project(

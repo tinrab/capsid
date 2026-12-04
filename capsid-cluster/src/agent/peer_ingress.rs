@@ -1,10 +1,15 @@
 use std::path::PathBuf;
 
+use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask,
     net::{self, ErrorLog},
 };
-use capsid_model::{cluster::WorkerSession, versions};
+use capsid_membership::p2p::{Network, with_authority};
+use capsid_model::{
+    cluster::{Role, WorkerSession},
+    versions,
+};
 use capsid_p2p::{Incoming, PeerId};
 use capsid_placement::node::Ingress;
 use tokio::{
@@ -13,22 +18,17 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-
-use capsid_membership::p2p::Network;
 use crate::ingress_server;
-use capsid_membership::p2p::with_authority;
-use capsid_model::cluster::Role;
-use capsid_error::{Error, Result};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
-pub(super) struct PeerIngress {
+pub(crate) struct PeerIngress {
     peer: PeerId,
     task: ServiceTask<Error>,
 }
 
 impl PeerIngress {
-    pub(super) fn start(
+    pub(crate) fn start(
         root: PathBuf,
         mut network: Network,
         direct: Option<crate::attachments::direct_worker::Context>,
@@ -66,7 +66,7 @@ impl PeerIngress {
         })
     }
 
-    pub(super) fn ingress(&self) -> Result<Ingress> {
+    pub(crate) fn ingress(&self) -> Result<Ingress> {
         self.check()?;
         Ok(Ingress::Libp2p {
             version: versions::CLUSTER_PROTOCOL,
@@ -75,11 +75,11 @@ impl PeerIngress {
         })
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         Ok(self.task.check()?)
     }
 
-    pub(super) async fn shutdown(self) -> Result<()> {
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.task.shutdown().await
     }
 }

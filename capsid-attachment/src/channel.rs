@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_error::Result;
 use capsid_host::net::read_frame;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
@@ -13,7 +14,6 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
 
 use super::Broker;
-use capsid_error::Result;
 
 pub struct Channel {
     stream: DuplexStream,

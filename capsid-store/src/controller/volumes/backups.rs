@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use capsid_database::Resource;
 use capsid_model::{
     BackupId, DesiredState, InstanceId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
     Valid, VolumeId,
@@ -13,16 +14,21 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::named::{self, Named};
-use crate::controller::volumes::{
-    ControllerStore, StoreError, Target,
-    catalog::{Receipt, created, insert_created, insert_new},
-    find_volume, put_volume,
-    receipts::{self, RequestKind},
-    records,
+use crate::{
+    controller::{
+        find_instance,
+        projects::quota,
+        volumes::{
+            ControllerStore, StoreError, Target,
+            catalog::{Receipt, created, insert_created, insert_new},
+            find_volume, put_volume,
+            receipts::{self, RequestKind},
+            records,
+        },
+        workloads,
+    },
+    named::{self, Named},
 };
-use capsid_database::Resource;
-use crate::controller::{find_instance, projects::quota, workloads};
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";

@@ -1,12 +1,12 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
+use capsid_artifact::image;
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, State};
-use capsid_error::{Error, Result};
-use capsid_artifact::image;
 
 const PLATFORM: &str = "linux/amd64";
 

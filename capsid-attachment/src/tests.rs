@@ -1,5 +1,6 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
+use capsid_cluster_protocol::Claim;
 use capsid_model::{
     Category,
     management::{Observation, State},
@@ -7,14 +8,13 @@ use capsid_model::{
 };
 use capsid_store::{
     NewInstance,
-    testing::{management::Fixture, small_spec, store},
+    testing::{management::Fixture, reporting, small_spec, store},
 };
 
 use super::*;
-use capsid_cluster_protocol::Claim;
-use capsid_store::testing::reporting;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
 use capsid_error as error;
 
 fn target() -> Target {

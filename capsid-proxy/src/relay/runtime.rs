@@ -13,18 +13,27 @@ use std::{
 };
 
 use capsid_client::Stream;
+use capsid_cluster_protocol::{
+    DATA_PROTOCOL, RelayConnectivity, Route,
+    relay::{RelayPoll, Snapshot},
+};
+use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
     net::{self, ErrorLog, SESSION_LIFETIME},
 };
 use capsid_identity::private_read;
+use capsid_membership::{
+    self as membership, Renewer,
+    p2p::{self, Network, PeerTraffic},
+};
 use capsid_model::{
     AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions,
 };
 use capsid_p2p::Incoming;
+use capsid_placement::node::{Ingress, NodeAddress};
 use capsid_protocol::reason;
 use capsid_worker_journal::WorkerJournal;
-use capsid_placement::node::{Ingress, NodeAddress};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
@@ -33,11 +42,6 @@ use tokio::{
     task::{JoinError, JoinSet},
     time::MissedTickBehavior,
 };
-
-use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
-use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
-use capsid_cluster_protocol::{DATA_PROTOCOL, RelayConnectivity, Route};
-use capsid_error::{Error, Result};
 
 const STATUS: &str = "relay-status.json";
 

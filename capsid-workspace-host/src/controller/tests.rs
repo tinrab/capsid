@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_authority::Authority;
 use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::Channel;
 
@@ -14,7 +14,7 @@ use super::*;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
-pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
+pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let volume = store.create_volume(

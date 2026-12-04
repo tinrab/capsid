@@ -6,15 +6,15 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use capsid_authority::Leadership;
+use capsid_error::{Error, Result};
 use capsid_model::{
     access::{Bearer, Permission},
     api::{PROJECT_HEADER, route},
 };
-use capsid_authority::Leadership;
 
 use super::ApiState;
 use crate::tokens::{Authenticate, Caller};
-use capsid_error::{Error, Result};
 
 // How a request reached the daemon: the owner of the Unix socket is root,
 // while the network listener admits only tokens.

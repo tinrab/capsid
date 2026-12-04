@@ -1,7 +1,7 @@
 use std::{path::Path, process::ExitCode};
 
-use capsid_error::{Error, Result};
 use capsid_client::Client;
+use capsid_error::{Error, Result};
 use capsid_protocol::ErrorReport;
 
 use crate::context::{self, Endpoint};

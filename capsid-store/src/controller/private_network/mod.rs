@@ -11,11 +11,13 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::named::{self, Named};
-use crate::controller::{
-    ControllerStore, Resource, StoreError, Target,
-    receipts::{self, RequestKind},
-    records,
+use crate::{
+    controller::{
+        ControllerStore, Resource, StoreError, Target,
+        receipts::{self, RequestKind},
+        records,
+    },
+    named::{self, Named},
 };
 
 const WORKLOAD_OWNER: &str = "

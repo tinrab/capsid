@@ -10,6 +10,7 @@ use std::{
 };
 
 use capsid_client::Framed;
+use capsid_error::{Error, Result};
 use capsid_host::{lock, net::hop};
 use capsid_model::PublishedPort;
 use http_body_util::{BodyExt, Full};
@@ -20,7 +21,6 @@ use hyper::{
 use tokio::time::{Instant, Sleep};
 
 use super::{Admission, Clock, Failure, Shared};
-use capsid_error::{Error, Result};
 use crate::routing::{Endpoint, Upstream};
 
 const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -61,12 +61,12 @@ impl Upload {
     }
 }
 
-pub(super) enum ResponseBody {
+pub(crate) enum ResponseBody {
     Fixed(Full<Bytes>),
     Stream(Box<Streaming>),
 }
 
-pub(super) struct Streaming {
+pub(crate) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
@@ -162,7 +162,7 @@ fn reject(shared: &Shared, status: StatusCode, failure: Failure) -> Response<Res
 
 type Rejection = (StatusCode, Failure);
 
-pub(super) async fn request(
+pub(crate) async fn request(
     shared: Arc<Shared>,
     binding: PublishedPort,
     clock: Clock,

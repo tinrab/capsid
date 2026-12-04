@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 use capsid_model::{AttemptId, ProcessIdentity};
 
@@ -9,7 +10,6 @@ use super::{
     daemons::{self, Kind},
     lease::LeaseRecord,
 };
-use capsid_error::{Error, Result};
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 const LEASE_SET: &str = "lease4";

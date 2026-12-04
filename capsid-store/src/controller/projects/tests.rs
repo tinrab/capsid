@@ -1,11 +1,14 @@
+use capsid_database::StoreError;
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ProjectId, RequestId, Valid,
     project::{CreateRequest, Limit, Quota, UpdateRequest},
     time::UnixMillis,
 };
 
-use crate::{NewInstance, testing::{self, Result}};
-use capsid_database::StoreError;
+use crate::{
+    NewInstance,
+    testing::{self, Result},
+};
 
 fn request(name: &str) -> CreateRequest {
     CreateRequest {

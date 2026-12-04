@@ -1,3 +1,4 @@
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     ProcessIdentity, Valid,
@@ -5,9 +6,10 @@ use capsid_model::{
     workload::{Spec, State},
 };
 
-use crate::controller::autoscale::*;
-use capsid_authority::Authority;
-use crate::testing::{self, Result};
+use crate::{
+    controller::autoscale::*,
+    testing::{self, Result},
+};
 
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

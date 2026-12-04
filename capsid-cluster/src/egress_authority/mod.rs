@@ -1,22 +1,17 @@
 use std::{num::NonZeroU64, path::Path};
 
+use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
+use capsid_egress_authority::{Action, AuthorityRequest, Channel, Termination};
+use capsid_error::{Error, Result};
 use capsid_host::secret::HostKey;
 use capsid_model::{
-    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId,
-    versions, worker::CleanupState,
+    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, versions, worker::CleanupState,
 };
-use capsid_store::ControllerStore;
 use capsid_placement::node::Capability;
+use capsid_store::ControllerStore;
 
 use super::dispatch::Reply;
-use capsid_cluster_registry::Worker;
-use capsid_cluster_registry::placement::require_online_worker;
-use capsid_error::{Error, Result};
-
-
-
-use capsid_egress_authority::{Action, AuthorityRequest, Channel, Termination};
 
 pub fn require(
     store: &ControllerStore,

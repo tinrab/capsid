@@ -1,14 +1,14 @@
 use std::sync::{Arc, Weak, mpsc};
 
-use capsid_model::{ProjectId, access::Principal};
 use capsid_authority::commits::Commits;
+use capsid_error::{Error, Result};
+use capsid_model::{ProjectId, access::Principal};
 use tokio::sync::oneshot;
 
 use super::{
     Job, Request,
     request::{self, Reply},
 };
-use capsid_error::{Error, Result};
 
 const CONTROL_QUEUE: usize = 128;
 

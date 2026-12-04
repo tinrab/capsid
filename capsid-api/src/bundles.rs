@@ -6,6 +6,8 @@ use axum::{
     extract::Path,
     routing::{get, post, put},
 };
+use capsid_bundle as bundle;
+use capsid_error::{Error, Result};
 use capsid_model::{
     api::route,
     bundle::{Bundle, MAX_BYTES},
@@ -13,8 +15,6 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use super::{ApiState, control::bundles as control};
-use capsid_bundle as bundle;
-use capsid_error::{Error, Result};
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 

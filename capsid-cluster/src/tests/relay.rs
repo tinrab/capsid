@@ -1,29 +1,27 @@
+use std::{collections::BTreeMap, num::NonZeroU64};
+
+use capsid_authority::Authority;
+use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
+use capsid_cluster_registry::{Registry, relay::*};
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
-    AgentId, RequestId,
-    cluster::WorkerSession,
+    AgentId, AgentTag, NodeId, RequestId,
+    cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_authority::Authority;
 use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
 
-use capsid_cluster_registry::relay::*;
-use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::testing::Cluster;
 
-use std::{collections::BTreeMap, num::NonZeroU64};
-
-use capsid_cluster_registry::Registry;
-use capsid_model::{AgentTag, NodeId, cluster::Role};
-
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-use capsid_store::testing::reporting;
+
+use capsid_cluster_protocol::{Enrollment, Route, sessions::Heartbeat};
+use capsid_error::Error;
 use capsid_host::testing::free_address;
 use capsid_membership::peers;
-use capsid_cluster_protocol::{Enrollment, sessions::Heartbeat, Route};
-use capsid_error::Error;
+use capsid_store::testing::reporting;
 
 struct Fixture {
     cluster: Cluster,

@@ -8,14 +8,14 @@ use std::{
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
+use capsid_task::{Invocation, Task};
 use rustix::process::{Resource, Rlimit};
 
 use super::lease::LeaseRecord;
-use capsid_error::{Error, Result};
-use capsid_task::{Invocation, Task};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -107,7 +107,11 @@ impl Daemon {
         let log_path = directory.join(kind.log());
         Ok(Self {
             kind,
-            log: Some(capsid_host::output::capture(stdout, stderr, log_path.clone())),
+            log: Some(capsid_host::output::capture(
+                stdout,
+                stderr,
+                log_path.clone(),
+            )),
             child,
             log_path,
             identity,

@@ -21,9 +21,9 @@ pub use capture::{cancel_capture, capture, guest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use capsid_error::{Error, Result};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 
 pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 

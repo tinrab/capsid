@@ -1,24 +1,24 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
+use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     DesiredState, Instance, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
 };
+use capsid_placement::node::Capability;
 use capsid_protocol::{
     GuestAction, GuestResult, reason,
     workspace::{self, MountStatus},
 };
 use capsid_store::ControllerStore;
-use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
-use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
 use crate::storage;
-use capsid_controller::Context;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 const MAX_PENDING: usize = 4;
 
@@ -50,7 +50,7 @@ struct Pending {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub(super) struct Controller {
+pub(crate) struct Controller {
     handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -59,7 +59,7 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    pub(super) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
+    pub(crate) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -69,7 +69,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;
         self.next

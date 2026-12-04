@@ -7,13 +7,13 @@ use capsid_model::{
     NodeId,
     volume::{State, Volume},
 };
+use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore, StoreError, Target, drain, failure, find_volume, management_reservations,
     receipts, records, resolve_mounts,
 };
-use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";

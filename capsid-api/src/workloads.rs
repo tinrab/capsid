@@ -3,6 +3,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, JobRunId,
     api::route,
@@ -14,7 +15,6 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::workloads as control};
-use capsid_error::Result;
 
 pub(crate) async fn deploy(
     state: ApiState,

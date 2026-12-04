@@ -1,5 +1,9 @@
 use std::path::Path;
 
+use capsid_controller::Context;
+use capsid_database::StoreError;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     Category, DesiredState, Instance, ObservedState, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
@@ -10,12 +14,8 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
-use capsid_database::StoreError;
 
 use super::{infrastructure, publishers};
-use capsid_controller::Context;
-use capsid_fault as fault;
-use capsid_error::{Error, Result};
 
 pub fn inspect(
     root: &Path,
@@ -239,7 +239,9 @@ fn execution_lifecycle(
 }
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    if let Some((epoch, nodes)) = capsid_cluster_registry::placement::worker_inventory(context.store, context.root)? {
+    if let Some((epoch, nodes)) =
+        capsid_cluster_registry::placement::worker_inventory(context.store, context.root)?
+    {
         let workers: Vec<_> = nodes
             .iter()
             .filter_map(capsid_cluster_protocol::sessions::Node::worker_presence)

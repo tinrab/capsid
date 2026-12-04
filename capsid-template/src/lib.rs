@@ -3,8 +3,8 @@ pub mod transfer;
 
 use capsid_model::{InstanceSpec, RunSpec, template::Template};
 
-use capsid_error::{Error, Result};
 use capsid_artifact::image::{PreparedImage, resolve_run};
+use capsid_error::{Error, Result};
 
 pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
 

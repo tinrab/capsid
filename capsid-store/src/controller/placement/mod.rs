@@ -1,11 +1,13 @@
+use capsid_database::StoreError;
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId, volume,
 };
+use capsid_placement::{self as placement, Candidate, Inputs, Node, Request, Resident};
 use rusqlite::Connection;
 
-use crate::controller::{drain, failure, find_volume, job_groups, management_reservations, volumes, workloads};
-use capsid_database::StoreError;
-use capsid_placement::{self as placement, Candidate, Inputs, Node, Request, Resident};
+use crate::controller::{
+    drain, failure, find_volume, job_groups, management_reservations, volumes, workloads,
+};
 
 pub fn select<'a>(
     connection: &Connection,

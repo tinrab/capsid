@@ -13,9 +13,12 @@ use capsid_store::NewInstance;
 use capsid_vmm::Drivers;
 
 use super::*;
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-use crate::enrolled::Enrolled;
+
 use capsid_worker::WorkerConfig;
+
+use crate::enrolled::Enrolled;
 
 fn drivers() -> Drivers {
     capsid_vmm::testing::drivers()

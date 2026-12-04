@@ -1,3 +1,4 @@
+use capsid_authority::Transaction;
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
@@ -9,15 +10,17 @@ use capsid_model::{
     volume::{self, Volume},
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
+use capsid_worker_journal::HISTORY_CAPACITY;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::named::{self};
-use crate::controller::{
-    ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
-    management, pools, projects::quota, records, retention, templates, workloads, workspaces,
+use crate::{
+    controller::{
+        ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure,
+        jobs, management, pools, projects::quota, records, retention, templates, workloads,
+        workspaces,
+    },
+    named,
 };
-use capsid_authority::Transaction;
-use capsid_worker_journal::HISTORY_CAPACITY;
 
 pub fn find_volume(
     connection: &Connection,
