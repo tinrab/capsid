@@ -85,7 +85,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         context,
         socket,
         project: project.as_deref(),
-        json,
     };
     // Internal tasks, doctor, and recovery inspection run without a Tokio
     // runtime; some of them build their own.

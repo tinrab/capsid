@@ -5,8 +5,7 @@ use capsid_error::Result;
 
 use crate::context::{self, Endpoint};
 
-// Where a command connects and the project it acts in; `json` suppresses the
-// connection notice on stderr.
+// Where a command connects and the project it acts in.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Target<'a> {
     pub(crate) context: Option<&'a str>,
@@ -14,8 +13,6 @@ pub(crate) struct Target<'a> {
     pub(crate) socket: Option<&'a Path>,
 
     pub(crate) project: Option<&'a str>,
-
-    pub(crate) json: bool,
 }
 
 pub(crate) async fn run(
@@ -28,7 +25,8 @@ pub(crate) async fn run(
         selected.endpoint,
         Endpoint::Ssh { .. } | Endpoint::Https { .. }
     );
-    if remote && !target.json {
+    // Named on stderr even under --json, so a remote call is never silent.
+    if remote {
         eprintln!("using {label}");
     }
 

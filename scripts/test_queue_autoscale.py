@@ -2,6 +2,7 @@
 """Run a host-coordinated task queue on two small, unpublished worker VMs."""
 
 import shutil
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -293,6 +294,10 @@ def main():
         if forced or remaining:
             result.fail()
         result.save()
+        if result.passed:
+            shutil.rmtree(root)
+        else:
+            print(f"RETAINED: {root}", file=sys.stderr)
         print(output, flush=True)
     return 0 if result.passed else 1
 

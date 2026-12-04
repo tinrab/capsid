@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import signal
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -414,6 +415,10 @@ def main():
         if forced or remaining:
             report.fail()
         report.save()
+        if report.passed:
+            shutil.rmtree(root)
+        else:
+            print(f"RETAINED: {root}", file=sys.stderr)
         print(RUN, flush=True)
 
     return 0 if report.passed else 1
