@@ -17,8 +17,8 @@ use capsid_protocol::reason;
 use capsid_store::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 
+use capsid_identity::Connectivity;
 use super::{
-    connectivity::Connectivity,
     membership,
     p2p::{self, Network},
     present,
@@ -247,7 +247,7 @@ pub(crate) async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
 pub(crate) async fn bind_membership(
     root: &Path,
     role: Role,
-    member: &membership::Membership,
+    member: &capsid_identity::Membership,
 ) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.peer_directory())?;
     let path = root.join("peer-binding.pending.json");
@@ -427,7 +427,7 @@ pub(crate) struct Check {
 
 pub(crate) async fn current_binding(
     root: &Path,
-    member: &membership::Membership,
+    member: &capsid_identity::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
     let binding: Binding = transport::request(
@@ -452,7 +452,7 @@ pub(crate) async fn current_binding(
     Ok(binding)
 }
 
-pub(crate) async fn local_binding(root: &Path, member: &membership::Membership) -> Result<Binding> {
+pub(crate) async fn local_binding(root: &Path, member: &capsid_identity::Membership) -> Result<Binding> {
     let own = PeerIdentity::load(&p2p::local_directory(root))?.peer_id();
     let binding = current_binding(root, member, own).await?;
     let expected = &member.certificate.member;

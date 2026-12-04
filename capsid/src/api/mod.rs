@@ -53,7 +53,8 @@ pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
 pub use crate::attachment::AttachmentUsage;
-use crate::{access::Caller, cluster::Service, controller::{self, Request}, storage::ArtifactCache};
+use crate::{access::Caller, cluster::Service, controller::{self, Request}};
+use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 
 pub(crate) const UPLOAD_CONCURRENCY: u32 = 2;

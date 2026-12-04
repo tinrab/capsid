@@ -36,7 +36,9 @@ pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
 pub(crate) use retention::admit_metadata;
 
-use crate::{cluster, guest, netns::{self, Budget, protection}, supervisor::checkpoint, workspace};
+use crate::{cluster, guest, workspace};
+use capsid_network::{self as netns, Budget, protection};
+use capsid_checkpoint as checkpoint;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_error::{Error, Result, retained_category};
 

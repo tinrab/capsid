@@ -17,7 +17,7 @@ use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::{check_backend, directory};
-use crate::disk::{self, Disk, DiskClaims, Ext4};
+use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

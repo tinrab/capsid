@@ -26,7 +26,8 @@ use super::{
     image, management, protocol,
 };
 use capsid_error::{self as error, Error};
-use crate::{image::PreparedImage, testing::Result, worker::{Enrolled, WorkerConfig}};
+use capsid_artifact::image::PreparedImage;
+use crate::{testing::Result, worker::{Enrolled, WorkerConfig}};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 struct Owned {

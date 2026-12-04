@@ -10,7 +10,8 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
-use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, image, preparation::{self, PreparedRecord}, pull, storage::ArtifactCache, template::files, worker::Worker};
+use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, preparation::{self, PreparedRecord}, pull, template::files, worker::Worker};
+use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
@@ -300,7 +301,7 @@ mod tests {
         std::fs::create_dir_all(root.image(&record.image))?;
         std::fs::write(
             root.image(&record.image).manifest(),
-            crate::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
+            capsid_artifact::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
         )?;
         core.worker.admission_mut().auxiliary = Some(capsid_store::reservation::Reservations {
             memory_mib: crate::worker::admission::host_memory()?.total_mib,

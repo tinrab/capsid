@@ -4,6 +4,7 @@ mod error;
 mod files;
 mod layout;
 pub mod net;
+pub mod output;
 mod process;
 pub mod secret;
 mod shutdown;
@@ -17,7 +18,8 @@ pub use error::{Categorized, Error, Result};
 pub use files::{
     FileKind, IgnoreNotFound, NOBODY, atomic_json, atomic_write, chown_nobody, clone_file,
     fchown_nobody, file_kind, private_directory, read_json, read_json_optional, read_toml,
-    rename_durable, sync_directory, sync_parent, try_lock_file,
+    rename_durable, require_regular_file, sorted_entries, sync_directory, sync_parent,
+    try_lock_file,
 };
 pub use layout::{AttemptDir, IMAGE_MANIFEST, ImageDir, PreparationDir, PublisherDir, StateLayout};
 pub use process::{

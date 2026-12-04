@@ -27,7 +27,8 @@ use super::{
     present,
 };
 use capsid_error::{Error, Result};
-use crate::{netns::protection, worker::admission};
+use capsid_network::protection;
+use crate::worker::admission;
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {
     present(&root.peer_config())

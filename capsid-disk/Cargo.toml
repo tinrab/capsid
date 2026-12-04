@@ -1,0 +1,24 @@
+[package]
+name = "capsid-disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's instance and volume disks: claims, leases, backing files, and the ext4 formatter."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-attempt.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

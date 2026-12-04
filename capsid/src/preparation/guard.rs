@@ -406,7 +406,7 @@ impl Receipts {
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = capsid_host::boot_id()?;
-    for directory in recovery::entries(&root.preparations())? {
+    for directory in capsid_host::sorted_entries(&root.preparations())? {
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
             return Err(Error::internal("preparation path is not a directory"));
@@ -423,7 +423,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Strin
             continue;
         }
 
-        recovery::regular(&path)?;
+        capsid_host::require_regular_file(&path)?;
         let mut record: Record = capsid_host::read_json(&path)?;
         if record.schema_version != versions::PREPARATION_GUARD || record.id != id {
             return Err(Error::internal(

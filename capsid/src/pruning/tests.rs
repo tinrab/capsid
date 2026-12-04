@@ -9,10 +9,8 @@ use capsid_store::{Authority, NewInstance, testing::valid_name};
 use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
-use crate::{
-    storage::{ObjectSpec, WriterKind},
-    testing::Result,
-};
+use capsid_artifact::{ObjectSpec, WriterKind};
+use crate::testing::Result;
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;

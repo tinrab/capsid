@@ -21,19 +21,20 @@ use capsid_store::{
 use capsid_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
+use capsid_identity::{Connectivity, Membership};
 use super::{
     attachments::worker::Attachments,
-    connectivity::Connectivity,
     delivery::{Assignment, Delivery},
     egress_authority, ingress,
-    membership::{self, Membership, Renewer, renew_locked},
+    membership::{self, Renewer, renew_locked},
     p2p::{Network, PeerIngress, PeerTraffic},
     private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
     transport::{self, Route},
     workspaces,
 };
-use crate::{daemon::Host, guest, netns::protection, recovery, worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig}, workspace};
+use crate::{daemon::Host, guest, recovery, worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig}, workspace};
+use capsid_network::protection;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_error::{Error, Result};
 

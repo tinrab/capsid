@@ -4,7 +4,8 @@ use capsid_model::{
     workload::{Placement, Spec},
 };
 
-use crate::{controller::{Context, Request}, netns, workload::{controller, sources}};
+use crate::{controller::{Context, Request}, workload::{controller, sources}};
+use capsid_network as netns;
 use capsid_error::Result;
 
 pub(crate) struct Create {

@@ -1,0 +1,26 @@
+[package]
+name = "capsid-checkpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's instance checkpoints: capturing and restoring Firecracker VM state, verifying checkpoint artifacts, and their storage quota."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attempt.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-vmm.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+tempfile.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

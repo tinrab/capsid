@@ -38,7 +38,8 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
-use crate::{pull, storage::Roots, supervisor, worker::admission::{self, HostMemory}};
+use crate::{pull, supervisor, worker::admission::{self, HostMemory}};
+use capsid_artifact::Roots;
 use capsid_attempt::ProcessState;
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);

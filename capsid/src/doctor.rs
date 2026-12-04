@@ -18,7 +18,7 @@ use capsid_vmm::docker::Engine;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::image::FIRECRACKER_VERSION;
+use capsid_artifact::image::FIRECRACKER_VERSION;
 
 #[derive(Debug)]
 pub struct DoctorOptions {

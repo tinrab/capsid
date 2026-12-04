@@ -26,7 +26,8 @@ use capsid_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use crate::{cluster::proxy::routes, disk::{self, Disk, RecoveryInventory}, management, preparation::{self, Preparation}, publication, volume};
+use crate::{cluster::proxy::routes, management, preparation::{self, Preparation}, publication, volume};
+use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
@@ -310,7 +311,7 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
 
 fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     let mut store = None;
-    for directory in entries(&root.publishers())? {
+    for directory in capsid_host::sorted_entries(&root.publishers())? {
         let workload = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -376,7 +377,7 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
         });
     }
 
-    for directory in entries(&root.join("volumes"))? {
+    for directory in capsid_host::sorted_entries(&root.join("volumes"))? {
         let id = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -387,35 +388,6 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
         }
     }
     Ok(remote_volumes)
-}
-
-pub(crate) fn regular(path: &Path) -> Result<()> {
-    match file_kind(path)? {
-        FileKind::Regular => Ok(()),
-        FileKind::Missing => Err(io::Error::from(io::ErrorKind::NotFound).into()),
-        FileKind::Other => Err(Error::internal(format!(
-            "recovery metadata is not a regular file: {}",
-            path.display()
-        ))),
-    }
-}
-
-pub(crate) fn entries(path: &Path) -> Result<Vec<PathBuf>> {
-    match fs::symlink_metadata(path).ignore_not_found()? {
-        None => return Ok(Vec::new()),
-        Some(metadata) if !metadata.is_dir() => {
-            return Err(Error::internal(
-                "recovery metadata directory is not a directory",
-            ));
-        }
-        Some(_) => {}
-    }
-
-    let mut paths = fs::read_dir(path)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    paths.sort();
-    Ok(paths)
 }
 
 fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {

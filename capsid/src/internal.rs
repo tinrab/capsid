@@ -3,7 +3,8 @@ use std::ffi::OsString;
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
 
-use crate::{disk, helper_process, preparation, supervisor, volume};
+use capsid_disk as disk;
+use crate::{helper_process, preparation, supervisor, volume};
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let Invocation { state_dir, task } = Invocation::parse(args)

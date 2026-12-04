@@ -23,7 +23,8 @@ use super::{
     check_backend, directory,
     provision::{self, Config, Publication},
 };
-use crate::{controller::Context, disk::{Disk, DiskLease}, transfer::volume as volumes};
+use crate::{controller::Context, transfer::volume as volumes};
+use capsid_disk::{Disk, DiskLease};
 use capsid_task::{Invocation, Task};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -330,7 +331,8 @@ mod tests {
     use capsid_store::testing::valid_name;
 
     use super::*;
-    use crate::{disk::DiskClaims, testing::Result, volume::provision::WorkerStatus};
+    use capsid_disk::DiskClaims;
+    use crate::{testing::Result, volume::provision::WorkerStatus};
 
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {

@@ -1,6 +1,6 @@
 use std::{error::Error, path::Path};
 
-use capsid::disk::{Disk, DiskLease};
+use capsid_disk::{Disk, DiskLease};
 use capsid_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId};
 
 fn main() -> Result<(), Box<dyn Error>> {

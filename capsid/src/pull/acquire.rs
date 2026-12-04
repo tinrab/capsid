@@ -14,7 +14,7 @@ use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImag
 use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use crate::storage::{ArtifactCache, ObjectSpec, Writer, WriterKind};
+use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind};
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {

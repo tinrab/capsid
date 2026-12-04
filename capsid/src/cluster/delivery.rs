@@ -20,16 +20,18 @@ use capsid_store::WorkerJournal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use capsid_identity::Membership;
 use super::{
     dispatch::{
         Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, Subject,
         TemplateChunk, Upload, VolumeChunk, WorkerPoll,
     },
-    membership::{Membership, load_membership},
+    membership::load_membership,
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
 };
-use crate::{bundle, image, storage::{ArtifactCache, ManifestSpec, WriterKind}, supervisor::snapshot, template::{files, transfer}, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, volume::{backup as volume_backup, directory as volume_directory}};
+use crate::{bundle, supervisor::snapshot, template::{files, transfer}, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, volume::{backup as volume_backup, directory as volume_directory}};
+use capsid_artifact::{image, ArtifactCache, ManifestSpec, WriterKind};
 use capsid_error::{Error, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);

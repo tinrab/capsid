@@ -5,7 +5,7 @@ use capsid_protocol::network;
 use rustix::process::Resource;
 
 use capsid_error::Result;
-use crate::netns::{self, Budget};
+use capsid_network::{self as netns, Budget};
 
 const MIB: u64 = 1024 * 1024;
 

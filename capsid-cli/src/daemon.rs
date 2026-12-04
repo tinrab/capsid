@@ -5,7 +5,8 @@ use std::{
     process::ExitCode,
 };
 
-use capsid::{cluster::{self, connectivity::Connectivity}, daemon::{self, Host}, internal, preparation::{self, BuilderConcurrency}, pull};
+use capsid_identity::Connectivity;
+use capsid::{cluster, daemon::{self, Host}, internal, preparation::{self, BuilderConcurrency}, pull};
 use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 use capsid_error::{Error, Result};
 use capsid_model::{

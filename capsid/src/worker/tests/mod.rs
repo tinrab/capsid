@@ -21,7 +21,8 @@ use super::{
     admission::{host_memory, reserved_memory_mib},
     *,
 };
-use crate::{cluster, image, recovery, supervisor, testing::Result};
+use crate::{cluster, recovery, supervisor, testing::Result};
+use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 
 struct TestProcess(Child);

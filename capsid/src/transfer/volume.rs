@@ -18,7 +18,8 @@ use super::{
     Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload,
 };
 use capsid_error::{Error, Result};
-use crate::{supervisor::checkpoint::inspect_artifact, volume::{directory as volume_directory, provision}};
+use capsid_checkpoint::inspect_artifact;
+use crate::volume::{directory as volume_directory, provision};
 
 const DATA: &str = "data.ext4";
 

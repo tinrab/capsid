@@ -6,7 +6,7 @@ use capsid_model::{InstanceSpec, RunSpec, template::Template};
 pub(crate) use controller::Controller;
 
 use capsid_error::{Error, Result};
-use crate::image::{PreparedImage, resolve_run};
+use capsid_artifact::image::{PreparedImage, resolve_run};
 
 pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
 

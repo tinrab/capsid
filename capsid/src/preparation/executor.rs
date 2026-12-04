@@ -35,7 +35,8 @@ use super::{
     assets::Assets,
     cache::{Conversion, ConversionKey},
 };
-use crate::{disk::{self, Ext4}, image, storage::{ArtifactCache, Writer, WriterKind}, supervisor};
+use capsid_disk::{self as disk, Ext4};
+use capsid_artifact::{image, ArtifactCache, Writer, WriterKind};
 use capsid_attempt::ProcessState;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -403,7 +404,7 @@ fn run_builder(
             .stderr
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
-        capture = Some(supervisor::capture(stdout, stderr, directory.serial()));
+        capture = Some(capsid_host::output::capture(stdout, stderr, directory.serial()));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();

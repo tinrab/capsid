@@ -8,7 +8,8 @@ use capsid_model::{
 use capsid_protocol::{GuestAction, GuestResult};
 use capsid_vmm::{Channel, RuntimeConfig, label};
 
-use crate::{disk::{Disk, DiskLease, Holder}, transfer::volume as transfer};
+use capsid_disk::{Disk, DiskLease, Holder};
+use crate::transfer::volume as transfer;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
 

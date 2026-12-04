@@ -12,14 +12,8 @@ use capsid_model::RuntimeMode;
 use capsid_store::{Authority, ControllerStore};
 use capsid_vmm::{Drivers, Firecracker};
 
-use crate::{
-    controller::Core,
-    management::{self, Disposal},
-    preparation::{self, BuilderConcurrency},
-    pruning, pull,
-    storage::ArtifactCache,
-    worker::{Worker, WorkerConfig},
-};
+use crate::{controller::Core, management::{self, Disposal}, preparation::{self, BuilderConcurrency}, pruning, pull, worker::{Worker, WorkerConfig}};
+use capsid_artifact::ArtifactCache;
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

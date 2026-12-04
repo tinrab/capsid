@@ -9,7 +9,9 @@ use capsid_model::{
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, StoreError, reservation::Footprint};
 
-use crate::{acquisition::{self, Progress, Selection}, cluster::{self, private_services}, controller::Context, image, netns, preparation, pull, storage::ArtifactCache, template::files, worker::Worker};
+use crate::{acquisition::{self, Progress, Selection}, cluster::{self, private_services}, controller::Context, preparation, pull, template::files, worker::Worker};
+use capsid_network as netns;
+use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

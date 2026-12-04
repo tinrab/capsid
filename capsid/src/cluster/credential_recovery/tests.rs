@@ -5,11 +5,12 @@ use capsid_identity::{CERT_TTL, ControlTransport, Identity, SigningRequest, Subj
 use capsid_model::time::UnixMillis;
 use capsid_store::{Authority, WorkerJournal};
 
+use capsid_identity::Membership;
 use super::*;
 use crate::{
     cluster::{
         self, Enrollment, Service, digest,
-        membership::{Membership, load_membership, verify},
+        membership::{load_membership, verify},
         registry::Registry,
     },
     testing::{Result, free_address},

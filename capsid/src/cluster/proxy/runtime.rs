@@ -108,7 +108,7 @@ pub async fn release(root: &Path) -> Result<()> {
 
 fn validate(
     snapshot: &Snapshot,
-    member: &membership::Membership,
+    member: &capsid_identity::Membership,
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
 ) -> Result<()> {

@@ -9,7 +9,7 @@ use capsid_protocol::ErrorReport;
 use capsid_store::{ControllerStore, WorkerJournal};
 
 use super::Worker;
-use crate::disk;
+use capsid_disk as disk;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};

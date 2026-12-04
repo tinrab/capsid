@@ -21,7 +21,8 @@ use capsid_store::reservation::Reservations;
 use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
-use crate::{controller::Context, disk::{Disk, DiskLease}, recovery, worker::{Worker, admission::reserved_memory_mib}};
+use crate::{controller::Context, recovery, worker::{Worker, admission::reserved_memory_mib}};
+use capsid_disk::{Disk, DiskLease};
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -689,7 +690,7 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
 
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
-    for directory in recovery::entries(&root.join("management"))? {
+    for directory in capsid_host::sorted_entries(&root.join("management"))? {
         let attempt = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -697,14 +698,14 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
             .parse::<AttemptId>()?;
         let path = directory.join("job.json");
         if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
-            if !recovery::entries(&directory)?.is_empty() {
+            if !capsid_host::sorted_entries(&directory)?.is_empty() {
                 blocked.push(attempt);
             }
 
             continue;
         }
 
-        recovery::regular(&path)?;
+        capsid_host::require_regular_file(&path)?;
 
         let job: Job = capsid_host::read_json(&path)?;
         if !job.belongs_to(attempt) {

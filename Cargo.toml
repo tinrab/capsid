@@ -4,10 +4,13 @@ resolver = "3"
 members = [
     "capsid",
     "capsid-agent",
+    "capsid-artifact",
     "capsid-attempt",
     "capsid-builder",
+    "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-disk",
     "capsid-egress",
     "capsid-error",
     "capsid-fault",
@@ -17,6 +20,7 @@ members = [
     "capsid-identity",
     "capsid-image",
     "capsid-model",
+    "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-protocol",
@@ -33,10 +37,13 @@ members = [
 default-members = [
     "capsid",
     "capsid-agent",
+    "capsid-artifact",
     "capsid-attempt",
     "capsid-builder",
+    "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-disk",
     "capsid-egress",
     "capsid-error",
     "capsid-fault",
@@ -46,6 +53,7 @@ default-members = [
     "capsid-identity",
     "capsid-image",
     "capsid-model",
+    "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-protocol",
@@ -66,6 +74,10 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-network = { path = "capsid-network" }
+capsid-checkpoint = { path = "capsid-checkpoint" }
+capsid-artifact = { path = "capsid-artifact" }
+capsid-disk = { path = "capsid-disk" }
 capsid-attempt = { path = "capsid-attempt" }
 capsid-task = { path = "capsid-task" }
 capsid-fault = { path = "capsid-fault" }

@@ -1,8 +1,6 @@
 pub mod agent;
 pub(crate) mod attachments;
 mod backend;
-pub mod connectivity;
-mod control_addresses;
 pub(crate) mod controllers;
 mod credential_recovery;
 mod delivery;
@@ -38,7 +36,6 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::Authority;
-pub(crate) use control_addresses::protected_addresses;
 pub use controllers::join_controller;
 pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,

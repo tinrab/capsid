@@ -16,7 +16,10 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 
 use super::Worker;
-use crate::{disk::{self, Disk, DiskLease}, netns, supervisor::checkpoint::restore, template::transfer, transfer::checkpoint as checkpoints, worker::IntentStore};
+use capsid_disk::{self as disk, Disk, DiskLease};
+use capsid_network as netns;
+use crate::{template::transfer, transfer::checkpoint as checkpoints, worker::IntentStore};
+use capsid_checkpoint::restore;
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_fault as fault;
 use capsid_error::{Error, Result, find, retained_category};

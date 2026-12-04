@@ -18,7 +18,8 @@ use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
     PullRequest, Selection, State, acquire::acquire, get, registry_login,
 };
-use crate::{controller::Context, preparation::{self, Availability, ImportRequest}, storage::{ArtifactCache, CacheLock, ObjectSpec, Writer}, worker::Worker};
+use crate::{controller::Context, preparation::{self, Availability, ImportRequest}, worker::Worker};
+use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
 use capsid_fault as fault;
 use capsid_error::{self as error, Error, Result};
 

@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
-use capsid_identity::{Certificate, Credentials, Info, MemberInfo, SigningRequest, private_read};
+use capsid_identity::{Certificate, Info, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -35,22 +35,6 @@ struct Pending {
     key: String,
     #[serde(with = "capsid_protocol::encoding")]
     csr: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Membership {
-    pub(crate) cluster: Info,
-    pub(crate) key: String,
-    pub(crate) certificate: Certificate,
-}
-
-impl Membership {
-    pub(crate) fn credentials(&self) -> Credentials<'_> {
-        Credentials {
-            certificate: &self.certificate.certificate,
-            key: &self.key,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]

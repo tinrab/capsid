@@ -3,7 +3,7 @@ use std::{
     io::{self, Read},
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::mpsc::{self, RecvTimeoutError, SyncSender},
+
     thread,
     time::{Duration, Instant},
 };
@@ -20,8 +20,10 @@ use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason}
 use capsid_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use super::{boot::{Attempt, instance_directory}, checkpoint::{self, CaptureFailure, CaptureIntent}, snapshot::{self, Failure, Use}, startup};
-use crate::{bundle, netns::NetworkLease, pool::controller::DEADLINE_FILE, publication::TcpPorts};
+use super::{boot::{Attempt, instance_directory}, snapshot::{self, Failure, Use}, startup};
+use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
+use crate::{bundle, pool::controller::DEADLINE_FILE, publication::TcpPorts};
+use capsid_network::NetworkLease;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
@@ -34,7 +36,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LOG_CATCH_UP: Duration = Duration::from_millis(200);
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
-const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_secs(300);
 
 pub(crate) fn supervise_files(
@@ -795,65 +796,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         self.kill(observed)
     }
-}
-
-pub(crate) fn capture(
-    stdout: impl Read + Send + 'static,
-    stderr: impl Read + Send + 'static,
-    path: PathBuf,
-) -> thread::JoinHandle<Result<()>> {
-    thread::spawn(move || {
-        let (sender, receiver) = mpsc::sync_channel(8);
-        let stdout = pipe(stdout, sender.clone());
-        let stderr = pipe(stderr, sender);
-        let mut log = RetainedLog::default();
-        let mut last_flush = Instant::now();
-        let mut dirty = false;
-        loop {
-            match receiver.recv_timeout(LOG_FLUSH_INTERVAL) {
-                Ok(bytes) => {
-                    log.append(log.end, &bytes)?;
-                    dirty = true;
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-            if dirty && last_flush.elapsed() >= LOG_FLUSH_INTERVAL {
-                capsid_host::atomic_json(&path, &log)?;
-                last_flush = Instant::now();
-                dirty = false;
-            }
-        }
-
-        stdout
-            .join()
-            .map_err(|_| Error::internal("serial stdout reader panicked"))??;
-        stderr
-            .join()
-            .map_err(|_| Error::internal("serial stderr reader panicked"))??;
-        Ok(capsid_host::atomic_json(&path, &log)?)
-    })
-}
-
-pub(crate) fn pipe(
-    mut reader: impl Read + Send + 'static,
-    sender: SyncSender<Vec<u8>>,
-) -> thread::JoinHandle<io::Result<()>> {
-    thread::spawn(move || {
-        let mut bytes = [0; 4096];
-        loop {
-            match reader.read(&mut bytes) {
-                Ok(0) => return Ok(()),
-                Ok(count) => {
-                    if sender.send(bytes[..count].to_vec()).is_err() {
-                        return Ok(());
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
-    })
 }
 
 // Bundles arrive before launch, so the application starts with its code.

@@ -13,11 +13,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{
-    disk::{Disk, DiskClaims},
-    recovery::{self, Blocker, tests},
-    testing::Result,
-};
+use capsid_disk::{Disk, DiskClaims};
+use crate::{recovery::{self, Blocker, tests}, testing::Result};
 
 #[test]
 fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result

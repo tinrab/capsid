@@ -5,7 +5,7 @@ use capsid_vmm::Artifact;
 use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
-use crate::image;
+use capsid_artifact::image;
 
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 

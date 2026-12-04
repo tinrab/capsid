@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PreparedRecord;
 use capsid_error::{Error, Result};
-use crate::image::{self, PreparedImage};
+use capsid_artifact::image::{self, PreparedImage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -130,13 +130,13 @@ mod tests {
         fs::write(root.path().artifact(&disk), b"test artifact")?;
         let bytes = image::test_manifest(disk.hex(), &disk, 13, "/echo");
         let id = ContentDigest::of(&bytes);
-        let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;
+        let cache = capsid_artifact::ArtifactCache::configure(root.path(), None)?;
         let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
         let publication = cache.reserve(
             capsid_model::TransferId::new(),
             objects,
             Some(metadata),
-            crate::storage::WriterKind::Transfer,
+            capsid_artifact::WriterKind::Transfer,
         )?;
         image::import_manifest(root.path(), &id, &bytes, &publication)?;
         publication.finish()?;

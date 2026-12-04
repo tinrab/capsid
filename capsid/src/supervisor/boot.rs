@@ -29,8 +29,12 @@ use capsid_vmm::{
 use serde::{Deserialize, Serialize};
 
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use super::{checkpoint, monitor::{self, Monitor}, snapshot, startup};
-use crate::{disk::{self, Disk, DiskClaims}, image::{self, PreparedImage}, netns::{NetworkLease, NetworkPlan, Uplink}, publication::TcpPorts, template::files, volume};
+use capsid_checkpoint as checkpoint;
+use super::{monitor::{self, Monitor}, snapshot, startup};
+use capsid_disk::{self as disk, Disk, DiskClaims};
+use capsid_artifact::image::{self, PreparedImage};
+use capsid_network::{NetworkLease, NetworkPlan, Uplink};
+use crate::{publication::TcpPorts, template::files, volume};
 use capsid_task::{Invocation, Task};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -278,7 +282,7 @@ struct Launched {
     disk: Option<DiskClaims>,
     network: Option<NetworkLease>,
     publications: TcpPorts,
-    serial: Option<JoinHandle<Result<()>>>,
+    serial: Option<JoinHandle<capsid_host::Result<()>>>,
 }
 
 impl Attempt<'_> {
@@ -738,7 +742,7 @@ fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskCla
 fn capture_serial(
     process: &mut Process,
     directory: &AttemptDir,
-) -> Result<Option<JoinHandle<Result<()>>>> {
+) -> Result<Option<JoinHandle<capsid_host::Result<()>>>> {
     let Process::Child(child) = process else {
         return Ok(None);
     };
@@ -750,7 +754,7 @@ fn capture_serial(
         .stderr
         .take()
         .ok_or_else(|| Error::internal("missing VMM stderr"))?;
-    Ok(Some(monitor::capture(
+    Ok(Some(capsid_host::output::capture(
         stdout,
         stderr,
         directory.join(LogStream::Serial.file_name()),

@@ -9,7 +9,7 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
 use capsid_error::{Error, Result};
-use crate::netns;
+use capsid_network as netns;
 use capsid_attempt::private_network::{Context, GatewayKind, Route};
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);

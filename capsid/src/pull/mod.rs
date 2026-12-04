@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use capsid_error::{Error, Result};
-use crate::{preparation, storage::{ObjectSpec, Roots}};
+use crate::preparation;
+use capsid_artifact::{ObjectSpec, Roots};
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
 const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;

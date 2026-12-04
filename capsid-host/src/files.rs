@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     str,
 };
 
@@ -50,6 +50,34 @@ pub enum FileKind {
     Missing,
     Regular,
     Other,
+}
+
+pub fn require_regular_file(path: &Path) -> Result<()> {
+    match file_kind(path)? {
+        FileKind::Regular => Ok(()),
+        FileKind::Missing => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        FileKind::Other => Err(Error::internal(format!(
+            "state file is not a regular file: {}",
+            path.display()
+        ))),
+    }
+}
+
+// The paths in a directory, sorted; a missing directory has none.
+pub fn sorted_entries(path: &Path) -> Result<Vec<PathBuf>> {
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        None => return Ok(Vec::new()),
+        Some(metadata) if !metadata.is_dir() => {
+            return Err(Error::internal("state directory is not a directory"));
+        }
+        Some(_) => {}
+    }
+
+    let mut paths = fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
 }
 
 pub fn file_kind(path: &Path) -> io::Result<FileKind> {

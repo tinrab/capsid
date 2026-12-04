@@ -1,0 +1,34 @@
+[package]
+name = "capsid-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's guest networking on a Linux host: network namespaces, uplinks, nftables egress and protection rules, and their leases."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+capsid-attempt.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-task.workspace = true
+ipnet.workspace = true
+nix = { workspace = true, features = ["sched", "net"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

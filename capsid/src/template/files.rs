@@ -17,7 +17,9 @@ use capsid_protocol::{ContentDigest, Hasher};
 use capsid_store::{ControllerStore, reservation::Reservations};
 
 use super::DISK_HEADROOM;
-use crate::{disk::{Disk, DiskLease}, image::PreparedImage, storage::ArtifactCache, supervisor::checkpoint::{open_file, verify_artifact}};
+use capsid_disk::{Disk, DiskLease};
+use capsid_artifact::{image::PreparedImage, ArtifactCache};
+use capsid_checkpoint::{open_file, verify_artifact};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

@@ -13,7 +13,7 @@ use capsid_model::InstanceSpec;
 use capsid_store::reservation::{Footprint, Reservations};
 
 use capsid_error::{Error, Result};
-use crate::netns;
+use capsid_network as netns;
 
 // What the worker holds back from new admissions besides the instances it already runs.
 pub(crate) struct Admission {

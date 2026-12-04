@@ -6,7 +6,8 @@ use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
-use crate::cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic};
+use capsid_identity::Connectivity;
+use crate::cluster::{self, membership, p2p::PeerTraffic};
 use capsid_error::{Error, Result};
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
@@ -28,7 +29,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::Me
     } else if let Some((cluster, role)) = membership::pending_authority(root)? {
         (cluster, peer_traffic(root, role)?)
     } else {
-        let member: membership::Membership = private_read(&root.membership())?;
+        let member: capsid_identity::Membership = private_read(&root.membership())?;
         let role = member.certificate.member.role;
         let member = membership::load_membership(root, role)?;
         (member.cluster, peer_traffic(root, role)?)

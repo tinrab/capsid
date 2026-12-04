@@ -6,7 +6,7 @@ use capsid_protocol::{ContentDigest, ErrorReport};
 use capsid_vmm::ManagementRuntime;
 
 use capsid_error::{Error, Result};
-use crate::{image::{self, PreparedImage}, storage::{ArtifactCache, ManifestSpec, WriterKind}};
+use capsid_artifact::{image::{self, PreparedImage}, ArtifactCache, ManifestSpec, WriterKind};
 
 pub(crate) struct Prepared {
     pub image: Option<ContentDigest>,

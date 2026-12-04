@@ -5,6 +5,7 @@ mod digest;
 mod error;
 mod grants;
 mod inspection;
+mod membership;
 mod names;
 mod pem;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};
 pub use grants::{CertificateGrant, ScopedGrant, field};
+pub use membership::{Connectivity, Membership};
 pub use inspection::{Inspection, SubjectName, inspect, member_node, serves_worker_name};
 pub use names::{controller_name, grant_uri, member_uri, proxy_name, server_name, worker_name};
 pub use pem::{certificates, key, roots};

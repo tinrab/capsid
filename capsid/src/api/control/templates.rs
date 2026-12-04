@@ -4,7 +4,8 @@ use capsid_model::{
 };
 use capsid_store::PoolAccess;
 
-use crate::{controller::{Context, Request}, storage::ArtifactCache, template::files, worker::IntentStore};
+use crate::{controller::{Context, Request}, template::files, worker::IntentStore};
+use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 
 pub(crate) struct Create {

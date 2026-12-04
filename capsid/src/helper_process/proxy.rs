@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::LocalAuthority;
 use capsid_error::{Error, Result};
-use crate::netns::{self, PROXY_STOP, protection};
+use capsid_network::{self as netns, PROXY_STOP, protection};
 use capsid_attempt::network::NetworkOptions;
 
 const MAX_DESCRIPTORS: u64 = 512;

@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::ControllerConnections;
-use crate::{bundle, cluster::{dispatch::CHUNK_BYTES, transport::Route}, image::{file_digest, import_manifest, transfer_objects}, storage::{ArtifactCache, ManifestSpec, WriterKind}, template::transfer, transfer::{Part, checkpoint as checkpoints, volume as volumes}};
+use crate::{bundle, cluster::{dispatch::CHUNK_BYTES, transport::Route}, template::transfer, transfer::{Part, checkpoint as checkpoints, volume as volumes}};
+use capsid_artifact::{image::{file_digest, import_manifest, transfer_objects}, ArtifactCache, ManifestSpec, WriterKind};
 use capsid_error::{Error, Result};
 
 const INTERVAL: Duration = Duration::from_secs(2);
