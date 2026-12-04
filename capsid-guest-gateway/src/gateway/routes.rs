@@ -32,7 +32,7 @@ use super::{
     MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
 use capsid_error::{Error, Result};
-use crate::guest::{Broker, Child, ChildCommand, ChildLogs};
+use crate::{Broker, Child, ChildCommand, ChildLogs};
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 
@@ -97,7 +97,7 @@ struct CommandStatus {
     command: ChildCommand,
 }
 
-pub(crate) fn router(context: Arc<Context>) -> Router {
+pub fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
         .route("/result", post(result))

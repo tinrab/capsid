@@ -4,7 +4,7 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, Request};
-use crate::guest::{self, GuestCall, GuestReply};
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_error::Result;
 
 pub(crate) struct Create {

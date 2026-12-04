@@ -2,6 +2,7 @@ pub mod direct;
 
 mod broker;
 mod channel;
+pub mod selection;
 pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};

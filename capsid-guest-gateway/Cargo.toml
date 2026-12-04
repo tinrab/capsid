@@ -1,0 +1,52 @@
+[package]
+name = "capsid-guest-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The host side of calls a Capsid guest makes: child sandboxes, brokered attachments, and the gateway each worker runs for its guests."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+axum.workspace = true
+capsid-attachment.workspace = true
+capsid-attempt.workspace = true
+capsid-client.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-membership.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-worker.workspace = true
+capsid-workload.workspace = true
+capsid-workspace-host.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+
+[dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -12,7 +12,8 @@ use capsid_protocol::copy;
 use capsid_store::{NewInstance, Placement, node::Capability};
 use capsid_vmm::Channel;
 
-use crate::{api::{GuestEndpoint, Purpose, Selection, attachments}, cluster::{self, private_services}};
+use crate::{api::{GuestEndpoint, attachments}, cluster::{self, private_services}};
+use capsid_attachment::selection::{Purpose, Selection};
 use capsid_job::runs;
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_worker::{self as worker, management::{self, Disposal, staging}, admission::UploadAllocation};
@@ -300,7 +301,7 @@ impl Request for CopyEndpoint {
 
     fn run(self, context: Context<'_>) -> Result<CopyTarget> {
         let instance = context.store.find_instance(&self.target)?;
-        attachments::check_expected(&instance, self.request.expected_attempt)?;
+        capsid_attachment::selection::check_expected(&instance, self.request.expected_attempt)?;
         match instance.worker {
             Some(node) => remote_copy_target(context, node, &instance, &self.request),
             None => local_copy_target(context, &instance, &self.request),
@@ -380,7 +381,7 @@ impl Request for Select {
     type Reply = Selection;
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Selection> {
-        attachments::select(store, root, &self.target, self.attempt, self.purpose)
+        capsid_attachment::selection::select(store, root, &self.target, self.attempt, self.purpose)
     }
 }
 

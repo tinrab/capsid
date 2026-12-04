@@ -22,6 +22,7 @@ members = [
     "capsid-fault",
     "capsid-files",
     "capsid-guest",
+    "capsid-guest-gateway",
     "capsid-host",
     "capsid-identity",
     "capsid-image",
@@ -75,6 +76,7 @@ default-members = [
     "capsid-fault",
     "capsid-files",
     "capsid-guest",
+    "capsid-guest-gateway",
     "capsid-host",
     "capsid-identity",
     "capsid-image",
@@ -114,6 +116,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-guest-gateway = { path = "capsid-guest-gateway" }
 capsid-workload = { path = "capsid-workload" }
 capsid-relocation = { path = "capsid-relocation" }
 capsid-job = { path = "capsid-job" }

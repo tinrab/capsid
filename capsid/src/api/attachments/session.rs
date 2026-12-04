@@ -4,7 +4,8 @@ use axum::response::Response;
 use capsid_client::Stream;
 use capsid_model::{RequestId, api::EXEC_PROTOCOL};
 
-use super::{Client, Held, Selection};
+use super::{Client, Held};
+use capsid_attachment::selection::Selection;
 use crate::api::{ApiState, sessions::Permit};
 use capsid_attachment::{self as attachment, Operation};
 use capsid_error::{Error, Result};

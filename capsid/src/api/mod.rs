@@ -38,7 +38,6 @@ use std::{
 };
 
 pub(crate) use access::Transport;
-pub(crate) use attachments::{Purpose, Selection, select};
 use axum::{
     Json,
     http::{HeaderMap, StatusCode, header},

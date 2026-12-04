@@ -87,7 +87,7 @@ fn execute(
     call: &GuestCall,
     now: u64,
 ) -> capsid_error::Result<LedgerReply> {
-    match crate::guest::execute(
+    match crate::execute(
         Path::new("/nonexistent"),
         store,
         node,

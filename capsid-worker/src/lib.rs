@@ -83,6 +83,17 @@ pub struct PrivateGateway {
     pub socket: PathBuf,
 }
 
+// Where a node keeps its state and how it runs instances.
+pub struct Host {
+    pub root: PathBuf,
+
+    pub mode: RuntimeMode,
+
+    pub drivers: Drivers,
+
+    pub network: NetworkOptions,
+}
+
 pub struct WorkerConfig {
     pub root: PathBuf,
 

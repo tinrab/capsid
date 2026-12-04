@@ -1,5 +1,6 @@
-pub(crate) mod children;
-pub(crate) mod gateway;
+pub mod calls;
+pub mod children;
+pub mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
@@ -25,7 +26,7 @@ use capsid_error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GuestCall {
+pub struct GuestCall {
     pub instance: InstanceId,
 
     pub attempt: AttemptId,
@@ -33,11 +34,11 @@ pub(crate) struct GuestCall {
     pub operation: GuestOperation,
 }
 
-pub(crate) const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
+pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum GuestOperation {
+pub enum GuestOperation {
     Ledger {
         ledger: LedgerId,
 
@@ -50,7 +51,7 @@ pub(crate) enum GuestOperation {
 }
 
 impl GuestOperation {
-    pub(crate) fn wait(&self) -> Duration {
+    pub fn wait(&self) -> Duration {
         match self {
             Self::Ledger {
                 operation: LedgerOperation::Read { wait_ms, .. },
@@ -63,7 +64,7 @@ impl GuestOperation {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum GuestReply {
+pub enum GuestReply {
     Ledger(LedgerReply),
 
     Brokers(Vec<Broker>),
@@ -83,7 +84,7 @@ pub(crate) enum GuestReply {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Broker {
+pub struct Broker {
     pub name: String,
 
     pub url: String,
@@ -101,7 +102,7 @@ pub(crate) struct Broker {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ChildOperation {
+pub enum ChildOperation {
     Spawn {
         request: RequestId,
 
@@ -165,7 +166,7 @@ pub(crate) enum ChildOperation {
     },
 }
 
-pub(crate) fn execute(
+pub fn execute(
     root: &Path,
     store: &mut ControllerStore,
     node: Option<NodeId>,
@@ -190,7 +191,7 @@ pub(crate) fn execute(
     }
 }
 
-pub(crate) async fn decide_waiting<E, F, D>(
+pub async fn decide_waiting<E, F, D>(
     commits: &Commits,
     call: &GuestCall,
     mut decide: D,
@@ -220,7 +221,7 @@ where
     }
 }
 
-pub(crate) async fn attach(
+pub async fn attach(
     reply: GuestReply,
     broker: &Arc<attachment::Broker>,
 ) -> Result<GuestReply> {

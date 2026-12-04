@@ -37,12 +37,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use capsid_attachment::direct;
-use super::{egress_authority, guest_calls, private_services, secret_environment, workspaces};
+use super::{egress_authority, private_services, secret_environment, workspaces};
+use capsid_guest_gateway::calls;
 use capsid_proxy::routes as proxy_routes;
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
 use capsid_controller::{Context, Request};
-use crate::guest::{self, GuestReply};
+use capsid_guest_gateway::{self as guest, GuestReply};
 use capsid_workspace_host::data;
 use capsid_template::transfer;
 use capsid_volume::transfer as volumes;
@@ -192,7 +193,7 @@ pub(crate) enum Call {
     WorkspaceData(workspaces::WorkspaceDataRequest),
     PrivateServices(private_services::PrivateServiceRequest),
     SecretEnvironment(secret_environment::SecretEnvironmentRequest),
-    Guest(guest_calls::GuestCallRequest),
+    Guest(calls::GuestCallRequest),
     DirectAttachment {
         request: direct::DirectRequest,
         broker: Arc<Broker>,
@@ -384,7 +385,7 @@ fn execute(worker: Worker<'_>, call: Call, secret_key: Option<&HostKey>) -> Resu
         }
     }
 
-    fn guest(self, request: guest_calls::GuestCallRequest) -> Result<GuestReply> {
+    fn guest(self, request: calls::GuestCallRequest) -> Result<GuestReply> {
         let Self {
             root,
             registry,

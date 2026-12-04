@@ -26,7 +26,9 @@ use capsid_fault as fault;
 use capsid_model::versions;
 
 use capsid_cluster_protocol::{Enrollment, Renewal, sessions::{Connect, Disconnect, Heartbeat}};
-use crate::{cluster::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls}, guest::{attach, decide_waiting}};
+use crate::{cluster::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority}};
+use capsid_guest_gateway::calls;
+use capsid_guest_gateway::{attach, decide_waiting};
 use capsid_proxy::relay;
 use capsid_controller as controller;
 use capsid_cluster_registry::Registry;
@@ -413,7 +415,7 @@ async fn controller(
 
 async fn guest(request: Request<Incoming>, peer: PeerDigest, context: &Context) -> Result<Vec<u8>> {
     let body = body(request, Route::Guest).await?;
-    let request: guest_calls::GuestCallRequest = parse(&body, "invalid guest request")?;
+    let request: calls::GuestCallRequest = parse(&body, "invalid guest request")?;
     let owner = context
         .execution
         .get()

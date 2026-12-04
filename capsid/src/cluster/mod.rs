@@ -5,7 +5,6 @@ mod delivery;
 pub(crate) mod enrolled;
 mod dispatch;
 pub(crate) mod egress_authority;
-pub(crate) mod guest_calls;
 pub(crate) mod ingress_server;
 mod polling;
 pub(crate) mod private_services;

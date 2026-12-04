@@ -29,14 +29,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
-use crate::cluster::guest_calls;
+use crate::calls;
 use capsid_workspace_host::storage;
 use capsid_worker::InstanceFeed;
 use capsid_error::{Error, Result};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
-pub(crate) const LEASE_HEADER: &str = "x-capsid-lease";
+pub const LEASE_HEADER: &str = "x-capsid-lease";
 
 const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -56,13 +56,13 @@ const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
 
 #[derive(Clone)]
-pub(crate) enum Endpoint {
+pub enum Endpoint {
     Local(PathBuf),
 
     Worker,
 }
 
-pub(crate) struct Service {
+pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
@@ -93,7 +93,7 @@ struct Context {
 }
 
 impl Service {
-    pub(crate) fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
         let (instances, mut updates) = watch::channel(Vec::<Instance>::new());
         let (session, current) = watch::channel(None);
         let stop = CancellationToken::new();
@@ -175,15 +175,15 @@ impl Service {
         }
     }
 
-    pub(crate) fn handle(&self) -> InstanceFeed {
+    pub fn handle(&self) -> InstanceFeed {
         self.handle.clone()
     }
 
-    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+    pub fn update(&self, session: Option<WorkerSession>) {
         self.session.send_replace(session);
     }
 
-    pub(crate) async fn shutdown(mut self) {
+    pub async fn shutdown(mut self) {
         self.stop.cancel();
         let _ = (&mut self.task).await;
     }
@@ -288,7 +288,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
             Endpoint::Worker => {
                 let session = (*context.session.borrow())
                     .ok_or_else(|| Error::internal("worker is disconnected"))?;
-                Ok(guest_calls::call(&context.root, session, call).await?)
+                Ok(calls::call(&context.root, session, call).await?)
             }
         }
     };

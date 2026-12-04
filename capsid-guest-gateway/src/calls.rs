@@ -4,19 +4,18 @@ use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 
 use capsid_membership::load_membership;
-use super::transport;
 use capsid_cluster_protocol::Route;
-use crate::guest::{GuestCall, GuestReply};
+use crate::{GuestCall, GuestReply};
 use capsid_error::Result;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GuestCallRequest {
-    pub(crate) session: WorkerSession,
-    pub(crate) call: GuestCall,
+pub struct GuestCallRequest {
+    pub session: WorkerSession,
+    pub call: GuestCall,
 }
 
-pub(crate) async fn call(
+pub async fn call(
     root: &Path,
     session: WorkerSession,
     call: GuestCall,

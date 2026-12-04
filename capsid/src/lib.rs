@@ -7,9 +7,7 @@ pub mod api;
 pub mod cluster;
 pub mod daemon;
 pub mod doctor;
-mod guest;
 mod helper_process;
 pub mod internal;
-pub mod logs;
 #[cfg(test)]
 mod testing;

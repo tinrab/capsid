@@ -13,7 +13,8 @@ use capsid_store::{ChildDefinition, ControllerStore};
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
-use crate::{api::{Purpose, Selection, select}, logs::local};
+use capsid_attachment::selection::{Purpose, Selection, select};
+use capsid_attempt::logs::local;
 use capsid_workload::{controller::inspect, sources::template_source};
 use capsid_attachment::{Broker, Operation, Target, result};
 use capsid_error::{Error, Result};
@@ -22,7 +23,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Attachment {
+pub enum Attachment {
     Logs {
         target: Target,
         offset: u64,
@@ -41,7 +42,7 @@ pub(crate) enum Attachment {
     },
 }
 
-pub(crate) fn execute(
+pub fn execute(
     root: &Path,
     store: &mut ControllerStore,
     parent: &Instance,
@@ -187,7 +188,7 @@ fn child_exec(
     })))
 }
 
-pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<GuestReply> {
+pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<GuestReply> {
     match attachment {
         Attachment::Logs {
             target,
@@ -237,7 +238,7 @@ async fn remote(broker: &Arc<Broker>, target: Target, operation: Operation) -> R
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Child {
+pub struct Child {
     pub name: String,
 
     #[serde(flatten)]
@@ -245,7 +246,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn finished(&self) -> bool {
+    pub fn finished(&self) -> bool {
         self.inspection
             .job
             .as_ref()
@@ -255,7 +256,7 @@ impl Child {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChildLogs {
+pub struct ChildLogs {
     pub attempt: AttemptId,
     pub offset: u64,
     pub next_offset: u64,
@@ -265,7 +266,7 @@ pub(crate) struct ChildLogs {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ChildCommand {
+pub enum ChildCommand {
     Running {
         attempt: AttemptId,
     },
@@ -279,7 +280,7 @@ pub(crate) enum ChildCommand {
 }
 
 impl ChildCommand {
-    pub(crate) fn attempt(&self) -> AttemptId {
+    pub fn attempt(&self) -> AttemptId {
         match self {
             Self::Running { attempt } | Self::Exited { attempt, .. } => *attempt,
         }
@@ -379,7 +380,7 @@ fn describe_child(
     })
 }
 
-pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), Error> {
+pub fn reap(store: &mut ControllerStore) -> Result<(), Error> {
     for workload in store.list_orphaned_children()? {
         store.remove_workload(&workload.to_string(), RequestId::new())?;
     }

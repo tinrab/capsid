@@ -9,7 +9,7 @@ use capsid_protocol::GuestResult;
 
 use capsid_error::Result;
 
-pub(crate) fn local(
+pub fn local(
     root: &Path,
     attempt: AttemptId,
     offset: u64,

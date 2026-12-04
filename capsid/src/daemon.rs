@@ -15,7 +15,8 @@ use capsid_store::{Authority, ControllerStore};
 use capsid_vmm::Drivers;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
-use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, actor::Actor, guest};
+use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, actor::Actor};
+use capsid_guest_gateway as guest;
 use capsid_workload::{self as workload, pool};
 use capsid_workspace_host as workspace;
 use capsid_recovery as recovery;
@@ -29,16 +30,6 @@ use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_error::{Error, Result};
 
 // What every host process, controller daemon or enrolled worker, starts from.
-pub struct Host {
-    pub root: PathBuf,
-
-    pub mode: RuntimeMode,
-
-    pub drivers: Drivers,
-
-    pub network: NetworkOptions,
-}
-
 pub struct Config {
     pub host: Host,
 

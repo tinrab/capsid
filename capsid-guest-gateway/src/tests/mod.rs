@@ -14,7 +14,8 @@ use capsid_model::ledger::{Page, Query};
 use capsid_store::Commits;
 
 use super::*;
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({
