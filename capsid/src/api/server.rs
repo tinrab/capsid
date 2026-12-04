@@ -32,7 +32,7 @@ use super::{
     egress, groups, images, instances, ledgers, network, networks, pools, projects,
     registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
-use crate::cluster::Service;
+use capsid_cluster::Service;
 use capsid_controller::Channel;
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};

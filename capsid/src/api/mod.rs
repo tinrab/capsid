@@ -52,7 +52,8 @@ pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
 pub use capsid_attachment::AttachmentUsage;
-use crate::{access::Caller, cluster::Service};
+use crate::access::Caller;
+use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};

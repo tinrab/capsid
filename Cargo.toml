@@ -12,6 +12,7 @@ members = [
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-cluster",
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
@@ -66,6 +67,7 @@ default-members = [
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-cluster",
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
@@ -116,6 +118,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-cluster = { path = "capsid-cluster" }
 capsid-guest-gateway = { path = "capsid-guest-gateway" }
 capsid-workload = { path = "capsid-workload" }
 capsid-relocation = { path = "capsid-relocation" }

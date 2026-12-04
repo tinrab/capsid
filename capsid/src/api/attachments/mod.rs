@@ -26,7 +26,7 @@ pub(crate) use session::attach_session;
 
 use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
 use capsid_attachment::{self as attachment, Access, Operation, Target, direct::{self, Held}};
-use crate::cluster;
+use capsid_cluster as cluster;
 use capsid_cluster_protocol::relay::Plan;
 use capsid_attempt::SupervisorConfig;
 use capsid_attachment::selection::{Selection, Purpose};

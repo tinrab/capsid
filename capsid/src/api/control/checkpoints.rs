@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use capsid_store::{NewInstance, Placement, PoolAccess, node::Capability};
 
-use crate::cluster;
+use capsid_cluster as cluster;
 use capsid_controller::{Context, Request};
 use capsid_worker::IntentStore;
 use capsid_checkpoint::{quota, verify_manifest};

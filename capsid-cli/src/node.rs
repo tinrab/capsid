@@ -1,6 +1,6 @@
 use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
-use capsid::cluster;
+use capsid_cluster as cluster;
 use capsid_membership::peers;
 use capsid_error::Result;
 use capsid_model::{api::route, cluster::Role};

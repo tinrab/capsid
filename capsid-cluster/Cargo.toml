@@ -1,0 +1,84 @@
+[package]
+name = "capsid-cluster"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's cluster services: the controller's HTTP server for members, its handlers for worker calls and deliveries, and the agent each enrolled worker runs."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attachment.workspace = true
+capsid-attempt.workspace = true
+capsid-bundle.workspace = true
+capsid-client.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-controller.workspace = true
+capsid-egress.workspace = true
+capsid-egress-authority.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-files.workspace = true
+capsid-guest-gateway.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-membership.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-network.workspace = true
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-raft.workspace = true
+capsid-recovery.workspace = true
+capsid-relocation.workspace = true
+capsid-store.workspace = true
+capsid-supervisor.workspace = true
+capsid-template.workspace = true
+capsid-transfer.workspace = true
+capsid-vmm.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+capsid-workspace-host.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+kvm-ioctls.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-membership = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+capsid-publication.workspace = true
+capsid-workload.workspace = true
+
+[lints]
+workspace = true

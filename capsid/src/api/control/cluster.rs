@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStatus, ReplicatedConnection, node::Report};
 
-use crate::cluster::controllers;
+use capsid_cluster::controllers;
 use capsid_controller::{Context, Request};
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_error::Result;
