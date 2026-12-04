@@ -12,7 +12,8 @@ use capsid_protocol::{
     image::{FailureCategory, ImageFailure},
 };
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
-use capsid_store::{ControllerStore, PullJournal, reservation::Reservations};
+use capsid_store::{ControllerStore, PullJournal};
+use capsid_placement::reservation::Reservations;
 
 use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,

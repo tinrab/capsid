@@ -8,11 +8,8 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::{
-    NewInstance,
-    node::{Capability, Capacity},
-    testing::{spec, valid_name},
-};
+use capsid_store::{NewInstance, testing::{spec, valid_name}};
+use capsid_placement::node::{Capability, Capacity};
 
 use super::*;
 use crate::testing::Cluster;

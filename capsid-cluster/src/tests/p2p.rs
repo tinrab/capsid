@@ -4,10 +4,8 @@ use capsid_host::{StateLayout, net};
 use capsid_identity::{ControlTransport, MemberInfo};
 use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-use capsid_store::{
-    Authority,
-    node::{Ingress, NodeAddress},
-};
+use capsid_store::Authority;
+use capsid_placement::node::{Ingress, NodeAddress};
 
 use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL};
 use capsid_membership::p2p::{PeerTraffic, install_peer_profile};

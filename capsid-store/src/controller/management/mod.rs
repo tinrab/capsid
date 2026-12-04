@@ -9,10 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{ControllerStore, Resource, StoreError, records};
-use crate::{
-    node::{Capability, Report},
-    reservation::Reservations,
-};
+use capsid_placement::{node::{Capability, Report}, reservation::Reservations};
 
 const LEASES: &str = "
     SELECT record FROM remote_management

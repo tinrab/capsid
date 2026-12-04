@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_identity::{PeerDigest, private_read};
 use capsid_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versions};
-use capsid_store::node::NodeAddress;
+use capsid_placement::node::NodeAddress;
 
 use capsid_proxy::routes::*;
 use crate::testing::Cluster;

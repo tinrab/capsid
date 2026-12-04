@@ -11,7 +11,7 @@ use capsid_model::{
     AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, logs::LogStream,
     time::UnixMillis, versions,
 };
-use capsid_store::node::{Capability, NodeAddress};
+use capsid_placement::node::{Capability, NodeAddress};
 
 use capsid_attachment::direct::*;
 use capsid_attachment::MAX_STREAMS_PER_NODE;

@@ -2,11 +2,8 @@ use std::path::Path;
 
 use capsid_identity::Identity;
 use capsid_model::{NodeId, cluster::Labels};
-use capsid_store::{
-    ControllerStore,
-    node::{Capability, Report},
-    placement::{self, Candidate},
-};
+use capsid_store::ControllerStore;
+use capsid_placement::{self as placement, node::{Capability, Report}, Candidate};
 
 use crate::{Registry, accepted_epoch};
 use capsid_cluster_protocol::sessions::Node;

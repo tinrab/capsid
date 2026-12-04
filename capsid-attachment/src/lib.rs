@@ -14,7 +14,8 @@ use capsid_model::{
     WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, node::Capability};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capability;
 pub use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

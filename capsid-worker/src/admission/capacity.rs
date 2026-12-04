@@ -6,7 +6,7 @@ use capsid_model::{
     StartupStage,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
+use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use rustix::fs::MetadataExt;
 
 use crate::{Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}};

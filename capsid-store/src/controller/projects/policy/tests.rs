@@ -11,12 +11,8 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{
-    ControllerStore, NewInstance, StoreError,
-    node::{Capability, Capacity, Report, Scheduling},
-    placement::Candidate,
-    testing::{self, Result},
-};
+use crate::{ControllerStore, NewInstance, StoreError, testing::{self, Result}};
+use capsid_placement::{node::{Capability, Capacity, Report, Scheduling}, Candidate};
 
 fn project(store: &mut ControllerStore) -> Result {
     let team = store.create_project(

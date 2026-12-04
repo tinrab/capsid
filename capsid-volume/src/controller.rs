@@ -13,10 +13,8 @@ use capsid_model::{
     volume::{Source, State, Volume},
 };
 use capsid_protocol::reason;
-use capsid_store::{
-    ControllerStore, WorkerJournal,
-    reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
-};
+use capsid_store::{ControllerStore, WorkerJournal};
+use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_vmm::Drivers;
 
 use super::{

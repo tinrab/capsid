@@ -6,7 +6,7 @@ use capsid_model::{
     AgentId, Category, RequestId, Runtime,
     time::{BootId, UnixMillis},
 };
-use capsid_store::node::Ingress;
+use capsid_placement::node::Ingress;
 
 use capsid_cluster_protocol::sessions::*;
 
@@ -106,7 +106,7 @@ impl Fixture {
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 minimum_isolation: Default::default(),
-                capacity: capsid_store::node::Capacity {
+                capacity: capsid_placement::node::Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,

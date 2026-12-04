@@ -10,10 +10,8 @@ use capsid_model::{
 };
 
 use crate::testing::{Result, enrolled_journal, image_id, small_spec};
-use crate::{
-    Authority, ControllerStore, ManagementLease, NewInstance, WorkerJournal,
-    node::{Capability, Capacity, Report, Scheduling},
-};
+use crate::{Authority, ControllerStore, ManagementLease, NewInstance, WorkerJournal};
+use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
 
 pub struct Fixture {
     pub root: tempfile::TempDir,

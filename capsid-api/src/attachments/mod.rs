@@ -14,10 +14,8 @@ use capsid_host::{StateLayout, net::hop};
 use capsid_model::{
     AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER, logs::LogStream,
 };
-use capsid_store::{
-    ControllerStore, PoolAccess,
-    node::{Capability, NodeAddress},
-};
+use capsid_store::{ControllerStore, PoolAccess};
+use capsid_placement::node::{Capability, NodeAddress};
 use capsid_vmm::Channel;
 pub use copy::open_copy;
 use hyper::upgrade::OnUpgrade;

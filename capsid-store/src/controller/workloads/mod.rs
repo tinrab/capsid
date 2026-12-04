@@ -24,7 +24,7 @@ use crate::controller::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::reservation::PUBLISHER_MEMORY_MIB;
+use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w

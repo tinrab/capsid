@@ -24,7 +24,7 @@ use capsid_model::{
 };
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
-use capsid_store::node::NodeAddress;
+use capsid_placement::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use uuid::Uuid;

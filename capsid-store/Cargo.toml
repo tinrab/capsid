@@ -11,6 +11,7 @@ license-file.workspace = true
 testing = []
 
 [dependencies]
+capsid-placement.workspace = true
 capsid-egress.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }

@@ -6,7 +6,8 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{reservation::Reservations, testing::valid_name};
+use capsid_placement::reservation::Reservations;
+use capsid_store::testing::valid_name;
 
 use super::*;
 

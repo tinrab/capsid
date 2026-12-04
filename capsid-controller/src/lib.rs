@@ -13,7 +13,8 @@ use std::{
 use capsid_model::time::{BootTime, UnixMillis};
 
 use capsid_host::secret::HostKey;
-use capsid_store::{ControllerStore, reservation::Reservations};
+use capsid_store::ControllerStore;
+use capsid_placement::reservation::Reservations;
 pub use channel::{Channel, ExecutionHandle};
 #[cfg(any(test, feature = "testing"))]
 pub use request::execute;

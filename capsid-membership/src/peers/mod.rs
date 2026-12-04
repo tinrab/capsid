@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_p2p::{Identity as PeerIdentity, PeerId};
 use capsid_protocol::reason;
-use capsid_store::node::NodeAddress;
+use capsid_placement::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 
 use capsid_identity::Connectivity;

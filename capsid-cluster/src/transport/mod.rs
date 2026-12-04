@@ -14,7 +14,8 @@ use std::{
 use capsid_client::Attachment;
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{Category, cluster::Endpoint};
-use capsid_store::{Authority, node::NodeAddress};
+use capsid_store::Authority;
+use capsid_placement::node::NodeAddress;
 pub use service::Service;
 use tokio::sync::Semaphore;
 

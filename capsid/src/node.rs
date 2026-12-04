@@ -110,7 +110,7 @@ pub(crate) async fn run(
     match command {
         Command::Inspect => {
             session::run(target, async |client| {
-                let node: capsid_store::node::Report = client.get(route::NODE).await?;
+                let node: capsid_placement::node::Report = client.get(route::NODE).await?;
                 output::describe(json, &node)?;
                 Ok(ExitCode::SUCCESS)
             })

@@ -9,7 +9,8 @@ use capsid_model::{
     run::{RunIntent, RunResponse},
 };
 use capsid_protocol::copy;
-use capsid_store::{NewInstance, Placement, node::Capability};
+use capsid_store::{NewInstance, Placement};
+use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 
 use crate::{GuestEndpoint, attachments};

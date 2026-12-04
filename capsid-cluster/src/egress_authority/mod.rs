@@ -6,7 +6,8 @@ use capsid_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
     cluster::WorkerSession, time::BootId, versions, worker::CleanupState,
 };
-use capsid_store::{ControllerStore, node::Capability};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capability;
 use serde::{Deserialize, Serialize};
 
 use super::dispatch::Reply;

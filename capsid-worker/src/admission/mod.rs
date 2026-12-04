@@ -10,7 +10,7 @@ use std::{
 };
 
 use capsid_model::InstanceSpec;
-use capsid_store::reservation::{Footprint, Reservations};
+use capsid_placement::reservation::{Footprint, Reservations};
 
 use capsid_error::{Error, Result};
 use capsid_network as netns;

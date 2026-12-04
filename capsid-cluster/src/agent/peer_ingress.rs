@@ -6,7 +6,7 @@ use capsid_host::{
 };
 use capsid_model::{cluster::WorkerSession, versions};
 use capsid_p2p::{Incoming, PeerId};
-use capsid_store::node::Ingress;
+use capsid_placement::node::Ingress;
 use tokio::{
     sync::watch,
     task::{JoinError, JoinSet},

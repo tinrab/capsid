@@ -9,7 +9,8 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::{Authority, node::Ingress};
+use capsid_store::Authority;
+use capsid_placement::node::Ingress;
 
 use capsid_proxy::ingress::{credentials::{IngressGrant, path}, *};
 use crate::ingress_server::*;

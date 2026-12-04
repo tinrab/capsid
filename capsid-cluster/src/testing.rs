@@ -8,10 +8,8 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::{
-    Authority, ControllerStore,
-    node::{Capability, Capacity, Report},
-};
+use capsid_store::{Authority, ControllerStore};
+use capsid_placement::node::{Capability, Capacity, Report};
 
 use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};
 use super::initialize;

@@ -5,7 +5,8 @@ use capsid_model::{
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
     cluster::Labels,
 };
-use capsid_store::{NewInstance, Placement, PoolAccess, node::Capability};
+use capsid_store::{NewInstance, Placement, PoolAccess};
+use capsid_placement::node::Capability;
 
 use capsid_cluster as cluster;
 use capsid_controller::{Context, Request};

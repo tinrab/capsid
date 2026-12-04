@@ -6,10 +6,8 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_store::{
-    Authority,
-    node::{Capability, Capacity, Ingress, NodeAddress},
-};
+use capsid_store::Authority;
+use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
 
 use capsid_proxy::relay::*;
 use capsid_cluster_registry::relay::*;

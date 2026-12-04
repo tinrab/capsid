@@ -14,7 +14,8 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{ContentDigest, Hasher};
-use capsid_store::{ControllerStore, reservation::Reservations};
+use capsid_store::ControllerStore;
+use capsid_placement::reservation::Reservations;
 
 use super::DISK_HEADROOM;
 use capsid_disk::{Disk, DiskLease};

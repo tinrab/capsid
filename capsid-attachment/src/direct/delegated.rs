@@ -3,7 +3,7 @@ use std::{num::NonZeroU16, time::Duration};
 use capsid_client::{Attachment, Client, Delegate, DelegatedCopy, Handoff};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_model::{InstanceId, api::CopyRequest};
-use capsid_store::node::NodeAddress;
+use capsid_placement::node::NodeAddress;
 use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;

@@ -17,7 +17,7 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::reservation::Reservations;
+use capsid_placement::reservation::Reservations;
 use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 

@@ -14,10 +14,8 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Mode},
     failure::{ForgetRequest, LostWorker},
 };
-use capsid_store::{
-    ControllerStatus,
-    node::{self, NodeAddress},
-};
+use capsid_store::ControllerStatus;
+use capsid_placement::node::{self, NodeAddress};
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};

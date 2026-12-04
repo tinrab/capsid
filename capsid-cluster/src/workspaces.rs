@@ -5,7 +5,7 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_model::cluster::{Role, WorkerSession};
-use capsid_store::node::Capability;
+use capsid_placement::node::Capability;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 

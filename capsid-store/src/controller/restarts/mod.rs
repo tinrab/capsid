@@ -5,7 +5,7 @@ use capsid_model::{
 };
 
 use crate::controller::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
-use crate::placement::Candidate;
+use capsid_placement::Candidate;
 
 impl ControllerStore {
     pub fn observe_restart(

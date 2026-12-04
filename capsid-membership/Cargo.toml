@@ -11,6 +11,7 @@ license-file.workspace = true
 testing = []
 
 [dependencies]
+capsid-placement.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-error.workspace = true

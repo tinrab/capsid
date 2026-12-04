@@ -30,7 +30,8 @@ use capsid_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
-use capsid_store::{ImageCatalog, ImageTransaction, reservation::Reservations};
+use capsid_store::{ImageCatalog, ImageTransaction};
+use capsid_placement::reservation::Reservations;
 use capsid_vmm::{Drivers, ManagementRuntime};
 pub use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};

@@ -7,7 +7,8 @@ use capsid_model::{
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, NewInstance, StoreError, reservation::Footprint};
+use capsid_store::{ControllerStore, NewInstance, StoreError};
+use capsid_placement::reservation::Footprint;
 
 use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, pull};
 use capsid_controller::Context;

@@ -15,6 +15,7 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
+capsid-placement.workspace = true
 capsid-api.workspace = true
 capsid-cluster.workspace = true
 capsid-workload.workspace = true

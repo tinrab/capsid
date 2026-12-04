@@ -8,7 +8,8 @@ use capsid_protocol::{
     GuestAction, GuestResult, reason,
     workspace::{self, MountStatus},
 };
-use capsid_store::{ControllerStore, node::Capability};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use tokio::sync::oneshot;
 

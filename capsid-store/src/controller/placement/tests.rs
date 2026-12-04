@@ -14,13 +14,8 @@ use capsid_model::{
 };
 
 use crate::controller::placement::*;
-use crate::{
-    Authority, ControllerStore, NewInstance, Resource,
-    node::{Capability, Capacity, Ingress, Report, Scheduling},
-    placement::labels_match,
-    reservation::Reservations,
-    testing::{self, Result, valid_name},
-};
+use crate::{Authority, ControllerStore, NewInstance, Resource, testing::{self, Result, valid_name}};
+use capsid_placement::{node::{Capability, Capacity, Ingress, Report, Scheduling}, labels_match, reservation::Reservations};
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {

@@ -7,7 +7,7 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_store::node::{Capability, Ingress, Report};
+use capsid_placement::node::{Capability, Ingress, Report};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 

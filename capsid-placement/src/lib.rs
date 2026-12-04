@@ -1,3 +1,6 @@
+pub mod node;
+pub mod reservation;
+
 use std::collections::BTreeSet;
 
 use capsid_model::{

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_identity::PeerDigest;
 use capsid_model::{AgentTag, NodeId};
-use capsid_store::node::{Ingress, NodeAddress};
+use capsid_placement::node::{Ingress, NodeAddress};
 use serde::{Deserialize, Serialize};
 
 // The proxy a controller chose to carry a direct attachment to a worker.

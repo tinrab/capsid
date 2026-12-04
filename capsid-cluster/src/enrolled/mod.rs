@@ -19,11 +19,8 @@ use capsid_model::{
     logs::RetainedLog, worker::WorkerRecord,
 };
 use capsid_protocol::ErrorReport;
-use capsid_store::{
-    WorkerJournal,
-    node::{Capability, Report},
-    reservation::Reservations,
-};
+use capsid_store::WorkerJournal;
+use capsid_placement::{node::{Capability, Report}, reservation::Reservations};
 pub use management::Handle as ManagementHandle;
 
 use capsid_worker::{IntentStore, Worker};

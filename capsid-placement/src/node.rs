@@ -259,7 +259,8 @@ pub struct Capacity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_a_tcp_destination_needs_a_unicast_address_and_port() -> Result {

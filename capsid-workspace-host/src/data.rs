@@ -7,7 +7,8 @@ use capsid_model::{
     workspace::{self, DetachMode, Grant, Intent, MountState},
 };
 use capsid_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
-use capsid_store::{ControllerStore, node::Capability};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{

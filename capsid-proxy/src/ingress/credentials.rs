@@ -13,7 +13,7 @@ use capsid_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
 };
-use capsid_store::node::Ingress;
+use capsid_placement::node::Ingress;
 use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};

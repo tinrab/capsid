@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_model::{NodeId, WorkspaceGrantId, cluster::WorkerSession};
-use capsid_store::node::Report;
+use capsid_placement::node::Report;
 use serde::{Deserialize, Serialize};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};

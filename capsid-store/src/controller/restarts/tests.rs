@@ -157,7 +157,7 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
 }
 
 fn worker(node: capsid_model::NodeId) -> Candidate {
-    use crate::node::{Capability, Capacity, Report, Scheduling};
+    use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
     Candidate {
         node,
         report: Report {

@@ -8,9 +8,8 @@ use capsid_model::{
         backup::{self, Backup, PolicyRequest, RestoreRequest},
     },
 };
-use capsid_store::{
-    ControllerStore, node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB,
-};
+use capsid_store::ControllerStore;
+use capsid_placement::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
 
 use capsid_cluster as cluster;
 use capsid_relocation as relocation;

@@ -6,7 +6,7 @@ use std::{
 
 use capsid_host::diagnostic;
 use capsid_protocol::ErrorReport;
-use capsid_store::reservation::Reservations;
+use capsid_placement::reservation::Reservations;
 
 use capsid_controller::{Context, Core, Job};
 use capsid_relocation::{self as relocation, checkpoint, restart};

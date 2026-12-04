@@ -7,7 +7,8 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, node::Capacity};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capacity;
 
 use capsid_identity::Membership;
 use super::*;
@@ -92,7 +93,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_secs(1800)).await?;
-    report.scheduling = Some(capsid_store::node::Scheduling {
+    report.scheduling = Some(capsid_placement::node::Scheduling {
         labels: Default::default(),
         public_egress: false,
         overhead_mib: 128,

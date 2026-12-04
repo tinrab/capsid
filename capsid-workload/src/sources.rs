@@ -7,7 +7,8 @@ use capsid_model::{
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
+use capsid_store::{ControllerStore, NewInstance};
+use capsid_placement::reservation::Footprint;
 
 use super::infrastructure;
 use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, PreparedRecord, pull};
@@ -306,7 +307,7 @@ mod tests {
             root.image(&record.image).manifest(),
             capsid_artifact::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
         )?;
-        core.worker.admission_mut().auxiliary = Some(capsid_store::reservation::Reservations {
+        core.worker.admission_mut().auxiliary = Some(capsid_placement::reservation::Reservations {
             memory_mib: capsid_host::host_memory()?.total_mib,
             disk_bytes: 0,
         });

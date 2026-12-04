@@ -19,7 +19,7 @@ use crate::controller::{
     put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
     workloads, workspaces,
 };
-use crate::placement::Candidate;
+use capsid_placement::Candidate;
 
 const MAX_PENDING_RUNS: u64 = 128;
 

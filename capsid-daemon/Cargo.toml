@@ -16,6 +16,7 @@ fault-injection = [
 ]
 
 [dependencies]
+capsid-placement.workspace = true
 capsid-api.workspace = true
 capsid-cluster.workspace = true
 capsid-guest-gateway.workspace = true

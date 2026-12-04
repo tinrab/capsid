@@ -15,7 +15,8 @@ use capsid_model::{
     volume::{self, Volume, backup::RestoreRequest},
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::{ControllerStore, NewInstance, node::Capability};
+use capsid_store::{ControllerStore, NewInstance};
+use capsid_placement::node::Capability;
 
 use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
 use capsid_controller::Context;

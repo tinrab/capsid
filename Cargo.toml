@@ -34,6 +34,7 @@ members = [
     "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
+    "capsid-placement",
     "capsid-preparation",
     "capsid-protocol",
     "capsid-proxy",
@@ -90,6 +91,7 @@ default-members = [
     "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
+    "capsid-placement",
     "capsid-preparation",
     "capsid-protocol",
     "capsid-proxy",
@@ -120,6 +122,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-placement = { path = "capsid-placement" }
 capsid-api = { path = "capsid-api" }
 capsid-cluster = { path = "capsid-cluster" }
 capsid-guest-gateway = { path = "capsid-guest-gateway" }

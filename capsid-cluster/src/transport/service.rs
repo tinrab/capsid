@@ -15,7 +15,8 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_p2p::PeerId;
-use capsid_store::{Authority, node::NodeAddress};
+use capsid_store::Authority;
+use capsid_placement::node::NodeAddress;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{

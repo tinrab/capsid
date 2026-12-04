@@ -7,7 +7,8 @@ use capsid_model::{
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, StoreError, node::Capability};
+use capsid_store::{ControllerStore, StoreError};
+use capsid_placement::node::Capability;
 
 use capsid_controller::Context;
 use capsid_fault as fault;

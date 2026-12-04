@@ -16,7 +16,8 @@ use capsid_protocol::{
     VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
-use capsid_store::{ControllerStore, node::Capability};
+use capsid_store::ControllerStore;
+use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 

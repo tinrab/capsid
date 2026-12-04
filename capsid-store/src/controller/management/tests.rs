@@ -9,14 +9,8 @@ use capsid_model::{
 };
 
 use crate::controller::management::*;
-use crate::{
-    Authority, WorkerJournal,
-    controller::placement,
-    node::Capability,
-    placement::Candidate,
-    testing::{Result, management::Fixture},
-    worker::execution,
-};
+use crate::{Authority, WorkerJournal, controller::placement, testing::{Result, management::Fixture}, worker::execution};
+use capsid_placement::{node::Capability, Candidate};
 
 #[test]
 fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_result()

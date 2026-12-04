@@ -18,7 +18,8 @@ use capsid_model::{
     worker::CleanupState,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{Authority, ControllerStore, NewInstance, StoreError, node::Capability};
+use capsid_store::{Authority, ControllerStore, NewInstance, StoreError};
+use capsid_placement::node::Capability;
 use capsid_vmm::{Channel, Drivers, Firecracker};
 
 use super::{

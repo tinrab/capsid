@@ -12,7 +12,7 @@ use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
-use capsid_store::node::NodeAddress;
+use capsid_placement::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;

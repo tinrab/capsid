@@ -7,7 +7,7 @@ use capsid_model::{
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
 use capsid_protocol::reason;
-use capsid_store::reservation::Footprint;
+use capsid_placement::reservation::Footprint;
 
 use super::{infrastructure, publishers};
 use capsid_controller::Context;

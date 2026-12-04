@@ -14,7 +14,8 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{NewInstance, reservation::Reservations, testing::valid_name};
+use capsid_store::{NewInstance, testing::valid_name};
+use capsid_placement::reservation::Reservations;
 
 use capsid_host::host_memory;
 use super::{admission::reserved_memory_mib, *};
