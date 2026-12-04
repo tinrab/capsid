@@ -36,7 +36,8 @@ pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunInte
     Ok(store.cancel_run(request)?)
 }
 
-// Busy means no host or worker has room yet; the run waits in its capacity stage.
+// Busy before the instance is stored means no host or worker has room yet, and the run waits in
+// its capacity stage; a Busy after the commit, such as from the worker journal, is a failure.
 fn try_create(
     context: &mut Context<'_>,
     request: RequestId,
@@ -51,7 +52,12 @@ fn try_create(
     };
     match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
         Ok(creation) => Ok(Some(creation)),
-        Err(error) if error.category() == Category::Busy => Ok(None),
+        Err(error)
+            if error.category() == Category::Busy
+                && context.store.get_creation(request)?.is_none() =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }

@@ -27,10 +27,12 @@ Where older code differs, change it to match when you touch it.
   An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
   Error text sent across a boundary is cut with `capsid_protocol::truncate` or `Report::truncated`, with the limit that boundary owns, and text stored in a record goes through `reason::of`.
 - **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection.
-  An update of an existing record is `update_*` and fails when no row changed; an insert-or-replace is `put_*`. Fallible constructors are `create`.
+  An update of an existing record is `update_*` and fails when no row changed; an insert-or-replace is `put_*`.
+  Fallible constructors are `create`.
 - **Time.** Use `Duration` and `Instant` inside a process.
   A wall-clock instant in a record, a wire message, or an SQL column is a `capsid_model::time::UnixMillis`, named with an `_at` suffix, which serializes as milliseconds since the epoch.
-  A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots. Name a `BootTime` binding `boot`, never `now`.
+  A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots.
+  Name a `BootTime` binding `boot`, never `now`.
   Any other millisecond value in a record or wire message is a `u64` field ending in `_ms`, and retry delays come from `Backoff { initial_ms, max_ms }`.
   Pass the current time into code that needs it instead of reading the clock inside store or registry methods; a controller request reads `now`, `wall`, and `boot` from its `capsid_controller::Context`.
 - **IDs and names.** Typed IDs are UUID newtypes made with `capsid_protocol`'s `identity!` macro and re-exported from `capsid_model`; their SQL conversions are behind `capsid-protocol`'s `sql` feature.
@@ -55,17 +57,23 @@ Where older code differs, change it to match when you touch it.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.
   Byte fields in JSON are base64 strings, serialized with the `capsid_protocol::encoding` module.
 - **Crate roots.** Modules are private, and `lib.rs` re-exports the crate's API with explicit `pub use`.
-  `pub mod` is for a namespace that callers name as one, such as `route::` or `testing`. Never expose an item both ways.
+  `pub mod` is for a namespace that callers name as one, such as `route::` or `testing`.
+  Never expose an item both ways.
   `lib.rs` holds declarations, re-exports, and small shared definitions; a long implementation lives in a named module.
 - **Derives.** Write derives in the order `Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize`, then any others.
 - **Manifests.** Sort each dependency table alphabetically, and keep test-only dependencies in `[dev-dependencies]`.
   Request only the features a crate uses.
-- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests.
-  Shared fixtures and the test `Result` alias live once in the crate's `testing` module; a `testing` feature exposes fixtures that other crates' tests use. Tests live in the crate that owns the code they test.
+- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`.
+  Tests split across several topic files use `name/tests/mod.rs` with the topics as its children.
+  Do not use `#[path]` for tests.
+  Shared fixtures and the test `Result` alias live once in the crate's `testing` module; a `testing` feature exposes fixtures that other crates' tests use.
+  Tests live in the crate that owns the code they test.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
-- **Concurrency.** Network servers are Tokio tasks that serve their listener through `capsid_host::net::serve_connections` or `serve_with_permits`, under a `ServiceTask` with `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
+- **Concurrency.** Network servers are Tokio tasks that serve their listener through `capsid_host::net::serve_connections` or `serve_with_permits`, under a `ServiceTask` with `CancellationToken` shutdown.
+  The control actor and SQLite work stay synchronous.
+  A process builds its Tokio runtime once, in its entry point.
   On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
 - **Logging.** Host library crates report background failures through `capsid_host::diagnostic::{error, warning}` and never print; the CLI prints its output, and guest programs write to stderr, which is their console log.
 - **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `capsid_host::sync::{lock, read, write}`, the guest programs through `capsid_guest::lock`, and `capsid-raft` and `capsid-p2p`, which sit below `capsid-host`, call `unwrap_or_else(PoisonError::into_inner)`.
@@ -125,7 +133,9 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 
 `build`, `test`, `run`, `fixtures`, and `test-all` accept additional arguments, such as `--only network` or `--force python`. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
-[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy. Keep command descriptions aligned with the recipes. The justfile has a recipe for every acceptance suite.
+[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy.
+Keep command descriptions aligned with the recipes.
+The justfile has a recipe for every acceptance suite.
 
 ## Lint policy
 
@@ -231,7 +241,8 @@ Group module-level imports in this order, with a blank line between groups:
 2. External crates, including the other `capsid_*` crates.
 3. Items from the current crate, through `crate::` or `super::`.
 
-Within a group, use the formatter's ordering. Write one `use` per root crate, with the items it needs nested in braces.
+Within a group, use the formatter's ordering.
+Write one `use` per root crate, with the items it needs nested in braces.
 
 ```rust
 use std::{
@@ -1089,7 +1100,8 @@ Keep a custom macro's expansion predictable. Do not hide a surprising `return`, 
 
 The workspace denies unsafe code. Use safe wrappers from existing system crates before considering an exception. Scope any necessary lint exception narrowly and document why the safe interfaces are insufficient. Keep each unsafe block as small as practical. Give it a `// SAFETY:` comment explaining why the required conditions hold at that operation.
 
-An unsafe function still needs explicit unsafe blocks around unsafe operations. A `// SAFETY:` comment at the function states the caller's obligations; the comments at each block explain how the implementation satisfies the operations it performs.
+An unsafe function still needs explicit unsafe blocks around unsafe operations.
+A `// SAFETY:` comment at the function states the caller's obligations; the comments at each block explain how the implementation satisfies the operations it performs.
 
 Treat the safe code that maintains an unsafe abstraction's invariants as part of its safety argument. Do not assume that a safe function inside the same module is irrelevant to soundness. Keep unsafe trait implementations, attributes, and foreign declarations equally explicit about their obligations. [Unsafe abstractions][nomicon] [Unsafe operations in unsafe functions][unsafe-op]
 

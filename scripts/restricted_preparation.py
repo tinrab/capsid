@@ -255,7 +255,7 @@ def rejected(session, execution_state, report, definition, policy, code):
         completed = json.loads(result.stdout)
         assert completed["attempts"] == 1 and completed["state"]["kind"] == "finished"
         outcome = completed["state"]["result"]
-        assert outcome["kind"] == "failed" and outcome["code"] == code
+        assert outcome["kind"] == "failed" and outcome["category"] == code
         inspection = command("workload", "inspect", "preparation-job")
         settings = inspection["revision"]["spec"]["job"]
         assert settings["retry"] == "on_failure" and settings["max_attempts"] == 2
@@ -263,7 +263,7 @@ def rejected(session, execution_state, report, definition, policy, code):
         assert instance["attempt"] == outcome["attempt"]
         observed = instance["observed"]
         assert observed["kind"] == "failed" and observed["stage"] == "preparation"
-        assert observed["code"] == code
+        assert observed["category"] == code
         assert "restricted network authority rejected launch" in observed["reason"]
         for name in ["launch.intent", "supervisor.json"]:
             assert not (
@@ -272,7 +272,7 @@ def rejected(session, execution_state, report, definition, policy, code):
         operation = session.request("GET", f"/v1/operations/{instance['operation']}")
         assert (
             operation["state"]["kind"] == "failed"
-            and operation["state"]["code"] == code
+            and operation["state"]["category"] == code
         )
 
         def collected():

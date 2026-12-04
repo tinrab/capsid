@@ -407,6 +407,10 @@ pub fn close(
     let certificate: Certificate = serde_json::from_str(
         &record.ok_or_else(|| Error::denied("proxy closing identity is unknown or expired"))?,
     )?;
+    if certificate.member.role != Role::Proxy {
+        return Err(Error::invalid("closing certificate role differs"));
+    }
+
     if request.version != versions::CLUSTER_PROTOCOL || !generation_fits(request.agent) {
         return Err(Error::invalid("unsupported proxy close version"));
     }
