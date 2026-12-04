@@ -10,7 +10,7 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use capsid_controller::Context;
-use crate::workload::updates;
+use crate::updates;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_fault as fault;
 use capsid_attempt::DEADLINE_FILE;
@@ -28,7 +28,7 @@ fn observed_ready(instance: &Instance) -> bool {
         if application_ready || instance.spec.process.readiness.is_none())
 }
 
-pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
+pub fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     if instance.desired != DesiredState::Running {
         return Ok(false);
     }
@@ -73,7 +73,7 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
     }
 }
 
-pub(crate) fn commit_claim(
+pub fn commit_claim(
     root: &Path,
     store: &mut ControllerStore,
     claim: Claim,
@@ -99,7 +99,7 @@ pub(crate) fn commit_claim(
     Ok(claim)
 }
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for record in context
         .store
         .list_pools()?

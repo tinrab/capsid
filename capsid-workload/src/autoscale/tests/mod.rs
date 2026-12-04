@@ -5,7 +5,8 @@ use capsid_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
 use capsid_store::{Authority, NewInstance};
 
 use super::*;
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 fn time(millis: u64) -> BootTime {
     BootTime {

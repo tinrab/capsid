@@ -48,6 +48,7 @@ members = [
     "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
+    "capsid-workload",
     "capsid-workspace",
     "capsid-workspace-host",
     "xtask",
@@ -100,6 +101,7 @@ default-members = [
     "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
+    "capsid-workload",
     "capsid-workspace",
     "capsid-workspace-host",
 ]
@@ -112,6 +114,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-workload = { path = "capsid-workload" }
 capsid-relocation = { path = "capsid-relocation" }
 capsid-job = { path = "capsid-job" }
 capsid-workspace-host = { path = "capsid-workspace-host" }

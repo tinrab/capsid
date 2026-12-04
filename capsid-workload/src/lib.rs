@@ -1,12 +1,14 @@
-pub(crate) mod autoscale;
-pub(crate) mod controller;
+pub mod pool;
+
+pub mod autoscale;
+pub mod controller;
 mod definition;
-pub(crate) mod publishers;
-pub(crate) mod sources;
-pub(crate) mod updates;
+pub mod publishers;
+pub mod sources;
+pub mod updates;
 
 pub use definition::read_definition;
-pub(crate) use publishers::Publishers;
+pub use publishers::Publishers;
 
 use capsid_error::Error;
 

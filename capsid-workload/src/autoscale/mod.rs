@@ -55,20 +55,20 @@ fn waiting(reason: impl Into<String>) -> Blocked {
     Blocked::Waiting(reason.into())
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     observer: uuid::Uuid,
     last_poll: Option<Instant>,
 }
 
 impl Controller {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             observer: uuid::Uuid::new_v4(),
             last_poll: None,
         }
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         if self
             .last_poll
             .is_some_and(|last| context.now.duration_since(last) < POLL_INTERVAL)

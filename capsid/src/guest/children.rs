@@ -13,7 +13,8 @@ use capsid_store::{ChildDefinition, ControllerStore};
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
-use crate::{api::{Purpose, Selection, select}, logs::local, workload::{controller::inspect, sources::template_source}};
+use crate::{api::{Purpose, Selection, select}, logs::local};
+use capsid_workload::{controller::inspect, sources::template_source};
 use capsid_attachment::{Broker, Operation, Target, result};
 use capsid_error::{Error, Result};
 

@@ -18,7 +18,7 @@ use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn select_template(
+pub fn select_template(
     root: &Path,
     worker: &Worker,
     store: &ControllerStore,
@@ -32,7 +32,7 @@ pub(crate) fn select_template(
 }
 
 // Without the worker's checks, which a child gets from the worker it lands on.
-pub(crate) fn template_source(
+pub fn template_source(
     root: &Path,
     store: &ControllerStore,
     definition: &Valid<Spec>,
@@ -53,7 +53,7 @@ pub(crate) fn template_source(
     }))
 }
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let root = context.root;
     let store = &mut *context.store;
     let images = &*context.images;
@@ -183,7 +183,7 @@ fn select(
     Ok(())
 }
 
-pub(crate) fn launch(
+pub fn launch(
     context: &mut Context<'_>,
     revision: &Revision,
     request: RequestId,

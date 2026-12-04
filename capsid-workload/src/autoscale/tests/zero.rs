@@ -15,10 +15,9 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, NewInstance};
 
-use crate::{
-    testing::Result,
-    workload::{autoscale::Controller, controller::queue_lifecycle},
-};
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{autoscale::Controller, controller::queue_lifecycle};
 
 fn time(millis: u64) -> BootTime {
     BootTime {

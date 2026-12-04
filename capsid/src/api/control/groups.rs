@@ -5,7 +5,7 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, Request};
-use crate::workload::{controller, sources};
+use capsid_workload::{controller, sources};
 use capsid_network as netns;
 use capsid_error::Result;
 

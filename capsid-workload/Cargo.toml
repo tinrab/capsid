@@ -1,0 +1,39 @@
+[package]
+name = "capsid-workload"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid workloads and sandbox pools: definitions, revisions, rolling updates, autoscaling, and service publication."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attempt.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-controller.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-publication.workspace = true
+capsid-store.workspace = true
+capsid-task.workspace = true
+capsid-template.workspace = true
+capsid-worker.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+capsid-controller = { workspace = true, features = ["testing"] }
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

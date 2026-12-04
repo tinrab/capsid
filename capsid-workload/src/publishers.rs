@@ -23,7 +23,7 @@ use capsid_error::Result;
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 // Reconciles each workload's declared publications with a publisher process and its route.
-pub(crate) struct Publishers {
+pub struct Publishers {
     root: PathBuf,
     capsid: PathBuf,
     children: Vec<Child>,
@@ -31,7 +31,7 @@ pub(crate) struct Publishers {
 }
 
 impl Publishers {
-    pub(crate) fn open(root: &Path, capsid: PathBuf) -> Result<Self> {
+    pub fn open(root: &Path, capsid: PathBuf) -> Result<Self> {
         publication::open_root(root)?;
         Ok(Self {
             root: root.into(),
@@ -41,7 +41,7 @@ impl Publishers {
         })
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         let store = &mut *context.store;
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
@@ -65,7 +65,7 @@ impl Publishers {
         Ok(())
     }
 
-    pub(crate) fn withdraw(&mut self) -> Result<()> {
+    pub fn withdraw(&mut self) -> Result<()> {
         publication::withdraw_all(&self.root)
     }
 
@@ -192,17 +192,17 @@ fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<P
 }
 
 // The local publisher's state merged with the cluster proxies that serve the workload.
-pub(crate) fn inspect(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<Publication> {
+pub fn inspect(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<Publication> {
     let mut publication = publication::inspect(root, id)?;
     routes::merge(store, root, id, &mut publication)?;
     Ok(publication)
 }
 
-pub(crate) fn stopped(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<bool> {
+pub fn stopped(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<bool> {
     Ok(publication::stopped(root, id)? && routes::stopped(store, root, id)?)
 }
 
-pub(crate) fn acknowledged(
+pub fn acknowledged(
     store: &ControllerStore,
     root: &Path,
     id: WorkloadId,
@@ -218,7 +218,7 @@ pub(crate) fn acknowledged(
         .then_some(publication))
 }
 
-pub(crate) fn withdrawn(
+pub fn withdrawn(
     store: &ControllerStore,
     root: &Path,
     id: WorkloadId,
@@ -254,7 +254,8 @@ mod tests {
 
     use super::*;
     use capsid_publication::wire::{Snapshot, load_route};
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     fn target() -> PublicationTarget {
         PublicationTarget {

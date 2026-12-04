@@ -12,7 +12,7 @@ use super::{Blocked, waiting};
 use capsid_error::Error;
 use capsid_publication as publication;
 
-pub(crate) fn observe(
+pub fn observe(
     root: &Path,
     store: &ControllerStore,
     workload: &Workload,
@@ -125,7 +125,9 @@ mod tests {
     use capsid_model::{RequestId, Valid, versions, workload::Spec};
 
     use super::*;
-    use crate::{testing::Result, workload::autoscale::Controller};
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::autoscale::Controller;
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()

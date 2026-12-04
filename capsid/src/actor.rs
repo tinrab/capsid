@@ -10,7 +10,8 @@ use capsid_store::reservation::Reservations;
 
 use capsid_controller::{Context, Core, Job};
 use capsid_relocation::{self as relocation, checkpoint, restart};
-use crate::{guest::children, pool, workload};
+use crate::guest::children;
+use capsid_workload::{self as workload, pool};
 use capsid_job::{self as job, runs};
 use capsid_workspace_host as workspace;
 use capsid_worker::management;

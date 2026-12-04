@@ -14,7 +14,7 @@ use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn remove_launch(
+pub fn remove_launch(
     context: &mut Context<'_>,
     request: RequestId,
     stop: RequestId,
@@ -111,7 +111,7 @@ impl Update<'_> {
     }
 }
 
-pub(crate) fn poll(
+pub fn poll(
     context: &mut Context<'_>,
     workload: &Workload,
     replica: &Replica,

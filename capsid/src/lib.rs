@@ -11,7 +11,5 @@ mod guest;
 mod helper_process;
 pub mod internal;
 pub mod logs;
-pub mod pool;
 #[cfg(test)]
 mod testing;
-pub mod workload;

@@ -1,7 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use capsid_error::{Error, Result};
-use capsid::pool::read_definition;
+use capsid_workload::pool::read_definition;
 use capsid_client::Client;
 use capsid_model::{
     AttemptId, RequestId,

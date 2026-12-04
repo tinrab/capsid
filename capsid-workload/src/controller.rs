@@ -16,7 +16,7 @@ use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn inspect(
+pub fn inspect(
     root: &Path,
     store: &ControllerStore,
     workload: Workload,
@@ -145,7 +145,7 @@ fn inspect_autoscale(
     Ok(inspection)
 }
 
-pub(crate) fn queue_lifecycle(
+pub fn queue_lifecycle(
     control: &Control,
     queue: &queue::State,
     workload: &Workload,
@@ -237,7 +237,7 @@ fn execution_lifecycle(
     ExecutionLifecycle::Waking { blocked }
 }
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = capsid_cluster_registry::placement::worker_inventory(context.store, context.root)? {
         let workers: Vec<_> = nodes
             .iter()

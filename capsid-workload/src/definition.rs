@@ -19,7 +19,8 @@ mod tests {
     use capsid_model::workload::Kind;
 
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_example_definitions_parse_and_validate() -> Result {

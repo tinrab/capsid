@@ -10,7 +10,7 @@ use capsid_store::ControllerStore;
 use super::{Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting};
 use capsid_error::Error;
 
-pub(crate) fn observe(
+pub fn observe(
     store: &mut ControllerStore,
     workload: &Workload,
     control: &mut Control,

@@ -1,4 +1,4 @@
-pub(crate) mod controller;
+pub mod controller;
 
 use std::path::Path;
 
@@ -17,7 +17,8 @@ pub fn read_definition(path: &Path) -> Result<Spec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_a_definition_reads_from_toml_with_defaults() -> Result {

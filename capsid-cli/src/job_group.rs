@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_error::Result;
-use capsid::workload::read_definition;
+use capsid_workload::read_definition;
 use capsid_client::Client;
 use capsid_model::{
     IdempotentRequest, RequestId, Validate,
