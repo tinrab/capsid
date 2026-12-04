@@ -65,7 +65,7 @@ fn test_streams_into_a_guest_need_write_on_an_upgraded_get() -> Result {
 fn test_every_mounted_route_has_an_access_rule() -> Result {
     let table = include_str!("../../../capsid-model/src/api/route.rs");
     let mut sources = Vec::new();
-    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api")];
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory)? {
             let path = entry?.path();

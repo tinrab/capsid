@@ -323,7 +323,7 @@ fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result
         let mut child = Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "authority::tests::test_crash_child",
+                "tests::authority::test_crash_child",
                 "--nocapture",
             ])
             .env("CAPSID_AUTHORITY_TEST_PATH", &path)
@@ -384,7 +384,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     let status = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "authority::tests::test_second_owner_child",
+            "tests::authority::test_second_owner_child",
             "--nocapture",
         ])
         .env("CAPSID_OWNER_TEST_PATH", &path)
