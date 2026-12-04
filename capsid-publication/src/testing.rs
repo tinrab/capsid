@@ -1,10 +1,10 @@
 use std::io::{self, Read, Write};
 
-pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 // The host side of a fake guest's forwarding port: answers the Firecracker
 // vsock CONNECT line and reads the forwarding request.
-pub fn accept_forwarding(
+pub(crate) fn accept_forwarding(
     stream: &mut (impl Read + Write),
 ) -> io::Result<capsid_protocol::forwarding::Request> {
     let mut line = Vec::new();

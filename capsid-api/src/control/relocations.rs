@@ -10,7 +10,7 @@ use capsid_controller::{Context, Request};
 use capsid_worker::IntentStore;
 use capsid_error::{Error, Result};
 
-pub struct Move {
+pub(crate) struct Move {
     pub target: String,
 
     pub request: MoveRequest,
@@ -38,7 +38,7 @@ impl Request for Move {
     }
 }
 
-pub struct MoveService {
+pub(crate) struct MoveService {
     pub target: String,
 
     pub request: MoveRequest,
@@ -69,7 +69,7 @@ impl Request for MoveService {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Relocation>;
@@ -79,7 +79,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub id: Uuid,
 }
 

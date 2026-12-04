@@ -27,9 +27,9 @@ use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use capsid_attachment::{AttachmentPoll, Failure, direct::{self, Handshake}};
+use capsid_attachment::{AttachmentPoll, Failure, direct::Handshake};
 use capsid_attachment::{self as attachment, Operation, Ticket, workspace::NODE_LIMIT};
-use crate::{polling::{SessionPoller, SessionWork}, transport, enrolled::ManagementHandle};
+use crate::{polling::{SessionPoller, SessionWork}, enrolled::ManagementHandle};
 use capsid_workspace_host::{data, storage};
 use capsid_worker::management::transfer;
 use capsid_membership::load_membership;

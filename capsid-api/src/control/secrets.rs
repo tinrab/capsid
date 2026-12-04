@@ -4,7 +4,7 @@ use capsid_model::{RequestId, SecretReference, api::SecretMetadata};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 
-pub struct Put {
+pub(crate) struct Put {
     pub name: String,
 
     pub request_id: RequestId,
@@ -37,7 +37,7 @@ impl Request for Put {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<SecretMetadata>;
@@ -47,7 +47,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub name: String,
 }
 

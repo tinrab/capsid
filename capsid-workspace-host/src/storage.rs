@@ -1,7 +1,7 @@
 use std::{path::Path, time::Duration};
 
 use capsid_host::StateLayout;
-use capsid_model::{DesiredState, Instance, ObservedState, ProcessIdentity};
+use capsid_model::{Instance, ProcessIdentity};
 use capsid_protocol::{
     VERSION,
     ports::WORKSPACE_CONTROL,

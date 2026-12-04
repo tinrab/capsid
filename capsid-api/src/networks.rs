@@ -13,7 +13,7 @@ use super::{ApiState, control::networks as control};
 use capsid_error::Result;
 use capsid_attempt::private_network::Route;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Network>> {
@@ -26,22 +26,22 @@ pub async fn create(
         .map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Network>> {
+pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Network>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn status(
+pub(crate) async fn status(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Status { target }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -55,14 +55,14 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn connect(
+pub(crate) async fn connect(
     state: ApiState,
     Json(request): Json<ConnectRequest>,
 ) -> Result<Json<Route>> {
     state.call(control::Connect { request }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::PRIVATE_CONNECT, post(connect))
         .route(route::NETWORKS, get(list).post(create))

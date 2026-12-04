@@ -1,7 +1,6 @@
 use std::{path::Path, time::Duration};
 
-use capsid_identity::{PeerDigest, ScopedGrant};
-use capsid_model::time::UnixMillis;
+use capsid_identity::PeerDigest;
 use capsid_p2p::PeerId;
 
 use capsid_model::cluster::Role;
@@ -104,7 +103,7 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{Category, ClusterId, NodeId, versions};
+    use capsid_model::{Category, ClusterId, NodeId, time::UnixMillis, versions};
 
     use super::*;
 

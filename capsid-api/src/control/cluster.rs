@@ -15,7 +15,7 @@ use capsid_controller::{Context, Request};
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_error::Result;
 
-pub struct Controllers;
+pub(crate) struct Controllers;
 
 impl Request for Controllers {
     type Reply = ControllerStatus;
@@ -25,7 +25,7 @@ impl Request for Controllers {
     }
 }
 
-pub struct RemoveController {
+pub(crate) struct RemoveController {
     pub member: u64,
 }
 
@@ -39,7 +39,7 @@ impl Request for RemoveController {
 }
 
 // Stores where a controller serves the network API, with its membership.
-pub struct RecordApi {
+pub(crate) struct RecordApi {
     pub node: NodeId,
 
     pub api: SocketAddr,
@@ -56,7 +56,7 @@ impl Request for RecordApi {
 
 // The network API endpoints of every controller, for `whoami` and clients
 // that follow the leader; empty before the cluster exists.
-pub struct ApiEndpoints;
+pub(crate) struct ApiEndpoints;
 
 impl Request for ApiEndpoints {
     type Reply = Vec<ApiEndpoint>;
@@ -72,7 +72,7 @@ impl Request for ApiEndpoints {
 }
 
 // The node of a consensus member, so a follower can name its leader.
-pub struct MemberNode {
+pub(crate) struct MemberNode {
     pub member: u64,
 }
 
@@ -89,7 +89,7 @@ impl Request for MemberNode {
     }
 }
 
-pub struct Get;
+pub(crate) struct Get;
 
 impl Request for Get {
     type Reply = Report;
@@ -99,7 +99,7 @@ impl Request for Get {
     }
 }
 
-pub struct Policies;
+pub(crate) struct Policies;
 
 impl Request for Policies {
     type Reply = Vec<Policy>;
@@ -109,7 +109,7 @@ impl Request for Policies {
     }
 }
 
-pub struct Forget {
+pub(crate) struct Forget {
     pub node: NodeId,
 
     pub request_id: RequestId,
@@ -127,7 +127,7 @@ impl Request for Forget {
     }
 }
 
-pub struct LostWorkers;
+pub(crate) struct LostWorkers;
 
 impl Request for LostWorkers {
     type Reply = Vec<LostWorker>;
@@ -137,7 +137,7 @@ impl Request for LostWorkers {
     }
 }
 
-pub struct Losses;
+pub(crate) struct Losses;
 
 impl Request for Losses {
     type Reply = Vec<Loss>;
@@ -147,7 +147,7 @@ impl Request for Losses {
     }
 }
 
-pub struct DrainStatus {
+pub(crate) struct DrainStatus {
     pub node: NodeId,
 }
 
@@ -159,7 +159,7 @@ impl Request for DrainStatus {
     }
 }
 
-pub struct StartDrain {
+pub(crate) struct StartDrain {
     pub node: NodeId,
 
     pub request: DrainRequest,
@@ -175,7 +175,7 @@ impl Request for StartDrain {
     }
 }
 
-pub struct Resume {
+pub(crate) struct Resume {
     pub node: NodeId,
 
     pub request: IdempotentRequest,

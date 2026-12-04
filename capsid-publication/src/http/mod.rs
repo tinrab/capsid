@@ -39,14 +39,14 @@ const MAX_HEADERS: usize = 64;
 const DEADLINE_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Policy {
+pub(crate) struct Policy {
     pub generation: u64,
     pub accepting: bool,
 }
 
 // Why the HTTP publisher refused or lost a request, as counted in its inspection.
 #[derive(Clone, Copy)]
-pub enum Failure {
+pub(crate) enum Failure {
     ConnectionLimit,
     ConnectionClosed,
     ConnectionDeadline,
@@ -77,7 +77,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ConnectionLimit => "connection_limit",
             Self::ConnectionClosed => "connection_closed",
@@ -112,7 +112,7 @@ impl Failure {
 
 // Published HTTP ports that hold requests while the service scales from zero
 // and route each one to a ready attempt.
-pub struct HttpPorts {
+pub(crate) struct HttpPorts {
     shared: Arc<Shared>,
     server: ServerThread,
 }
@@ -237,7 +237,7 @@ impl Drop for Admission {
 }
 
 impl HttpPorts {
-    pub fn bind(ports: &[PublishedPort], limits: &Http, routing: Routing) -> Result<Self> {
+    pub(crate) fn bind(ports: &[PublishedPort], limits: &Http, routing: Routing) -> Result<Self> {
         limits.validate()?;
         let listeners = ports
             .iter()
@@ -265,17 +265,17 @@ impl HttpPorts {
         Ok(Self { shared, server })
     }
 
-    pub fn policy(&self, policy: &Policy) {
+    pub(crate) fn policy(&self, policy: &Policy) {
         let mut counts = self.shared.counts();
         counts.policy_generation = policy.generation;
         counts.accepting = policy.accepting;
     }
 
-    pub fn snapshot(&self) -> HttpInspection {
+    pub(crate) fn snapshot(&self) -> HttpInspection {
         self.shared.counts().clone()
     }
 
-    pub fn check(&mut self) -> Result<()> {
+    pub(crate) fn check(&mut self) -> Result<()> {
         self.server.check()
     }
 }

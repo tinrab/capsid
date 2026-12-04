@@ -27,7 +27,7 @@ fn milliseconds(wall: UnixMillis) -> Result<i64> {
     Ok(i64::try_from(wall.as_ms())?)
 }
 
-pub struct Put {
+pub(crate) struct Put {
     pub request_id: RequestId,
     pub name: String,
     pub expected: Option<PolicyReference>,
@@ -48,7 +48,7 @@ impl Request for Put {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub request: RemoveRequest,
 }
 
@@ -66,7 +66,7 @@ impl Request for Remove {
     }
 }
 
-pub struct List {
+pub(crate) struct List {
     pub after: Option<String>,
 }
 
@@ -78,7 +78,7 @@ impl Request for List {
     }
 }
 
-pub struct Named {
+pub(crate) struct Named {
     pub name: String,
 }
 
@@ -93,7 +93,7 @@ impl Request for Named {
     }
 }
 
-pub struct Revision {
+pub(crate) struct Revision {
     pub reference: PolicyReference,
 }
 
@@ -105,7 +105,7 @@ impl Request for Revision {
     }
 }
 
-pub struct GetGrant {
+pub(crate) struct GetGrant {
     pub id: EgressGrantId,
 }
 
@@ -117,7 +117,7 @@ impl Request for GetGrant {
     }
 }
 
-pub struct InspectGrant {
+pub(crate) struct InspectGrant {
     pub id: EgressGrantId,
 }
 
@@ -131,7 +131,7 @@ impl Request for InspectGrant {
     }
 }
 
-pub struct Status {
+pub(crate) struct Status {
     pub target: String,
 }
 
@@ -155,7 +155,7 @@ impl Request for Status {
     }
 }
 
-pub struct Operations {
+pub(crate) struct Operations {
     pub id: EgressGrantId,
 
     pub filter: OperationFilter,
@@ -173,7 +173,7 @@ impl Request for Operations {
     }
 }
 
-pub struct Local {
+pub(crate) struct Local {
     pub request: grants::Request,
 }
 
@@ -198,7 +198,7 @@ impl Request for Local {
     }
 }
 
-pub struct Revoke {
+pub(crate) struct Revoke {
     pub id: EgressGrantId,
 
     pub request: IdempotentRequest,
@@ -220,7 +220,7 @@ impl Request for Revoke {
     }
 }
 
-pub struct Credential {
+pub(crate) struct Credential {
     pub request: CredentialRequest,
 }
 

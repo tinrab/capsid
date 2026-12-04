@@ -13,8 +13,8 @@ use capsid_store::{NewInstance, Placement};
 use capsid_placement::node::Capability;
 use capsid_vmm::Channel;
 
-use crate::{GuestEndpoint, attachments};
-use capsid_cluster::{self as cluster, private_services};
+use crate::GuestEndpoint;
+use capsid_cluster::{self as cluster};
 use capsid_attachment::selection::{Purpose, Selection};
 use capsid_job::runs;
 use capsid_controller::{Context, InstanceUse, Request};
@@ -42,12 +42,12 @@ fn require_unpublished(published_ports: &[PublishedPort]) -> Result<()> {
     Ok(())
 }
 
-pub enum StartReply {
+pub(crate) enum StartReply {
     Waiting { instance: InstanceId },
     Accepted { operation: Operation },
 }
 
-pub enum CopyTarget {
+pub(crate) enum CopyTarget {
     ManagedRemote {
         target: Target,
     },
@@ -69,13 +69,13 @@ pub enum CopyTarget {
     },
 }
 
-pub enum TcpTarget {
+pub(crate) enum TcpTarget {
     Local { endpoint: GuestEndpoint },
 
     Remote { target: Target },
 }
 
-pub struct ReserveUpload {
+pub(crate) struct ReserveUpload {
     pub bytes: u64,
 }
 
@@ -90,7 +90,7 @@ impl Request for ReserveUpload {
     }
 }
 
-pub struct TcpAttach {
+pub(crate) struct TcpAttach {
     pub target: String,
 
     pub port: NonZeroU16,
@@ -108,7 +108,7 @@ impl Request for TcpAttach {
     }
 }
 
-pub struct Run {
+pub(crate) struct Run {
     pub request: RunRequest,
 }
 
@@ -126,7 +126,7 @@ impl Request for Run {
     }
 }
 
-pub struct RunStatus {
+pub(crate) struct RunStatus {
     pub request_id: RequestId,
 }
 
@@ -138,7 +138,7 @@ impl Request for RunStatus {
     }
 }
 
-pub struct CancelRun {
+pub(crate) struct CancelRun {
     pub request_id: RequestId,
 }
 
@@ -154,7 +154,7 @@ impl Request for CancelRun {
     }
 }
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: CreateRequest,
 
     pub transfer: Option<TransferId>,
@@ -174,7 +174,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Instance>;
@@ -184,7 +184,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -196,7 +196,7 @@ impl Request for Get {
     }
 }
 
-pub struct GetOperation {
+pub(crate) struct GetOperation {
     pub id: OperationId,
 }
 
@@ -208,7 +208,7 @@ impl Request for GetOperation {
     }
 }
 
-pub struct Attempts {
+pub(crate) struct Attempts {
     pub target: String,
 }
 
@@ -220,7 +220,7 @@ impl Request for Attempts {
     }
 }
 
-pub struct GetAttempt {
+pub(crate) struct GetAttempt {
     pub target: String,
 
     pub attempt: AttemptId,
@@ -234,7 +234,7 @@ impl Request for GetAttempt {
     }
 }
 
-pub struct Start {
+pub(crate) struct Start {
     pub target: String,
 
     pub request: InstanceRequest,
@@ -258,7 +258,7 @@ impl Request for Start {
     }
 }
 
-pub struct Mutate {
+pub(crate) struct Mutate {
     pub target: String,
 
     pub request: InstanceRequest,
@@ -282,7 +282,7 @@ impl Request for Mutate {
     }
 }
 
-pub struct CopyEndpoint {
+pub(crate) struct CopyEndpoint {
     pub target: String,
 
     pub request: CopyRequest,
@@ -311,7 +311,7 @@ impl Request for CopyEndpoint {
     }
 }
 
-pub struct ManagementAccepted {
+pub(crate) struct ManagementAccepted {
     pub attempt: AttemptId,
 }
 
@@ -332,7 +332,7 @@ impl Request for ManagementAccepted {
     }
 }
 
-pub struct CloseRemoteManagement {
+pub(crate) struct CloseRemoteManagement {
     pub attempt: AttemptId,
 }
 
@@ -345,7 +345,7 @@ impl Request for CloseRemoteManagement {
     }
 }
 
-pub struct InspectManagement {
+pub(crate) struct InspectManagement {
     pub attempt: AttemptId,
 }
 
@@ -357,7 +357,7 @@ impl Request for InspectManagement {
     }
 }
 
-pub struct DisposeManagement {
+pub(crate) struct DisposeManagement {
     pub attempt: AttemptId,
 
     pub disposal: Disposal,
@@ -371,7 +371,7 @@ impl Request for DisposeManagement {
     }
 }
 
-pub struct Select {
+pub(crate) struct Select {
     pub target: String,
 
     pub attempt: Option<AttemptId>,

@@ -53,7 +53,7 @@ impl AsRef<[u8]> for CredentialBody {
     }
 }
 
-pub async fn credential(
+pub(crate) async fn credential(
     state: ApiState,
     request: axum::extract::Request,
 ) -> Result<Response> {
@@ -71,7 +71,7 @@ pub async fn credential(
         .into_response())
 }
 
-pub async fn local(
+pub(crate) async fn local(
     state: ApiState,
     request: axum::extract::Request,
 ) -> Result<Json<Granted>> {
@@ -79,11 +79,11 @@ pub async fn local(
     state.call(control::Local { request }).await.map(Json)
 }
 
-pub async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
+pub(crate) async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
     state.call(control::GetGrant { id }).await.map(Json)
 }
 
-pub async fn revoke(
+pub(crate) async fn revoke(
     state: ApiState,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<IdempotentRequest>,
@@ -91,14 +91,14 @@ pub async fn revoke(
     state.call(control::Revoke { id, request }).await.map(Json)
 }
 
-pub async fn inspection(
+pub(crate) async fn inspection(
     state: ApiState,
     Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Inspection>> {
     state.call(control::InspectGrant { id }).await.map(Json)
 }
 
-pub async fn status(
+pub(crate) async fn status(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
@@ -107,12 +107,12 @@ pub async fn status(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct OperationsPage {
+pub(crate) struct OperationsPage {
     after: Option<RequestId>,
     state: OperationFilter,
 }
 
-pub async fn operations(
+pub(crate) async fn operations(
     state: ApiState,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
@@ -129,11 +129,11 @@ pub async fn operations(
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Page {
+pub(crate) struct Page {
     after: Option<String>,
 }
 
-pub async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
+pub(crate) async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
         return Err(Error::invalid("invalid network catalogue cursor"));
     }
@@ -143,7 +143,7 @@ pub async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<
         .map(Json)
 }
 
-pub async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
+pub(crate) async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
     let PutRequest {
         request_id,
         name,
@@ -161,18 +161,18 @@ pub async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Jso
         .map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Entry>> {
     state.call(control::Remove { request }).await.map(Json)
 }
 
-pub async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
+pub(crate) async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
     state.call(control::Named { name }).await.map(Json)
 }
 
-pub async fn revision(
+pub(crate) async fn revision(
     state: ApiState,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Entry>> {
@@ -184,7 +184,7 @@ pub async fn revision(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::EGRESS, get(list).post(put))
         .route(route::EGRESS_REMOVE, post(remove))

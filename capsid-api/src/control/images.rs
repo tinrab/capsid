@@ -6,7 +6,7 @@ use capsid_preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparati
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 
-pub struct Pull {
+pub(crate) struct Pull {
     pub request: PullRequest,
 }
 
@@ -22,7 +22,7 @@ impl Request for Pull {
     }
 }
 
-pub struct PullStatus {
+pub(crate) struct PullStatus {
     pub request_id: RequestId,
 }
 
@@ -34,7 +34,7 @@ impl Request for PullStatus {
     }
 }
 
-pub struct Prune {
+pub(crate) struct Prune {
     pub request: PruneRequest,
 }
 
@@ -56,7 +56,7 @@ impl Request for Prune {
     }
 }
 
-pub struct PruneStatus {
+pub(crate) struct PruneStatus {
     pub request_id: RequestId,
 }
 
@@ -68,7 +68,7 @@ impl Request for PruneStatus {
     }
 }
 
-pub struct Import {
+pub(crate) struct Import {
     pub request: ImportRequest,
 
     pub transfer: Option<TransferId>,
@@ -99,7 +99,7 @@ impl Request for Import {
     }
 }
 
-pub struct RecordPrepared {
+pub(crate) struct RecordPrepared {
     pub image: ContentDigest,
 }
 
@@ -111,7 +111,7 @@ impl Request for RecordPrepared {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<CatalogEntry>;
@@ -121,7 +121,7 @@ impl Request for List {
     }
 }
 
-pub struct Share {
+pub(crate) struct Share {
     pub name: String,
 
     pub shared: bool,
@@ -136,7 +136,7 @@ impl Request for Share {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub name: String,
 }
 
@@ -150,7 +150,7 @@ impl Request for Get {
     }
 }
 
-pub struct GetPreparation {
+pub(crate) struct GetPreparation {
     pub id: PreparationId,
 }
 

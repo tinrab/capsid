@@ -17,25 +17,25 @@ use serde::Deserialize;
 use super::{ApiState, control::volumes as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Volume>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -49,7 +49,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn relocate(
+pub(crate) async fn relocate(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
@@ -60,7 +60,7 @@ pub async fn relocate(
         .map(Json)
 }
 
-pub async fn create_backup(
+pub(crate) async fn create_backup(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<backup::CreateRequest>,
@@ -73,11 +73,11 @@ pub async fn create_backup(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BackupQuery {
+pub(crate) struct BackupQuery {
     volume: Option<String>,
 }
 
-pub async fn list_backups(
+pub(crate) async fn list_backups(
     state: ApiState,
     Query(query): Query<BackupQuery>,
 ) -> Result<Json<Vec<Backup>>> {
@@ -89,7 +89,7 @@ pub async fn list_backups(
         .map(Json)
 }
 
-pub async fn volume_backups(
+pub(crate) async fn volume_backups(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<Backup>>> {
@@ -101,14 +101,14 @@ pub async fn volume_backups(
         .map(Json)
 }
 
-pub async fn inspect_backup(
+pub(crate) async fn inspect_backup(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Backup>> {
     state.call(control::GetBackup { target }).await.map(Json)
 }
 
-pub async fn remove_backup(
+pub(crate) async fn remove_backup(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -122,7 +122,7 @@ pub async fn remove_backup(
         .map(Json)
 }
 
-pub async fn restore(
+pub(crate) async fn restore(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RestoreRequest>,
@@ -133,7 +133,7 @@ pub async fn restore(
         .map(Json)
 }
 
-pub async fn backup_policy(
+pub(crate) async fn backup_policy(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<PolicyRequest>,
@@ -144,7 +144,7 @@ pub async fn backup_policy(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::VOLUMES, get(list).post(create))
         .route(route::VOLUME, get(inspect))

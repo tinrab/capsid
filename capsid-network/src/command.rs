@@ -37,15 +37,15 @@ impl Namespace<'_> {
     }
 }
 
-pub fn descriptor_path(file: &File) -> String {
+pub(crate) fn descriptor_path(file: &File) -> String {
     format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd())
 }
 
-pub fn ip(namespace: Namespace<'_>, args: &[&str]) -> Result<()> {
+pub(crate) fn ip(namespace: Namespace<'_>, args: &[&str]) -> Result<()> {
     run(namespace, "ip", args, None).map(drop)
 }
 
-pub fn ip_json<T: DeserializeOwned>(
+pub(crate) fn ip_json<T: DeserializeOwned>(
     namespace: Namespace<'_>,
     args: &[&str],
 ) -> Result<Vec<T>> {
@@ -54,23 +54,23 @@ pub fn ip_json<T: DeserializeOwned>(
     parse(&run(namespace, "ip", &all, None)?, "ip")
 }
 
-pub fn nft(namespace: Namespace<'_>, script: &str) -> Result<()> {
+pub(crate) fn nft(namespace: Namespace<'_>, script: &str) -> Result<()> {
     run(namespace, "nft", &["-f", "-"], Some(script)).map(drop)
 }
 
-pub fn nft_list(namespace: Namespace<'_>, args: &[&str]) -> Result<Ruleset> {
+pub(crate) fn nft_list(namespace: Namespace<'_>, args: &[&str]) -> Result<Ruleset> {
     let mut all = vec!["-json", "list"];
     all.extend_from_slice(args);
     parse(&run(namespace, "nft", &all, None)?, "nft")
 }
 
-pub fn tool(name: &str, args: &[&str]) -> Result<()> {
+pub(crate) fn tool(name: &str, args: &[&str]) -> Result<()> {
     run(Namespace::Current, name, args, None).map(drop)
 }
 
 // conntrack exits 1 when nothing matched; that is the expected outcome after
 // a namespace that never opened a flow.
-pub fn delete_connections(source: Ipv4Addr) -> Result<()> {
+pub(crate) fn delete_connections(source: Ipv4Addr) -> Result<()> {
     let source = source.to_string();
     let args = ["--delete", "--orig-src", &source, "--family", "ipv4"];
     match execute(Namespace::Current, "conntrack", &args, None, false)? {
@@ -181,7 +181,7 @@ fn execute(
 }
 
 #[derive(Deserialize)]
-pub struct Route {
+pub(crate) struct Route {
     #[serde(default)]
     pub dst: Option<String>,
 
@@ -190,7 +190,7 @@ pub struct Route {
 }
 
 #[derive(Deserialize)]
-pub struct Link {
+pub(crate) struct Link {
     pub ifname: String,
 
     #[serde(default)]
@@ -198,25 +198,25 @@ pub struct Link {
 }
 
 #[derive(Deserialize)]
-pub struct Interface {
+pub(crate) struct Interface {
     #[serde(default)]
     pub addr_info: Vec<InterfaceAddress>,
 }
 
 #[derive(Deserialize)]
-pub struct InterfaceAddress {
+pub(crate) struct InterfaceAddress {
     #[serde(default)]
     pub local: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Ruleset {
+pub(crate) struct Ruleset {
     pub nftables: Vec<Object>,
 }
 
 // Each object in `nft -json` output has exactly one key naming its kind.
 #[derive(Debug, Deserialize)]
-pub struct Object {
+pub(crate) struct Object {
     #[serde(default)]
     pub table: Option<Table>,
 
@@ -225,7 +225,7 @@ pub struct Object {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Table {
+pub(crate) struct Table {
     pub family: String,
 
     pub name: String,
@@ -235,7 +235,7 @@ pub struct Table {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Set {
+pub(crate) struct Set {
     pub family: String,
 
     pub table: String,
@@ -248,52 +248,52 @@ pub struct Set {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
-pub enum Element {
+pub(crate) enum Element {
     Address(Ipv4Addr),
 
     Other(serde_json::Value),
 }
 
-pub const FAMILY: &str = "inet";
+pub(crate) const FAMILY: &str = "inet";
 
 impl Ruleset {
-    pub fn tables(&self) -> impl Iterator<Item = &Table> {
+    pub(crate) fn tables(&self) -> impl Iterator<Item = &Table> {
         self.nftables
             .iter()
             .filter_map(|object| object.table.as_ref())
     }
 
-    pub fn sets(&self) -> impl Iterator<Item = &Set> {
+    pub(crate) fn sets(&self) -> impl Iterator<Item = &Set> {
         self.nftables
             .iter()
             .filter_map(|object| object.set.as_ref())
             .filter(|set| set.family == FAMILY)
     }
 
-    pub fn table(&self, name: &str) -> Option<&Table> {
+    pub(crate) fn table(&self, name: &str) -> Option<&Table> {
         self.tables()
             .find(|table| table.family == FAMILY && table.name == name)
     }
 
-    pub fn set(&self, table: &str, name: &str) -> Option<&Set> {
+    pub(crate) fn set(&self, table: &str, name: &str) -> Option<&Set> {
         self.sets()
             .find(|set| set.table == table && set.name == name)
     }
 }
 
 impl Set {
-    pub fn elements(&self) -> &[Element] {
+    pub(crate) fn elements(&self) -> &[Element] {
         self.elem.as_deref().unwrap_or_default()
     }
 
-    pub fn addresses(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
+    pub(crate) fn addresses(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
         self.elements().iter().filter_map(|element| match element {
             Element::Address(address) => Some(*address),
             Element::Other(_) => None,
         })
     }
 
-    pub fn holds_only(&self, address: Ipv4Addr) -> bool {
+    pub(crate) fn holds_only(&self, address: Ipv4Addr) -> bool {
         self.elements() == [Element::Address(address)]
     }
 }

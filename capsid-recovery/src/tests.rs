@@ -41,7 +41,7 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     Ok(())
 }
 
-pub fn node() -> Result<tempfile::TempDir> {
+pub(crate) fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
     ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;

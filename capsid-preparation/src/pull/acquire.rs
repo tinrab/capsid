@@ -57,7 +57,7 @@ fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
     Ok(true)
 }
 
-pub async fn acquire(
+pub(super) async fn acquire(
     root: &Path,
     client: &RegistryClient,
     job: &PullOperation,

@@ -1165,7 +1165,6 @@ dependencies = [
  "capsid-protocol",
  "capsid-raft",
  "capsid-registry",
- "capsid-store",
  "capsid-vmm",
  "hyper",
  "rusqlite",

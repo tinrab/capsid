@@ -14,28 +14,21 @@ pub mod workspaces;
 
 use std::{
     fs::{self, File},
-    net::SocketAddr,
     path::Path,
 };
 
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{ControlTransport, Identity, Info, private_read};
-use capsid_model::{
-    ClusterId, NodeId, RequestId,
-    cluster::{Endpoint, Role},
-    time::UnixMillis,
-};
-use capsid_protocol::ContentDigest;
+use capsid_host::StateLayout;
+use capsid_identity::{ControlTransport, Identity, private_read};
+use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
 use capsid_authority::Authority;
 pub use controllers::join_controller;
 pub use capsid_membership::credential_recovery::{PendingRequest, recover, recovery_request};
 pub use dispatch::ConfigurePeer;
 pub use capsid_membership::{join, probe, renew};
 pub use capsid_membership::p2p::{install_peer_profile, normalize_peer_profile, peer_memory_reservation};
-use serde::{Deserialize, Serialize};
 pub use transport::Service;
 
-use capsid_cluster_protocol::{Grant, present};
+use capsid_cluster_protocol::present;
 use capsid_cluster_registry as registry;
 use capsid_membership::p2p;
 use capsid_error::{Error, Result};

@@ -21,7 +21,7 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn open(
+pub(super) async fn open(
     mut request: Request<Incoming>,
     peer: PeerDigest,
     context: Context,

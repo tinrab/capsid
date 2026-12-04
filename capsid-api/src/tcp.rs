@@ -16,7 +16,7 @@ use super::{
 use capsid_attachment::{Operation, direct::Held};
 use capsid_error::{Error, Result};
 
-pub async fn attach(
+pub(crate) async fn attach(
     state: ApiState,
     Path((target, port)): Path<(String, NonZeroU16)>,
     mut request: Request,

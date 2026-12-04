@@ -20,7 +20,7 @@ use super::{ApiState, control::ledgers as control};
 use capsid_error::Result;
 use capsid_guest_gateway::{GuestCall, GuestReply, attach, decide_waiting};
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Ledger>> {
@@ -33,15 +33,15 @@ pub async fn create(
         .map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
+pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -55,7 +55,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn append(
+pub(crate) async fn append(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
@@ -69,14 +69,14 @@ pub async fn append(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ReadParams {
+pub(crate) struct ReadParams {
     from: Option<u64>,
     limit: Option<usize>,
 
     wait_ms: u64,
 }
 
-pub async fn read(
+pub(crate) async fn read(
     state: ApiState,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
@@ -104,7 +104,7 @@ pub async fn read(
     }
 }
 
-pub async fn snapshot(
+pub(crate) async fn snapshot(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
@@ -116,7 +116,7 @@ pub async fn snapshot(
         .map(Json)
 }
 
-pub async fn guest(
+pub(crate) async fn guest(
     state: ApiState,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<GuestReply>> {
@@ -127,7 +127,7 @@ pub async fn guest(
     Ok(Json(attach(reply, &state.cluster.attachments).await?))
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::GUEST, post(guest))
         .route(route::LEDGERS, get(list).post(create))

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{ApiState, control::relocations as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
@@ -23,7 +23,7 @@ pub async fn create(
         .map(Json)
 }
 
-pub async fn create_for_workload(
+pub(crate) async fn create_for_workload(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
@@ -34,15 +34,15 @@ pub async fn create_for_workload(
         .map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Relocation>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Relocation>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(state: ApiState, Path(id): Path<Uuid>) -> Result<Json<Relocation>> {
+pub(crate) async fn inspect(state: ApiState, Path(id): Path<Uuid>) -> Result<Json<Relocation>> {
     state.call(control::Get { id }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::INSTANCE_MOVE, post(create))
         .route(route::WORKLOAD_MOVE, post(create_for_workload))

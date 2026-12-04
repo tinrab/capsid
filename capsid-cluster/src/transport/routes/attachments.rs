@@ -27,7 +27,7 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn serve(
+pub(super) async fn serve(
     mut request: Request<Incoming>,
     route: Route,
     peer: PeerDigest,

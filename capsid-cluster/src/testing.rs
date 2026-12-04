@@ -1,16 +1,16 @@
-use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, path::Path};
+use std::{net::SocketAddr, num::NonZeroU64, path::Path};
 
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
-    AgentId, AgentTag, NodeId, Runtime,
+    AgentId, AgentTag, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
     versions,
 };
 use capsid_authority::Authority;
 use capsid_store::ControllerStore;
-use capsid_placement::node::{Capability, Capacity, Report};
+use capsid_placement::node::Report;
 
 use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};
 use super::initialize;

@@ -1,6 +1,5 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_cluster as cluster;
 use capsid_membership::credential_recovery::PendingRequest;
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;

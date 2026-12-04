@@ -54,7 +54,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum FormatterState {
+pub(crate) enum FormatterState {
     NotStarted,
 
     Starting,
@@ -65,13 +65,13 @@ pub enum FormatterState {
 }
 
 impl FormatterState {
-    pub fn termination_confirmed(&self) -> bool {
+    pub(crate) fn termination_confirmed(&self) -> bool {
         matches!(self, Self::NotStarted | Self::Exited { .. })
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Config {
+pub(crate) struct Config {
     pub id: PreparationId,
     pub attempt: AttemptId,
     pub request: ImportRequest,
@@ -84,7 +84,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Snapshot {
+pub(crate) struct Snapshot {
     pub id: PreparationId,
     pub attempt: AttemptId,
     pub host_boot_id: BootId,
@@ -98,7 +98,7 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ExecutionState {
+pub(crate) enum ExecutionState {
     Preparing {
         stage: String,
     },
@@ -128,7 +128,7 @@ struct Selection {
     cached: Option<PreparedRecord>,
 }
 
-pub fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
+pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root

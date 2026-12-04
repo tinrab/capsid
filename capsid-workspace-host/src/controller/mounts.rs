@@ -50,7 +50,7 @@ struct Pending {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub struct Controller {
+pub(super) struct Controller {
     handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -59,7 +59,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
+    pub(super) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -69,7 +69,7 @@ impl Controller {
         }
     }
 
-    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub(super) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;
         self.next

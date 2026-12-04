@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use capsid_host::StateLayout;
-use capsid_identity::{Certificate, MemberInfo, SigningRequest, private_read};
-use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role};
+use capsid_identity::{MemberInfo, SigningRequest, private_read};
+use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
 use crate::{load_membership, lock, remove_synced, verify};

@@ -42,7 +42,7 @@ fn job_submission(
         .transpose()?)
 }
 
-pub struct Deploy {
+pub(crate) struct Deploy {
     pub request: DeployRequest,
 }
 
@@ -110,7 +110,7 @@ impl Request for Deploy {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Workload>;
@@ -120,7 +120,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -132,7 +132,7 @@ impl Request for Get {
     }
 }
 
-pub struct Revisions {
+pub(crate) struct Revisions {
     pub target: String,
 }
 
@@ -153,7 +153,7 @@ impl Request for Revisions {
     }
 }
 
-pub struct JobRuns {
+pub(crate) struct JobRuns {
     pub target: String,
 }
 
@@ -165,7 +165,7 @@ impl Request for JobRuns {
     }
 }
 
-pub struct JobRun {
+pub(crate) struct JobRun {
     pub target: String,
 
     pub run: JobRunId,
@@ -179,7 +179,7 @@ impl Request for JobRun {
     }
 }
 
-pub struct JobRetry {
+pub(crate) struct JobRetry {
     pub target: String,
 
     pub request: RetryRequest,
@@ -205,7 +205,7 @@ impl Request for JobRetry {
     }
 }
 
-pub struct Rollback {
+pub(crate) struct Rollback {
     pub target: String,
 
     pub request: RollbackRequest,
@@ -230,7 +230,7 @@ impl Request for Rollback {
     }
 }
 
-pub struct Scale {
+pub(crate) struct Scale {
     pub target: String,
 
     pub request: ScaleRequest,
@@ -258,7 +258,7 @@ impl Request for Scale {
     }
 }
 
-pub struct Autoscale {
+pub(crate) struct Autoscale {
     pub target: String,
 
     pub mutation: autoscale::Mutation,
@@ -277,7 +277,7 @@ impl Request for Autoscale {
     }
 }
 
-pub struct Queue {
+pub(crate) struct Queue {
     pub target: String,
 }
 
@@ -290,7 +290,7 @@ impl Request for Queue {
     }
 }
 
-pub struct QueueMutate {
+pub(crate) struct QueueMutate {
     pub target: String,
 
     pub mutation: queue::Mutation,
@@ -310,7 +310,7 @@ impl Request for QueueMutate {
     }
 }
 
-pub struct QueueReport {
+pub(crate) struct QueueReport {
     pub target: String,
 
     pub report: queue::Report,
@@ -326,7 +326,7 @@ impl Request for QueueReport {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request: IdempotentRequest,

@@ -59,7 +59,7 @@ impl Owner {
     }
 }
 
-pub struct Status {
+pub(super) struct Status {
     pub guest: management::State,
     pub confirmed: bool,
 }
@@ -186,14 +186,14 @@ impl Session {
     }
 }
 
-pub struct Coordinator {
+pub(super) struct Coordinator {
     jobs: Controller,
     owners: HashMap<AttemptId, Owner>,
     recovered: HashSet<AttemptId>,
 }
 
 impl Coordinator {
-    pub fn shutdown(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) {
+    pub(super) fn shutdown(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) {
         for owner in self.owners.values() {
             owner.cancel.cancel();
         }
@@ -226,7 +226,7 @@ impl Coordinator {
         }
     }
 
-    pub fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
+    pub(super) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
         let jobs = Controller::open(
             &worker.root,
             worker.mode,
@@ -284,7 +284,7 @@ impl Coordinator {
         })
     }
 
-    pub fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         message: Message,
         worker: &mut Worker,
@@ -347,7 +347,7 @@ impl Coordinator {
         let _ = message.reply.send(result);
     }
 
-    pub fn poll(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) -> Result<()> {
+    pub(super) fn poll(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) -> Result<()> {
         let intents = journal.list_management_intents()?;
         let mut failed = None;
         for intent in &intents {

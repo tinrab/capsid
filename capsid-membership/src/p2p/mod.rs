@@ -13,8 +13,8 @@ use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::{Info, private_read};
 use capsid_model::{ClusterId, versions};
 use capsid_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
-use capsid_placement::{node::{Ingress, NodeAddress}, reservation::Reservations};
-use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
+use capsid_placement::{node::Ingress, reservation::Reservations};
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination, present};

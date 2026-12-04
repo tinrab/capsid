@@ -12,7 +12,7 @@ use std::{
 use capsid_client::Client;
 use capsid_host::diagnostic;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
+    AttemptId, Instance, ProcessIdentity, Runtime, RuntimeMode, api::route,
     cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
 use capsid_protocol::{ErrorReport, ports};

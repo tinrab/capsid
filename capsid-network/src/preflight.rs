@@ -17,13 +17,13 @@ const TOOLS: [&str; 7] = [
 ];
 
 #[derive(Clone, Copy)]
-pub enum Mode {
+pub(crate) enum Mode {
     Egress,
     Private,
 }
 
 impl Mode {
-    pub fn of(uplink: &Uplink) -> Self {
+    pub(crate) fn of(uplink: &Uplink) -> Self {
         if uplink.exists() {
             Self::Egress
         } else {
@@ -47,7 +47,7 @@ pub fn preflight_private() -> Result<()> {
     require(Mode::Private)
 }
 
-pub fn require(mode: Mode) -> Result<()> {
+pub(crate) fn require(mode: Mode) -> Result<()> {
     let status = fs::read_to_string("/proc/self/status")?;
     let capabilities = status
         .lines()

@@ -14,7 +14,7 @@ use capsid_error::{Error, Result};
 // Who sent a request and the project it acts in; `project` is `None` when a
 // cluster admin selected every project.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Caller {
+pub(crate) struct Caller {
     pub principal: Principal,
 
     pub grant: Grant,
@@ -26,7 +26,7 @@ pub struct Caller {
 
 impl Caller {
     // The owner of the daemon's Unix socket, acting in the default project.
-    pub fn root() -> Self {
+    pub(crate) fn root() -> Self {
         Self {
             principal: Principal::Root,
             grant: Grant::Cluster,
@@ -35,18 +35,18 @@ impl Caller {
         }
     }
 
-    pub fn scope(&self) -> Option<ProjectId> {
+    pub(crate) fn scope(&self) -> Option<ProjectId> {
         self.project.as_ref().map(|project| project.id)
     }
 
-    pub fn allows(&self, permission: Permission) -> bool {
+    pub(crate) fn allows(&self, permission: Permission) -> bool {
         match permission {
             Permission::Internal => self.principal == Principal::Root,
             _ => self.grant.allows(permission),
         }
     }
 
-    pub fn require(&self, permission: Permission) -> Result<()> {
+    pub(crate) fn require(&self, permission: Permission) -> Result<()> {
         if self.allows(permission) {
             return Ok(());
         }
@@ -66,7 +66,7 @@ impl Caller {
     }
 }
 
-pub fn secret_digest(secret: &str) -> String {
+pub(crate) fn secret_digest(secret: &str) -> String {
     ContentDigest::of(secret.as_bytes()).hex().to_owned()
 }
 
@@ -76,7 +76,7 @@ fn new_secret() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub fn authenticate(
+pub(crate) fn authenticate(
     store: &ControllerStore,
     bearer: Option<&Bearer>,
     selected: Option<&str>,
@@ -122,7 +122,7 @@ pub fn authenticate(
     })
 }
 
-pub struct Authenticate {
+pub(crate) struct Authenticate {
     pub bearer: Option<Bearer>,
 
     pub project: Option<String>,
@@ -141,7 +141,7 @@ impl Request for Authenticate {
     }
 }
 
-pub struct CreateToken {
+pub(crate) struct CreateToken {
     pub caller: Caller,
 
     pub request: CreateTokenRequest,
@@ -211,7 +211,7 @@ fn visible(caller: &Caller) -> Result<Option<ProjectId>> {
     }
 }
 
-pub struct ListTokens {
+pub(crate) struct ListTokens {
     pub caller: Caller,
 }
 
@@ -223,7 +223,7 @@ impl Request for ListTokens {
     }
 }
 
-pub struct InspectToken {
+pub(crate) struct InspectToken {
     pub caller: Caller,
 
     pub target: String,
@@ -241,7 +241,7 @@ impl Request for InspectToken {
     }
 }
 
-pub struct RevokeToken {
+pub(crate) struct RevokeToken {
     pub caller: Caller,
 
     pub target: String,

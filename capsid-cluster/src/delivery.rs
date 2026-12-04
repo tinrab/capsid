@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use capsid_identity::Membership;
-use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}, transport};
+use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}};
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_bundle as bundle;
@@ -35,7 +35,7 @@ use capsid_error::{Error, Result};
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Assignment {
+pub(crate) struct Assignment {
     pub session: WorkerSession,
     pub volumes: bool,
 }
@@ -56,13 +56,13 @@ enum ImageRequest {
     Management,
 }
 
-pub struct Delivery {
+pub(crate) struct Delivery {
     poller: SessionPoller<Assignment>,
     error: Arc<Mutex<Option<String>>>,
 }
 
 impl Delivery {
-    pub fn start(root: PathBuf) -> Result<Self> {
+    pub(crate) fn start(root: PathBuf) -> Result<Self> {
         ArtifactCache::configure(&root, None)?;
         let error = Arc::new(Mutex::new(None));
         let work = Downloads {
@@ -78,15 +78,15 @@ impl Delivery {
         Ok(Self { poller, error })
     }
 
-    pub fn update(&self, assignment: Option<Assignment>) {
+    pub(crate) fn update(&self, assignment: Option<Assignment>) {
         self.poller.update(assignment);
     }
 
-    pub fn error(&self) -> Option<String> {
+    pub(crate) fn error(&self) -> Option<String> {
         capsid_host::lock(&self.error).clone()
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.poller.shutdown().await
     }
 }

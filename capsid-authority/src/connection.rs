@@ -28,7 +28,7 @@ pub struct ReplicatedConnection {
     permit: Arc<AtomicBool>,
 }
 
-pub fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
+pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
     let exists: bool = projection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
         [HISTORY_TABLE],

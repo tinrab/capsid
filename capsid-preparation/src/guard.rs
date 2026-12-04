@@ -27,13 +27,13 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Outcome {
+pub(crate) enum Outcome {
     WorkerFinished { code: Option<i32> },
     Failed { failure: ImageFailure },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Record {
+pub(crate) struct Record {
     schema_version: u32,
     id: PreparationId,
     attempt: AttemptId,
@@ -44,7 +44,7 @@ pub struct Record {
     pub outcome: Option<Outcome>,
 }
 
-pub enum Observation {
+pub(crate) enum Observation {
     Active {
         snapshot: Option<Snapshot>,
     },
@@ -236,7 +236,7 @@ fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
     }
 }
 
-pub fn authorize_worker(
+pub(crate) fn authorize_worker(
     root: &Path,
     id: PreparationId,
     owner: &ProcessIdentity,
@@ -268,7 +268,7 @@ pub fn authorize_worker(
     Ok(record.attempt)
 }
 
-pub fn observe(
+pub(crate) fn observe(
     root: &Path,
     id: PreparationId,
     attempt: AttemptId,

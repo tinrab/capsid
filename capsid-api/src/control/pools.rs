@@ -11,7 +11,7 @@ use capsid_workload::pool::controller;
 use capsid_template::files;
 use capsid_error::{Error, Result};
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: CreateRequest,
 }
 
@@ -44,7 +44,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Pool>;
@@ -59,7 +59,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -71,7 +71,7 @@ impl Request for Get {
     }
 }
 
-pub struct Change {
+pub(crate) struct Change {
     pub target: String,
 
     pub request: ChangeRequest,
@@ -89,7 +89,7 @@ impl Request for Change {
     }
 }
 
-pub struct Claim {
+pub(crate) struct Claim {
     pub target: String,
 
     pub request: ClaimRequest,
@@ -146,7 +146,7 @@ impl Claim {
     }
 }
 
-pub struct ClaimStatus {
+pub(crate) struct ClaimStatus {
     pub target: String,
 }
 
@@ -158,7 +158,7 @@ impl Request for ClaimStatus {
     }
 }
 
-pub struct ClaimCancel {
+pub(crate) struct ClaimCancel {
     pub target: String,
 }
 
@@ -172,7 +172,7 @@ impl Request for ClaimCancel {
     }
 }
 
-pub struct Release {
+pub(crate) struct Release {
     pub target: String,
 
     pub attempt: AttemptId,

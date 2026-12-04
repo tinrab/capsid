@@ -19,19 +19,18 @@ use capsid_placement::node::{self, NodeAddress};
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
-use capsid_cluster as cluster;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, relay};
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use capsid_membership::peers::{Binding, ReplaceRequest};
 use capsid_cluster_protocol::{Grant, InitRequest, sessions::Node, RecoveryCertificate, RecoveryRequest, TokenRequest};
 use capsid_error::{Error, Result};
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub async fn cluster_controllers(state: ApiState) -> Result<Json<ControllerStatus>> {
+pub(crate) async fn cluster_controllers(state: ApiState) -> Result<Json<ControllerStatus>> {
     state.call(control::Controllers).await.map(Json)
 }
 
-pub async fn cluster_controller_remove(
+pub(crate) async fn cluster_controller_remove(
     state: ApiState,
     Path(member): Path<u64>,
 ) -> Result<Json<ControllerStatus>> {
@@ -42,7 +41,7 @@ pub async fn cluster_controller_remove(
 }
 
 #[derive(Serialize)]
-pub struct Networking {
+pub(crate) struct Networking {
     role: Role,
     cluster: ClusterId,
     control_transport: ControlTransport,
@@ -55,7 +54,7 @@ pub struct Networking {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum PeerRuntime {
+pub(crate) enum PeerRuntime {
     Inspected(Box<capsid_p2p::Inspection>),
 
     Unavailable {
@@ -64,7 +63,7 @@ pub enum PeerRuntime {
     },
 }
 
-pub async fn cluster_networking(state: ApiState) -> Result<Json<Networking>> {
+pub(crate) async fn cluster_networking(state: ApiState) -> Result<Json<Networking>> {
     let info = state.cluster.info().await?;
     let bindings = state.cluster.peer_bindings().await?;
     let query = async {
@@ -108,11 +107,11 @@ pub async fn cluster_networking(state: ApiState) -> Result<Json<Networking>> {
     }))
 }
 
-pub async fn cluster_peers(state: ApiState) -> Result<Json<Vec<Binding>>> {
+pub(crate) async fn cluster_peers(state: ApiState) -> Result<Json<Vec<Binding>>> {
     Ok(Json(state.cluster.peer_bindings().await?))
 }
 
-pub async fn cluster_replace_peer(
+pub(crate) async fn cluster_replace_peer(
     state: ApiState,
     Json(request): Json<ReplaceRequest>,
 ) -> Result<Json<Binding>> {
@@ -124,15 +123,15 @@ pub async fn cluster_replace_peer(
     ))
 }
 
-pub async fn node_inspect(state: ApiState) -> Result<Json<node::Report>> {
+pub(crate) async fn node_inspect(state: ApiState) -> Result<Json<node::Report>> {
     state.call(control::Get).await.map(Json)
 }
 
-pub async fn cluster_info(state: ApiState) -> Result<Json<Info>> {
+pub(crate) async fn cluster_info(state: ApiState) -> Result<Json<Info>> {
     Ok(Json(state.cluster.info().await?))
 }
 
-pub async fn cluster_nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
+pub(crate) async fn cluster_nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
     let lost = state.call(control::LostWorkers).await?;
@@ -147,7 +146,7 @@ pub async fn cluster_nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     Ok(Json(nodes))
 }
 
-pub async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
+pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
     if !state
         .cluster
         .nodes()
@@ -162,7 +161,7 @@ pub async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
     Ok(())
 }
 
-pub async fn cluster_drain_status(
+pub(crate) async fn cluster_drain_status(
     state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Drain>> {
@@ -170,7 +169,7 @@ pub async fn cluster_drain_status(
     state.call(control::DrainStatus { node }).await.map(Json)
 }
 
-pub async fn cluster_drain(
+pub(crate) async fn cluster_drain(
     state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<DrainRequest>,
@@ -182,7 +181,7 @@ pub async fn cluster_drain(
         .map(Json)
 }
 
-pub async fn cluster_resume_node(
+pub(crate) async fn cluster_resume_node(
     state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<IdempotentRequest>,
@@ -194,7 +193,7 @@ pub async fn cluster_resume_node(
         .map(Json)
 }
 
-pub async fn cluster_initialize(
+pub(crate) async fn cluster_initialize(
     state: ApiState,
     Json(request): Json<InitRequest>,
 ) -> Result<Json<Info>> {
@@ -215,7 +214,7 @@ pub async fn cluster_initialize(
     Ok(Json(info))
 }
 
-pub async fn cluster_token(
+pub(crate) async fn cluster_token(
     state: ApiState,
     Json(request): Json<TokenRequest>,
 ) -> Result<Json<Grant>> {
@@ -227,14 +226,14 @@ pub async fn cluster_token(
     ))
 }
 
-pub async fn cluster_proxy_ownership(
+pub(crate) async fn cluster_proxy_ownership(
     state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Ownership>> {
     Ok(Json(state.cluster.proxy_ownership(node).await?))
 }
 
-pub async fn cluster_fence_proxy(
+pub(crate) async fn cluster_fence_proxy(
     state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<FenceRequest>,
@@ -242,11 +241,11 @@ pub async fn cluster_fence_proxy(
     Ok(Json(state.cluster.fence_proxy(node, request).await?))
 }
 
-pub async fn cluster_relays(state: ApiState) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
+pub(crate) async fn cluster_relays(state: ApiState) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
     Ok(Json(state.cluster.relays().await?))
 }
 
-pub async fn cluster_revoke(
+pub(crate) async fn cluster_revoke(
     state: ApiState,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Revocation>> {
@@ -256,7 +255,7 @@ pub async fn cluster_revoke(
 
 // Declares a worker lost: the registry refuses it from now on, and the
 // controllers stop waiting for its executions and volumes.
-pub async fn cluster_forget(
+pub(crate) async fn cluster_forget(
     state: ApiState,
     Path(node): Path<NodeId>,
     Json(request): Json<ForgetRequest>,
@@ -271,14 +270,14 @@ pub async fn cluster_forget(
         .map(Json)
 }
 
-pub async fn cluster_recover(
+pub(crate) async fn cluster_recover(
     state: ApiState,
     Json(request): Json<RecoveryRequest>,
 ) -> Result<Json<RecoveryCertificate>> {
     Ok(Json(state.cluster.recover_credentials(request).await?))
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::PEER_DATA, get(peer::data))
         .route(route::NODE, get(node_inspect))

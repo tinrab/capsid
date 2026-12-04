@@ -3,12 +3,11 @@ use std::{num::NonZeroU64, path::Path};
 use capsid_egress::grants::{self, Handle, Scope};
 use capsid_host::secret::HostKey;
 use capsid_model::{
-    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
-    cluster::WorkerSession, time::BootId, versions, worker::CleanupState,
+    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId,
+    versions, worker::CleanupState,
 };
 use capsid_store::ControllerStore;
 use capsid_placement::node::Capability;
-use serde::{Deserialize, Serialize};
 
 use super::dispatch::Reply;
 use capsid_cluster_registry::Worker;

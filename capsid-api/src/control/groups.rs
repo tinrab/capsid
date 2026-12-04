@@ -9,7 +9,7 @@ use capsid_workload::{controller, sources};
 use capsid_network as netns;
 use capsid_error::Result;
 
-pub struct Create {
+pub(crate) struct Create {
     pub request_id: RequestId,
     pub spec: Valid<group::Spec>,
 }
@@ -27,7 +27,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<group::Group>;
@@ -37,7 +37,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -49,7 +49,7 @@ impl Request for Get {
     }
 }
 
-pub struct Submit {
+pub(crate) struct Submit {
     pub target: String,
 
     pub request_id: RequestId,
@@ -114,7 +114,7 @@ impl Request for Submit {
     }
 }
 
-pub struct Cancel {
+pub(crate) struct Cancel {
     pub target: String,
 
     pub request: IdempotentRequest,
@@ -133,7 +133,7 @@ impl Request for Cancel {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request: IdempotentRequest,

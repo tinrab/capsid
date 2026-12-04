@@ -21,8 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use capsid_identity::{Connectivity, Membership};
 use peer_ingress::PeerIngress;
-use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, private_services, secret_environment, transport, workspaces};
-use capsid_proxy::ingress;
+use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, private_services, secret_environment, workspaces};
 use capsid_membership::{self as membership, Renewer, renew_locked, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
 use capsid_worker::Host;

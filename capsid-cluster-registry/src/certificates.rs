@@ -8,7 +8,7 @@ use capsid_error::{Error, Result};
 
 const MAX_CERTIFICATES_PER_NODE: u32 = 64;
 
-pub enum Receipt {
+pub(crate) enum Receipt {
     Join(String),
     Renew(RequestId),
     Recover(RequestId),

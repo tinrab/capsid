@@ -11,12 +11,12 @@ use capsid_host::{
     StateLayout,
     secret::{self, HostKey},
 };
-use capsid_identity::{Identity, PeerDigest};
+use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
     VolumeId,
     checkpoint::{Export, State},
-    cluster::{Labels, Role, WorkerSession},
+    cluster::{Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
     management::Desired,
     private_network::Network,
@@ -30,7 +30,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::{ControllerStore, ManagementLease};
 use capsid_database::StoreError;
-use capsid_placement::{self as placement, node::{Capability, Report}, Candidate};
+use capsid_placement::node::{Capability, Report};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -38,7 +38,7 @@ use capsid_attachment::direct;
 use super::{egress_authority, private_services, secret_environment, workspaces};
 use capsid_guest_gateway::calls;
 use capsid_proxy::routes as proxy_routes;
-use capsid_cluster_registry::{self as registry, Registry, Worker};
+use capsid_cluster_registry::{Registry, Worker};
 use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
 use capsid_controller::{Context, Request};
 use capsid_guest_gateway::{self as guest, GuestReply};
@@ -54,7 +54,7 @@ use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkerPoll {
+pub(crate) struct WorkerPoll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<remote::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +99,7 @@ pub struct Image {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Artifact {
+pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
     Template(TemplateChunk),
@@ -110,7 +110,7 @@ pub enum Artifact {
 // A piece of the data of the volume that a worker's new allocation imports.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VolumeChunk {
+pub(crate) struct VolumeChunk {
     pub session: WorkerSession,
     // The worker's new allocation, whose source the chunk comes from.
     pub volume: VolumeId,
@@ -120,7 +120,7 @@ pub struct VolumeChunk {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CheckpointChunk {
+pub(crate) struct CheckpointChunk {
     pub session: WorkerSession,
     pub instance: InstanceId,
     pub checkpoint: Uuid,
@@ -130,7 +130,7 @@ pub struct CheckpointChunk {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Upload {
+pub(crate) struct Upload {
     pub session: WorkerSession,
     pub subject: Subject,
     pub step: Step,
@@ -140,7 +140,7 @@ pub struct Upload {
 // template it captured.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Subject {
+pub(crate) enum Subject {
     Checkpoint { id: Uuid },
     Template { id: TemplateId },
     Volume { id: VolumeId },
@@ -149,7 +149,7 @@ pub enum Subject {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TemplateChunk {
+pub(crate) struct TemplateChunk {
     pub session: WorkerSession,
     pub instance: InstanceId,
     pub template: TemplateId,
@@ -159,7 +159,7 @@ pub struct TemplateChunk {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BundleChunk {
+pub(crate) struct BundleChunk {
     pub session: WorkerSession,
     pub instance: InstanceId,
     pub bundle: ContentDigest,
@@ -168,7 +168,7 @@ pub struct BundleChunk {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Asset {
+pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
     pub session: WorkerSession,
@@ -178,12 +178,12 @@ pub struct Asset {
     pub offset: u64,
 }
 
-pub struct Caller {
+pub(crate) struct Caller {
     pub peer: PeerDigest,
     pub epoch: NonZeroU64,
 }
 
-pub enum Call {
+pub(crate) enum Call {
     Egress {
         request: Box<capsid_egress_authority::AuthorityRequest>,
         channel: capsid_egress_authority::Channel,
@@ -205,7 +205,7 @@ pub enum Call {
 
 impl Call {
     #[cfg(feature = "fault-injection")]
-    pub fn termination(&self) -> Option<AttemptId> {
+    pub(crate) fn termination(&self) -> Option<AttemptId> {
         match self {
             Self::Egress { request, .. } => match &request.action {
                 capsid_egress_authority::Action::Terminated { owner, .. } => Some(owner.attempt),
@@ -250,7 +250,7 @@ impl Reply {
     }
 }
 
-pub struct WorkerRequest {
+pub(crate) struct WorkerRequest {
     pub caller: Caller,
     pub call: Call,
 }
@@ -272,7 +272,7 @@ impl Request for WorkerRequest {
     }
 }
 
-pub struct WorkspaceDataCheck {
+pub(crate) struct WorkspaceDataCheck {
     pub peer: PeerDigest,
     pub source: Source,
     pub node: NodeId,
@@ -298,7 +298,7 @@ impl Request for WorkspaceDataCheck {
     }
 }
 
-pub struct AttachmentCheck {
+pub(crate) struct AttachmentCheck {
     pub target: Target,
     pub access: Access,
 }

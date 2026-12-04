@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use capsid_host::{diagnostic, secret::HostKey};
+use capsid_host::secret::HostKey;
 use capsid_model::{Category, Instance, PendingReason, PreparationId, ProjectId, RequestId};
 use capsid_protocol::{
     ErrorReport,
@@ -55,7 +55,7 @@ impl Launch<'_> {
     }
 }
 
-pub enum Event {
+pub(super) enum Event {
     Resolved(Selection, SyncSender<()>),
     Acquired(ObjectSpec, Vec<Writer>),
     Failed(ImageFailure),

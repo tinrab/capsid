@@ -10,7 +10,7 @@ use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity, versio
 use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
 use capsid_error::{Error, Result};
 
-pub fn preparation_group(
+pub(crate) fn preparation_group(
     root: &Path,
     instance: InstanceId,
     snapshot: &capsid_attempt::Snapshot,

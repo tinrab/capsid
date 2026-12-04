@@ -10,7 +10,7 @@ use capsid_controller::{Context, Request};
 use capsid_attempt::{private_network::{Route, verify_source}, SupervisorConfig};
 use capsid_error::{Error, Result};
 
-pub struct Connect {
+pub(crate) struct Connect {
     pub request: ConnectRequest,
 }
 
@@ -38,7 +38,7 @@ impl Request for Connect {
     }
 }
 
-pub struct Create {
+pub(crate) struct Create {
     pub request_id: RequestId,
     pub spec: Valid<NetworkSpec>,
 }
@@ -57,7 +57,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Network>;
@@ -67,7 +67,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -79,7 +79,7 @@ impl Request for Get {
     }
 }
 
-pub struct Status {
+pub(crate) struct Status {
     pub target: String,
 }
 
@@ -91,7 +91,7 @@ impl Request for Status {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request_id: RequestId,

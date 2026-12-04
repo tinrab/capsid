@@ -11,7 +11,7 @@ use std::{
 use capsid_client::Attachment;
 use capsid_host::{diagnostic, net};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RuntimeMode, api::route,
+    AttemptId, Instance, ProcessIdentity, RuntimeMode, api::route,
     cluster::WorkerSession,
 };
 use capsid_protocol::{

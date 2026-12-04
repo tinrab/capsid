@@ -17,7 +17,7 @@ fn visible(caller: &Caller, project: &Project) -> Result<()> {
     }
 }
 
-pub struct List {
+pub(crate) struct List {
     pub caller: Caller,
 }
 
@@ -31,7 +31,7 @@ impl Request for List {
     }
 }
 
-pub struct Inspect {
+pub(crate) struct Inspect {
     pub caller: Caller,
 
     pub target: String,
@@ -51,7 +51,7 @@ impl Request for Inspect {
     }
 }
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: CreateRequest,
 }
 
@@ -67,7 +67,7 @@ impl Request for Create {
     }
 }
 
-pub struct Update {
+pub(crate) struct Update {
     pub target: String,
 
     pub update: UpdateRequest,
@@ -81,7 +81,7 @@ impl Request for Update {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 }
 
@@ -93,7 +93,7 @@ impl Request for Remove {
     }
 }
 
-pub struct Identify {
+pub(crate) struct Identify {
     pub caller: Caller,
 }
 

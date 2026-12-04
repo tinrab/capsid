@@ -18,12 +18,12 @@ const MAX_TRANSFERS: usize = 4096;
 // that names the same transfer ID is refused, so it cannot publish or consume
 // uploads it did not make.
 #[derive(Default)]
-pub struct Transfers {
+pub(crate) struct Transfers {
     owners: Mutex<HashMap<TransferId, (Principal, Instant)>>,
 }
 
 impl Transfers {
-    pub fn claim(&self, transfer: TransferId, principal: &Principal) -> Result<()> {
+    pub(crate) fn claim(&self, transfer: TransferId, principal: &Principal) -> Result<()> {
         self.claim_at(transfer, principal, Instant::now())
     }
 

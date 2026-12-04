@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Operations, listener::Listener};
 use capsid_attachment::{Broker, Operation, Target, direct::{Delegation, Held}};
 use crate::{ConfigurePeer, initialize};
-use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership, relay};
+use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
 use capsid_controller::ExecutionHandle;
 use capsid_cluster_registry::Registry;
 use capsid_membership::{p2p, peers};

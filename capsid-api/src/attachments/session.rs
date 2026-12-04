@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 
 const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub async fn attach_session(
+pub(crate) async fn attach_session(
     state: &ApiState,
     selection: Selection,
     exec: RequestId,

@@ -8,7 +8,7 @@ use capsid_workspace_host::data::{self, Plan};
 use capsid_attachment::workspace::Source;
 use capsid_error::Result;
 
-pub struct DataPlan {
+pub(crate) struct DataPlan {
     pub source: Source,
 }
 
@@ -20,7 +20,7 @@ impl Request for DataPlan {
     }
 }
 
-pub struct DataCheck {
+pub(crate) struct DataCheck {
     pub source: Source,
 }
 
@@ -33,7 +33,7 @@ impl Request for DataCheck {
     }
 }
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: CreateRequest,
 }
 
@@ -49,7 +49,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Workspace>;
@@ -59,7 +59,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -71,7 +71,7 @@ impl Request for Get {
     }
 }
 
-pub struct Attach {
+pub(crate) struct Attach {
     pub target: String,
 
     pub request: AttachRequest,
@@ -93,7 +93,7 @@ impl Request for Attach {
     }
 }
 
-pub struct GetAttachment {
+pub(crate) struct GetAttachment {
     pub id: WorkspaceAttachmentId,
 }
 
@@ -105,7 +105,7 @@ impl Request for GetAttachment {
     }
 }
 
-pub struct Detach {
+pub(crate) struct Detach {
     pub id: WorkspaceAttachmentId,
 
     pub request: DetachRequest,
@@ -123,7 +123,7 @@ impl Request for Detach {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request_id: RequestId,

@@ -31,7 +31,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const IDENTITY_POLL: Duration = Duration::from_secs(2);
 
 // A TLS connection that holds its slot until it closes.
-pub struct Connection {
+pub(crate) struct Connection {
     stream: TlsStream<TcpStream>,
     _permit: OwnedSemaphorePermit,
 }
@@ -66,7 +66,7 @@ impl AsyncWrite for Connection {
 
 // Accepts TCP connections and finishes their TLS handshakes off the accept
 // loop, so a slow client cannot hold up the others.
-pub struct Listener {
+pub(crate) struct Listener {
     address: SocketAddr,
     connections: mpsc::Receiver<(Connection, SocketAddr)>,
     accepting: JoinHandle<()>,
@@ -79,7 +79,7 @@ impl Drop for Listener {
 }
 
 impl Listener {
-    pub async fn bind(address: SocketAddr, identity: &Identity) -> Result<Self> {
+    pub(crate) async fn bind(address: SocketAddr, identity: &Identity) -> Result<Self> {
         let config = capsid_identity::api_server(identity, UnixMillis::now())?;
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind(address).await?;
@@ -158,7 +158,7 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, List
 
 // Waits until this node holds the controller identity that signs the API
 // certificate, which happens when it initializes or joins a cluster.
-pub async fn identity(root: &Path) -> Identity {
+pub(crate) async fn identity(root: &Path) -> Identity {
     let root = PathBuf::from(root);
     loop {
         match Identity::load_if_present(&root) {

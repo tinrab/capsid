@@ -1,6 +1,5 @@
 use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 
-use ipnet::Ipv4Net;
 use serde::Deserialize;
 
 use capsid_attempt::network::BLOCKED;
@@ -86,7 +85,7 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
 }
 
 
-pub struct Node<'a> {
+pub(crate) struct Node<'a> {
     pub table: &'a str,
     pub owner: &'a str,
     pub interface: &'a str,
@@ -96,7 +95,7 @@ pub struct Node<'a> {
 }
 
 impl Node<'_> {
-    pub fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         let peer = self.peer.to_string();
         let body = render(
             NODE,
@@ -113,7 +112,7 @@ impl Node<'_> {
     }
 }
 
-pub struct Instance<'a> {
+pub(crate) struct Instance<'a> {
     pub public: bool,
     pub proxy: bool,
     pub services: bool,
@@ -121,7 +120,7 @@ pub struct Instance<'a> {
 }
 
 impl Instance<'_> {
-    pub fn render(&self) -> Result<String> {
+    pub(crate) fn render(&self) -> Result<String> {
         let budget = Budget::load()?;
         let mut parts = Vec::new();
         if self.public {
@@ -148,7 +147,7 @@ impl Instance<'_> {
     }
 }
 
-pub fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String {
+pub(crate) fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String {
     render(
         PROTECTION,
         &[("TABLE", table), ("PROTECTED", &elements(protected))],

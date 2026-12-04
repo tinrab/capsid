@@ -161,7 +161,7 @@ fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
+pub(crate) fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
     state.join("instances").join(config.instance.to_string())
 }
 
@@ -199,7 +199,7 @@ fn format_private_disk(
     Ok(())
 }
 
-pub struct Status {
+pub(crate) struct Status {
     path: PathBuf,
     pub snapshot: Snapshot,
 }
@@ -225,11 +225,11 @@ impl Status {
         Ok(status)
     }
 
-    pub fn write(&self) -> Result<()> {
+    pub(crate) fn write(&self) -> Result<()> {
         Ok(capsid_host::atomic_json(&self.path, &self.snapshot)?)
     }
 
-    pub fn publish(&self, publications: &mut TcpPorts) -> Result<()> {
+    pub(crate) fn publish(&self, publications: &mut TcpPorts) -> Result<()> {
         if matches!(
             self.snapshot.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -239,7 +239,7 @@ impl Status {
         self.write()
     }
 
-    pub fn observe(&mut self, observed: ObservedState) {
+    pub(crate) fn observe(&mut self, observed: ObservedState) {
         self.snapshot.observed = observed;
     }
 
@@ -269,7 +269,7 @@ impl Status {
     }
 }
 
-pub struct Attempt<'a> {
+pub(crate) struct Attempt<'a> {
     pub state: &'a Path,
     pub directory: &'a AttemptDir,
     pub config: &'a SupervisorConfig,
@@ -288,11 +288,11 @@ struct Launched {
 }
 
 impl Attempt<'_> {
-    pub fn id(&self) -> AttemptId {
+    pub(crate) fn id(&self) -> AttemptId {
         self.config.attempt
     }
 
-    pub fn stop_requested(&self) -> bool {
+    pub(crate) fn stop_requested(&self) -> bool {
         self.directory.stop().exists()
     }
 

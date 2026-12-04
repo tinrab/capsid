@@ -18,7 +18,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub async fn abandon(state: &ApiState, id: AttemptId) {
+pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
     let dispose = DisposeManagement {
         attempt: id,
         disposal: management::Disposal::Release,
@@ -28,7 +28,7 @@ pub async fn abandon(state: &ApiState, id: AttemptId) {
     }
 }
 
-pub async fn relay(
+pub(crate) async fn relay(
     state: ApiState,
     id: AttemptId,
     staging: PathBuf,

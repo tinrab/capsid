@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     future, io,
-    net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
     pin::Pin,
@@ -36,7 +35,6 @@ use tokio::{
 };
 
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
-use crate::ingress;
 use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
 use capsid_cluster_protocol::{DATA_PROTOCOL, RelayConnectivity, Route};
 use capsid_error::{Error, Result};

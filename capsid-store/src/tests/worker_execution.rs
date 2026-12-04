@@ -5,7 +5,6 @@ use capsid_database::StoreError;
 use capsid_model::{
     Attempt, AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, OperationId,
     RequestId, StartupStage, WorkspaceAttachmentId,
-    checkpoint::State,
     execution::{Command, Delivery, Observation},
     logs::RetainedLog,
     versions,

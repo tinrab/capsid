@@ -7,7 +7,7 @@ use capsid_controller::{Context, Request};
 use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_error::Result;
 
-pub struct Create {
+pub(crate) struct Create {
     pub request_id: RequestId,
     pub spec: Valid<capsid_model::ledger::Spec>,
 }
@@ -24,7 +24,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Ledger>;
@@ -34,7 +34,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -46,7 +46,7 @@ impl Request for Get {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request_id: RequestId,
@@ -64,7 +64,7 @@ impl Request for Remove {
     }
 }
 
-pub struct Append {
+pub(crate) struct Append {
     pub target: String,
 
     pub request: AppendRequest,
@@ -83,7 +83,7 @@ impl Request for Append {
     }
 }
 
-pub struct Read {
+pub(crate) struct Read {
     pub target: String,
 
     pub query: Query,
@@ -98,7 +98,7 @@ impl Request for Read {
     }
 }
 
-pub struct Snapshot {
+pub(crate) struct Snapshot {
     pub target: String,
 
     pub request: SnapshotRequest,
@@ -120,7 +120,7 @@ impl Request for Snapshot {
     }
 }
 
-pub struct Guest {
+pub(crate) struct Guest {
     pub call: GuestCall,
 }
 

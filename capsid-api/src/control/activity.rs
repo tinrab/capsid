@@ -8,7 +8,7 @@ use crate::tokens::Caller;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
-pub struct Record {
+pub(crate) struct Record {
     pub entry: Entry,
 }
 
@@ -25,7 +25,7 @@ impl Request for Record {
     }
 }
 
-pub struct List {
+pub(crate) struct List {
     pub caller: Caller,
 
     pub query: Query,

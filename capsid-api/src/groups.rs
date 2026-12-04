@@ -12,7 +12,7 @@ use capsid_model::{
 use super::{ApiState, control::groups as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Inspection>> {
@@ -25,18 +25,18 @@ pub async fn create(
         .map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Group>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Group>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn submit(
+pub(crate) async fn submit(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
@@ -51,7 +51,7 @@ pub async fn submit(
         .map(Json)
 }
 
-pub async fn cancel(
+pub(crate) async fn cancel(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -62,7 +62,7 @@ pub async fn cancel(
         .map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -73,7 +73,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::JOB_GROUPS, get(list).post(create))
         .route(route::JOB_GROUP, get(inspect))

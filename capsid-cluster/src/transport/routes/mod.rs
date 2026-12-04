@@ -26,10 +26,9 @@ use capsid_fault as fault;
 use capsid_model::versions;
 
 use capsid_cluster_protocol::{Enrollment, Renewal, sessions::{Connect, Disconnect, Heartbeat}};
-use crate::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority};
+use crate::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}};
 use capsid_guest_gateway::calls;
 use capsid_guest_gateway::{attach, decide_waiting};
-use capsid_proxy::relay;
 use capsid_controller as controller;
 use capsid_cluster_registry::Registry;
 use capsid_membership::peers;
@@ -46,7 +45,7 @@ impl AsRef<[u8]> for SecretBytes {
     }
 }
 
-pub async fn handle(
+pub(super) async fn handle(
     request: Request<Incoming>,
     peer: Option<PeerDigest>,
     context: Context,

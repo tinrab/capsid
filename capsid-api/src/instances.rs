@@ -49,7 +49,7 @@ const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
 
-pub async fn health(state: ApiState) -> Json<Health> {
+pub(crate) async fn health(state: ApiState) -> Json<Health> {
     Json(Health {
         api_version: VERSION,
         mode: state.mode,
@@ -61,7 +61,7 @@ pub async fn health(state: ApiState) -> Json<Health> {
     })
 }
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     headers: HeaderMap,
     Json(request): Json<CreateRequest>,
@@ -75,7 +75,7 @@ pub async fn create(
         .map(Json)
 }
 
-pub async fn run_status(
+pub(crate) async fn run_status(
     state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<RunResponse>> {
@@ -85,7 +85,7 @@ pub async fn run_status(
         .map(Json)
 }
 
-pub async fn cancel_run(
+pub(crate) async fn cancel_run(
     state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<RunIntent>> {
@@ -95,29 +95,29 @@ pub async fn cancel_run(
         .map(Json)
 }
 
-pub async fn run(
+pub(crate) async fn run(
     state: ApiState,
     Json(request): Json<RunRequest>,
 ) -> Result<Json<RunResponse>> {
     state.call(control::Run { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Instance>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
+pub(crate) async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn operation(
+pub(crate) async fn operation(
     state: ApiState,
     Path(id): Path<OperationId>,
 ) -> Result<Json<Operation>> {
     state.call(control::GetOperation { id }).await.map(Json)
 }
 
-pub async fn stop(
+pub(crate) async fn stop(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
@@ -132,7 +132,7 @@ pub async fn stop(
         .map(Json)
 }
 
-pub async fn start(
+pub(crate) async fn start(
     state: ApiState,
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
@@ -160,14 +160,14 @@ pub async fn start(
     }
 }
 
-pub async fn attempts(
+pub(crate) async fn attempts(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<Attempt>>> {
     state.call(control::Attempts { target }).await.map(Json)
 }
 
-pub async fn attempt(
+pub(crate) async fn attempt(
     state: ApiState,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Attempt>> {
@@ -177,7 +177,7 @@ pub async fn attempt(
         .map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
@@ -192,7 +192,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn exec(
+pub(crate) async fn exec(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -247,7 +247,7 @@ async fn deliver_bundles(
     .await?
 }
 
-pub async fn exec_session(
+pub(crate) async fn exec_session(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -283,13 +283,13 @@ fn reject_internal(request: RequestId) -> Result<()> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SessionQuery {
+pub(crate) struct SessionQuery {
     attempt: Option<AttemptId>,
     #[serde(default)]
     offset: u64,
 }
 
-pub async fn session_attach(
+pub(crate) async fn session_attach(
     state: ApiState,
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path((target, id)): Path<(String, RequestId)>,
@@ -304,7 +304,7 @@ pub async fn session_attach(
     attachments::attach_session(&state, selection, id, query.offset, client, permit).await
 }
 
-pub async fn copy_files(
+pub(crate) async fn copy_files(
     state: ApiState,
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path(target): Path<String>,
@@ -330,13 +330,13 @@ pub async fn copy_files(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StatusQuery {
+pub(crate) struct StatusQuery {
     attempt: Option<AttemptId>,
     #[serde(default)]
     wait_ms: u64,
 }
 
-pub async fn exec_status(
+pub(crate) async fn exec_status(
     state: ApiState,
     Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
@@ -395,7 +395,7 @@ pub async fn exec_status(
 }
 
 #[derive(Deserialize)]
-pub struct LogQuery {
+pub(crate) struct LogQuery {
     #[serde(default)]
     offset: u64,
     #[serde(default)]
@@ -403,7 +403,7 @@ pub struct LogQuery {
     attempt: Option<AttemptId>,
 }
 
-pub async fn logs(
+pub(crate) async fn logs(
     state: ApiState,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -475,11 +475,11 @@ pub async fn logs(
 }
 
 #[derive(Deserialize)]
-pub struct ResultQuery {
+pub(crate) struct ResultQuery {
     attempt: Option<AttemptId>,
 }
 
-pub async fn result(
+pub(crate) async fn result(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<ResultQuery>,
@@ -558,7 +558,7 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
     }
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::HEALTH, get(health))
         .route(route::INSTANCES, post(create).get(list))

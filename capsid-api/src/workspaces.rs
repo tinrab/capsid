@@ -22,25 +22,25 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Workspace>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Workspace>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workspace>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn attach(
+pub(crate) async fn attach(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<AttachRequest>,
@@ -51,14 +51,14 @@ pub async fn attach(
         .map(Json)
 }
 
-pub async fn attachment(
+pub(crate) async fn attachment(
     state: ApiState,
     Path(id): Path<WorkspaceAttachmentId>,
 ) -> Result<Json<Attachment>> {
     state.call(control::GetAttachment { id }).await.map(Json)
 }
 
-pub async fn detach(
+pub(crate) async fn detach(
     state: ApiState,
     Path(id): Path<WorkspaceAttachmentId>,
     Json(request): Json<DetachRequest>,
@@ -66,7 +66,7 @@ pub async fn detach(
     state.call(control::Detach { id, request }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -80,7 +80,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn data(state: ApiState, mut request: axum::extract::Request) -> Result<Response> {
+pub(crate) async fn data(state: ApiState, mut request: axum::extract::Request) -> Result<Response> {
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
     let body = axum::body::to_bytes(request.into_body(), 4096).await?;
@@ -113,7 +113,7 @@ pub async fn data(state: ApiState, mut request: axum::extract::Request) -> Resul
     Ok(switching_protocols(data::PROTOCOL))
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::WORKSPACE_DATA, post(data))
         .route(route::WORKSPACES, get(list).post(create))

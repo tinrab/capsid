@@ -9,7 +9,6 @@ use capsid_model::{
 use capsid_authority::Authority;
 use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
 
-use capsid_proxy::relay::*;
 use capsid_cluster_registry::relay::*;
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::testing::Cluster;

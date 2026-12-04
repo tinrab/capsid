@@ -97,7 +97,7 @@ struct CommandStatus {
     command: ChildCommand,
 }
 
-pub fn router(context: Arc<Context>) -> Router {
+pub(super) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
         .route("/result", post(result))

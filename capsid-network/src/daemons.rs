@@ -17,7 +17,7 @@ use super::lease::LeaseRecord;
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
 
-pub const POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
@@ -73,7 +73,7 @@ impl Kind {
 
 // A `capsid internal network-*` child of the supervisor with its captured log.
 // Dropping a daemon kills it; a supervisor never detaches its children.
-pub struct Daemon {
+pub(crate) struct Daemon {
     kind: Kind,
     child: Child,
     log: Option<JoinHandle<capsid_host::Result<()>>>,
@@ -82,7 +82,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    pub fn spawn(
+    pub(crate) fn spawn(
         root: &Path,
         directory: &AttemptDir,
         attempt: AttemptId,
@@ -114,12 +114,12 @@ impl Daemon {
         })
     }
 
-    pub fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> Kind {
         self.kind
     }
 
     // Fails with the tail of the helper's log once it has exited.
-    pub fn check(&mut self) -> Result<()> {
+    pub(crate) fn check(&mut self) -> Result<()> {
         if self.child.try_wait()?.is_none() {
             return Ok(());
         }
@@ -139,13 +139,13 @@ impl Daemon {
         )))
     }
 
-    pub fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
+    pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
         Ok(capsid_host::poll_until(timeout, POLL_INTERVAL, || {
             self.child.try_wait()
         })?)
     }
 
-    pub fn stop(mut self) -> Result<()> {
+    pub(crate) fn stop(mut self) -> Result<()> {
         if self.child.try_wait()?.is_none() {
             self.child.kill()?;
         }
@@ -183,7 +183,7 @@ fn abandon(mut child: Child, error: Error) -> Error {
     error
 }
 
-pub fn listening(address: &str) -> Result<bool> {
+pub(crate) fn listening(address: &str) -> Result<bool> {
     let address: SocketAddr = address
         .parse()
         .map_err(|error| Error::internal("invalid helper address").with_source(error))?;
@@ -209,7 +209,7 @@ pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
     Ok(lease)
 }
 
-pub fn namespace(path: &str) -> Result<u64> {
+pub(crate) fn namespace(path: &str) -> Result<u64> {
     Ok(File::open(path)?.metadata()?.ino())
 }
 

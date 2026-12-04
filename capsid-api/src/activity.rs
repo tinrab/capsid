@@ -26,7 +26,7 @@ tokio::task_local! {
     static REQUEST_ID: Cell<Option<RequestId>>;
 }
 
-pub fn note_request(id: RequestId) {
+pub(crate) fn note_request(id: RequestId) {
     let _ = REQUEST_ID.try_with(|noted| noted.set(Some(id)));
 }
 
@@ -35,7 +35,7 @@ async fn list(state: ApiState, Query(query): Query<activity::Query>) -> Result<J
     state.call(control::List { caller, query }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new().route(route::ACTIVITY, get(list))
 }
 
@@ -80,7 +80,7 @@ fn entry(caller: &Caller, method: &Method, answered: Answered) -> Entry {
 
 // Records a mutating request once it is answered. Recording goes through the
 // control queue without waiting, so it never delays or fails the request.
-pub async fn record(state: ApiState, request: Request, next: Next) -> Response {
+pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Response {
     observe(request, next, |entry| {
         if let Err(error) = state.controller.send(control::Record { entry }) {
             capsid_host::diagnostic_warning!("API activity was not recorded: {error}");

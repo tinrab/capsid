@@ -40,7 +40,7 @@ pub trait Request: Send + Sized + 'static {
 
 // The actor clears the scope after every job, so the controller's own loops see
 // every project.
-pub fn job<R: Request>(
+pub(crate) fn job<R: Request>(
     scope: Option<ProjectId>,
     actor: Option<Principal>,
     request: R,

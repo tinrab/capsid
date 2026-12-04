@@ -10,8 +10,8 @@ use capsid_model::{
 
 use crate::controller::dispatch::*;
 use capsid_authority::Authority;
-use crate::{Database, NewInstance, testing::{self, Result, small_spec, valid_name}};
-use capsid_database::schema;
+use crate::{NewInstance, testing::{self, Result, small_spec, valid_name}};
+use capsid_database::schema::{self, Database};
 
 #[test]
 fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {

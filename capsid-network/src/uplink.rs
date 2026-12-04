@@ -16,7 +16,7 @@ const GUEST_LINK: &str = "uplink0";
 
 // Connects the new namespace to the node through a veth pair and installs the
 // node-side table for it. Returns the node addresses the instance must not reach.
-pub fn attach(
+pub(crate) fn attach(
     record: &mut LeaseRecord,
     directory: &AttemptDir,
     parent: &File,

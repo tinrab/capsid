@@ -4,7 +4,7 @@ use capsid_protocol::ContentDigest;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
-pub struct Record {
+pub(crate) struct Record {
     pub bundle: Bundle,
 }
 
@@ -17,7 +17,7 @@ impl Request for Record {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Bundle>;
@@ -27,7 +27,7 @@ impl Request for List {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub id: ContentDigest,
 }
 

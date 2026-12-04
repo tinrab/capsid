@@ -10,7 +10,7 @@ use rusqlite::{Connection, ToSql, params};
 use serde::de::DeserializeOwned;
 
 // A record the controller finds by ID or by name within a project.
-pub trait Named: DeserializeOwned {
+pub(crate) trait Named: DeserializeOwned {
     type Id: FromStr + ToSql + Display;
 
     const RESOURCE: Resource;
@@ -20,7 +20,7 @@ pub trait Named: DeserializeOwned {
     const BY_NAME: &'static str;
 }
 
-pub fn get_named<T: Named>(
+pub(crate) fn get_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: &Target<T::Id>,
@@ -39,7 +39,7 @@ pub fn get_named<T: Named>(
     }
 }
 
-pub fn find_named<T: Named>(
+pub(crate) fn find_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<T::Id>>,
@@ -50,13 +50,13 @@ pub fn find_named<T: Named>(
 }
 
 // By ID in every project, for the controller's own loops.
-pub fn get_id<T: Named>(
+pub(crate) fn get_id<T: Named>(
     connection: &Connection,
     id: &T::Id,
 ) -> Result<Option<T>, StoreError> {
     get(connection, T::BY_ID, params![id, Option::<ProjectId>::None])
 }
 
-pub fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T, StoreError> {
+pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T, StoreError> {
     get_id(connection, id)?.ok_or_else(|| StoreError::not_found(T::RESOURCE, id.to_string()))
 }

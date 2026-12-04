@@ -1,8 +1,7 @@
 use std::{
     fs,
-    io::{self, Read},
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::Path,
 
     thread,
     time::{Duration, Instant},
@@ -40,7 +39,7 @@ const LOG_CATCH_UP: Duration = Duration::from_millis(200);
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
 const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_secs(300);
 
-pub fn supervise_files(
+pub(crate) fn supervise_files(
     attempt: &mut Attempt<'_>,
     child: &mut Process,
     expires_ms: u64,
@@ -144,7 +143,7 @@ fn enable_file_management(channel: &Channel, config: &SupervisorConfig) -> Resul
     }
 }
 
-pub struct Monitor<'a, 'b> {
+pub(crate) struct Monitor<'a, 'b> {
     attempt: &'a mut Attempt<'b>,
     root: &'a Path,
     child: &'a mut Process,
@@ -168,7 +167,7 @@ pub struct Monitor<'a, 'b> {
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
-    pub fn create(
+    pub(crate) fn create(
         attempt: &'a mut Attempt<'b>,
         root: &'a Path,
         child: &'a mut Process,
@@ -206,7 +205,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         })
     }
 
-    pub fn run(mut self) -> Result<()> {
+    pub(crate) fn run(mut self) -> Result<()> {
         let identity = match capsid_host::process_identity(self.child.id()) {
             Ok(identity) => identity,
             Err(error) => {

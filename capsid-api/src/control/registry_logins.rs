@@ -3,7 +3,7 @@ use capsid_model::api::{RegistryLogin, RegistryLogout};
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
-pub struct Put {
+pub(crate) struct Put {
     pub login: RegistryLogin,
 }
 
@@ -16,7 +16,7 @@ impl Request for Put {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<RegistryLogin>;
@@ -26,7 +26,7 @@ impl Request for List {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub registry: String,
 }
 

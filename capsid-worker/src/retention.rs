@@ -15,7 +15,7 @@ use capsid_attempt::{ProcessState, Snapshot};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
+pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
 pub fn admit_metadata(root: &Path) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
@@ -146,7 +146,7 @@ mod tests {
     use capsid_vmm::{Drivers, Firecracker};
 
     use super::*;
-    use capsid_supervisor as supervisor;
+    
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
     use crate::WorkerConfig;

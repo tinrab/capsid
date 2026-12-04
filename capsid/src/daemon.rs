@@ -7,7 +7,7 @@ use std::{
 
 use capsid_identity::Connectivity;
 use capsid_cluster as cluster;
-use capsid_daemon::{daemon, internal};
+use capsid_daemon::daemon;
 use capsid_worker::Host;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
 use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};

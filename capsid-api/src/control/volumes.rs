@@ -11,14 +11,13 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 use capsid_placement::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
 
-use capsid_cluster as cluster;
 use capsid_relocation as relocation;
 use capsid_controller::{Context, Request};
 use capsid_volume as volume;
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: CreateRequest,
 }
 
@@ -100,7 +99,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Volume>;
@@ -110,7 +109,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -140,7 +139,7 @@ impl Request for Get {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request_id: RequestId,
@@ -165,7 +164,7 @@ impl Request for Remove {
     }
 }
 
-pub struct Move {
+pub(crate) struct Move {
     pub target: String,
 
     pub request: MoveRequest,
@@ -202,7 +201,7 @@ impl Request for Move {
     }
 }
 
-pub struct CreateBackup {
+pub(crate) struct CreateBackup {
     pub target: String,
 
     pub request: backup::CreateRequest,
@@ -220,7 +219,7 @@ impl Request for CreateBackup {
     }
 }
 
-pub struct ListBackups {
+pub(crate) struct ListBackups {
     pub volume: Option<String>,
 }
 
@@ -237,7 +236,7 @@ impl Request for ListBackups {
     }
 }
 
-pub struct GetBackup {
+pub(crate) struct GetBackup {
     pub target: String,
 }
 
@@ -249,7 +248,7 @@ impl Request for GetBackup {
     }
 }
 
-pub struct RemoveBackup {
+pub(crate) struct RemoveBackup {
     pub target: String,
 
     pub request_id: RequestId,
@@ -267,7 +266,7 @@ impl Request for RemoveBackup {
     }
 }
 
-pub struct SetPolicy {
+pub(crate) struct SetPolicy {
     pub target: String,
 
     pub request: PolicyRequest,
@@ -286,7 +285,7 @@ impl Request for SetPolicy {
     }
 }
 
-pub struct Restore {
+pub(crate) struct Restore {
     pub target: String,
 
     pub request: RestoreRequest,

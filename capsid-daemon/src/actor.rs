@@ -14,15 +14,13 @@ use capsid_guest_gateway::children;
 use capsid_workload::{self as workload, pool};
 use capsid_job::{self as job, runs};
 use capsid_workspace_host as workspace;
-use capsid_worker::management;
 use capsid_preparation::{pruning, pull};
-use capsid_template as template;
 use capsid_volume as volume;
 use capsid_error::{Error, Result};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
-pub struct Actor {
+pub(crate) struct Actor {
     pub core: Core,
     pub publishers: workload::Publishers,
     pub volumes: volume::Controller,
@@ -40,7 +38,7 @@ fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
 }
 
 impl Actor {
-    pub fn run(mut self, receiver: mpsc::Receiver<Job>) {
+    pub(crate) fn run(mut self, receiver: mpsc::Receiver<Job>) {
         let mut reconciled = Instant::now();
         loop {
             match receiver.recv_timeout(RECONCILE_INTERVAL) {

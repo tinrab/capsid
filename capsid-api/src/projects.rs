@@ -82,7 +82,7 @@ async fn revoke_token(state: ApiState, Path(target): Path<String>) -> Result<Jso
     state.call(RevokeToken { caller, target }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::PROJECTS, get(list).post(create))
         .route(route::PROJECT, get(inspect).post(update))

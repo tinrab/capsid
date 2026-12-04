@@ -14,7 +14,7 @@ use ipnet::Ipv4Net;
 use super::command::{self, Namespace, Route};
 use capsid_error::{Error, Result};
 
-pub const SLOTS: u16 = 16384;
+pub(crate) const SLOTS: u16 = 16384;
 
 const LEASE_NETWORK: Ipv4Addr = Ipv4Addr::new(100, 127, 0, 0);
 const SUBNET_PREFIX: u8 = 30;
@@ -22,14 +22,14 @@ const LEASE_SET: &str = "lease4";
 const PROTECTED_SET: &str = "protected4";
 const TABLE_PREFIX: &str = "capsid_";
 
-pub fn address(slot: u16, suffix: u8) -> Ipv4Addr {
+pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {
     let offset = u32::from(slot) * 4 + u32::from(suffix);
     Ipv4Addr::from(u32::from(LEASE_NETWORK) + offset)
 }
 
 // A /30 in 100.127.0.0/16, held by an abstract socket for as long as the
 // supervisor lives.
-pub struct Slot {
+pub(crate) struct Slot {
     pub number: u16,
     pub reservation: UnixListener,
 }
@@ -37,7 +37,7 @@ pub struct Slot {
 // Starts at a slot derived from the attempt and takes the first free one.
 // With an uplink, the slot's subnet must not overlap a node route or a table
 // that another lease still pins.
-pub fn reserve(attempt: AttemptId, uplink: bool) -> Result<Slot> {
+pub(crate) fn reserve(attempt: AttemptId, uplink: bool) -> Result<Slot> {
     let occupied = if uplink {
         occupied_subnets()?
     } else {

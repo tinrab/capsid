@@ -21,7 +21,7 @@ use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub(crate) struct Config {
     pub version: u32,
     pub workload: WorkloadId,
     pub ports: Vec<PublishedPort>,
@@ -35,11 +35,11 @@ struct Stop {
     workload: WorkloadId,
 }
 
-pub fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
+pub(crate) fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
     Snapshot::read(&root.publisher(id).status(), id).ignore_not_found()
 }
 
-pub fn alive(snapshot: &Snapshot) -> Result<bool> {
+pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
     Ok(snapshot.host_boot_id == capsid_host::boot_id()?
         && capsid_host::process_is_live(&snapshot.process)?)
 }

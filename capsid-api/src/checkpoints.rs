@@ -12,25 +12,25 @@ use capsid_model::{
 use super::{ApiState, control::checkpoints as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn restore(
+pub(crate) async fn restore(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -41,7 +41,7 @@ pub async fn restore(
         .map(Json)
 }
 
-pub async fn fork(
+pub(crate) async fn fork(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ForkRequest>,
@@ -52,7 +52,7 @@ pub async fn fork(
         .map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -63,14 +63,14 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn export(
+pub(crate) async fn export(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Checkpoint>> {
     state.call(control::Export { target }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::CHECKPOINTS, get(list).post(create))
         .route(route::CHECKPOINT, get(inspect))

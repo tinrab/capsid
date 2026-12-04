@@ -12,7 +12,7 @@ use super::{Blocked, waiting};
 use capsid_error::Error;
 use capsid_publication as publication;
 
-pub fn observe(
+pub(super) fn observe(
     root: &Path,
     store: &ControllerStore,
     workload: &Workload,

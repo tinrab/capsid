@@ -11,6 +11,8 @@ use capsid_model::{
 use capsid_store::{NewInstance, testing::{spec, valid_name}};
 use capsid_placement::node::{Capability, Capacity};
 
+use capsid_model::cluster::WorkerSession;
+
 use super::*;
 use crate::testing::Cluster;
 

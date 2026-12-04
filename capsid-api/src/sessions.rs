@@ -15,12 +15,12 @@ const DEFAULT_PROJECT_SESSIONS: u64 = (capsid_protocol::session::MAX_ACTIVE / 2)
 
 // Open exec, TCP, copy, and upload sessions per project on this daemon.
 #[derive(Default)]
-pub struct Sessions {
+pub(crate) struct Sessions {
     open: Mutex<HashMap<ProjectId, u64>>,
 }
 
 impl Sessions {
-    pub fn open(&self, project: ProjectId) -> u64 {
+    pub(crate) fn open(&self, project: ProjectId) -> u64 {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         open.get(&project).copied().unwrap_or(0)
     }
@@ -62,13 +62,13 @@ impl Drop for Slot {
 }
 
 // A session's place in the daemon-wide limit and in its project's.
-pub struct Permit {
+pub(crate) struct Permit {
     _global: OwnedSemaphorePermit,
     _project: Option<Slot>,
 }
 
 impl ApiState {
-    pub fn session(&self, global: &Arc<Semaphore>, what: &str) -> Result<Permit> {
+    pub(crate) fn session(&self, global: &Arc<Semaphore>, what: &str) -> Result<Permit> {
         let global = Arc::clone(global)
             .try_acquire_owned()
             .map_err(|_| Error::busy(format!("{what} limit reached")))?;

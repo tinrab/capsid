@@ -7,26 +7,26 @@ use tokio_util::sync::CancellationToken;
 use capsid_error::{Error, Result};
 
 // One worker-side loop that polls the controller for the current session.
-pub trait SessionWork<S>: Send + 'static {
+pub(crate) trait SessionWork<S>: Send + 'static {
     fn poll(&mut self, session: S) -> impl Future<Output = ()> + Send;
 
     // Abandons work that belongs to a previous session.
     fn reset(&mut self) -> impl Future<Output = ()> + Send;
 }
 
-pub struct SessionPoller<S> {
+pub(crate) struct SessionPoller<S> {
     session: watch::Sender<Option<S>>,
     task: ServiceTask<Error>,
 }
 
 impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {
-    pub fn start(name: &'static str, interval: Duration, work: impl SessionWork<S>) -> Self {
+    pub(crate) fn start(name: &'static str, interval: Duration, work: impl SessionWork<S>) -> Self {
         let (session, current) = watch::channel(None);
         let task = ServiceTask::spawn(name, move |stop| run(work, current, interval, stop));
         Self { session, task }
     }
 
-    pub fn update(&self, session: Option<S>) {
+    pub(crate) fn update(&self, session: Option<S>) {
         self.session.send_if_modified(|old| {
             let changed = *old != session;
             *old = session;
@@ -34,11 +34,11 @@ impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {
         });
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<Option<S>> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Option<S>> {
         self.session.subscribe()
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.task.shutdown().await
     }
 }

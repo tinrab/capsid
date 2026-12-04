@@ -13,7 +13,6 @@ use capsid_authority::Authority;
 use capsid_placement::node::Ingress;
 
 use capsid_proxy::ingress::{credentials::{IngressGrant, path}, *};
-use crate::ingress_server::*;
 use crate::initialize;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

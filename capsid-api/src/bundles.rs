@@ -21,7 +21,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 // The snapshot stream carries each entry's path and metadata beside its bytes.
 const MAX_STREAM_BYTES: usize = MAX_BYTES as usize + 16 * 1024 * 1024;
 
-pub async fn push(
+pub(crate) async fn push(
     state: ApiState,
     Path(id): Path<ContentDigest>,
     body: Body,
@@ -39,12 +39,12 @@ pub async fn push(
     .await?
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
     state.call(control::List).await.map(Json)
 }
 
 // Other controllers delete their copies when their sweep finds no record.
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(id): Path<ContentDigest>,
 ) -> Result<Json<ContentDigest>> {
@@ -57,7 +57,7 @@ pub async fn remove(
     Ok(Json(id))
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::BUNDLES, get(list))
         .route(route::BUNDLE, put(push))

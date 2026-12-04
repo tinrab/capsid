@@ -2,10 +2,7 @@ use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_host::net::hop;
-use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    workspace::{self, DetachMode, Grant, Intent, MountState},
-};
+use capsid_model::NodeId;
 use capsid_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use capsid_store::ControllerStore;
 use capsid_placement::node::Capability;

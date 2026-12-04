@@ -6,7 +6,7 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_host::net::{self, read_frame};
-use capsid_identity::{PeerDigest, ScopedGrant};
+use capsid_identity::PeerDigest;
 use capsid_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use capsid_attachment::direct::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
 use capsid_attachment::{Operation, Ticket};
-use crate::{transport, enrolled::ManagementHandle};
+use crate::enrolled::ManagementHandle;
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};

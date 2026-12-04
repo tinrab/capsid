@@ -1,23 +1,22 @@
 use std::{
     collections::BTreeMap,
-    error::Error as StdError,
     fs::{self, File},
     io,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use capsid_client::Client;
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
 use capsid_model::{
-    ARCHITECTURE, Category, InstanceSpec, RunSpec, Runtime, validate_process_input,
+    ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_process_input,
     validate_secret_bindings,
 };
-use capsid_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounded};
-use capsid_vmm::{Artifact, ArtifactError, ContainerImage, ManagementRuntime};
+use capsid_protocol::{ContentDigest, read_bounded};
+use capsid_vmm::{Artifact, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 
-use capsid_error::{self as error, ImageError, io_category};
+use capsid_error::{self as error, ImageError};
 use crate::{ManifestSpec, ObjectSpec, Writer};
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
@@ -497,6 +496,10 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use capsid_vmm::ArtifactError;
+
     use super::*;
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

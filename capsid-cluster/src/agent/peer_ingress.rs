@@ -14,8 +14,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 
-use capsid_attachment::direct;
-use capsid_membership::{p2p::Network, peers};
+use capsid_membership::p2p::Network;
 use crate::ingress_server;
 use capsid_membership::p2p::with_authority;
 use capsid_model::cluster::Role;
@@ -23,13 +22,13 @@ use capsid_error::{Error, Result};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
-pub struct PeerIngress {
+pub(super) struct PeerIngress {
     peer: PeerId,
     task: ServiceTask<Error>,
 }
 
 impl PeerIngress {
-    pub fn start(
+    pub(super) fn start(
         root: PathBuf,
         mut network: Network,
         direct: Option<crate::attachments::direct_worker::Context>,
@@ -67,7 +66,7 @@ impl PeerIngress {
         })
     }
 
-    pub fn ingress(&self) -> Result<Ingress> {
+    pub(super) fn ingress(&self) -> Result<Ingress> {
         self.check()?;
         Ok(Ingress::Libp2p {
             version: versions::CLUSTER_PROTOCOL,
@@ -76,11 +75,11 @@ impl PeerIngress {
         })
     }
 
-    pub fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         Ok(self.task.check()?)
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(super) async fn shutdown(self) -> Result<()> {
         self.task.shutdown().await
     }
 }

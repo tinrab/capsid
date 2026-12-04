@@ -61,12 +61,12 @@ impl Upload {
     }
 }
 
-pub enum ResponseBody {
+pub(super) enum ResponseBody {
     Fixed(Full<Bytes>),
     Stream(Box<Streaming>),
 }
 
-pub struct Streaming {
+pub(super) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
@@ -162,7 +162,7 @@ fn reject(shared: &Shared, status: StatusCode, failure: Failure) -> Response<Res
 
 type Rejection = (StatusCode, Failure);
 
-pub async fn request(
+pub(super) async fn request(
     shared: Arc<Shared>,
     binding: PublishedPort,
     clock: Clock,

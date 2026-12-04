@@ -22,20 +22,20 @@ const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
-pub struct Peer {
+pub(super) struct Peer {
     pub id: capsid_p2p::PeerId,
     binding: Arc<OnceLock<Binding>>,
 }
 
 impl Peer {
-    pub fn new(id: capsid_p2p::PeerId) -> Self {
+    pub(super) fn new(id: capsid_p2p::PeerId) -> Self {
         Self {
             id,
             binding: Arc::new(OnceLock::new()),
         }
     }
 
-    pub fn arm(&self, binding: Binding) {
+    pub(super) fn arm(&self, binding: Binding) {
         // Keep the first accepted authority for this connection. Enrollment and
         // binding bootstrap do not arm a lease that could interrupt their own reply.
         self.binding.get_or_init(|| binding);
@@ -69,7 +69,7 @@ impl Peer {
     }
 }
 
-pub async fn serve<T: Stream + 'static>(
+pub(super) async fn serve<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,

@@ -7,7 +7,7 @@ use capsid_model::{NodeId, api::PEER_DATA_PROTOCOL};
 use super::{ApiState, switching_protocols};
 use capsid_error::{Error, Result};
 
-pub async fn data(
+pub(crate) async fn data(
     state: ApiState,
     Path((node, peer)): Path<(NodeId, capsid_p2p::PeerId)>,
     mut request: axum::extract::Request,

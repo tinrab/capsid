@@ -26,7 +26,7 @@ use capsid_preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparati
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub async fn upload(
+pub(crate) async fn upload(
     state: ApiState,
     Path(id): Path<ContentDigest>,
     headers: HeaderMap,
@@ -41,7 +41,7 @@ pub async fn upload(
 }
 
 #[derive(Serialize)]
-pub struct ArtifactReceipt {
+pub(crate) struct ArtifactReceipt {
     artifact: ContentDigest,
 
     transfer: TransferId,
@@ -111,7 +111,7 @@ async fn stage(
     .await?
 }
 
-pub async fn share_image(
+pub(crate) async fn share_image(
     state: ApiState,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<ImageInspection>> {
@@ -127,7 +127,7 @@ pub async fn share_image(
         .map(Json)
 }
 
-pub async fn pull_image(
+pub(crate) async fn pull_image(
     state: ApiState,
     Json(mut request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
@@ -136,7 +136,7 @@ pub async fn pull_image(
     state.call(control::Pull { request }).await.map(Json)
 }
 
-pub async fn pull_status(
+pub(crate) async fn pull_status(
     state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<PullOperation>> {
@@ -146,7 +146,7 @@ pub async fn pull_status(
         .map(Json)
 }
 
-pub async fn import_image(
+pub(crate) async fn import_image(
     state: ApiState,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
@@ -160,14 +160,14 @@ pub async fn import_image(
         .map(Json)
 }
 
-pub async fn prune(
+pub(crate) async fn prune(
     state: ApiState,
     Json(request): Json<PruneRequest>,
 ) -> Result<Json<PruneOperation>> {
     state.call(control::Prune { request }).await.map(Json)
 }
 
-pub async fn prune_status(
+pub(crate) async fn prune_status(
     state: ApiState,
     Path(id): Path<RequestId>,
 ) -> Result<Json<PruneOperation>> {
@@ -177,18 +177,18 @@ pub async fn prune_status(
         .map(Json)
 }
 
-pub async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
+pub(crate) async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn image_inspect(
+pub(crate) async fn image_inspect(
     state: ApiState,
     Path(name): Path<String>,
 ) -> Result<Json<ImageInspection>> {
     state.call(control::Get { name }).await.map(Json)
 }
 
-pub async fn preparation(
+pub(crate) async fn preparation(
     state: ApiState,
     Path(id): Path<PreparationId>,
 ) -> Result<Json<Preparation>> {
@@ -196,13 +196,13 @@ pub async fn preparation(
 }
 
 #[derive(Serialize)]
-pub struct ImportReceipt {
+pub(crate) struct ImportReceipt {
     image: ContentDigest,
 
     transfer: TransferId,
 }
 
-pub async fn import(
+pub(crate) async fn import(
     state: ApiState,
     Path(target): Path<ContentDigest>,
     headers: HeaderMap,
@@ -243,7 +243,7 @@ pub async fn import(
     }))
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::IMAGE_IMPORTS, post(import_image))
         .route(route::IMAGE_CATALOG, get(image_list))

@@ -10,7 +10,7 @@ use capsid_template::files;
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: template::CreateRequest,
 }
 
@@ -85,7 +85,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Inspection>;
@@ -101,7 +101,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -113,7 +113,7 @@ impl Request for Get {
     }
 }
 
-pub struct Share {
+pub(crate) struct Share {
     pub target: String,
 
     pub shared: bool,
@@ -128,7 +128,7 @@ impl Request for Share {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request: IdempotentRequest,

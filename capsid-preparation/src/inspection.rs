@@ -93,7 +93,7 @@ impl Files {
     }
 }
 
-pub fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
+pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     let job = &entry.preparation;
     let source_reference = [&entry.name, &job.request.name]
         .into_iter()

@@ -36,13 +36,13 @@ impl ConversionKey {
     }
 }
 
-pub struct Conversion {
+pub(crate) struct Conversion {
     directory: PathBuf,
     _lock: File,
 }
 
 impl Conversion {
-    pub fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
+    pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key.hex());
         capsid_host::private_directory(&directory)?;
         let lock = capsid_host::try_lock_file(&directory.join("owner.lock"))?
@@ -53,7 +53,7 @@ impl Conversion {
         })
     }
 
-    pub fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
+    pub(crate) fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
             capsid_host::read_json_optional(&self.directory.join("ready.json"))?
         else {
@@ -76,7 +76,7 @@ impl Conversion {
         Ok(Some(record))
     }
 
-    pub fn publish(&self, record: &PreparedRecord) -> Result<()> {
+    pub(crate) fn publish(&self, record: &PreparedRecord) -> Result<()> {
         Ok(capsid_host::atomic_json(
             &self.directory.join("ready.json"),
             record,

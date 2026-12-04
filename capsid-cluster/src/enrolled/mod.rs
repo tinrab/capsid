@@ -25,7 +25,7 @@ pub use management::Handle as ManagementHandle;
 
 use capsid_worker::{IntentStore, Worker};
 use capsid_relocation::capture;
-use crate::{egress_authority, secret_environment};
+use crate::secret_environment;
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_error::{Error, Result};
 

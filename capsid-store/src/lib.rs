@@ -7,10 +7,10 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, error::Error as StdError, fmt, io, path::Path, str::FromStr};
+use std::path::Path;
 
 use capsid_host::{FileKind, StateLayout, file_kind};
-use capsid_model::{Category, api::NOT_LEADER, versions};
+use capsid_model::versions;
 pub use controller::{
     Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
     Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,
@@ -21,7 +21,6 @@ use rusqlite::Connection;
 use capsid_authority as authority;
 use capsid_database::StoreError;
 use capsid_worker_journal as worker;
-use capsid_database::schema::Database;
 
 pub fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     let path = root.worker_db();

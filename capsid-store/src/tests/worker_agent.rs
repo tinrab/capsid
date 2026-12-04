@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use capsid_host::StateLayout;
 use capsid_model::cluster::Role;
-use capsid_worker_journal::{WorkerJournal, agent::*};
+use capsid_worker_journal::WorkerJournal;
 
 use crate::{check_controller_binding, testing::Result};
 

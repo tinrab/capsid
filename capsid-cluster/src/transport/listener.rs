@@ -34,7 +34,7 @@ use capsid_attachment::Broker;
 use crate::controllers::{self, artifacts};
 use capsid_controller::ExecutionHandle;
 use capsid_cluster_registry::Registry;
-use capsid_membership::{p2p::{self, Network, PeerTraffic}, peers};
+use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_network::protection;
 use capsid_error::{self as error, Error, Result};
 
@@ -44,7 +44,7 @@ const LEADERSHIP_RETRY: Duration = Duration::from_millis(250);
 
 const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
-pub struct Listener {
+pub(super) struct Listener {
     artifacts: ServiceTask<Error>,
     task: ServiceTask<Error>,
 }
@@ -59,7 +59,7 @@ struct Accepting {
 }
 
 impl Listener {
-    pub async fn start(
+    pub(super) async fn start(
         root: PathBuf,
         authority: Authority,
         identity: Arc<Identity>,
@@ -129,7 +129,7 @@ impl Listener {
         Ok(Self { artifacts, task })
     }
 
-    pub async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         if let Err(error) = self.task.shutdown().await {
             diagnostic::error!("cluster listener shutdown: {}", reason::for_log(&error));
         }
@@ -284,7 +284,7 @@ async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStrea
     }
 }
 
-pub async fn serve_connection<T: Stream + 'static>(
+pub(super) async fn serve_connection<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,

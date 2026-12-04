@@ -7,7 +7,7 @@ use capsid_model::{
 use super::{ApiState, control::secrets as control};
 use capsid_error::{Error, Result};
 
-pub async fn put(
+pub(crate) async fn put(
     state: ApiState,
     Path(name): Path<String>,
     headers: HeaderMap,
@@ -64,11 +64,11 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(name): Path<String>,
 ) -> Result<Json<SecretMetadata>> {
@@ -76,7 +76,7 @@ pub async fn inspect(
     state.call(control::Get { name }).await.map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::SECRETS, get(list))
         .route(route::SECRET, get(inspect).post(put))

@@ -8,14 +8,13 @@ use capsid_model::{
 use capsid_store::{NewInstance, Placement, PoolAccess};
 use capsid_placement::node::Capability;
 
-use capsid_cluster as cluster;
 use capsid_controller::{Context, Request};
 use capsid_worker::IntentStore;
 use capsid_checkpoint::{quota, verify_manifest};
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
 
-pub struct Create {
+pub(crate) struct Create {
     pub request: checkpoint::CreateRequest,
 }
 
@@ -45,7 +44,7 @@ impl Request for Create {
     }
 }
 
-pub struct List;
+pub(crate) struct List;
 
 impl Request for List {
     type Reply = Vec<Checkpoint>;
@@ -60,7 +59,7 @@ impl Request for List {
     }
 }
 
-pub struct Get {
+pub(crate) struct Get {
     pub target: String,
 }
 
@@ -72,7 +71,7 @@ impl Request for Get {
     }
 }
 
-pub struct Restore {
+pub(crate) struct Restore {
     pub target: String,
 
     pub request: IdempotentRequest,
@@ -156,7 +155,7 @@ impl Request for Restore {
     }
 }
 
-pub struct Fork {
+pub(crate) struct Fork {
     pub target: String,
 
     pub request: ForkRequest,
@@ -246,7 +245,7 @@ impl Request for Fork {
 
 // The workers that serve these labels and report the CPU, kernel, and VMM the
 // checkpoint was captured with.
-pub struct Export {
+pub(crate) struct Export {
     pub target: String,
 }
 
@@ -258,7 +257,7 @@ impl Request for Export {
     }
 }
 
-pub struct Remove {
+pub(crate) struct Remove {
     pub target: String,
 
     pub request: IdempotentRequest,

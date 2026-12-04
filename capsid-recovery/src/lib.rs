@@ -13,7 +13,7 @@ use std::{
     process,
 };
 
-use capsid_host::{FileKind, IgnoreNotFound, StateLayout, file_kind};
+use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,

@@ -47,7 +47,7 @@ fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
 
 // Deletes the node end of the uplink and the node table, after checking that
 // both still carry this lease's ownership marks.
-pub fn release(lease: &LeaseRecord, checkpoint: Option<Checkpoint<'_>>) -> Result<()> {
+pub(crate) fn release(lease: &LeaseRecord, checkpoint: Option<Checkpoint<'_>>) -> Result<()> {
     if !lease.uplink.exists() {
         return Ok(());
     }

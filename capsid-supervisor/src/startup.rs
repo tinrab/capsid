@@ -19,14 +19,14 @@ struct Timeline {
     snapshot: Option<Use>,
 }
 
-pub enum Boundary {
+pub(crate) enum Boundary {
     Preparation,
     FilesReady,
     VmmStarted,
     ManagementReady,
 }
 
-pub fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Result<()> {
+pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Result<()> {
     let now = capsid_host::boot_time()?;
     let path = directory.join("startup.json");
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
@@ -67,7 +67,7 @@ pub fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Resul
 }
 
 // Records whether the attempt restored a boot snapshot or captured one.
-pub fn snapshot(directory: &Path, attempt: AttemptId, used: Use) -> Result<()> {
+pub(crate) fn snapshot(directory: &Path, attempt: AttemptId, used: Use) -> Result<()> {
     let path = directory.join("startup.json");
     let mut timeline = capsid_host::read_json::<Timeline>(&path)?;
     if timeline.attempt != attempt {

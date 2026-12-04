@@ -11,19 +11,19 @@ use capsid_host::{
 };
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, InstanceId, NodeId, ServiceId,
+    AttemptId, InstanceId, ServiceId,
     cluster::{Role, WorkerSession},
     private_network::ConnectRequest,
 };
 use capsid_protocol::forwarding;
-use capsid_store::{Backends, ControllerStore};
+use capsid_store::Backends;
 use capsid_worker_journal::WorkerJournal;
 use capsid_placement::node::{Capability, Ingress, Report};
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
 use capsid_proxy::backend::Backend;
-use super::{dispatch::Reply, transport};
+use super::dispatch::Reply;
 use capsid_cluster_registry::Worker;
 use capsid_cluster_registry::Registry;
 use capsid_membership::{load_membership, p2p};

@@ -12,25 +12,25 @@ use capsid_model::{
 use super::{ApiState, control::templates as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Inspection>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Inspection>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -41,7 +41,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn share(
+pub(crate) async fn share(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ShareRequest>,
@@ -55,7 +55,7 @@ pub async fn share(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::TEMPLATES, get(list).post(create))
         .route(route::TEMPLATE, get(inspect))

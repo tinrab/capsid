@@ -10,7 +10,7 @@ use capsid_identity::{Connectivity, Identity, Membership, private_read};
 
 use capsid_error::Result;
 
-pub fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
     let mut add = |address: IpAddr| {
         if let IpAddr::V4(address) = address.to_canonical() {

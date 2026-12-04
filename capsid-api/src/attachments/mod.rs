@@ -1,7 +1,7 @@
 mod copy;
 mod session;
 
-use std::{os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
+use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -10,32 +10,27 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_client::Stream;
-use capsid_host::{StateLayout, net::hop};
+use capsid_host::net::hop;
 use capsid_model::{
-    AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER, logs::LogStream,
+    AttemptId, NodeId, api::DELEGATION_HEADER,
 };
-use capsid_store::{ControllerStore, PoolAccess};
-use capsid_placement::node::{Capability, NodeAddress};
-use capsid_vmm::Channel;
-pub use copy::open_copy;
+use capsid_placement::node::NodeAddress;
+pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
-use serde::{Deserialize, Serialize};
-pub use session::attach_session;
+pub(crate) use session::attach_session;
 
 use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
-use capsid_attachment::{self as attachment, Access, Operation, Target, direct::{self, Held}};
-use capsid_cluster as cluster;
+use capsid_attachment::{self as attachment, Operation, Target, direct::{self, Held}};
 use capsid_cluster_protocol::relay::Plan;
-use capsid_attempt::SupervisorConfig;
 use capsid_attachment::selection::{Selection, Purpose};
 use capsid_error::{Error, Result};
 
 const REMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl ApiState {
-    pub async fn attachment_target(
+    pub(crate) async fn attachment_target(
         &self,
         target: String,
         attempt: Option<AttemptId>,
@@ -49,7 +44,7 @@ impl ApiState {
         .await
     }
 
-    pub async fn remote_control(
+    pub(crate) async fn remote_control(
         &self,
         target: Target,
         request_id: String,
@@ -77,7 +72,7 @@ impl ApiState {
 }
 
 impl ApiState {
-    pub async fn guest_control(
+    pub(crate) async fn guest_control(
         &self,
         selection: Selection,
         request_id: String,
@@ -106,11 +101,11 @@ impl ApiState {
     }
 }
 
-pub fn accepts_proxy(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
     headers.get(DELEGATION_HEADER).is_some_and(|v| v == "1")
 }
 
-pub fn delegated(value: direct::Delegation) -> Response {
+pub(crate) fn delegated(value: direct::Delegation) -> Response {
     (
         StatusCode::ACCEPTED,
         [(DELEGATION_HEADER, "1"), ("cache-control", "no-store")],
@@ -122,14 +117,14 @@ pub fn delegated(value: direct::Delegation) -> Response {
 impl ApiState {
     // A client that can follow a delegation reaches a remote worker through
     // its relay instead of through this controller.
-    pub async fn relay_plan(&self, node: NodeId, proxy: bool) -> Result<Option<Plan>> {
+    pub(crate) async fn relay_plan(&self, node: NodeId, proxy: bool) -> Result<Option<Plan>> {
         if !proxy {
             return Ok(None);
         }
         self.cluster.attachment_plan(node).await
     }
 
-    pub async fn delegate(
+    pub(crate) async fn delegate(
         &self,
         plan: Plan,
         target: Target,
@@ -149,14 +144,14 @@ impl ApiState {
 }
 
 // The client side of an upgraded attachment.
-pub struct Client {
+pub(crate) struct Client {
     pub upgrade: OnUpgrade,
     pub peer: Arc<OwnedFd>,
     pub proxy: bool,
 }
 
 impl Client {
-    pub fn accept(
+    pub(crate) fn accept(
         request: &mut Request,
         PeerSocket(peer): PeerSocket,
         protocol: &str,
@@ -180,7 +175,7 @@ impl Client {
 
     // Relays the client to `guest` once it switches protocols, holding
     // `held` until the relay ends or `limit` expires.
-    pub fn relay(
+    pub(crate) fn relay(
         self,
         guest: impl Stream + 'static,
         held: impl Send + 'static,

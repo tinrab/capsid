@@ -9,7 +9,7 @@ use std::{
 
 use capsid_cluster_protocol::{sessions::{Availability, Node}, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest};
 use capsid_membership::peers::{BindRequest, Binding, ReplaceRequest};
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, relay};
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_identity::{ControlTransport, Info};

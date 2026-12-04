@@ -16,25 +16,25 @@ use capsid_model::{
 use super::{ApiState, control::workloads as control};
 use capsid_error::Result;
 
-pub async fn deploy(
+pub(crate) async fn deploy(
     state: ApiState,
     Json(request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Deploy { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
@@ -45,25 +45,25 @@ pub async fn remove(
         .map(Json)
 }
 
-pub async fn revisions(
+pub(crate) async fn revisions(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<RevisionInspection>>> {
     state.call(control::Revisions { target }).await.map(Json)
 }
 
-pub async fn runs(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Run>>> {
+pub(crate) async fn runs(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Run>>> {
     state.call(control::JobRuns { target }).await.map(Json)
 }
 
-pub async fn run(
+pub(crate) async fn run(
     state: ApiState,
     Path((target, run)): Path<(String, JobRunId)>,
 ) -> Result<Json<Run>> {
     state.call(control::JobRun { target, run }).await.map(Json)
 }
 
-pub async fn retry(
+pub(crate) async fn retry(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
@@ -74,7 +74,7 @@ pub async fn retry(
         .map(Json)
 }
 
-pub async fn rollback(
+pub(crate) async fn rollback(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
@@ -85,7 +85,7 @@ pub async fn rollback(
         .map(Json)
 }
 
-pub async fn scale(
+pub(crate) async fn scale(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
@@ -96,7 +96,7 @@ pub async fn scale(
         .map(Json)
 }
 
-pub async fn autoscale(
+pub(crate) async fn autoscale(
     state: ApiState,
     Path(target): Path<String>,
     Json(mutation): Json<autoscale::Mutation>,
@@ -107,14 +107,14 @@ pub async fn autoscale(
         .map(Json)
 }
 
-pub async fn queue(
+pub(crate) async fn queue(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<queue::State>> {
     state.call(control::Queue { target }).await.map(Json)
 }
 
-pub async fn queue_mutate(
+pub(crate) async fn queue_mutate(
     state: ApiState,
     Path(target): Path<String>,
     Json(mutation): Json<queue::Mutation>,
@@ -125,7 +125,7 @@ pub async fn queue_mutate(
         .map(Json)
 }
 
-pub async fn queue_report(
+pub(crate) async fn queue_report(
     state: ApiState,
     Path(target): Path<String>,
     Json(report): Json<queue::Report>,
@@ -136,7 +136,7 @@ pub async fn queue_report(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::WORKLOADS, get(list).post(deploy))
         .route(route::WORKLOAD, get(inspect))

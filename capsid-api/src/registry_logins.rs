@@ -22,11 +22,11 @@ fn normalize(registry: &str) -> Result<String> {
     Ok(reference.registry().to_owned())
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn put(
+pub(crate) async fn put(
     state: ApiState,
     Json(mut login): Json<RegistryLogin>,
 ) -> Result<Json<RegistryLogin>> {
@@ -35,7 +35,7 @@ pub async fn put(
     state.call(control::Put { login }).await.map(Json)
 }
 
-pub async fn remove(
+pub(crate) async fn remove(
     state: ApiState,
     Json(request): Json<RegistryLogoutRequest>,
 ) -> Result<Json<RegistryLogout>> {
@@ -47,7 +47,7 @@ pub async fn remove(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::REGISTRY_LOGINS, get(list).post(put))
         .route(route::REGISTRY_LOGOUT, post(remove))

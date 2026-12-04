@@ -29,7 +29,7 @@ const TIMING: Timing = Timing {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     Fresh,
 
     Existing,
@@ -39,7 +39,7 @@ pub enum Mode {
 
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
-pub struct Group {
+pub(crate) struct Group {
     runtime: Option<tokio::runtime::Runtime>,
     pub raft: Raft,
 
@@ -53,7 +53,7 @@ pub struct Group {
     _lock: fs::File,
 }
 
-pub fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("capsid-raft")
@@ -61,7 +61,7 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
         .build()?)
 }
 
-pub fn wait<T: Send + 'static>(
+pub(crate) fn wait<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, StoreError> {
@@ -75,7 +75,7 @@ pub fn wait<T: Send + 'static>(
 }
 
 impl Group {
-    pub fn start(
+    pub(crate) fn start(
         databases: &[(&'static str, PathBuf)],
         log: &Path,
         mode: Mode,
@@ -151,11 +151,11 @@ impl Group {
         })
     }
 
-    pub fn leading(&self) -> watch::Receiver<bool> {
+    pub(crate) fn leading(&self) -> watch::Receiver<bool> {
         self.leading.clone()
     }
 
-    pub fn run<T: Send + 'static>(
+    pub(crate) fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, StoreError> {
@@ -166,7 +166,7 @@ impl Group {
         wait(runtime, future)
     }
 
-    pub fn propose(
+    pub(crate) fn propose(
         &self,
         database: &str,
         changeset: Vec<u8>,
@@ -192,7 +192,7 @@ impl Group {
 
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
-    pub async fn read_index(&self) -> Result<(), StoreError> {
+    pub(crate) async fn read_index(&self) -> Result<(), StoreError> {
         let runtime = self
             .runtime
             .as_ref()
@@ -209,14 +209,14 @@ impl Group {
         }
     }
 
-    pub fn claimed_term(&self, member: NodeId) -> Option<u64> {
+    pub(crate) fn claimed_term(&self, member: NodeId) -> Option<u64> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
         (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
             .then_some(metrics.current_term)
     }
 
-    pub fn confirm(&self, term: u64) -> bool {
+    pub(crate) fn confirm(&self, term: u64) -> bool {
         if self.confirmed.load(Ordering::Acquire) == term {
             return true;
         }
@@ -232,7 +232,7 @@ impl Group {
     }
 }
 
-pub enum Proposal {
+pub(crate) enum Proposal {
     Applied,
 
     NotLeader,

@@ -27,7 +27,7 @@ const FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
 const MANAGEMENT_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
 
-pub async fn open_copy(
+pub(crate) async fn open_copy(
     state: ApiState,
     target: String,
     request: CopyRequest,

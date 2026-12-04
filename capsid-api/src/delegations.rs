@@ -25,16 +25,16 @@ struct Issued {
 // caller each went to. A peer data stream opens only to one of them, for the
 // same caller, while the delegation is live.
 #[derive(Default)]
-pub struct Delegations {
+pub(crate) struct Delegations {
     issued: Mutex<Vec<Issued>>,
 }
 
 impl Delegations {
-    pub fn issue(&self, principal: &Principal, proxy: NodeId, peer: PeerId) -> Result<()> {
+    pub(crate) fn issue(&self, principal: &Principal, proxy: NodeId, peer: PeerId) -> Result<()> {
         self.issue_at(principal, proxy, peer, Instant::now())
     }
 
-    pub fn admit(&self, principal: &Principal, proxy: NodeId, peer: PeerId) -> Result<()> {
+    pub(crate) fn admit(&self, principal: &Principal, proxy: NodeId, peer: PeerId) -> Result<()> {
         self.admit_at(principal, proxy, peer, Instant::now())
     }
 

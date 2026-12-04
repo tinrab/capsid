@@ -189,7 +189,7 @@ fn class(pattern: &str) -> Option<Class> {
 }
 
 // The permission a route and method need, or `None` for a route anyone may call.
-pub fn required(method: &Method, pattern: &str) -> Result<Option<Permission>> {
+pub(crate) fn required(method: &Method, pattern: &str) -> Result<Option<Permission>> {
     let read = method == Method::GET || method == Method::HEAD;
     let class = class(pattern).ok_or_else(|| Error::denied("this route has no access rule"))?;
     Ok(match (class, read) {
@@ -258,7 +258,7 @@ async fn caller(
         .await
 }
 
-pub async fn authenticate(
+pub(crate) async fn authenticate(
     state: ApiState,
     leadership: Leadership,
     transport: Transport,

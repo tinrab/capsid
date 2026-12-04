@@ -11,25 +11,25 @@ use capsid_model::{
 use super::{ApiState, control::pools as control};
 use capsid_error::Result;
 
-pub async fn create(
+pub(crate) async fn create(
     state: ApiState,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
+pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
-pub async fn mutate(
+pub(crate) async fn mutate(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
@@ -40,7 +40,7 @@ pub async fn mutate(
         .map(Json)
 }
 
-pub async fn claim(
+pub(crate) async fn claim(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
@@ -51,21 +51,21 @@ pub async fn claim(
         .map(Json)
 }
 
-pub async fn inspect_claim(
+pub(crate) async fn inspect_claim(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Claim>> {
     state.call(control::ClaimStatus { target }).await.map(Json)
 }
 
-pub async fn cancel_claim(
+pub(crate) async fn cancel_claim(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Claim>> {
     state.call(control::ClaimCancel { target }).await.map(Json)
 }
 
-pub async fn release(
+pub(crate) async fn release(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ClaimRelease>,
@@ -79,7 +79,7 @@ pub async fn release(
         .map(Json)
 }
 
-pub fn routes() -> Router<ApiState> {
+pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::POOLS, get(list).post(create))
         .route(route::POOL, get(inspect))

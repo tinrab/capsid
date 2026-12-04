@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use crate::named;
 use crate::controller::workspaces::{
     ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment, attachments,
-    find, insert_attachment, insert_receipt, receipts, records, save_attachment,
+    find, insert_attachment, insert_receipt, receipts, save_attachment,
 };
 
 impl ControllerStore {

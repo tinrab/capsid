@@ -20,16 +20,15 @@ use capsid_api as api;
 use crate::actor::Actor;
 use capsid_cluster::{self as cluster, Service, controllers::{ControllerConnections, RaftPeers}};
 use capsid_guest_gateway as guest;
-use capsid_workload::{self as workload, pool};
+use capsid_workload::{self as workload};
 use capsid_workspace_host as workspace;
 use capsid_recovery as recovery;
 use capsid_controller::{Channel, Core};
 use capsid_worker::{management::{self, Disposal}, Host, PrivateGateway, Worker, WorkerConfig};
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
-use capsid_template as template;
 use capsid_volume as volume;
 use capsid_artifact::ArtifactCache;
-use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_attempt::private_network::GatewayKind;
 use capsid_error::{Error, Result};
 
 // What every host process, controller daemon or enrolled worker, starts from.

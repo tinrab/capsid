@@ -4,25 +4,18 @@ mod routes;
 mod service;
 
 use std::{
-    error::Error as StdError,
     num::NonZeroU64,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 
-use capsid_client::Attachment;
-use capsid_identity::{ControlTransport, Identity, Info};
-use capsid_model::{Category, cluster::Endpoint};
+use capsid_identity::Identity;
 use capsid_authority::Authority;
-use capsid_placement::node::NodeAddress;
 pub use service::Service;
 use tokio::sync::Semaphore;
 
-use capsid_membership::{p2p, peers};
 use capsid_attachment::Broker;
 use capsid_controller::ExecutionHandle;
-use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, REQUEST_TIMEOUT};
 use capsid_error::{Error, Result};
 
 const MAX_OPERATIONS: u32 = 32;
