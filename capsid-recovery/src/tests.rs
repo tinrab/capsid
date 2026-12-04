@@ -45,7 +45,7 @@ pub fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
     ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    capsid_store::WorkerJournal::open(&root.path().worker_db())?;
+    capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
     let images = Connection::open(root.path().join("images.db"))?;
     images
         .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")?;
@@ -80,7 +80,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
         observed: capsid_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    let mut worker = capsid_store::WorkerJournal::open(&root.path().worker_db())?;
+    let mut worker = capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
     worker.put(&record)?;
     let database_before = fs::read(root.path().worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
@@ -161,7 +161,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let instance = controller
         .create_instance(NewInstance::new(capsid_model::RequestId::new(), spec))?
         .instance;
-    let mut worker = capsid_store::WorkerJournal::open(&root.path().worker_db())?;
+    let mut worker = capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
     worker.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,

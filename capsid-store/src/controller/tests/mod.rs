@@ -15,10 +15,8 @@ use capsid_model::{
 };
 
 use crate::controller::*;
-use crate::{
-    WorkerJournal,
-    testing::{self, Result, spec, valid_name},
-};
+use capsid_worker_journal::WorkerJournal;
+use crate::testing::{self, Result, spec, valid_name};
 
 fn named(name: &str) -> Result<NamedCreation> {
     Ok(NamedCreation {

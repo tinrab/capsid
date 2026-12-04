@@ -14,7 +14,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_vmm::Drivers;
 use serde::{Deserialize, Serialize};

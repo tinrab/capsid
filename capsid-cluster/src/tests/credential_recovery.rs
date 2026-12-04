@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf, time::Duration};
 use capsid_host::StateLayout;
 use capsid_identity::{CERT_TTL, ControlTransport, Identity, SigningRequest, SubjectName};
 use capsid_model::time::UnixMillis;
-use capsid_store::{Authority, WorkerJournal};
+use capsid_store::Authority;
+use capsid_worker_journal::WorkerJournal;
 
 use capsid_identity::Membership;
 use capsid_membership::credential_recovery::*;

@@ -54,6 +54,7 @@ members = [
     "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
+    "capsid-worker-journal",
     "capsid-workload",
     "capsid-workspace",
     "capsid-workspace-host",
@@ -113,6 +114,7 @@ default-members = [
     "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
+    "capsid-worker-journal",
     "capsid-workload",
     "capsid-workspace",
     "capsid-workspace-host",
@@ -126,6 +128,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-worker-journal = { path = "capsid-worker-journal" }
 capsid-image-catalog = { path = "capsid-image-catalog" }
 capsid-database = { path = "capsid-database" }
 capsid-placement = { path = "capsid-placement" }

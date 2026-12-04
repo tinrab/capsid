@@ -39,7 +39,7 @@ use capsid_cluster_protocol::{Grant, present};
 use capsid_error::{Error, Result};
 
 pub fn check_standalone(root: &Path) -> Result<()> {
-    if capsid_store::cluster_worker(root)?
+    if capsid_worker_journal::cluster_worker(root)?
         || present(&root.membership())?
         || present(&root.enrollment_pending())?
     {

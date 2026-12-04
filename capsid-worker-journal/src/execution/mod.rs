@@ -12,8 +12,8 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::worker::{StoreError, Transactions, WorkerJournal, agent, records};
-use crate::worker::{COLLECTION_BATCH, HISTORY_CAPACITY};
+use crate::{StoreError, Transactions, WorkerJournal, agent, records};
+use crate::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const PROJECTION_TABLES: &str = "
     SELECT COUNT(*) FROM sqlite_schema
@@ -809,5 +809,3 @@ pub fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> Resu
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;

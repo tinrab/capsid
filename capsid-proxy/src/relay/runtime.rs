@@ -24,7 +24,7 @@ use capsid_model::{
 };
 use capsid_p2p::Incoming;
 use capsid_protocol::reason;
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use capsid_placement::node::{Ingress, NodeAddress};
 use serde::{Deserialize, Serialize};
 use tokio::{

@@ -15,7 +15,8 @@ use crate::controller::{
     ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
     management, pools, projects::quota, records, retention, templates, workloads, workspaces,
 };
-use crate::{authority::Transaction, worker::HISTORY_CAPACITY};
+use crate::authority::Transaction;
+use capsid_worker_journal::HISTORY_CAPACITY;
 
 pub fn find_volume(
     connection: &Connection,

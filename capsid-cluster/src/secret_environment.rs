@@ -10,7 +10,7 @@ use capsid_model::{
     AttemptId, Instance, InstanceId,
     cluster::{Role, WorkerSession},
 };
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 

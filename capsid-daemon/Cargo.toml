@@ -103,6 +103,7 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs.workspace = true
 
 [dev-dependencies]
+capsid-worker-journal.workspace = true
 capsid-database.workspace = true
 
 [lints]

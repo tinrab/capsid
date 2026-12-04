@@ -7,7 +7,7 @@ use capsid_model::{
     cluster::Role, time::BootId, versions,
 };
 use capsid_protocol::reason;
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};

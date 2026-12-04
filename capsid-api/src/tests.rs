@@ -13,7 +13,8 @@ use capsid_model::{
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
 };
-use capsid_store::{NewInstance, WorkerJournal};
+use capsid_store::NewInstance;
+use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
 use super::*;

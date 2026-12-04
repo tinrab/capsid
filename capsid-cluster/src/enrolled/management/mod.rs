@@ -13,7 +13,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::{Channel, ManagementRuntime};
 use tokio_util::sync::CancellationToken;
 

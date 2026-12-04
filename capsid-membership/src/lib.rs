@@ -17,7 +17,7 @@ use capsid_model::{
 };
 use capsid_p2p::{Config, Identity, PeerId};
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::{Enrollment, Grant, Renewal, digest, present};
@@ -155,7 +155,7 @@ pub fn load_membership(root: &Path, role: Role) -> Result<Membership> {
         return Err(Error::invalid("node credentials have a different role"));
     }
 
-    capsid_store::check_worker_cluster(
+    capsid_worker_journal::check_worker_cluster(
         root,
         member.certificate.member.node,
         member.cluster.id,
@@ -293,7 +293,7 @@ fn prepare_enrollment(
 
     check_empty_state(root, grant)?;
     capsid_store::check_controller_binding(root)?;
-    capsid_store::check_enrollment_state(
+    capsid_worker_journal::check_enrollment_state(
         root,
         grant.cluster.id,
         &digest(grant.cluster.ca_certificate.as_bytes()),

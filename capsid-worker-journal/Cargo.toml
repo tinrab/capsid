@@ -1,0 +1,22 @@
+[package]
+name = "capsid-worker-journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A Capsid worker's journal: its cluster membership, the attempts it runs and their history, deliveries from controllers, and management helpers."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-database.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

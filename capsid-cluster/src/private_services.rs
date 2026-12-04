@@ -16,7 +16,8 @@ use capsid_model::{
     private_network::ConnectRequest,
 };
 use capsid_protocol::forwarding;
-use capsid_store::{Backends, ControllerStore, WorkerJournal};
+use capsid_store::{Backends, ControllerStore};
+use capsid_worker_journal::WorkerJournal;
 use capsid_placement::node::{Capability, Ingress, Report};
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};

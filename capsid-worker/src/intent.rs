@@ -9,7 +9,8 @@ use capsid_model::{
     time::UnixMillis,
     worker::WorkerRecord,
 };
-use capsid_store::{ControllerStore, WorkerJournal};
+use capsid_store::ControllerStore;
+use capsid_worker_journal::WorkerJournal;
 
 use capsid_error::{Error, Result};
 

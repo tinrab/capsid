@@ -10,10 +10,8 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_store::{
-    Authority, ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances,
-    prepare_join,
-};
+use capsid_store::{Authority, ControllerStore, ReplicatedConnection, has_local_instances, prepare_join};
+use capsid_worker_journal::WorkerJournal;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 

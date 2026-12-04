@@ -5,7 +5,8 @@ mod receipts;
 mod recovery;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-pub mod worker;
+#[cfg(test)]
+mod tests;
 
 use std::{borrow::Cow, error::Error as StdError, fmt, io, path::Path, str::FromStr};
 
@@ -25,7 +26,6 @@ use rusqlite::Connection;
 
 use capsid_database::StoreError;
 use capsid_database::schema::Database;
-pub use worker::{WorkerJournal, check_enrollment_state, check_worker_cluster, cluster_worker};
 
 pub fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     let path = root.worker_db();

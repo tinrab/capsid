@@ -20,7 +20,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::{Channel, DeadlineStream};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};

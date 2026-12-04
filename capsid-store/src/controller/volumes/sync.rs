@@ -10,7 +10,7 @@ use capsid_model::{
 
 use crate::controller::volumes::{ControllerStore, StoreError, management_reservations, records, reservations};
 use capsid_placement::{node::Report, reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB}};
-use crate::worker::volumes::compatible;
+use capsid_worker_journal::volumes::compatible;
 
 const PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";

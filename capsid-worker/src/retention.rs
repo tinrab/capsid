@@ -6,7 +6,8 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::ErrorReport;
-use capsid_store::{ControllerStore, WorkerJournal};
+use capsid_store::ControllerStore;
+use capsid_worker_journal::WorkerJournal;
 
 use super::Worker;
 use capsid_disk as disk;
@@ -140,7 +141,8 @@ mod tests {
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
-    use capsid_store::{NewInstance, worker::HISTORY_CAPACITY};
+    use capsid_store::NewInstance;
+    use capsid_worker_journal::HISTORY_CAPACITY;
     use capsid_vmm::{Drivers, Firecracker};
 
     use super::*;

@@ -16,7 +16,8 @@ use capsid_identity::Credentials;
 use capsid_host::StateLayout;
 use capsid_model::{Category, versions};
 use capsid_protocol::encoding;
-use capsid_store::{ControllerStore, WorkerJournal};
+use capsid_store::ControllerStore;
+use capsid_worker_journal::WorkerJournal;
 
 use super::*;
 use capsid_cluster_registry::Registry;

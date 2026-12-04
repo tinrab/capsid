@@ -9,7 +9,8 @@ use capsid_model::{
 };
 
 use crate::controller::management::*;
-use crate::{Authority, WorkerJournal, controller::placement, testing::{Result, management::Fixture}, worker::execution};
+use crate::{Authority, controller::placement, testing::{Result, management::Fixture}};
+use capsid_worker_journal::{WorkerJournal, execution};
 use capsid_placement::{node::Capability, Candidate};
 
 #[test]

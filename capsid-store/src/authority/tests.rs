@@ -12,7 +12,8 @@ use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::backup::Backup;
 
 use crate::authority::*;
-use crate::{ControllerStore, NewInstance, WorkerJournal, check_controller_binding, testing::{Result, spec}};
+use crate::{ControllerStore, NewInstance, check_controller_binding, testing::{Result, spec}};
+use capsid_worker_journal::WorkerJournal;
 use capsid_database::schema;
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
@@ -43,7 +44,7 @@ fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Re
         Err(StoreError::Authority(_))
     ));
     assert_eq!(
-        crate::worker::authority(&worker.connection)?,
+        capsid_worker_journal::authority(&worker.connection)?,
         Some(first.authority_epoch()?)
     );
     Ok(())

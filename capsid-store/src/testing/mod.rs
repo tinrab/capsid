@@ -13,7 +13,8 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Authority, ControllerStore, WorkerJournal};
+use crate::{Authority, ControllerStore};
+use capsid_worker_journal::WorkerJournal;
 use capsid_database::StoreError;
 
 pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

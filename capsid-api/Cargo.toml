@@ -8,6 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+capsid-worker-journal.workspace = true
 capsid-database.workspace = true
 capsid-placement.workspace = true
 aws-lc-rs.workspace = true

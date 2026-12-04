@@ -16,7 +16,7 @@ use capsid_model::{
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 

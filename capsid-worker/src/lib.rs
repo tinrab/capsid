@@ -30,7 +30,8 @@ use capsid_model::{
     checkpoint::Compatibility, private_network::Network, time::BootId,
 };
 use capsid_protocol::ErrorReport;
-use capsid_store::{ControllerStore, WorkerJournal};
+use capsid_store::ControllerStore;
+use capsid_worker_journal::WorkerJournal;
 use capsid_placement::{node::{Capability, Capacity, Report, Scheduling}, reservation::SUPERVISOR_MEMORY_MIB};
 use capsid_vmm::{DockerDriver, Drivers};
 pub use feed::InstanceFeed;

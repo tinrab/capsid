@@ -7,7 +7,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::WorkerJournal;
+use capsid_worker_journal::WorkerJournal;
 
 use capsid_controller::Context;
 use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest};
