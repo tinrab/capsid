@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use capsid_model::RuntimeMode;
-use capsid_vmm::testing::drivers;
+use capsid_runtime::testing::drivers;
 
 use crate::{Worker, WorkerConfig};
 

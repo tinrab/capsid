@@ -3,7 +3,7 @@ use std::path::Path;
 use capsid_host::{StateLayout, diagnostic};
 use capsid_model::TransferId;
 use capsid_protocol::{ContentDigest, ErrorReport};
-use capsid_vmm::ManagementRuntime;
+use capsid_runtime::ManagementRuntime;
 
 use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,

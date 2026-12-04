@@ -13,7 +13,7 @@ use capsid_model::{
     api::{CopyRequest, FILES_PROTOCOL},
 };
 use capsid_protocol::{ErrorReport, copy, reason};
-use capsid_vmm::CopyOpening;
+use capsid_runtime::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

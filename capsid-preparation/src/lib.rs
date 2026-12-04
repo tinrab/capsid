@@ -35,8 +35,8 @@ use capsid_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
+use capsid_runtime::{Drivers, ManagementRuntime};
 use capsid_task::{Invocation, Task};
-use capsid_vmm::{Drivers, ManagementRuntime};
 pub use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
 pub use guard::{recovery_blockers, run as run_guard};
@@ -979,7 +979,7 @@ mod tests {
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;
         fs::write(root.artifact(&archive), b"opaque archive")?;
-        let drivers = capsid_vmm::testing::drivers;
+        let drivers = capsid_runtime::testing::drivers;
         let mut store = Controller::open(
             &root,
             RuntimeMode::DiagnosticUnjailed,

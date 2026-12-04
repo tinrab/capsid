@@ -27,7 +27,7 @@ use capsid_model::{
     publication::MAX_ROUTED_ATTEMPTS,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
-use capsid_vmm::label;
+use capsid_runtime::label;
 use capsid_worker_journal::HISTORY_CAPACITY;
 use serde::Deserialize;
 

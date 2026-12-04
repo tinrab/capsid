@@ -9,7 +9,7 @@ use capsid_model::{
     volume::{Volume, backup::FREEZE_MS},
 };
 use capsid_protocol::{GuestAction, GuestResult};
-use capsid_vmm::{Channel, RuntimeConfig, label};
+use capsid_runtime::{Channel, RuntimeConfig, label};
 
 use super::transfer;
 

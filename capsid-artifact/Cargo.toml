@@ -17,7 +17,7 @@ capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 futures-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 serde.workspace = true

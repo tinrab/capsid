@@ -14,7 +14,7 @@ use capsid_protocol::{
     boot::Network,
     checkpoint::{Action, Phase},
 };
-use capsid_vmm::{
+use capsid_runtime::{
     BootFiles, DiskSource, Purpose, RuntimeConfig,
     firecracker::{self, VmState},
 };

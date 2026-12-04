@@ -23,7 +23,7 @@ capsid-protocol.workspace = true
 capsid-publication.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-volume.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true

@@ -7,8 +7,8 @@ use capsid_artifact::{ObjectSpec, WriterKind};
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
+use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::{NewInstance, testing::valid_name};
-use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 use crate as preparation;
@@ -52,7 +52,7 @@ fn catalog(root: &Path) -> Result<preparation::Controller> {
     Ok(preparation::Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        capsid_vmm::testing::drivers(),
+        capsid_runtime::testing::drivers(),
         None,
         preparation::BuilderConcurrency::default(),
     )?)

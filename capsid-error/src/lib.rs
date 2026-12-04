@@ -12,7 +12,7 @@ use capsid_protocol::{
     DigestError, ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_vmm::ArtifactError;
+use capsid_runtime::ArtifactError;
 use serde::{Serialize, Serializer};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -114,9 +114,9 @@ pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
             };
         }
 
-        if let Some(vmm) = error.downcast_ref::<capsid_vmm::Error>() {
+        if let Some(vmm) = error.downcast_ref::<capsid_runtime::Error>() {
             return match vmm {
-                capsid_vmm::Error::Io(_) => None,
+                capsid_runtime::Error::Io(_) => None,
                 vmm => Some(vmm.category()),
             };
         }
@@ -172,7 +172,7 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
         return egress.inner();
     }
 
-    if let Some(vmm) = error.downcast_ref::<capsid_vmm::Error>() {
+    if let Some(vmm) = error.downcast_ref::<capsid_runtime::Error>() {
         return vmm.inner();
     }
 
@@ -280,7 +280,7 @@ pub enum Error {
     Egress(capsid_egress::Error),
 
     #[error(transparent)]
-    Vmm(capsid_vmm::Error),
+    Vmm(capsid_runtime::Error),
 
     #[error(transparent)]
     Identity(capsid_identity::Error),
@@ -295,16 +295,16 @@ impl From<capsid_identity::Error> for Error {
     }
 }
 
-impl From<capsid_vmm::Error> for Error {
-    fn from(error: capsid_vmm::Error) -> Self {
+impl From<capsid_runtime::Error> for Error {
+    fn from(error: capsid_runtime::Error) -> Self {
         match error {
-            capsid_vmm::Error::Io(error) => error.into(),
-            capsid_vmm::Error::Pending(reason) => Self::Pending(reason),
-            capsid_vmm::Error::Model(error) => Self::Model(error),
-            capsid_vmm::Error::Protocol(error) => Self::Protocol(error),
-            capsid_vmm::Error::Digest(error) => Self::Digest(error),
-            capsid_vmm::Error::Host(error) => error.into(),
-            capsid_vmm::Error::Artifact(error) => error.into(),
+            capsid_runtime::Error::Io(error) => error.into(),
+            capsid_runtime::Error::Pending(reason) => Self::Pending(reason),
+            capsid_runtime::Error::Model(error) => Self::Model(error),
+            capsid_runtime::Error::Protocol(error) => Self::Protocol(error),
+            capsid_runtime::Error::Digest(error) => Self::Digest(error),
+            capsid_runtime::Error::Host(error) => error.into(),
+            capsid_runtime::Error::Artifact(error) => error.into(),
             error => Self::Vmm(error),
         }
     }
@@ -678,11 +678,11 @@ mod tests {
 
     #[test]
     fn test_a_wrapped_vmm_error_keeps_its_category() {
-        let wrapped = capsid_vmm::Error::conflict("command already attached").into_io();
+        let wrapped = capsid_runtime::Error::conflict("command already attached").into_io();
         assert_eq!(io_category(&wrapped), Category::Conflict);
-        let moved = Error::from(capsid_vmm::Error::unsupported("no docker runtime"));
+        let moved = Error::from(capsid_runtime::Error::unsupported("no docker runtime"));
         assert_eq!(moved.category(), Category::Unsupported);
-        let pending = Error::from(capsid_vmm::Error::from(PendingReason::GpuCapacity));
+        let pending = Error::from(capsid_runtime::Error::from(PendingReason::GpuCapacity));
         assert!(matches!(
             pending,
             Error::Pending(PendingReason::GpuCapacity)

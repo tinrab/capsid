@@ -13,7 +13,7 @@ use capsid_model::{
     ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
 };
 use capsid_protocol::{ContentDigest, read_bounded};
-use capsid_vmm::{Artifact, ContainerImage, ManagementRuntime};
+use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, ObjectSpec, Writer};
@@ -483,7 +483,7 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 mod tests {
     use std::path::PathBuf;
 
-    use capsid_vmm::ArtifactError;
+    use capsid_runtime::ArtifactError;
 
     use super::*;
 

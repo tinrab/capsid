@@ -1,5 +1,5 @@
 [package]
-name = "capsid-vmm"
+name = "capsid-runtime"
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

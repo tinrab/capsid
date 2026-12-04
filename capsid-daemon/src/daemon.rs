@@ -24,8 +24,8 @@ use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
+use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
-use capsid_vmm::Drivers;
 use capsid_volume as volume;
 use capsid_worker::{
     Host, PrivateGateway, Worker, WorkerConfig,

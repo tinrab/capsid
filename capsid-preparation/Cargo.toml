@@ -24,7 +24,7 @@ capsid-registry.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-task.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -47,7 +47,7 @@ zeroize.workspace = true
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

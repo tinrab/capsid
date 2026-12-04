@@ -2,8 +2,8 @@ use capsid_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
+use capsid_runtime::Channel;
 use capsid_store::{NewInstance, testing::valid_name};
-use capsid_vmm::Channel;
 
 use super::*;
 

@@ -24,7 +24,7 @@ capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 capsid-publication.workspace = true
 capsid-store.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true

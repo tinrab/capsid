@@ -4,7 +4,7 @@ use capsid_error::Result;
 use capsid_host::net;
 use capsid_model::{AttemptId, PublishedPort};
 use capsid_protocol::forwarding;
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 

@@ -10,8 +10,8 @@ use capsid_host::net::hop;
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
+use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use capsid_vmm::Channel;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::Bytes,

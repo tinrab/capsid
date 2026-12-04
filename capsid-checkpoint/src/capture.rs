@@ -18,7 +18,7 @@ use capsid_protocol::{
     CheckpointId, GuestAction, GuestResult,
     checkpoint::{Action, Phase},
 };
-use capsid_vmm::{
+use capsid_runtime::{
     Channel,
     firecracker::{self, VmState},
     label,

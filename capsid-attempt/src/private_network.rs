@@ -8,7 +8,7 @@ use capsid_model::{
     AttemptId, Instance, InstanceId, ServiceId,
     private_network::{Attachment, Network},
 };
-use capsid_vmm::{Channel, Purpose};
+use capsid_runtime::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};

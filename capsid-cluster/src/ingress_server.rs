@@ -20,7 +20,7 @@ use capsid_proxy::{
     backend::Backend,
     ingress::credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
 };
-use capsid_vmm::Purpose;
+use capsid_runtime::Purpose;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
 

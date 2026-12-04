@@ -28,7 +28,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
-use capsid_vmm::{Channel, DeadlineStream};
+use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::{data, storage};

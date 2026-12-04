@@ -94,7 +94,7 @@ impl Drop for Lock {
     }
 }
 
-fn artifact(image: &capsid_vmm::Artifact) -> Result<Artifact> {
+fn artifact(image: &capsid_runtime::Artifact) -> Result<Artifact> {
     Ok(Artifact {
         size_bytes: open_file(&image.path)?.metadata()?.len(),
         digest: image.digest.clone(),

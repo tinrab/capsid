@@ -13,8 +13,8 @@ use capsid_protocol::{
     GuestAction, GuestResult, reason,
     workspace::{self, MountStatus},
 };
+use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use capsid_vmm::Channel;
 use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};

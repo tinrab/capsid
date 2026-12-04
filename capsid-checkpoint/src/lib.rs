@@ -16,7 +16,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{ContentDigest, Hasher};
-use capsid_vmm::Purpose;
+use capsid_runtime::Purpose;
 pub use capture::{cancel_capture, capture, guest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

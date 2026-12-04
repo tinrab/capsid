@@ -3,8 +3,8 @@ use capsid_model::{
     RequestId, Valid,
     private_network::{ConnectRequest, Inspection, Network, NetworkSpec},
 };
+use capsid_runtime::Channel;
 use capsid_store::Backend;
-use capsid_vmm::Channel;
 
 use capsid_attempt::{
     SupervisorConfig,

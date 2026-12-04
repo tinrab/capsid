@@ -14,7 +14,7 @@ use std::{
 
 use capsid_model::versions;
 use capsid_protocol::ErrorReport;
-use capsid_vmm::docker::Engine;
+use capsid_runtime::docker::Engine;
 use serde::Serialize;
 use thiserror::Error;
 

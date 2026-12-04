@@ -10,7 +10,7 @@ use std::{
 
 use capsid_host::testing::free_address;
 use capsid_relay::StopFlag;
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 
 use super::*;
 use crate::{

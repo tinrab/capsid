@@ -5,8 +5,8 @@ use capsid_host::{StateLayout, private_directory};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
 };
+use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::testing::valid_name;
-use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 

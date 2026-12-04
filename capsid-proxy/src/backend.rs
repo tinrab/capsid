@@ -3,7 +3,7 @@ use std::{num::NonZeroU16, os::unix::net::UnixStream, path::Path};
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
 use capsid_protocol::{forwarding, read_frame, write_frame};
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 use capsid_worker_journal::WorkerJournal;
 
 use capsid_attempt::{Snapshot, SupervisorConfig};

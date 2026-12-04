@@ -36,7 +36,7 @@ pub(crate) async fn attach_session(
                 attachment::read(&mut channel),
             )
             .await??;
-            capsid_vmm::attached(event)?;
+            capsid_runtime::attached(event)?;
             Box::new(channel)
         }
         Selection::Local {

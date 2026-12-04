@@ -20,7 +20,7 @@ capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
 capsid-store.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-worker.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
@@ -46,7 +46,7 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 capsid-authority.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

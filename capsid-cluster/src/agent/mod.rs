@@ -29,7 +29,7 @@ use capsid_network::protection;
 use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::{ErrorReport, reason};
 use capsid_recovery as recovery;
-use capsid_vmm::Drivers;
+use capsid_runtime::Drivers;
 use capsid_worker::{Host, PrivateGateway, Worker, WorkerConfig};
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host as workspace;

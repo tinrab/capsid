@@ -56,7 +56,7 @@ toml = { workspace = true, features = ["parse", "serde", "std"] }
 capsid-protocol.workspace = true
 capsid-client.workspace = true
 capsid-egress.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }

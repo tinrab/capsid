@@ -15,7 +15,7 @@ use capsid_model::{
     cluster::{Endpoint, Labels},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
-use capsid_vmm::{Docker, Drivers};
+use capsid_runtime::{Docker, Drivers};
 use capsid_worker::Host;
 use clap::Args;
 

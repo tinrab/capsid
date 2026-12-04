@@ -7,7 +7,7 @@ use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
     RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
 };
-use capsid_vmm::{DiskSource, LaunchSpec, Purpose, RuntimeConfig};
+use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::network::NetworkOptions;
@@ -70,7 +70,10 @@ impl SupervisorConfig {
             spec: &self.spec,
             runtime: &self.runtime,
             purpose: &self.purpose,
-            network: capsid_vmm::guest_network(self.spec.egress, self.private_context.is_some()),
+            network: capsid_runtime::guest_network(
+                self.spec.egress,
+                self.private_context.is_some(),
+            ),
             disk: if self.restore.is_some() {
                 DiskSource::Checkpoint
             } else if self.require_existing_disk {

@@ -14,7 +14,7 @@ use capsid_protocol::{
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
     read_frame, reason, write_frame,
 };
-use capsid_vmm::{Channel, DeadlineStream};
+use capsid_runtime::{Channel, DeadlineStream};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Sleep,

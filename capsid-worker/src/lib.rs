@@ -34,8 +34,8 @@ use capsid_placement::{
     reservation::SUPERVISOR_MEMORY_MIB,
 };
 use capsid_protocol::ErrorReport;
+use capsid_runtime::{DockerDriver, Drivers};
 use capsid_store::ControllerStore;
-use capsid_vmm::{DockerDriver, Drivers};
 use capsid_worker_journal::WorkerJournal;
 pub use feed::InstanceFeed;
 pub use intent::IntentStore;
@@ -66,7 +66,7 @@ fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
     if let Some(runtime) = settings.gvisor_gpu.clone() {
         let probed = match settings.gpus.first() {
             Some(gpu) => engine.probe(probes, settings, &runtime, Some(gpu)),
-            None => Err(capsid_vmm::Error::unsupported("docker has no GPUs")),
+            None => Err(capsid_runtime::Error::unsupported("docker has no GPUs")),
         };
         if let Err(error) = probed {
             diagnostic::warning!(

@@ -14,7 +14,7 @@ capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 tempfile.workspace = true

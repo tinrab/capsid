@@ -47,12 +47,12 @@ members = [
     "capsid-registry",
     "capsid-relay",
     "capsid-relocation",
+    "capsid-runtime",
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
     "capsid-template",
     "capsid-transfer",
-    "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
     "capsid-worker-journal",
@@ -108,12 +108,12 @@ default-members = [
     "capsid-registry",
     "capsid-relay",
     "capsid-relocation",
+    "capsid-runtime",
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
     "capsid-template",
     "capsid-transfer",
-    "capsid-vmm",
     "capsid-volume",
     "capsid-worker",
     "capsid-worker-journal",
@@ -180,8 +180,8 @@ capsid-protocol = { version = "0.1.0-alpha.1", path = "capsid-protocol" }
 capsid-raft = { version = "0.1.0-alpha.1", path = "capsid-raft" }
 capsid-registry = { version = "0.1.0-alpha.1", path = "capsid-registry" }
 capsid-relay = { version = "0.1.0-alpha.1", path = "capsid-relay" }
+capsid-runtime = { version = "0.1.0-alpha.1", path = "capsid-runtime" }
 capsid-store = { version = "0.1.0-alpha.1", path = "capsid-store" }
-capsid-vmm = { version = "0.1.0-alpha.1", path = "capsid-vmm" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"

@@ -23,8 +23,8 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::ContentDigest;
+use capsid_runtime::{Channel, Drivers, Firecracker};
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_vmm::{Channel, Drivers, Firecracker};
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,

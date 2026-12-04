@@ -26,8 +26,8 @@ use capsid_model::{
     Runtime, RuntimeMode, private_network::Network,
 };
 use capsid_network as netns;
+use capsid_runtime::{Channel, Purpose};
 use capsid_task::{Invocation, Task};
-use capsid_vmm::{Channel, Purpose};
 use capsid_volume as volume;
 
 use super::Worker;

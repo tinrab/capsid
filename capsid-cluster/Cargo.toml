@@ -44,7 +44,7 @@ capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-template.workspace = true
 capsid-transfer.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-workspace-host.workspace = true
@@ -79,7 +79,7 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 capsid-publication.workspace = true

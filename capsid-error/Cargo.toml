@@ -21,7 +21,7 @@ capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 capsid-raft.workspace = true
 capsid-registry.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }

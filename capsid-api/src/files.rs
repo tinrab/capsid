@@ -4,7 +4,7 @@ use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{AttemptId, api::CopyRequest};
 use capsid_protocol::ErrorReport;
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 use capsid_worker::management;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;

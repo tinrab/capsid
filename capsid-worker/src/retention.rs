@@ -141,8 +141,8 @@ mod tests {
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
+    use capsid_runtime::{Drivers, Firecracker};
     use capsid_store::NewInstance;
-    use capsid_vmm::{Drivers, Firecracker};
     use capsid_worker_journal::HISTORY_CAPACITY;
 
     use super::*;

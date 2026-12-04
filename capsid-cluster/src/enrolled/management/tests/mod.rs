@@ -9,8 +9,8 @@ use capsid_model::{
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
+use capsid_runtime::Drivers;
 use capsid_store::NewInstance;
-use capsid_vmm::Drivers;
 
 use super::*;
 
@@ -21,7 +21,7 @@ use capsid_worker::WorkerConfig;
 use crate::enrolled::Enrolled;
 
 fn drivers() -> Drivers {
-    capsid_vmm::testing::drivers()
+    capsid_runtime::testing::drivers()
 }
 
 fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {

@@ -16,7 +16,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::reason;
-use capsid_vmm::{Channel, Purpose};
+use capsid_runtime::{Channel, Purpose};
 use rusqlite::OptionalExtension;
 
 use super::{

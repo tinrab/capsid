@@ -29,7 +29,7 @@ use capsid_protocol::{
     image::{FailureCategory, ImageFailure},
     ports, read_frame, write_frame,
 };
-use capsid_vmm::{
+use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
     firecracker::{Drive, VmConfig, VmmFiles},
 };

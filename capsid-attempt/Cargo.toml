@@ -13,7 +13,7 @@ capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 ipnet.workspace = true
 serde.workspace = true
 serde_json.workspace = true

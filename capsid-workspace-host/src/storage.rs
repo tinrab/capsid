@@ -7,7 +7,7 @@ use capsid_protocol::{
     ports::WORKSPACE_CONTROL,
     workspace::{StorageRequest, StorageResponse},
 };
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 
 use capsid_attachment::workspace::check_instance;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};

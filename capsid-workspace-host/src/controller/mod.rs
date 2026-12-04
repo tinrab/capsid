@@ -23,8 +23,8 @@ use capsid_protocol::{
     VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
+use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 const CAPACITY: usize = 2;

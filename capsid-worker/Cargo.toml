@@ -8,7 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [features]
-testing = ["capsid-vmm/testing"]
+testing = ["capsid-runtime/testing"]
 
 [dependencies]
 capsid-authority.workspace = true
@@ -35,7 +35,7 @@ capsid-supervisor.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
 capsid-transfer.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-volume.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
@@ -65,7 +65,7 @@ capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 
 [lints]

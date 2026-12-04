@@ -8,7 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [features]
-testing = ["capsid-vmm/testing", "capsid-worker/testing"]
+testing = ["capsid-runtime/testing", "capsid-worker/testing"]
 
 [dependencies]
 capsid-authority.workspace = true
@@ -21,7 +21,7 @@ capsid-model = { workspace = true, features = ["sql"] }
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
-capsid-vmm.workspace = true
+capsid-runtime.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true

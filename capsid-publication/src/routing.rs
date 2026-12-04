@@ -12,7 +12,7 @@ use capsid_model::{
     AttemptId, NodeId, PublishedPort, WorkloadId,
     publication::{MAX_ROUTED_ATTEMPTS, PublicationTarget},
 };
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 
 use capsid_error::{Error, Result};
 

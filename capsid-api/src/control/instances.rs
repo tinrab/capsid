@@ -20,8 +20,8 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
+use capsid_runtime::Channel;
 use capsid_store::{NewInstance, Placement};
-use capsid_vmm::Channel;
 use capsid_worker::{
     self as worker,
     admission::UploadAllocation,

@@ -17,7 +17,7 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_relay::StopFlag;
-use capsid_vmm::Channel;
+use capsid_runtime::Channel;
 
 use super::*;
 use crate::testing::{self, Result};

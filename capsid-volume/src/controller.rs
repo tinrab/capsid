@@ -17,9 +17,9 @@ use capsid_model::{
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_protocol::reason;
+use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
-use capsid_vmm::Drivers;
 use capsid_worker_journal::WorkerJournal;
 
 use super::{

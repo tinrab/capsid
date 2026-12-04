@@ -22,7 +22,7 @@ use capsid_model::{
 use capsid_network::NetworkLease;
 use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
 use capsid_publication::TcpPorts;
-use capsid_vmm::{Channel, Exit, Process, RuntimeConfig, label};
+use capsid_runtime::{Channel, Exit, Process, RuntimeConfig, label};
 
 use super::{
     boot::{Attempt, instance_directory},

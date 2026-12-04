@@ -79,7 +79,7 @@ pub struct Health {
 }
 
 pub struct GuestEndpoint {
-    pub channel: capsid_vmm::Channel,
+    pub channel: capsid_runtime::Channel,
 
     pub attempt: AttemptId,
 }

@@ -58,7 +58,7 @@ pub fn used(root: &Path) -> Result<u64> {
             else {
                 continue;
             };
-            let vm = capsid_vmm::directory(root, &config.launch());
+            let vm = capsid_runtime::directory(root, &config.launch());
             for name in [
                 "checkpoint-stage/memory",
                 "checkpoint-stage/machine",

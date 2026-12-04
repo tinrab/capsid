@@ -22,7 +22,7 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::reservation::Reservations;
-use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
+use capsid_runtime::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib};

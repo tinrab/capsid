@@ -17,7 +17,7 @@ use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
 };
-use capsid_vmm::{firecracker, firecracker::VmState};
+use capsid_runtime::{firecracker, firecracker::VmState};
 
 use super::{capture, directory, open_file, validate, verify_manifest};
 
@@ -26,7 +26,7 @@ const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
-    let vm = capsid_vmm::directory(root, &config.launch());
+    let vm = capsid_runtime::directory(root, &config.launch());
     // Snapshot clones link restore-memory and restore-machine too.
     let mut files = vec![
         "checkpoint-stage/memory",

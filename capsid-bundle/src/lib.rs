@@ -19,8 +19,8 @@ use capsid_protocol::{
     copy::{self, Ack, Action, Response},
     ports, read_frame, write_frame,
 };
+use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use capsid_vmm::Channel;
 
 use capsid_error::{Error, Result};
 

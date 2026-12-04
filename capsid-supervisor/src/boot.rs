@@ -29,13 +29,13 @@ use capsid_model::{
 use capsid_network::{NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::{ErrorReport, reason};
 use capsid_publication::TcpPorts;
-use capsid_task::{Invocation, Task};
-use capsid_template::files;
-use capsid_vmm::{
+use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     docker::Engine,
     firecracker::{self, VmmFiles},
 };
+use capsid_task::{Invocation, Task};
+use capsid_template::files;
 use capsid_volume as volume;
 use serde::{Deserialize, Serialize};
 
@@ -348,7 +348,7 @@ impl Attempt<'_> {
         });
         startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
         self.status.write()?;
-        let root = capsid_vmm::directory(self.state, &self.config.launch());
+        let root = capsid_runtime::directory(self.state, &self.config.launch());
         let mut network = match self.start_network() {
             Ok(network) => network,
             Err(error) => {

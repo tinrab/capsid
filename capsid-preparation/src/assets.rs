@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use capsid_protocol::ContentDigest;
-use capsid_vmm::Artifact;
+use capsid_runtime::Artifact;
 use serde::{Deserialize, Serialize};
 
 use capsid_artifact::image;
