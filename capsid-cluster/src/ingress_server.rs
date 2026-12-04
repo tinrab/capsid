@@ -119,9 +119,7 @@ where
     }
 
     if stream.get_ref().1.alpn_protocol() != Some(capsid_cluster_protocol::INGRESS_ALPN) {
-        return Err(Error::denied(
-            "ingress capsid_cluster_protocol::INGRESS_ALPN required",
-        ));
+        return Err(Error::denied("ingress ALPN required"));
     }
 
     if let Some(origin) = &origin {
