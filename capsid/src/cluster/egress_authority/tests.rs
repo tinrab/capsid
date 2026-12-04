@@ -15,7 +15,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::{self, dispatch::Worker, testing::{Cluster, reporting}}, testing::Result};
+use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, testing::Result};
+use capsid_store::testing::reporting;
 use capsid_cluster_protocol::sessions;
 use capsid_error as error;
 

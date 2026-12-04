@@ -15,6 +15,7 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
+capsid-attachment.workspace = true
 capsid-membership.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-preparation.workspace = true

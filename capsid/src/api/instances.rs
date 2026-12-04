@@ -28,7 +28,8 @@ use super::{
     control::instances::{self as control, StartReply},
     tcp,
 };
-use crate::{api::attachments::{Client, Purpose, Selection}, attachment::{self, Operation as AttachmentOperation, Target}, cluster::attachments::direct::Held, logs};
+use crate::{api::attachments::{Client, Purpose, Selection}, logs};
+use capsid_attachment::{self as attachment, Operation as AttachmentOperation, Target, direct::Held};
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 

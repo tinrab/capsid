@@ -13,7 +13,7 @@ use super::{
     control::instances::{TcpAttach, TcpTarget},
     switching_protocols,
 };
-use crate::{attachment::Operation, cluster::attachments::direct::Held};
+use capsid_attachment::{Operation, direct::Held};
 use capsid_error::{Error, Result};
 
 pub(crate) async fn attach(

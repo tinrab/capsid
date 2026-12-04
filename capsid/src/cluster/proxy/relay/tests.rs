@@ -12,7 +12,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::{self, testing::{Cluster, reporting}}, testing::Result};
+use crate::{cluster::{self, testing::Cluster}, testing::Result};
+use capsid_store::testing::reporting;
 use capsid_host::testing::free_address;
 use capsid_membership::peers;
 use capsid_cluster_protocol::{Enrollment, sessions::Heartbeat, Route};

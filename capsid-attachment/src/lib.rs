@@ -1,26 +1,28 @@
+pub mod direct;
+
 mod broker;
 mod channel;
+pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
 pub use broker::AttachmentUsage;
-pub(crate) use broker::{Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
+pub use broker::{Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, WorkspaceAttachmentId,
     WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, node::Capability};
-pub(crate) use channel::{Channel, Registration, read, result};
+pub use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use capsid_error::{Error, Result};
-use crate::workspace;
 
-pub(crate) const MAX_STREAMS: usize = 32;
+pub const MAX_STREAMS: usize = 32;
 
-pub(crate) const MAX_STREAMS_PER_NODE: usize = 8;
+pub const MAX_STREAMS_PER_NODE: usize = 8;
 
 // Draining tickets hold no capacity, so this bounds how many can wait for
 // their TLS tail at once.
@@ -28,14 +30,14 @@ const MAX_ENTRIES: usize = 512;
 
 const PENDING_TTL: Duration = Duration::from_secs(4);
 
-pub(crate) const PREPARE_TTL: Duration = Duration::from_secs(30);
+pub const PREPARE_TTL: Duration = Duration::from_secs(30);
 
 // Tickets travel in worker poll replies, which share the cluster request limit.
-pub(crate) const MAX_TICKET_BYTES: usize = 32 * 1024;
+pub const MAX_TICKET_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Ticket {
+pub struct Ticket {
     pub id: Uuid,
     pub target: Target,
     pub operation: Operation,
@@ -43,7 +45,7 @@ pub(crate) struct Ticket {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Target {
+pub struct Target {
     pub node: NodeId,
     pub instance: InstanceId,
     pub attempt: AttemptId,
@@ -51,7 +53,7 @@ pub(crate) struct Target {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Operation {
+pub enum Operation {
     WorkspaceClient {
         request_id: String,
         action: capsid_protocol::GuestAction,
@@ -93,7 +95,7 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
-    pub(crate) fn capability(&self) -> Option<Capability> {
+    pub fn capability(&self) -> Option<Capability> {
         match self {
             Self::Copy { .. } => Some(Capability::RemoteCopy),
             Self::ManagedCopy { .. } => Some(Capability::Management),
@@ -105,11 +107,11 @@ impl Operation {
         }
     }
 
-    pub(crate) fn is_data(&self) -> bool {
+    pub fn is_data(&self) -> bool {
         matches!(self, Self::WorkspaceData { .. })
     }
 
-    pub(crate) fn access(&self) -> Access {
+    pub fn access(&self) -> Access {
         match self {
             Self::WorkspaceData { attachment, id, .. } => Access::WorkspaceData {
                 attachment: *attachment,
@@ -126,7 +128,7 @@ impl Operation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
     WorkspaceData {
         attachment: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
@@ -139,7 +141,7 @@ pub(crate) enum Access {
     Management,
 }
 
-pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) -> Result<bool> {
+pub fn ready(store: &ControllerStore, target: &Target, access: Access) -> Result<bool> {
     if access == Access::Management {
         check_management_open(store, target)?;
         return store
@@ -166,7 +168,7 @@ fn check_management_open(store: &ControllerStore, target: &Target) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) -> Result<()> {
+pub fn check(store: &ControllerStore, target: &Target, access: Access) -> Result<()> {
     if access == Access::Management {
         check_management_open(store, target)?;
         if !store.management_accepted(target.attempt)? {
@@ -179,14 +181,14 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
 
     let instance = store.find_instance(target.instance)?;
     if let Access::WorkspaceData { attachment, grant } = access {
-        workspace::data::check_destination(store, target, attachment, grant)?;
+        workspace::check_destination(store, target, attachment, grant)?;
     }
 
     if matches!(
         access,
         Access::WorkspaceStorage | Access::WorkspaceData { .. }
     ) {
-        workspace::storage::check_instance(&instance)?;
+        workspace::check_instance(&instance)?;
     }
 
     if let Access::Tcp(port) = access
@@ -220,6 +222,29 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
         ));
     }
     Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentPoll {
+    pub session: WorkerSession,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    pub busy: bool,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn error(self) -> Error {
+        if self.busy {
+            Error::conflict(self.message)
+        } else {
+            Error::internal(self.message)
+        }
+    }
 }
 
 #[cfg(test)]

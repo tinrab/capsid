@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-attachment.workspace = true
 capsid-egress-authority.workspace = true
 capsid-membership.workspace = true
 capsid-cluster-protocol.workspace = true

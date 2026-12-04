@@ -13,8 +13,10 @@ use capsid_model::{
 };
 use capsid_store::node::{Capability, NodeAddress};
 
-use super::*;
-use crate::{attachment::MAX_STREAMS_PER_NODE, cluster::testing::{Cluster, reporting}, testing::Result};
+use capsid_attachment::direct::*;
+use capsid_attachment::MAX_STREAMS_PER_NODE;
+use crate::{cluster::testing::Cluster, testing::Result};
+use capsid_store::testing::reporting;
 use capsid_error as error;
 
 #[tokio::test]

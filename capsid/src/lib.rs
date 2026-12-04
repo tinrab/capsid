@@ -3,7 +3,6 @@ compile_error!("Capsid builds for Linux only");
 
 mod access;
 pub mod api;
-mod attachment;
 pub mod checkpoint;
 pub mod cluster;
 mod controller;

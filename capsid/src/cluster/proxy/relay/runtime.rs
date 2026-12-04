@@ -58,7 +58,7 @@ const ROUTE_LEASE: Duration = Duration::from_secs(3);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 const WORKER_PROTOCOLS: [&[u8]; 3] = [
-    attachments::direct::ALPN,
+    capsid_attachment::direct::ALPN,
     private_services::ALPN,
     ingress::ALPN,
 ];

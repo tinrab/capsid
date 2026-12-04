@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::digest;
 use crate::cluster::registry::{self, Registry, authorize, authorize_peer};
+use capsid_cluster_protocol::relay::Plan;
 use capsid_error::{Error, Result};
 
 const LEASE_MS: u64 = 4000;
@@ -62,16 +63,6 @@ pub struct Inspection {
     pub(crate) online: bool,
 
     pub(crate) acknowledged_workers: usize,
-}
-
-#[derive(Clone)]
-pub(crate) struct Plan {
-    pub(crate) proxy: NodeId,
-    pub(crate) agent: AgentTag,
-    pub(crate) peer: PeerDigest,
-    pub(crate) destination: NodeAddress,
-    pub(crate) worker: NodeId,
-    pub(crate) epoch: NonZeroU64,
 }
 
 fn records(connection: &rusqlite::Connection) -> Result<Vec<Record>> {

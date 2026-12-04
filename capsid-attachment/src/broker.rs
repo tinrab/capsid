@@ -15,45 +15,45 @@ use uuid::Uuid;
 use super::{Access, Channel, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket};
 use capsid_cluster_protocol::Claim;
 use capsid_error::{Error, Result};
-use crate::workspace::data::{GLOBAL_LIMIT, NODE_LIMIT};
+use crate::workspace::{GLOBAL_LIMIT, NODE_LIMIT};
 
-pub(crate) struct Entry {
-    pub(crate) direct: Option<Delegated>,
-    pub(crate) ticket: Ticket,
-    pub(crate) session: Option<WorkerSession>,
-    pub(crate) deadline: Instant,
+pub struct Entry {
+    pub direct: Option<Delegated>,
+    pub ticket: Ticket,
+    pub session: Option<WorkerSession>,
+    pub deadline: Instant,
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
-    pub(crate) claimed: bool,
-    pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
-    pub(crate) cancel: CancellationToken,
+    pub claimed: bool,
+    pub response: Option<oneshot::Sender<Result<DuplexStream>>>,
+    pub cancel: CancellationToken,
 }
 
 // A ticket a worker serves over a direct connection instead of claiming it
 // from a poll. The cluster's direct-attachment module issues the grant and
 // keeps its relay plan and certificate fingerprint in `grant`.
-pub(crate) struct Delegated {
-    pub(crate) claim: ClaimState,
-    pub(crate) limit: Instant,
-    pub(crate) grant: Box<dyn Any + Send>,
+pub struct Delegated {
+    pub claim: ClaimState,
+    pub limit: Instant,
+    pub grant: Box<dyn Any + Send>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClaimState {
+pub enum ClaimState {
     Pending,
     Serving,
     Draining,
 }
 
 #[derive(Default)]
-pub(crate) struct Broker {
+pub struct Broker {
     data: OnceLock<Arc<tokio::sync::Semaphore>>,
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
-    pub(crate) entries: Mutex<BTreeMap<Uuid, Entry>>,
-    pub(crate) tasks: TaskTracker,
-    pub(crate) stop: CancellationToken,
+    pub entries: Mutex<BTreeMap<Uuid, Entry>>,
+    pub tasks: TaskTracker,
+    pub stop: CancellationToken,
 }
 
-pub(crate) struct DataPermit {
+pub struct DataPermit {
     _permit: tokio::sync::OwnedSemaphorePermit,
     grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
     grant: WorkspaceGrantId,
@@ -67,20 +67,20 @@ impl Drop for DataPermit {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AttachmentUsage {
-    pub(crate) controller_streams: usize,
-    pub(crate) delegated_streams: usize,
-    pub(crate) pending: usize,
-    pub(crate) active: usize,
-    pub(crate) draining: usize,
-    pub(crate) global_limit: usize,
-    pub(crate) per_worker_limit: usize,
-    pub(crate) workspace_data: usize,
-    pub(crate) workspace_data_pending: usize,
-    pub(crate) workspace_data_global_limit: usize,
-    pub(crate) workspace_data_per_worker_limit: usize,
+    pub controller_streams: usize,
+    pub delegated_streams: usize,
+    pub pending: usize,
+    pub active: usize,
+    pub draining: usize,
+    pub global_limit: usize,
+    pub per_worker_limit: usize,
+    pub workspace_data: usize,
+    pub workspace_data_pending: usize,
+    pub workspace_data_global_limit: usize,
+    pub workspace_data_per_worker_limit: usize,
 }
 
-pub(crate) struct Claimed {
+pub struct Claimed {
     pub target: Target,
     pub access: Access,
     pub response: oneshot::Sender<Result<DuplexStream>>,
@@ -88,7 +88,7 @@ pub(crate) struct Claimed {
 }
 
 impl Broker {
-    pub(crate) fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
+    pub fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
         let permit = Arc::clone(
             self.data
                 .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(GLOBAL_LIMIT))),
@@ -108,7 +108,7 @@ impl Broker {
         })
     }
 
-    pub(crate) fn usage(&self) -> Result<AttachmentUsage> {
+    pub fn usage(&self) -> Result<AttachmentUsage> {
         let entries = capsid_host::lock(&self.entries);
         let pending = entries
             .values()
@@ -148,7 +148,7 @@ impl Broker {
         })
     }
 
-    pub(crate) async fn open(
+    pub async fn open(
         self: &Arc<Self>,
         target: Target,
         operation: Operation,
@@ -211,7 +211,7 @@ impl Broker {
         Ok(Channel::new(stream, &cancel, registration))
     }
 
-    pub(crate) fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {
+    pub fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {
         let mut entries = capsid_host::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
@@ -252,7 +252,7 @@ impl Broker {
         Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
     }
 
-    pub(crate) fn claim(&self, request: Claim) -> Result<Claimed> {
+    pub fn claim(&self, request: Claim) -> Result<Claimed> {
         let mut entries = capsid_host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
@@ -279,7 +279,7 @@ impl Broker {
         })
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.stop.cancel();
         {
             let mut entries = capsid_host::lock(&self.entries);
@@ -290,7 +290,7 @@ impl Broker {
         self.tasks.wait().await;
     }
 
-    pub(crate) async fn stopped(&self) {
+    pub async fn stopped(&self) {
         self.stop.cancelled().await;
     }
 }
@@ -305,7 +305,7 @@ impl Entry {
     }
 }
 
-pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
+pub fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
     let (global, per_node) = if data {
         (GLOBAL_LIMIT, NODE_LIMIT)
     } else {

@@ -11,7 +11,9 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::testing::reporting, testing::Result};
+use capsid_store::testing::reporting;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_error as error;
 
 fn target() -> Target {

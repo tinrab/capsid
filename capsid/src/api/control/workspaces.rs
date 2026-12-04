@@ -3,7 +3,8 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
-use crate::{controller::{Context, InstanceUse, Request}, workspace::data::{self, Plan, Source}};
+use crate::{controller::{Context, InstanceUse, Request}, workspace::data::{self, Plan}};
+use capsid_attachment::workspace::Source;
 use capsid_error::Result;
 
 pub(crate) struct DataPlan {
@@ -26,7 +27,7 @@ impl Request for DataCheck {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        data::authorize(context.store, self.source, None, false)?;
+        capsid_attachment::workspace::authorize(context.store, self.source, None, false)?;
         Ok(())
     }
 }

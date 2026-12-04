@@ -13,7 +13,8 @@ use super::{dispatch::Worker, transport};
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
-use crate::workspace::{data::{self, Source}, gateway::Connector};
+use crate::workspace::{data, gateway::Connector};
+use capsid_attachment::workspace::Source;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

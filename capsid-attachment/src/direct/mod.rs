@@ -1,5 +1,4 @@
-pub(crate) mod delegated;
-pub(crate) mod worker;
+pub mod delegated;
 
 use std::{
     fmt::Display,
@@ -18,12 +17,13 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
-use crate::{attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket}, cluster::{self, proxy::relay::Plan, transport}};
+use crate::{Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket};
+use capsid_cluster_protocol::relay::Plan;
 use capsid_cluster_protocol::REQUEST_TIMEOUT;
 use capsid_membership::p2p::Origin;
 use capsid_error::{Error, Result};
 
-pub(crate) const ALPN: &[u8] = b"capsid-attachment-v3";
+pub const ALPN: &[u8] = b"capsid-attachment-v3";
 const GRANT_TTL: Duration = Duration::from_secs(60);
 
 // How far a grant certificate's validity may lead or trail this host's clock.
@@ -40,25 +40,25 @@ const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Delegation {
-    pub(crate) version: u32,
-    pub(crate) cluster: Info,
-    pub(crate) proxy: NodeId,
-    pub(crate) destination: NodeAddress,
-    pub(crate) ticket: Ticket,
-    pub(crate) certificate: String,
-    pub(crate) key: String,
+pub struct Delegation {
+    pub version: u32,
+    pub cluster: Info,
+    pub proxy: NodeId,
+    pub destination: NodeAddress,
+    pub ticket: Ticket,
+    pub certificate: String,
+    pub key: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct DirectGrant {
+pub struct DirectGrant {
     cluster: ClusterId,
     node: NodeId,
     instance: InstanceId,
     attempt: AttemptId,
     ticket: Uuid,
     operation: String,
-    pub(crate) proxy: NodeId,
+    pub proxy: NodeId,
 }
 
 impl DirectGrant {
@@ -78,7 +78,7 @@ impl DirectGrant {
 impl DirectGrant {
     // Reads the grant a client presented and checks that the authenticated data
     // peer, when there is one, is the proxy the grant delegates to.
-    pub(crate) fn read_from(
+    pub fn read_from(
         origin: Option<&Origin>,
         certificate: &[u8],
     ) -> Result<(Self, UnixMillis)> {
@@ -136,14 +136,14 @@ impl ScopedGrant for DirectGrant {
 }
 
 impl Delegation {
-    pub(crate) fn credentials(&self) -> Credentials<'_> {
+    pub fn credentials(&self) -> Credentials<'_> {
         Credentials {
             certificate: &self.certificate,
             key: &self.key,
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let certificates = capsid_identity::certificates(&self.certificate)?;
         let leaf = certificates
             .first()
@@ -167,14 +167,14 @@ impl Delegation {
 // What a delegated ticket keeps alive. The slot is the caller's session or
 // copy permit, released once the client's operation closes; the scope, such
 // as a management lease, lasts until the closed response drains.
-pub(crate) struct Held {
-    pub(crate) slot: Box<dyn Send>,
+pub struct Held {
+    pub slot: Box<dyn Send>,
 
-    pub(crate) scope: Box<dyn Send>,
+    pub scope: Box<dyn Send>,
 }
 
 impl Held {
-    pub(crate) fn slot(slot: impl Send + 'static) -> Self {
+    pub fn slot(slot: impl Send + 'static) -> Self {
         Self {
             slot: Box::new(slot),
             scope: Box::new(()),
@@ -192,7 +192,7 @@ struct Grant {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Action {
+pub enum Action {
     Claim,
     Check,
     Close,
@@ -200,23 +200,23 @@ pub(crate) enum Action {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DirectRequest {
-    pub(crate) session: WorkerSession,
-    pub(crate) ticket: Uuid,
-    pub(crate) certificate_sha256: PeerDigest,
-    pub(crate) action: Action,
+pub struct DirectRequest {
+    pub session: WorkerSession,
+    pub ticket: Uuid,
+    pub certificate_sha256: PeerDigest,
+    pub action: Action,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Reply {
-    pub(crate) ready: bool,
+pub struct Reply {
+    pub ready: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Handshake {
-    pub(crate) failure: Option<super::Failure>,
+pub struct Handshake {
+    pub failure: Option<super::Failure>,
 }
 
 fn grant(state: &Delegated) -> Result<&Grant> {
@@ -257,7 +257,7 @@ fn windows(operation: &Operation) -> (Duration, Duration) {
 }
 
 impl Broker {
-    pub(crate) fn delegate(
+    pub fn delegate(
         self: &Arc<Self>,
         identity: &Identity,
         plan: Plan,
@@ -266,7 +266,7 @@ impl Broker {
         held: Held,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
-        if operation_bytes.len() > attachment::MAX_TICKET_BYTES || target.node != plan.worker {
+        if operation_bytes.len() > crate::MAX_TICKET_BYTES || target.node != plan.worker {
             return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
@@ -297,7 +297,7 @@ impl Broker {
         let id = delegation.ticket.id;
         let mut entries = capsid_host::lock(&self.entries);
         if self.stop.is_cancelled()
-            || attachment::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
+            || crate::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
@@ -366,7 +366,7 @@ impl Broker {
         false
     }
 
-    pub(crate) fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
+    pub fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
         let entries = capsid_host::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
@@ -379,7 +379,7 @@ impl Broker {
         ))
     }
 
-    pub(crate) fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
+    pub fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
         let mut entries = capsid_host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
@@ -439,7 +439,7 @@ impl Broker {
     }
 }
 
-pub(crate) async fn connect(
+pub async fn connect(
     delegation: &Delegation,
     socket: Attachment,
 ) -> Result<TlsStream<Attachment>> {
@@ -464,5 +464,3 @@ pub(crate) async fn connect(
     Ok(stream)
 }
 
-#[cfg(test)]
-mod tests;

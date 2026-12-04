@@ -13,7 +13,8 @@ use capsid_vmm::Channel;
 use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
-use crate::{attachment::{self, Access, Broker, Operation, Target}, cluster, controller::Context, workspace::storage};
+use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
+use crate::{cluster, controller::Context, workspace::storage};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

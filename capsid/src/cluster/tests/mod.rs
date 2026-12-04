@@ -1,4 +1,5 @@
 mod credential_recovery;
+mod direct_attachments;
 mod initialization;
 mod membership;
 mod p2p;

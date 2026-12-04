@@ -21,7 +21,6 @@ use std::{
     path::Path,
 };
 
-pub use attachments::direct::delegated::Delegator;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
 use capsid_model::{

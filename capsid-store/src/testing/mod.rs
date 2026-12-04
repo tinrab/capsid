@@ -95,3 +95,30 @@ pub fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSession), S
     };
     Ok((journal, session))
 }
+
+// A node report with the given capabilities and ample capacity.
+pub fn reporting(capabilities: &[Capability]) -> Report {
+    Report {
+        restore: None,
+        peer_network: None,
+        capabilities: capabilities.iter().copied().collect(),
+        ingress: None,
+        scheduling: None,
+        execution_error: None,
+        id: NodeId::new(),
+        boot_id: "test".into(),
+        architecture: "x86_64".into(),
+        operating_system: "linux".into(),
+        runtimes: BTreeSet::from([Runtime::Firecracker]),
+        diagnostic_unjailed: true,
+        minimum_isolation: Default::default(),
+        capacity: Capacity {
+            logical_cpus: 1,
+            memory_total_mib: 1024,
+            memory_available_mib: 1024,
+            storage_total_bytes: 1 << 30,
+            storage_available_bytes: 1 << 30,
+            gpus: Default::default(),
+        },
+    }
+}

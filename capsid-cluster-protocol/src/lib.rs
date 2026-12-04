@@ -1,5 +1,6 @@
 pub mod client;
 pub mod route;
+pub mod relay;
 pub mod sessions;
 
 pub use client::{any_controller, attachment_connect, connect_worker, request, request_bytes};

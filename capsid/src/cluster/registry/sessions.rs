@@ -145,7 +145,7 @@ impl Registry {
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
-        proxy: Option<&relay::Plan>,
+        proxy: Option<&capsid_cluster_protocol::relay::Plan>,
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         let tx = self.connection.write()?;

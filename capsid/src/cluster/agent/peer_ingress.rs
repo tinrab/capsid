@@ -13,7 +13,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::cluster::{self, attachments::direct};
+use crate::cluster;
+use capsid_attachment::direct;
 use capsid_membership::{p2p::Network, peers};
 use capsid_error::{Error, Result};
 
@@ -28,7 +29,7 @@ impl PeerIngress {
     pub(crate) fn start(
         root: PathBuf,
         mut network: Network,
-        direct: Option<direct::worker::Context>,
+        direct: Option<crate::cluster::attachments::direct_worker::Context>,
         private: Option<watch::Receiver<Option<WorkerSession>>>,
     ) -> Result<Self> {
         let handle = network
@@ -83,7 +84,7 @@ impl PeerIngress {
 
 struct Streams {
     root: PathBuf,
-    direct: Option<direct::worker::Context>,
+    direct: Option<crate::cluster::attachments::direct_worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
     data_streams: usize,
     running: JoinSet<Result<()>>,

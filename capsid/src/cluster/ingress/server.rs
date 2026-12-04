@@ -21,7 +21,8 @@ use super::{
     ALPN,
     credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
 };
-use crate::cluster::{attachments::direct, backend::Backend, private_services};
+use capsid_attachment::direct;
+use crate::cluster::{backend::Backend, private_services};
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_error::{Error, Result};
 
@@ -38,7 +39,7 @@ pub(crate) fn server_capable(root: &Path) -> Result<bool> {
 pub(crate) async fn listen(
     root: PathBuf,
     endpoint: Endpoint,
-    direct: Option<direct::worker::Context>,
+    direct: Option<crate::cluster::attachments::direct_worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
@@ -66,7 +67,7 @@ pub(crate) async fn listen(
 pub(crate) async fn serve<T>(
     root: PathBuf,
     socket: T,
-    direct: Option<direct::worker::Context>,
+    direct: Option<crate::cluster::attachments::direct_worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
     origin: Option<Origin>,
 ) -> Result<()>
@@ -112,7 +113,7 @@ where
 
     if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {
         let direct = direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
-        return Box::pin(direct::worker::serve(root, stream, direct, origin)).await;
+        return Box::pin(crate::cluster::attachments::direct_worker::serve(root, stream, direct, origin)).await;
     }
 
     if stream.get_ref().1.alpn_protocol() != Some(ALPN) {

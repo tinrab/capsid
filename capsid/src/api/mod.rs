@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
-pub use crate::attachment::AttachmentUsage;
+pub use capsid_attachment::AttachmentUsage;
 use crate::{access::Caller, cluster::Service, controller::{self, Request}};
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};

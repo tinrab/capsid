@@ -5,6 +5,7 @@ members = [
     "capsid",
     "capsid-agent",
     "capsid-artifact",
+    "capsid-attachment",
     "capsid-attempt",
     "capsid-builder",
     "capsid-bundle",
@@ -48,6 +49,7 @@ default-members = [
     "capsid",
     "capsid-agent",
     "capsid-artifact",
+    "capsid-attachment",
     "capsid-attempt",
     "capsid-builder",
     "capsid-bundle",
@@ -94,6 +96,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-attachment = { path = "capsid-attachment" }
 capsid-egress-authority = { path = "capsid-egress-authority" }
 capsid-membership = { path = "capsid-membership" }
 capsid-cluster-protocol = { path = "capsid-cluster-protocol" }

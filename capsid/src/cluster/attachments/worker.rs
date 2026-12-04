@@ -27,8 +27,9 @@ use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{AttachmentPoll, Failure, direct, direct::Handshake};
-use crate::{attachment::{self, Operation, Ticket}, cluster::{polling::{SessionPoller, SessionWork}, transport}, management::transfer, worker::ManagementHandle, workspace::{data::{self, NODE_LIMIT}, storage}};
+use capsid_attachment::{AttachmentPoll, Failure, direct::{self, Handshake}};
+use capsid_attachment::{self as attachment, Operation, Ticket, workspace::NODE_LIMIT};
+use crate::{cluster::{polling::{SessionPoller, SessionWork}, transport}, management::transfer, worker::ManagementHandle, workspace::{data, storage}};
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::{Claim, Route};
 use capsid_attempt::{Snapshot, SupervisorConfig};
@@ -60,8 +61,8 @@ impl Attachments {
         }
     }
 
-    pub(crate) fn direct(&self, management: ManagementHandle) -> direct::worker::Context {
-        direct::worker::Context {
+    pub(crate) fn direct(&self, management: ManagementHandle) -> crate::cluster::attachments::direct_worker::Context {
+        crate::cluster::attachments::direct_worker::Context {
             current: self.poller.subscribe(),
             management,
         }

@@ -36,14 +36,10 @@ use capsid_store::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{
-    attachments::direct,
-    egress_authority, guest_calls, private_services,
-    proxy::routes as proxy_routes,
-    registry::{self, Registry},
-    secret_environment, workspaces,
-};
-use crate::{attachment::{self, Access, Broker, Target}, controller::{Context, Request}, guest::{self, GuestReply}, workspace::data::{self, Source}};
+use capsid_attachment::direct;
+use super::{egress_authority, guest_calls, private_services, proxy::routes as proxy_routes, registry::{self, Registry}, secret_environment, workspaces};
+use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
+use crate::{controller::{Context, Request}, guest::{self, GuestReply}, workspace::data};
 use capsid_template::transfer;
 use capsid_volume::transfer as volumes;
 use capsid_transfer::{Part, Step, checkpoint as checkpoints};
@@ -294,7 +290,7 @@ impl Request for WorkspaceDataCheck {
             ));
         }
 
-        data::authorize(context.store, self.source, Some(self.node), false)?;
+        capsid_attachment::workspace::authorize(context.store, self.source, Some(self.node), false)?;
         Ok(())
     }
 }

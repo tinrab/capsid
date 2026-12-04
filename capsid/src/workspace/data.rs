@@ -18,23 +18,14 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::{attachment::{Broker, Operation, Target}, cluster};
+use capsid_attachment::{Broker, Operation, Target};
+use crate::cluster;
+use capsid_attachment::workspace::{Source, authorize, check_destination, denied};
 use capsid_error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) const PROTOCOL: &str = "capsid-workspace-v1";
-pub(crate) const GLOBAL_LIMIT: usize = 128;
-pub(crate) const NODE_LIMIT: usize = 64;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Source {
-    pub instance: InstanceId,
-    pub attempt: AttemptId,
-    pub attachment: WorkspaceAttachmentId,
-    pub grant: WorkspaceGrantId,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -48,53 +39,6 @@ pub(crate) enum DataRoute {
 pub(crate) struct Plan {
     pub destination: DataRoute,
     pub authority: GrantSpec,
-}
-
-fn denied() -> Error {
-    Error::denied(
-        "workspace data no longer belongs to the authorized client, grant, or storage execution",
-    )
-}
-
-pub(crate) fn authorize(
-    store: &ControllerStore,
-    source: Source,
-    node: Option<NodeId>,
-    opening: bool,
-) -> Result<(workspace::Attachment, Instance)> {
-    let attachment = store.find_workspace_attachment(source.attachment)?;
-    let client = store.find_instance(source.instance)?;
-    let workspace = store.find_workspace(attachment.workspace)?;
-    let storage = store.find_instance(workspace.storage)?;
-    let Grant::Active { storage_attempt } = attachment.execution.grant else {
-        return Err(denied());
-    };
-    if attachment.instance != source.instance
-        || attachment.execution.attempt != source.attempt
-        || attachment.execution.id != source.grant
-        || client.attempt != source.attempt
-        || client.worker != node
-        || client.desired != DesiredState::Running
-        || storage.attempt != storage_attempt
-        || !matches!(
-            attachment.intent,
-            Intent::Attached
-                | Intent::Detached {
-                    mode: DetachMode::Graceful,
-                    ..
-                }
-        )
-        || matches!(
-            attachment.execution.mount,
-            MountState::Detached | MountState::Failed
-        )
-        || (opening && !workspace::client_ready(&client))
-    {
-        return Err(denied());
-    }
-
-    super::storage::check_instance(&storage)?;
-    Ok((attachment, storage))
 }
 
 pub(crate) fn select(
@@ -127,34 +71,6 @@ pub(crate) fn select(
         destination,
         authority: super::controller::grant_spec(&attachment, storage.attempt),
     })
-}
-
-pub(crate) fn check_destination(
-    store: &ControllerStore,
-    target: &Target,
-    id: WorkspaceAttachmentId,
-    grant: WorkspaceGrantId,
-) -> Result<()> {
-    let attachment = store.find_workspace_attachment(id)?;
-    let client = store.find_instance(attachment.instance)?;
-    let (_, storage) = authorize(
-        store,
-        Source {
-            instance: attachment.instance,
-            attempt: attachment.execution.attempt,
-            attachment: id,
-            grant,
-        },
-        client.worker,
-        false,
-    )?;
-    if storage.id != target.instance
-        || storage.attempt != target.attempt
-        || storage.worker != Some(target.node)
-    {
-        return Err(denied());
-    }
-    Ok(())
 }
 
 pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {

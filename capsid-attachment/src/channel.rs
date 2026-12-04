@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::Broker;
 use capsid_error::Result;
 
-pub(crate) struct Channel {
+pub struct Channel {
     stream: DuplexStream,
     cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
     _registration: Registration,
@@ -58,7 +58,7 @@ impl AsyncWrite for Channel {
 }
 
 impl Channel {
-    pub(crate) fn new(
+    pub fn new(
         stream: DuplexStream,
         cancel: &CancellationToken,
         registration: Registration,
@@ -72,9 +72,9 @@ impl Channel {
 }
 
 // Removes the broker's entry when dropped, including when opening fails.
-pub(crate) struct Registration {
-    pub(crate) broker: Arc<Broker>,
-    pub(crate) id: Uuid,
+pub struct Registration {
+    pub broker: Arc<Broker>,
+    pub id: Uuid,
 }
 
 impl Drop for Registration {
@@ -85,11 +85,11 @@ impl Drop for Registration {
     }
 }
 
-pub(crate) async fn read<T: DeserializeOwned>(channel: &mut Channel) -> Result<T> {
+pub async fn read<T: DeserializeOwned>(channel: &mut Channel) -> Result<T> {
     Ok(read_frame(channel).await?)
 }
 
-pub(crate) async fn result(channel: &mut Channel) -> Result<capsid_protocol::GuestResult> {
+pub async fn result(channel: &mut Channel) -> Result<capsid_protocol::GuestResult> {
     let result: capsid_protocol::GuestResult = read(channel).await?;
     result.validate()?;
     Ok(result)

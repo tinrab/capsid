@@ -16,7 +16,8 @@ use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Client, Held, UPGRADE_TIMEOUT};
-use crate::{api::{ApiState, GuestEndpoint, client_disconnected, control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted}, files, proxy_session, sessions::Permit, switching_protocols}, attachment::{self, Operation, Target}};
+use crate::api::{ApiState, GuestEndpoint, client_disconnected, control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted}, files, proxy_session, sessions::Permit, switching_protocols};
+use capsid_attachment::{self as attachment, Operation, Target};
 use capsid_error::{Error, Result};
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);

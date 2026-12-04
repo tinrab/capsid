@@ -9,24 +9,11 @@ use capsid_protocol::{
 };
 use capsid_vmm::Channel;
 
+use capsid_attachment::workspace::check_instance;
 use capsid_error::{Error, Result};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-
-pub(crate) fn check_instance(instance: &Instance) -> Result<()> {
-    if instance.desired != DesiredState::Running
-        || !matches!(instance.observed, ObservedState::Running { .. })
-        || !instance.spec.mounts.iter().any(|mount| {
-            mount.target == capsid_model::workspace::STORAGE_TARGET && !mount.read_only
-        })
-    {
-        return Err(Error::denied(
-            "workspace storage requires a running execution with its writable /storage volume",
-        ));
-    }
-    Ok(())
-}
 
 pub(crate) fn endpoint(root: &Path, instance: &Instance) -> Result<Channel> {
     check_instance(instance)?;

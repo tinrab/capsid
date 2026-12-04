@@ -5,7 +5,8 @@ use capsid_client::Stream;
 use capsid_model::{RequestId, api::EXEC_PROTOCOL};
 
 use super::{Client, Held, Selection};
-use crate::{api::{ApiState, sessions::Permit}, attachment::{self, Operation}};
+use crate::api::{ApiState, sessions::Permit};
+use capsid_attachment::{self as attachment, Operation};
 use capsid_error::{Error, Result};
 
 const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);

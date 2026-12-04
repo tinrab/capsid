@@ -25,7 +25,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
-use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, attachments::direct::{Delegation, Held}, initialize, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use capsid_attachment::{Broker, Operation, Target, direct::{Delegation, Held}};
+use crate::{cluster::{ConfigurePeer, initialize, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
 use capsid_membership::{p2p, peers};
 use capsid_cluster_protocol::{Grant, sessions::Node, RecoveryCertificate, RecoveryRequest, present};
 use capsid_error::{Error, Result};
@@ -276,14 +277,14 @@ impl Service {
         self.registry(move |registry| registry.forget(node)).await
     }
 
-    pub(crate) async fn attachment_plan(&self, worker: NodeId) -> Result<Option<relay::Plan>> {
+    pub(crate) async fn attachment_plan(&self, worker: NodeId) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
         self.registry(move |registry| relay::select(registry, worker))
             .await
     }
 
     pub(crate) async fn delegate_attachment(
         &self,
-        plan: relay::Plan,
+        plan: capsid_cluster_protocol::relay::Plan,
         target: Target,
         operation: Operation,
         held: Held,

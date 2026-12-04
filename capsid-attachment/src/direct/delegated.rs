@@ -7,7 +7,7 @@ use capsid_store::node::NodeAddress;
 use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;
-use crate::attachment::Operation;
+use crate::Operation;
 use capsid_cluster_protocol::{connect_destination, DATA_PROTOCOL};
 use capsid_error::{Error, Result};
 
