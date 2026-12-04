@@ -43,7 +43,7 @@ use capsid_model::{
 
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
-use capsid_egress::grants::{self as wire, Scope};
+use capsid_egress::grants as wire;
 use capsid_model::{
     AttemptId, InstanceId, ProcessIdentity, cluster::WorkerSession, time::BootId,
     worker::CleanupState,
