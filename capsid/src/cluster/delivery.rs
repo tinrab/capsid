@@ -21,15 +21,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use capsid_identity::Membership;
-use super::{
-    dispatch::{
-        Artifact, Asset, BundleChunk, CHUNK_BYTES, CheckpointChunk, Image, Polled, Subject,
-        TemplateChunk, Upload, VolumeChunk, WorkerPoll,
-    },
-    membership::load_membership,
-    polling::{SessionPoller, SessionWork},
-    transport::{self, Route},
-};
+use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, membership::load_membership, polling::{SessionPoller, SessionWork}, transport};
+use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_bundle as bundle;
 use capsid_supervisor::snapshot;
 use capsid_template::{files, transfer};
@@ -382,7 +375,7 @@ async fn poll(
         },
     };
     let member = load_membership(root, Role::Worker)?;
-    let reply: Polled = transport::request(
+    let reply: Polled = capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),
@@ -516,7 +509,7 @@ async fn fetch_template(
     let fetch = |part, offset| {
         let request = request(part, offset);
         async move {
-            transport::request_bytes(
+            capsid_cluster_protocol::request_bytes(
                 root,
                 &member.cluster,
                 Some(member.credentials()),
@@ -566,7 +559,7 @@ async fn fetch_checkpoint(
             offset,
         });
         async move {
-            transport::request_bytes(
+            capsid_cluster_protocol::request_bytes(
                 root,
                 &member.cluster,
                 Some(member.credentials()),
@@ -595,7 +588,7 @@ async fn upload(
         subject,
         step,
     };
-    transport::request(
+    capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),
@@ -687,7 +680,7 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
             offset,
         });
         async move {
-            transport::request_bytes(
+            capsid_cluster_protocol::request_bytes(
                 root,
                 &member.cluster,
                 Some(member.credentials()),
@@ -724,7 +717,7 @@ async fn fetch_bundle(
             bundle: id.clone(),
             offset: stream.len() as u64,
         });
-        let bytes = transport::request_bytes(
+        let bytes = capsid_cluster_protocol::request_bytes(
             root,
             &member.cluster,
             Some(member.credentials()),
@@ -809,7 +802,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
                 digest: object.digest.clone(),
                 offset,
             });
-            let bytes = transport::request_bytes(
+            let bytes = capsid_cluster_protocol::request_bytes(
                 root,
                 &member.cluster,
                 Some(member.credentials()),

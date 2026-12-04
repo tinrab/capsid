@@ -7,14 +7,8 @@ use capsid_store::{Authority, WorkerJournal};
 
 use capsid_identity::Membership;
 use super::*;
-use crate::{
-    cluster::{
-        self, Enrollment, Service, digest,
-        membership::{load_membership, verify},
-        registry::Registry,
-    },
-    testing::{Result, free_address},
-};
+use crate::{cluster::{self, Service, membership::{load_membership, verify}, registry::Registry}, testing::{Result, free_address}};
+use capsid_cluster_protocol::{Enrollment, digest};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_as(age, Role::Worker).await
@@ -95,9 +89,9 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
     let worker_id = Identity::create(&worker.peer_directory())?.peer_id();
     let port = free_address()?.port();
     let protocols = BTreeSet::from([
-        cluster::peers::CONTROL_PROTOCOL.into(),
-        cluster::peers::BULK_PROTOCOL.into(),
-        cluster::peers::DATA_PROTOCOL.into(),
+        capsid_cluster_protocol::CONTROL_PROTOCOL.into(),
+        capsid_cluster_protocol::BULK_PROTOCOL.into(),
+        capsid_cluster_protocol::DATA_PROTOCOL.into(),
     ]);
     for (directory, remote, listen, addresses) in [
         (

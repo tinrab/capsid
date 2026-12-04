@@ -31,7 +31,7 @@ use super::{
     registry::Registry,
     transport,
 };
-use crate::cluster::transport::Route;
+use capsid_cluster_protocol::Route;
 use capsid_attempt::private_network;
 use capsid_error::{Error, Result};
 
@@ -213,7 +213,7 @@ async fn control<T: serde::de::DeserializeOwned>(
     let member = load_membership(root, Role::Worker)?;
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
-        transport::request(
+        capsid_cluster_protocol::request(
             root,
             &member.cluster,
             Some(member.credentials()),
@@ -319,7 +319,7 @@ async fn outgoing(
         "private worker connection",
         async {
             let socket = p2p::connect_data(root, dial.ingress).await?;
-            let mut remote = transport::connect_worker(
+            let mut remote = capsid_cluster_protocol::connect_worker(
                 &member.cluster,
                 member.credentials(),
                 dial.destination_session.node,

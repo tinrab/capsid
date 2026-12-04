@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
-use crate::{attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket}, cluster::{self, proxy::relay::Plan, transport::{self, REQUEST_TIMEOUT}}};
+use crate::{attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket}, cluster::{self, proxy::relay::Plan, transport}};
+use capsid_cluster_protocol::REQUEST_TIMEOUT;
 use capsid_error::{Error, Result};
 
 pub(crate) const ALPN: &[u8] = b"capsid-attachment-v3";
@@ -67,7 +68,7 @@ impl DirectGrant {
             instance: ticket.target.instance,
             attempt: ticket.target.attempt,
             ticket: ticket.id,
-            operation: cluster::digest(&serde_json::to_vec(&ticket.operation)?),
+            operation: capsid_cluster_protocol::digest(&serde_json::to_vec(&ticket.operation)?),
             proxy,
         })
     }
@@ -430,7 +431,7 @@ pub(crate) async fn connect(
     let mut stream = capsid_host::with_deadline(
         HANDSHAKE_TIMEOUT,
         "worker attachment TLS handshake",
-        transport::connect_worker(
+        capsid_cluster_protocol::connect_worker(
             &delegation.cluster,
             delegation.credentials(),
             delegation.ticket.target.node,

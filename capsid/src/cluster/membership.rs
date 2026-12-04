@@ -16,12 +16,9 @@ use capsid_protocol::{ErrorReport, reason};
 use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Enrollment, Grant, Renewal, digest,
-    p2p::{self, Network, PeerTraffic},
-    present, transport,
-};
-use crate::cluster::transport::Route;
+use capsid_cluster_protocol::{Enrollment, Grant, Renewal, digest, present};
+use super::{p2p::{self, Network, PeerTraffic}, transport};
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
 pub(crate) const RENEW_BEFORE: Duration = Duration::from_secs(3600);
@@ -236,7 +233,7 @@ pub(crate) fn remove_synced(path: &Path) -> Result<()> {
 }
 
 pub(crate) async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
-    let actual: MemberInfo = transport::request(
+    let actual: MemberInfo = capsid_cluster_protocol::request(
         root,
         &membership.cluster,
         Some(membership.credentials()),
@@ -455,7 +452,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         csr: pending.csr,
     };
     let certificate: Certificate =
-        transport::request(&root, &pending.grant.cluster, None, Route::Enroll, &request).await?;
+        capsid_cluster_protocol::request(&root, &pending.grant.cluster, None, Route::Enroll, &request).await?;
     if certificate.member.cluster != pending.grant.cluster.id
         || certificate.member.node != node
         || certificate.member.role != role
@@ -576,7 +573,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
         capsid_host::atomic_json(&path, &pending)?;
         pending
     };
-    let certificate: Certificate = transport::request(
+    let certificate: Certificate = capsid_cluster_protocol::request(
         root,
         &membership.cluster,
         Some(membership.credentials()),

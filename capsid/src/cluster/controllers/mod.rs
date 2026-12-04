@@ -17,11 +17,10 @@ use capsid_store::{
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
-use super::{present, registry::Registry, transport};
-use crate::cluster::transport::Route;
+use capsid_cluster_protocol::present;
+use super::{registry::Registry, transport};
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
-
-pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +151,7 @@ async fn join_cluster(
         return Err(Error::conflict("this node already belongs to a cluster"));
     }
 
-    let bytes = transport::request_bytes(
+    let bytes = capsid_cluster_protocol::request_bytes(
         root,
         &grant.cluster,
         None,

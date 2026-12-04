@@ -22,37 +22,14 @@ use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 pub(crate) use worker::PeerIngress;
 
-use super::{
-    peers::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL},
-    present,
-};
+use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, present};
+use capsid_cluster_protocol::{DATA_PROTOCOL, connect_destination};
 use capsid_error::{Error, Result};
 use capsid_network::protection;
 use crate::worker::admission;
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {
     present(&root.peer_config())
-}
-
-pub(crate) async fn connect(directory: &Path, peer: PeerId, protocol: &str) -> Result<Attachment> {
-    let request = capsid_p2p::LocalRequest::Open {
-        peer,
-        protocol: protocol.into(),
-    };
-    let mut stream = if protocol == CONTROL_PROTOCOL {
-        capsid_p2p::connect_control(directory, &request).await
-    } else {
-        capsid_p2p::connect_local(directory, &request).await
-    }?;
-    match capsid_p2p::receive_local(&mut stream).await? {
-        capsid_p2p::LocalReply::Opened => Ok(Box::new(capsid_p2p::Tunnel::new(stream))),
-        capsid_p2p::LocalReply::Error { message, .. } => Err(Error::internal(format!(
-            "selected libp2p transport: {message}"
-        ))),
-        _ => Err(Error::internal(
-            "selected libp2p transport answered an open with another reply",
-        )),
-    }
 }
 
 pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
@@ -70,35 +47,9 @@ pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attach
     .await
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, controller permission, and at least three management stream permits";
-
-pub(crate) async fn connect_destination(
-    directory: Option<&Path>,
-    destination: NodeAddress,
-    protocol: &str,
-) -> Result<Attachment> {
-    destination.validate()?;
-    let connect = async {
-        match destination {
-            NodeAddress::Tcp { endpoint } => {
-                Ok(Box::new(TcpStream::connect(endpoint).await?) as Attachment)
-            }
-            NodeAddress::Libp2p { peer } => {
-                let directory = directory.ok_or_else(|| {
-                    Error::busy("selected libp2p transport has no local peer runtime")
-                })?;
-                connect(directory, peer, protocol).await
-            }
-        }
-    };
-    tokio::time::timeout(CONNECT_TIMEOUT, connect)
-        .await
-        .map_err(|_| Error::timed_out("destination connect timed out"))?
-}
 
 pub(crate) fn normalize_peer_profile(config: &Config) -> Result<Config> {
     let mut config = config.clone();

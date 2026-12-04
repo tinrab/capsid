@@ -13,14 +13,8 @@ use capsid_model::{
 use capsid_protocol::encoding;
 use capsid_store::{Authority, WorkerJournal};
 
-use crate::{
-    cluster::{
-        self, Enrollment, Renewal, Service, digest, membership,
-        registry::Registry,
-        transport::{self, Route},
-    },
-    testing::{Result, free_address},
-};
+use crate::{cluster::{self, Service, membership, registry::Registry, transport}, testing::{Result, free_address}};
+use capsid_cluster_protocol::{Enrollment, Renewal, digest, Route};
 
 fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)
@@ -69,7 +63,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
             SubjectName::Dns(capsid_identity::proxy_name(first.node)),
         ]
     );
-    let denied = transport::request::<MemberInfo>(
+    let denied = capsid_cluster_protocol::request::<MemberInfo>(
         root.path(),
         &info,
         Some(before.credentials()),
@@ -141,7 +135,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr,
     };
     let accepted: Certificate =
-        transport::request(root.path(), &info, None, Route::Enroll, &enrollment).await?;
+        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
         cluster::join(&state, &file, None, Role::Proxy)
@@ -158,7 +152,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         &state.renewal_pending(),
         &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
-    let accepted: Certificate = transport::request(
+    let accepted: Certificate = capsid_cluster_protocol::request(
         root.path(),
         &info,
         Some(Credentials {

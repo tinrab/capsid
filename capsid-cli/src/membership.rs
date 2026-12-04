@@ -1,6 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid::cluster::{self, PendingRequest, RecoveryCertificate};
+use capsid::cluster::{self, PendingRequest};
+use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
 use capsid_model::cluster::Role;
 use clap::Subcommand;

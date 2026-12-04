@@ -17,7 +17,8 @@ use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 
 use super::parse;
-use crate::{attachment::{Access, Claim, Claimed, PREPARE_TTL, Target}, cluster::{attachments::{AttachmentPoll, PROTOCOL, direct::Handshake}, dispatch::AttachmentCheck, registry::Registry, transport::{Context, HttpError, Route}}};
+use crate::{attachment::{Access, Claimed, PREPARE_TTL, Target}, cluster::{attachments::{AttachmentPoll, direct::Handshake}, dispatch::AttachmentCheck, registry::Registry, transport::Context}};
+use capsid_cluster_protocol::{Claim, ATTACHMENT_PROTOCOL, HttpError, Route};
 use capsid_error::{Error, Result};
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -31,7 +32,7 @@ pub(crate) async fn serve(
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     let upgrade = hyper::upgrade::on(&mut request);
-    let upgrading = hop::requests_upgrade(request.headers(), PROTOCOL);
+    let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
     let bytes = Limited::new(request.into_body(), route.request_limit())
         .collect()
         .await
@@ -85,7 +86,7 @@ pub(crate) async fn serve(
     Ok(Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header("connection", "upgrade")
-        .header("upgrade", PROTOCOL)
+        .header("upgrade", ATTACHMENT_PROTOCOL)
         .body(Full::new(Bytes::new()))
         .map_err(HttpError::from)?)
 }

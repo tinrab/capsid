@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 use super::dispatch::{Reply, Worker};
 use capsid_error::{Error, Result};
 
-pub(crate) const BODY_LIMIT: usize = 8192;
-pub(crate) const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 mod worker;
 

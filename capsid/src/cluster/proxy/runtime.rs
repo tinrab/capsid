@@ -11,7 +11,8 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
-use crate::cluster::{ingress::{self, Remote}, membership::{self, Renewer}, p2p::{Network, PeerTraffic}, transport::{self, Route}};
+use crate::cluster::{ingress::{self, Remote}, membership::{self, Renewer}, p2p::{Network, PeerTraffic}, transport};
+use capsid_cluster_protocol::Route;
 use capsid_publication::{TcpPorts, routing::{Backends, Endpoint, Routing, Upstream}};
 use capsid_error::{Error, Result};
 
@@ -91,7 +92,7 @@ pub async fn release(root: &Path) -> Result<()> {
         workload: status.workload,
     };
     let network = Network::client(root, &member.cluster).await?;
-    let closed: Result<Released> = transport::request(
+    let closed: Result<Released> = capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),
@@ -350,7 +351,7 @@ impl<'a> ServiceProxy<'a> {
             ports: self.definition.ports.clone(),
             observation: self.observation.clone(),
         });
-        transport::request(
+        capsid_cluster_protocol::request(
             self.root,
             &self.renewer.membership().cluster,
             Some(self.renewer.membership().credentials()),
@@ -462,7 +463,7 @@ impl<'a> ServiceProxy<'a> {
                 agent: self.agent,
                 workload: Some(snapshot.workload),
             };
-            transport::request::<Released>(
+            capsid_cluster_protocol::request::<Released>(
                 self.root,
                 &self.renewer.membership().cluster,
                 Some(self.renewer.membership().credentials()),

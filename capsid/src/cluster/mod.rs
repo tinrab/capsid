@@ -16,7 +16,6 @@ pub(crate) mod private_services;
 pub mod proxy;
 pub(crate) mod registry;
 pub(crate) mod secret_environment;
-pub(crate) mod sessions;
 mod transport;
 pub(crate) mod workspaces;
 
@@ -37,87 +36,18 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::Authority;
 pub use controllers::join_controller;
-pub use credential_recovery::{
-    PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
-};
+pub use credential_recovery::{PendingRequest, recover, recovery_request};
 pub(crate) use dispatch::{
     ConfigurePeer, placement_candidates, require_online_worker, require_worker, restore_candidates,
     worker_inventory,
 };
 pub use membership::{join, probe, renew};
-pub(crate) use p2p::{
-    connect_destination, install_peer_profile, normalize_peer_profile, peer_memory_reservation,
-};
+pub(crate) use p2p::{install_peer_profile, normalize_peer_profile, peer_memory_reservation};
 use serde::{Deserialize, Serialize};
-pub use sessions::{Availability, Node};
 pub use transport::Service;
-pub(crate) use transport::control_destination;
 
+use capsid_cluster_protocol::{Grant, present};
 use capsid_error::{Error, Result};
-
-const BODY_LIMIT: usize = 32 * 1024;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Grant {
-    pub(crate) cluster: Info,
-
-    pub(crate) role: Role,
-
-    pub(crate) expires_at: UnixMillis,
-
-    pub(crate) token: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InitRequest {
-    pub endpoint: Endpoint,
-
-    #[serde(default)]
-    pub libp2p: Option<capsid_p2p::Config>,
-
-    #[serde(default)]
-    pub control_transport: ControlTransport,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_listen: Option<SocketAddr>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TokenRequest {
-    pub role: Role,
-
-    pub ttl_seconds: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Enrollment {
-    cluster: ClusterId,
-    node: NodeId,
-    role: Role,
-    token: String,
-    #[serde(with = "capsid_protocol::encoding")]
-    csr: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Renewal {
-    request_id: RequestId,
-    #[serde(with = "capsid_protocol::encoding")]
-    csr: Vec<u8>,
-}
-
-fn digest(bytes: &[u8]) -> String {
-    ContentDigest::of(bytes).hex().to_owned()
-}
-
-fn present(path: &Path) -> Result<bool> {
-    Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
-}
 
 pub(crate) fn check_standalone(root: &Path) -> Result<()> {
     if capsid_store::cluster_worker(root)?

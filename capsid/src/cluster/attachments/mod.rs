@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::Error;
 
-pub(crate) const PROTOCOL: &str = "capsid-worker-attachment-v1";
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentPoll {

@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 
-use capsid::cluster::{Availability, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest, peers::{BindRequest, Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use capsid_cluster_protocol::{sessions::{Availability, Node}, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest};
+use capsid::cluster::{peers::{BindRequest, Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
 use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_identity::{ControlTransport, Info};

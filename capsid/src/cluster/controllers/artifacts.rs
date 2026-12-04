@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::ControllerConnections;
 use capsid_bundle as bundle;
-use crate::cluster::{dispatch::CHUNK_BYTES, transport::Route};
+use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_template::transfer;
 use capsid_volume::transfer as volumes;
 use capsid_transfer::{Part, checkpoint as checkpoints};

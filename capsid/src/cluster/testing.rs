@@ -13,11 +13,8 @@ use capsid_store::{
     node::{Capability, Capacity, Report},
 };
 
-use super::{
-    Enrollment, Grant, initialize,
-    registry::Registry,
-    sessions::{Connect, Heartbeat},
-};
+use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};
+use super::{initialize, registry::Registry};
 use capsid_error::{Error, Result};
 
 const LOOPBACK: &str = "127.0.0.1:19000";

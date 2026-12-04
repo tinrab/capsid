@@ -2,14 +2,13 @@ use capsid_egress::grants::MAX_CREDENTIAL_BYTES;
 use capsid_model::cluster::Role;
 use hyper::http::Method;
 
-use crate::cluster::{
-    BODY_LIMIT, controllers,
-    dispatch::{EXECUTION_BODY_LIMIT, UPLOAD_BODY_LIMIT},
-    egress_authority,
+use crate::{
+    BODY_LIMIT, CONTROLLER_BODY_LIMIT, EGRESS_BODY_LIMIT, EGRESS_RESPONSE_LIMIT, EXECUTION_BODY_LIMIT,
+    UPLOAD_BODY_LIMIT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Traffic {
+pub enum Traffic {
     Control,
 
     // Guest-driven authority work shares the bounded bulk pool so it cannot consume
@@ -18,7 +17,7 @@ pub(crate) enum Traffic {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Audience {
+pub enum Audience {
     Controllers,
     Leader,
 }
@@ -26,7 +25,7 @@ pub(crate) enum Audience {
 // Node-credential routes carry the node role (worker or proxy); callers build
 // them with `membership::node_role`, so a controller role never reaches them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
+pub enum Route {
     Raft,
     JoinController,
     ControllerArtifact,
@@ -99,7 +98,7 @@ const fn controller(path: &'static str, traffic: Traffic) -> Attributes {
         path,
         Audience::Controllers,
         traffic,
-        controllers::BODY_LIMIT,
+        CONTROLLER_BODY_LIMIT,
     )
 }
 
@@ -111,7 +110,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    pub(crate) fn parse(path: &str) -> Option<Self> {
+    pub fn parse(path: &str) -> Option<Self> {
         let route = match path {
             "/controller/v1/raft" => Self::Raft,
             "/cluster/v1/join-controller" => Self::JoinController,
@@ -187,12 +186,12 @@ impl Route {
             },
             Self::SecretEnvironment => execution("/worker/v1/secret-environment"),
             Self::Egress => Attributes {
-                response_limit: egress_authority::RESPONSE_LIMIT,
+                response_limit: EGRESS_RESPONSE_LIMIT,
                 ..post(
                     "/worker/v1/egress",
                     Leader,
                     Bulk,
-                    egress_authority::BODY_LIMIT,
+                    EGRESS_BODY_LIMIT,
                 )
             },
             Self::EgressCredential => Attributes {
@@ -201,7 +200,7 @@ impl Route {
                     "/worker/v1/egress-credential",
                     Leader,
                     Bulk,
-                    egress_authority::BODY_LIMIT,
+                    EGRESS_BODY_LIMIT,
                 )
             },
             Self::Private => leader("/worker/v1/private"),
@@ -220,32 +219,32 @@ impl Route {
         }
     }
 
-    pub(crate) fn path(self) -> &'static str {
+    pub fn path(self) -> &'static str {
         self.attributes().path
     }
 
-    pub(crate) fn method(self) -> Method {
+    pub fn method(self) -> Method {
         self.attributes().method
     }
 
-    pub(crate) fn audience(self) -> Audience {
+    pub fn audience(self) -> Audience {
         self.attributes().audience
     }
 
-    pub(crate) fn traffic(self) -> Traffic {
+    pub fn traffic(self) -> Traffic {
         self.attributes().traffic
     }
 
-    pub(crate) fn request_limit(self) -> usize {
+    pub fn request_limit(self) -> usize {
         self.attributes().request_limit
     }
 
-    pub(crate) fn response_limit(self) -> usize {
+    pub fn response_limit(self) -> usize {
         self.attributes().response_limit
     }
 
     // Requests a management peer may send before its transport binding is armed.
-    pub(crate) fn binds_peer(self) -> bool {
+    pub fn binds_peer(self) -> bool {
         matches!(self, Self::Enroll | Self::PeerBinding(_))
     }
 }

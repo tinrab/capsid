@@ -38,7 +38,8 @@ use tokio::{
 };
 
 use super::{RelayPoll, Snapshot};
-use crate::cluster::{attachments, ingress, membership::{self, Renewer}, p2p::{self, Network, PeerTraffic}, peers::DATA_PROTOCOL, private_services, transport::{self, Route}};
+use crate::cluster::{attachments, ingress, membership::{self, Renewer}, p2p::{self, Network, PeerTraffic}, private_services, transport};
+use capsid_cluster_protocol::{DATA_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 
 const STATUS: &str = "relay-status.json";
@@ -444,7 +445,7 @@ impl<'a> Relay<'a> {
             destination: self.status.destination,
             workers: self.acknowledged.clone(),
         });
-        let response = transport::request::<Snapshot>(
+        let response = capsid_cluster_protocol::request::<Snapshot>(
             self.root,
             &member.cluster,
             Some(member.credentials()),

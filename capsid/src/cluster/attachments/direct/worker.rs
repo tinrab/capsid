@@ -14,7 +14,8 @@ use capsid_model::{
 use tokio::sync::watch;
 
 use super::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
-use crate::{attachment::{Operation, Ticket}, cluster::{self, membership::load_membership, transport::{self, Route}}, worker::ManagementHandle};
+use crate::{attachment::{Operation, Ticket}, cluster::{self, membership::load_membership, transport}, worker::ManagementHandle};
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
 const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
@@ -37,7 +38,7 @@ pub(crate) struct Context {
 
 async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
     let member = load_membership(root, Role::Worker)?;
-    transport::request(
+    capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),

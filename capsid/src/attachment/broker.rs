@@ -12,10 +12,8 @@ use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
-use super::{
-    Access, Channel, Claim, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES,
-    Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
-};
+use super::{Access, Channel, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket};
+use capsid_cluster_protocol::Claim;
 use capsid_error::{Error, Result};
 use crate::workspace::data::{GLOBAL_LIMIT, NODE_LIMIT};
 

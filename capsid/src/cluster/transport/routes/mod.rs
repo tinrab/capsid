@@ -19,15 +19,14 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
 
-use super::{
-    CREDENTIAL_VERSION, Context, LEADER_HEADER, Route,
-    route::{Audience, Traffic},
-};
+use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, Route, route::{Audience, Traffic}};
+use super::Context;
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
 use capsid_model::versions;
 
-use crate::{cluster::{Enrollment, Renewal, controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls, peers, proxy::relay, registry::Registry, sessions::{Connect, Disconnect, Heartbeat}}, controller, guest::{attach, decide_waiting}};
+use capsid_cluster_protocol::{Enrollment, Renewal, sessions::{Connect, Disconnect, Heartbeat}};
+use crate::{cluster::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls, peers, proxy::relay, registry::Registry}, controller, guest::{attach, decide_waiting}};
 use capsid_error::{self as error, Error, Result};
 
 struct SecretBytes {
@@ -353,7 +352,7 @@ async fn grant_faults(root: &Path, reply: &Reply, termination: Option<AttemptId>
 }
 
 fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
-    protocol.is_none_or(|protocol| (protocol == peers::BULK_PROTOCOL) == (traffic == Traffic::Bulk))
+    protocol.is_none_or(|protocol| (protocol == capsid_cluster_protocol::BULK_PROTOCOL) == (traffic == Traffic::Bulk))
 }
 
 async fn controller(
@@ -523,25 +522,25 @@ mod tests {
         for route in [Route::Egress, Route::EgressCredential] {
             assert_eq!(route.traffic(), Traffic::Bulk);
             assert!(!traffic_allows(
-                Some(peers::CONTROL_PROTOCOL),
+                Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
                 route.traffic()
             ));
-            assert!(traffic_allows(Some(peers::BULK_PROTOCOL), route.traffic()));
+            assert!(traffic_allows(Some(capsid_cluster_protocol::BULK_PROTOCOL), route.traffic()));
         }
         for traffic in [Traffic::Control, Traffic::Bulk] {
             assert!(traffic_allows(None, traffic));
         }
         assert!(traffic_allows(
-            Some(peers::CONTROL_PROTOCOL),
+            Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
             Traffic::Control
         ));
         assert!(!traffic_allows(
-            Some(peers::CONTROL_PROTOCOL),
+            Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
             Traffic::Bulk
         ));
-        assert!(traffic_allows(Some(peers::BULK_PROTOCOL), Traffic::Bulk));
+        assert!(traffic_allows(Some(capsid_cluster_protocol::BULK_PROTOCOL), Traffic::Bulk));
         assert!(!traffic_allows(
-            Some(peers::BULK_PROTOCOL),
+            Some(capsid_cluster_protocol::BULK_PROTOCOL),
             Traffic::Control
         ));
     }

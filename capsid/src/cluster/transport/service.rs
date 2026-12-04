@@ -25,7 +25,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
-use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, Grant, Node, RecoveryCertificate, RecoveryRequest, attachments::direct::{Delegation, Held}, initialize, p2p, peers, present, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, attachments::direct::{Delegation, Held}, initialize, p2p, peers, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use capsid_cluster_protocol::{Grant, sessions::Node, RecoveryCertificate, RecoveryRequest, present};
 use capsid_error::{Error, Result};
 
 const MAX_PEER_STREAMS: usize = 32;
@@ -113,10 +114,10 @@ impl Service {
             }
         };
         let bound = self.operations.run(lookup()).await?;
-        let mut remote = p2p::connect_destination(
+        let mut remote = capsid_cluster_protocol::connect_destination(
             Some(&self.root.peer_directory()),
             NodeAddress::Libp2p { peer },
-            peers::DATA_PROTOCOL,
+            capsid_cluster_protocol::DATA_PROTOCOL,
         )
         .await?;
         let mut tasks = self.peer_streams.lock().await;

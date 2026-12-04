@@ -7,7 +7,8 @@ use capsid_store::node::NodeAddress;
 use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;
-use crate::{attachment::Operation, cluster::{connect_destination, peers::DATA_PROTOCOL}};
+use crate::attachment::Operation;
+use capsid_cluster_protocol::{connect_destination, DATA_PROTOCOL};
 use capsid_error::{Error, Result};
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);

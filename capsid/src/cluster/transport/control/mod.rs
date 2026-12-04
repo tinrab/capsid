@@ -11,7 +11,8 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
-use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
+use super::{Context, listener::serve_connection};
+use capsid_cluster_protocol::REQUEST_TIMEOUT;
 use crate::cluster::{peers::Binding, registry::Registry};
 use capsid_error::{Error, Result};
 

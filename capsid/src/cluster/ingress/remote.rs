@@ -87,7 +87,7 @@ impl Remote {
             "worker ingress connection",
             async {
                 let transport = p2p::connect_data(&self.root, config.ingress).await?;
-                let stream = transport::connect_worker(
+                let stream = capsid_cluster_protocol::connect_worker(
                     &config.cluster,
                     credential.credentials(),
                     config.node,

@@ -18,20 +18,12 @@ use capsid_store::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 
 use capsid_identity::Connectivity;
-use super::{
-    membership,
-    p2p::{self, Network},
-    present,
-    proxy::relay,
-};
-use crate::cluster::transport::{self, Route};
+use super::{membership, p2p::{self, Network}, proxy::relay};
+use capsid_cluster_protocol::present;
+use crate::cluster::transport;
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
-pub(crate) const CONTROL_PROTOCOL: &str = "capsid-control-v1";
-
-pub(crate) const BULK_PROTOCOL: &str = "capsid-bulk-v1";
-
-pub(crate) const DATA_PROTOCOL: &str = "capsid-data-v1";
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -185,7 +177,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
         role,
         cluster: member.cluster.id,
         control_transport: member.cluster.control_transport,
-        control_destination: transport::control_destination(
+        control_destination: capsid_cluster_protocol::control_destination(
             &member.cluster,
             member.cluster.primary()?,
         )?,
@@ -273,7 +265,7 @@ pub(crate) async fn bind_membership(
             request
         }
     };
-    let binding: Binding = transport::request(
+    let binding: Binding = capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),
@@ -430,7 +422,7 @@ pub(crate) async fn current_binding(
     member: &capsid_identity::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
-    let binding: Binding = transport::request(
+    let binding: Binding = capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),

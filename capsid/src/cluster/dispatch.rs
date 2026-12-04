@@ -49,13 +49,9 @@ use capsid_volume::transfer as volumes;
 use capsid_transfer::{Part, Step, checkpoint as checkpoints};
 use capsid_bundle as bundle;
 use capsid_artifact::image;
+use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_error::{Error, Result};
 
-pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
-pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
-
-// An upload step carries one extent of at most CHUNK_BYTES in base64.
-pub(crate) const UPLOAD_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

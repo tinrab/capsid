@@ -119,7 +119,7 @@ impl Streams {
         }
 
         if !incoming.management
-            || incoming.protocol != peers::DATA_PROTOCOL
+            || incoming.protocol != capsid_cluster_protocol::DATA_PROTOCOL
             || self.direct.is_none()
             || self.running.len() >= self.data_streams
         {

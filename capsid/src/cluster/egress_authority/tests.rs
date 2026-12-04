@@ -15,7 +15,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::{self, dispatch::Worker, sessions, testing::{Cluster, reporting}}, testing::Result};
+use crate::{cluster::{self, dispatch::Worker, testing::{Cluster, reporting}}, testing::Result};
+use capsid_cluster_protocol::sessions;
 use capsid_error as error;
 
 struct Fixture {

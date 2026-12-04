@@ -17,7 +17,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::Me
     let peer = Identity::load(&directory)?.peer_id();
     let identity = [root.cluster_identity(), root.cluster_bootstrap()]
         .into_iter()
-        .find_map(|path| match cluster::present(&path) {
+        .find_map(|path| match capsid_cluster_protocol::present(&path) {
             Ok(true) => Some(Ok(path)),
             Ok(false) => None,
             Err(error) => Some(Err(error)),
@@ -100,7 +100,7 @@ pub fn activate(
         peer,
     };
     let path = root.join("peer-activation.json");
-    let retained = if cluster::present(&path)? {
+    let retained = if capsid_cluster_protocol::present(&path)? {
         Some(private_read::<Activation>(&path)?)
     } else {
         None
@@ -143,7 +143,7 @@ pub fn activate(
 
 pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
     let path = root.join("peer-activation.json");
-    if cluster::present(&path)? {
+    if capsid_cluster_protocol::present(&path)? {
         let activation: Activation = private_read(&path)?;
         if activation.version != versions::STATE_RECORD
             || activation.cluster != cluster

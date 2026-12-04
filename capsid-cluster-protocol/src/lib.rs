@@ -1,0 +1,259 @@
+pub mod client;
+pub mod route;
+pub mod sessions;
+
+pub use client::{any_controller, attachment_connect, connect_worker, request, request_bytes};
+pub use route::{Audience, Route, Traffic};
+
+use std::{
+    error::Error as StdError,
+    fs,
+    net::SocketAddr,
+    path::Path,
+    time::Duration,
+};
+
+use capsid_client::Attachment;
+use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_identity::{Certificate, ControlTransport, Info, private_read};
+use capsid_model::{
+    Category, ClusterId, NodeId, RequestId,
+    cluster::{Endpoint, Role, WorkerSession},
+    time::UnixMillis,
+};
+use capsid_p2p::PeerId;
+use capsid_protocol::ContentDigest;
+use capsid_store::node::NodeAddress;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpStream;
+use uuid::Uuid;
+
+use capsid_error::{Error, Result};
+
+pub const BODY_LIMIT: usize = 32 * 1024;
+
+pub const CONTROLLER_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+pub const EGRESS_BODY_LIMIT: usize = 8192;
+
+pub const EGRESS_RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
+
+pub const CHUNK_BYTES: usize = 1024 * 1024;
+pub const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
+
+// An upload step carries one extent of at most CHUNK_BYTES in base64.
+pub const UPLOAD_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+pub const CONTROL_PROTOCOL: &str = "capsid-control-v1";
+
+pub const BULK_PROTOCOL: &str = "capsid-bulk-v1";
+
+pub const DATA_PROTOCOL: &str = "capsid-data-v1";
+
+pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub const LEADER_HEADER: &str = "x-capsid-leader";
+
+pub const CREDENTIAL_VERSION: &str = "1";
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("cluster HTTP")]
+    Http(#[from] hyper::Error),
+
+    #[error("cluster HTTP request")]
+    Request(#[from] hyper::http::Error),
+
+    #[error("cluster HTTP body: {0}")]
+    Body(Box<dyn StdError + Send + Sync>),
+}
+
+impl From<HttpError> for Error {
+    fn from(error: HttpError) -> Self {
+        Self::new(Category::Internal, "cluster transport").with_source(error)
+    }
+}
+
+pub async fn connect(
+    root: &Path,
+    info: &Info,
+    target: Endpoint,
+    traffic: Traffic,
+) -> Result<Attachment> {
+    let protocol = match traffic {
+        Traffic::Control => CONTROL_PROTOCOL,
+        Traffic::Bulk => BULK_PROTOCOL,
+    };
+    let peer = info.libp2p.map(|_| root.peer_directory());
+    connect_destination(
+        peer.as_deref(),
+        control_destination(info, target)?,
+        protocol,
+    )
+    .await
+}
+
+pub fn control_destination(info: &Info, target: Endpoint) -> Result<NodeAddress> {
+    info.validate()?;
+    match info.control_transport {
+        ControlTransport::Tcp => Ok(NodeAddress::Tcp {
+            endpoint: target.into(),
+        }),
+        ControlTransport::Libp2p => Ok(NodeAddress::Libp2p {
+            peer: info
+                .libp2p
+                .ok_or_else(|| Error::internal("controller PeerId is missing"))?,
+        }),
+    }
+}
+
+pub async fn connect_destination(
+    directory: Option<&Path>,
+    destination: NodeAddress,
+    protocol: &str,
+) -> Result<Attachment> {
+    destination.validate()?;
+    let connect = async {
+        match destination {
+            NodeAddress::Tcp { endpoint } => {
+                Ok(Box::new(TcpStream::connect(endpoint).await?) as Attachment)
+            }
+            NodeAddress::Libp2p { peer } => {
+                let directory = directory.ok_or_else(|| {
+                    Error::busy("selected libp2p transport has no local peer runtime")
+                })?;
+                open_peer(directory, peer, protocol).await
+            }
+        }
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| Error::timed_out("destination connect timed out"))?
+}
+
+async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Attachment> {
+    let request = capsid_p2p::LocalRequest::Open {
+        peer,
+        protocol: protocol.into(),
+    };
+    let mut stream = if protocol == CONTROL_PROTOCOL {
+        capsid_p2p::connect_control(directory, &request).await
+    } else {
+        capsid_p2p::connect_local(directory, &request).await
+    }?;
+    match capsid_p2p::receive_local(&mut stream).await? {
+        capsid_p2p::LocalReply::Opened => Ok(Box::new(capsid_p2p::Tunnel::new(stream))),
+        capsid_p2p::LocalReply::Error { message, .. } => Err(Error::internal(format!(
+            "selected libp2p transport: {message}"
+        ))),
+        _ => Err(Error::internal(
+            "selected libp2p transport answered an open with another reply",
+        )),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub cluster: Info,
+
+    pub role: Role,
+
+    pub expires_at: UnixMillis,
+
+    pub token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitRequest {
+    pub endpoint: Endpoint,
+
+    #[serde(default)]
+    pub libp2p: Option<capsid_p2p::Config>,
+
+    #[serde(default)]
+    pub control_transport: ControlTransport,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_listen: Option<SocketAddr>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenRequest {
+    pub role: Role,
+
+    pub ttl_seconds: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrollment {
+    pub cluster: ClusterId,
+    pub node: NodeId,
+    pub role: Role,
+    pub token: String,
+    #[serde(with = "capsid_protocol::encoding")]
+    pub csr: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Renewal {
+    pub request_id: RequestId,
+    #[serde(with = "capsid_protocol::encoding")]
+    pub csr: Vec<u8>,
+}
+
+pub fn digest(bytes: &[u8]) -> String {
+    ContentDigest::of(bytes).hex().to_owned()
+}
+
+pub fn present(path: &Path) -> Result<bool> {
+    Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRequest {
+    pub cluster: ClusterId,
+
+    pub node: NodeId,
+
+    pub request_id: RequestId,
+
+    #[serde(with = "capsid_protocol::encoding")]
+    pub csr: Vec<u8>,
+}
+
+impl RecoveryRequest {
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(private_read(path)?)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryCertificate {
+    pub request: RecoveryRequest,
+    pub certificate: Certificate,
+}
+
+impl RecoveryCertificate {
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(private_read(path)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub session: WorkerSession,
+    pub ticket: Uuid,
+}
+

@@ -11,6 +11,7 @@ members = [
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-cluster-protocol",
     "capsid-disk",
     "capsid-egress",
     "capsid-error",
@@ -51,6 +52,7 @@ default-members = [
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
+    "capsid-cluster-protocol",
     "capsid-disk",
     "capsid-egress",
     "capsid-error",
@@ -88,6 +90,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-cluster-protocol = { path = "capsid-cluster-protocol" }
 capsid-preparation = { path = "capsid-preparation" }
 capsid-supervisor = { path = "capsid-supervisor" }
 capsid-template = { path = "capsid-template" }

@@ -15,7 +15,7 @@ pub(crate) use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 pub(crate) use sessions::check_epoch;
 
-use super::{digest, present};
+use capsid_cluster_protocol::{digest, present};
 use capsid_error::{Error, Result};
 
 pub(crate) struct Registry {

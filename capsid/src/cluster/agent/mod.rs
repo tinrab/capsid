@@ -22,17 +22,8 @@ use capsid_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
 use capsid_identity::{Connectivity, Membership};
-use super::{
-    attachments::worker::Attachments,
-    delivery::{Assignment, Delivery},
-    egress_authority, ingress,
-    membership::{self, Renewer, renew_locked},
-    p2p::{Network, PeerIngress, PeerTraffic},
-    private_services, secret_environment,
-    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
-    transport::{self, Route},
-    workspaces,
-};
+use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, ingress, membership::{self, Renewer, renew_locked}, p2p::{Network, PeerIngress, PeerTraffic}, private_services, secret_environment, transport, workspaces};
+use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
 use crate::{daemon::Host, guest, recovery, worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig}, workspace};
 use capsid_network::protection;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
@@ -187,7 +178,7 @@ impl Heartbeats {
             .pending
             .as_ref()
             .ok_or_else(|| Error::internal("worker report was not prepared"))?;
-        let ack: Ack = match transport::request(
+        let ack: Ack = match capsid_cluster_protocol::request(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
@@ -227,7 +218,7 @@ impl Heartbeats {
             boot_id: report.boot_id.clone(),
             last_controller_epoch: self.last_epoch,
         };
-        let connected: Connected = transport::request(
+        let connected: Connected = capsid_cluster_protocol::request(
             &self.root,
             &membership.cluster,
             Some(membership.credentials()),
@@ -280,7 +271,7 @@ impl Heartbeats {
         };
         let _ = tokio::time::timeout(
             DISCONNECT_TIMEOUT,
-            transport::request::<Ack>(
+            capsid_cluster_protocol::request::<Ack>(
                 &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),

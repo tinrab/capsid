@@ -9,7 +9,8 @@ pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::cluster::{digest, registry::{self, Registry, authorize, authorize_peer}};
+use capsid_cluster_protocol::digest;
+use crate::cluster::registry::{self, Registry, authorize, authorize_peer};
 use capsid_error::{Error, Result};
 
 const LEASE_MS: u64 = 4000;

@@ -16,15 +16,15 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
-use crate::{attachment::Claim, cluster::attachments::PROTOCOL};
+use crate::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
+use crate::{Claim, ATTACHMENT_PROTOCOL};
 use capsid_error::{self as error, Error, Result};
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 
 const MAX_ATTEMPTS: usize = 8;
 
-pub(crate) async fn attachment_connect(
+pub async fn attachment_connect(
     root: &Path,
     info: &Info,
     credentials: Credentials<'_>,
@@ -37,7 +37,7 @@ pub(crate) async fn attachment_connect(
 }
 
 // Tries each known controller in order and returns the first success.
-pub(crate) async fn any_controller<T, F>(
+pub async fn any_controller<T, F>(
     info: &Info,
     mut attempt: impl FnMut(Endpoint) -> F,
 ) -> Result<T>
@@ -81,7 +81,7 @@ async fn attachment_once(
             .uri(route.path())
             .header("host", "capsid-cluster")
             .header("connection", "upgrade")
-            .header("upgrade", PROTOCOL)
+            .header("upgrade", ATTACHMENT_PROTOCOL)
             .body(Full::new(Bytes::from(body)))
             .map_err(HttpError::from)?;
         let mut response = sender
@@ -92,7 +92,7 @@ async fn attachment_once(
             || response
                 .headers()
                 .get("upgrade")
-                .is_none_or(|value| value != PROTOCOL)
+                .is_none_or(|value| value != ATTACHMENT_PROTOCOL)
         {
             return Err(Error::denied("worker attachment was rejected"));
         }
@@ -106,7 +106,7 @@ async fn attachment_once(
     .await?
 }
 
-pub(crate) async fn request<T: DeserializeOwned>(
+pub async fn request<T: DeserializeOwned>(
     root: &Path,
     info: &Info,
     credentials: Option<Credentials<'_>>,
@@ -118,7 +118,7 @@ pub(crate) async fn request<T: DeserializeOwned>(
         .map_err(|error| Error::internal("invalid cluster response").with_source(error))
 }
 
-pub(crate) async fn request_bytes(
+pub async fn request_bytes(
     root: &Path,
     info: &Info,
     credentials: Option<Credentials<'_>>,
@@ -244,7 +244,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 // Opens TLS to a worker's node identity and requires the worker to select `alpn`.
-pub(crate) async fn connect_worker<S>(
+pub async fn connect_worker<S>(
     info: &Info,
     credentials: Credentials<'_>,
     node: NodeId,

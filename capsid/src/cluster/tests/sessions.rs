@@ -8,8 +8,12 @@ use capsid_model::{
 };
 use capsid_store::node::Ingress;
 
-use super::*;
-use crate::{cluster::{peers, testing::Cluster}, testing::Result};
+use capsid_cluster_protocol::sessions::*;
+
+use crate::{
+    cluster::{peers, testing::Cluster},
+    testing::Result,
+};
 use capsid_error::Error;
 
 #[test]

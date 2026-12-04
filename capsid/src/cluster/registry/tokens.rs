@@ -5,7 +5,7 @@ use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
-use crate::cluster::{Enrollment, Grant, digest};
+use capsid_cluster_protocol::{Enrollment, Grant, digest};
 use capsid_error::{Error, Result};
 
 const MAX_TOKENS: u32 = 4096;

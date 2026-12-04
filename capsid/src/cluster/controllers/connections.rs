@@ -22,8 +22,10 @@ use rustls::pki_types::ServerName;
 use serde::Serialize;
 use tokio_rustls::TlsConnector;
 
-use super::{BODY_LIMIT, controller_address, peer_info};
-use crate::cluster::transport::{self, HttpError, Route, Traffic};
+use capsid_cluster_protocol::CONTROLLER_BODY_LIMIT;
+use super::{controller_address, peer_info};
+use crate::cluster::transport;
+use capsid_cluster_protocol::{HttpError, Route, Traffic};
 use capsid_error::{Error, Result};
 
 type Sender = SendRequest<Full<Bytes>>;
@@ -104,7 +106,7 @@ impl ControllerConnections {
         }
 
         let sender = capsid_host::with_deadline(
-            transport::REQUEST_TIMEOUT,
+            capsid_cluster_protocol::REQUEST_TIMEOUT,
             "controller connection",
             self.open(identity, address),
         )
@@ -130,7 +132,7 @@ impl ControllerConnections {
         let issued = self.credentials(identity)?;
         let config = Arc::new(capsid_identity::client(&info, Some(issued.credentials()))?);
         let stream =
-            transport::connect(&self.root, &info, info.primary()?, Traffic::Control).await?;
+            capsid_cluster_protocol::connect(&self.root, &info, info.primary()?, Traffic::Control).await?;
         let name = ServerName::IpAddress(address.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))
@@ -170,7 +172,7 @@ async fn exchange(
     route: Route,
     body: Bytes,
 ) -> Result<(Sender, StatusCode, Bytes)> {
-    capsid_host::with_deadline(transport::REQUEST_TIMEOUT, "controller request", async {
+    capsid_host::with_deadline(capsid_cluster_protocol::REQUEST_TIMEOUT, "controller request", async {
         sender.ready().await.map_err(HttpError::from)?;
         let request = Request::builder()
             .method(route.method())

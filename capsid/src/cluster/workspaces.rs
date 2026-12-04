@@ -9,11 +9,8 @@ use capsid_store::node::Capability;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
-use super::{
-    dispatch::Worker,
-    membership::load_membership,
-    transport::{self, Route},
-};
+use super::{dispatch::Worker, membership::load_membership, transport};
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use crate::workspace::{data::{self, Source}, gateway::Connector};
 
@@ -59,11 +56,11 @@ async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<
     )?);
     // Only the leader serves workspace data; try each controller in turn.
     let info = &member.cluster;
-    transport::any_controller(info, |target| {
+    capsid_cluster_protocol::any_controller(info, |target| {
         let config = Arc::clone(&config);
         async move {
             let route = Route::WorkspaceData;
-            let stream = transport::connect(root, info, target, route.traffic()).await?;
+            let stream = capsid_cluster_protocol::connect(root, info, target, route.traffic()).await?;
             let name = rustls::pki_types::ServerName::IpAddress(target.address().ip().into());
             let tls = TlsConnector::from(config).connect(name, stream).await?;
             data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await

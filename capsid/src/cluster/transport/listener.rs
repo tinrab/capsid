@@ -28,7 +28,8 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
-use super::{Context, HttpError, Operations, control, routes::handle};
+use super::{Context, Operations, control, routes::handle};
+use capsid_cluster_protocol::HttpError;
 use crate::{attachment::Broker, cluster::{controllers::{self, artifacts}, p2p::{self, Network, PeerTraffic}, peers, registry::Registry}, controller::ExecutionHandle};
 use capsid_network::protection;
 use capsid_error::{self as error, Error, Result};
@@ -232,8 +233,8 @@ impl Accepting {
         }
 
         let protocol = match incoming.protocol.as_str() {
-            peers::CONTROL_PROTOCOL => peers::CONTROL_PROTOCOL,
-            peers::BULK_PROTOCOL => peers::BULK_PROTOCOL,
+            capsid_cluster_protocol::CONTROL_PROTOCOL => capsid_cluster_protocol::CONTROL_PROTOCOL,
+            capsid_cluster_protocol::BULK_PROTOCOL => capsid_cluster_protocol::BULK_PROTOCOL,
             _ => return,
         };
         let peer = Some((control::Peer::new(incoming.peer), protocol));

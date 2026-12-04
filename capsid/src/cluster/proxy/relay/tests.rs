@@ -12,7 +12,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::{self, Enrollment, peers, sessions::Heartbeat, testing::{Cluster, reporting}, transport::Route}, testing::{Result, free_address}};
+use crate::{cluster::{self, peers, testing::{Cluster, reporting}}, testing::{Result, free_address}};
+use capsid_cluster_protocol::{Enrollment, sessions::Heartbeat, Route};
 use capsid_error::Error;
 
 struct Fixture {
@@ -341,7 +342,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         },
         workers: BTreeMap::new(),
     };
-    let snapshot: Snapshot = cluster::transport::request(
+    let snapshot: Snapshot = capsid_cluster_protocol::request(
         root.path(),
         &info,
         Some(Credentials {

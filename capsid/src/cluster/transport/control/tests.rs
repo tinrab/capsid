@@ -53,7 +53,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
         certificate: None,
         leading: true,
         leader: None,
-        transport_protocol: Some(cluster::peers::CONTROL_PROTOCOL),
+        transport_protocol: Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
     };
     Ok((root, context, certificate, key.key))
 }

@@ -21,7 +21,8 @@ use capsid_store::{
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
-use crate::cluster::{self, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest, peers::{Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use crate::cluster::{self, peers::{Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use capsid_cluster_protocol::{Grant, InitRequest, sessions::Node, RecoveryCertificate, RecoveryRequest, TokenRequest};
 use capsid_error::{Error, Result};
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -94,7 +95,7 @@ pub(crate) async fn cluster_networking(state: ApiState) -> Result<Json<Networkin
     } else {
         None
     };
-    let control_destination = cluster::control_destination(&info, info.primary()?)?;
+    let control_destination = capsid_cluster_protocol::control_destination(&info, info.primary()?)?;
     Ok(Json(Networking {
         role: Role::Controller,
         cluster: info.id,

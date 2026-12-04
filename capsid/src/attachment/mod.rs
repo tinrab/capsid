@@ -41,13 +41,6 @@ pub(crate) struct Ticket {
     pub operation: Operation,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Claim {
-    pub session: WorkerSession,
-    pub ticket: Uuid,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Target {

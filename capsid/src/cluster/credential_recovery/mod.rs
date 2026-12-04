@@ -5,43 +5,10 @@ use capsid_identity::{Certificate, MemberInfo, SigningRequest, private_read};
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    membership::{load_membership, lock, remove_synced, verify},
-    present,
-};
+use super::membership::{load_membership, lock, remove_synced, verify};
+use capsid_cluster_protocol::present;
+use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_error::{Error, Result};
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecoveryRequest {
-    pub(crate) cluster: ClusterId,
-
-    pub node: NodeId,
-
-    pub(crate) request_id: RequestId,
-
-    #[serde(with = "capsid_protocol::encoding")]
-    pub(crate) csr: Vec<u8>,
-}
-
-impl RecoveryRequest {
-    pub fn read(path: &Path) -> Result<Self> {
-        Ok(private_read(path)?)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecoveryCertificate {
-    pub(crate) request: RecoveryRequest,
-    pub(crate) certificate: Certificate,
-}
-
-impl RecoveryCertificate {
-    pub fn read(path: &Path) -> Result<Self> {
-        Ok(private_read(path)?)
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 struct Pending {

@@ -241,7 +241,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = cluster::worker_inventory(context.store, context.root)? {
         let workers: Vec<_> = nodes
             .iter()
-            .filter_map(cluster::Node::worker_presence)
+            .filter_map(capsid_cluster_protocol::sessions::Node::worker_presence)
             .collect();
         context
             .store

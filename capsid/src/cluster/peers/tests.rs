@@ -6,14 +6,8 @@ use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_store::Authority;
 
 use super::{BindRequest, PeerIdentity};
-use crate::{
-    cluster::{
-        Renewal,
-        registry::Registry,
-        testing::{authority, enroll},
-    },
-    testing::Result,
-};
+use capsid_cluster_protocol::Renewal;
+use crate::{cluster::{registry::Registry, testing::{authority, enroll}}, testing::Result};
 
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {

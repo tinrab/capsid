@@ -42,7 +42,8 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use crate::cluster::{membership::load_membership, transport::{self, Route}};
+use crate::cluster::{membership::load_membership, transport};
+use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
 const SOCKET: &str = "egress.sock";
@@ -318,7 +319,7 @@ impl Source {
         };
         let bytes = tokio::time::timeout(
             FORWARD_TIMEOUT,
-            transport::request_bytes(
+            capsid_cluster_protocol::request_bytes(
                 &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),

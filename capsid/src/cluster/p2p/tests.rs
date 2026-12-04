@@ -10,7 +10,8 @@ use capsid_store::{
 };
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
-use crate::{cluster::{self, Service, transport::{Route, Traffic}}, testing::{Result, free_address}};
+use crate::{cluster::{self, Service}, testing::{Result, free_address}};
+use capsid_cluster_protocol::{Route, Traffic};
 use capsid_error::{self as error, Error};
 
 fn address() -> Result<Multiaddr> {
@@ -89,7 +90,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             .await?;
         assert_eq!(info.libp2p, Some(controller_peer));
         assert_eq!(info.control_transport, control);
-        let destination = cluster::control_destination(&info, info.primary()?)?;
+        let destination = capsid_cluster_protocol::control_destination(&info, info.primary()?)?;
         assert_eq!(
             destination,
             match control {
@@ -102,9 +103,9 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let mut invalid = info.clone();
         invalid.control_transport = ControlTransport::Libp2p;
         invalid.libp2p = None;
-        assert!(cluster::control_destination(&invalid, info.primary()?).is_err());
+        assert!(capsid_cluster_protocol::control_destination(&invalid, info.primary()?).is_err());
         assert_eq!(
-            cluster::control_destination(&info, info.primary()?)?,
+            capsid_cluster_protocol::control_destination(&info, info.primary()?)?,
             destination
         );
         assert_eq!(
@@ -166,7 +167,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             unavailable.controllers = vec![free_address()?.try_into()?];
             // The live peer path must not rescue an unavailable selected TCP endpoint.
             assert!(
-                cluster::transport::connect(
+                capsid_cluster_protocol::connect(
                     &worker,
                     &unavailable,
                     unavailable.primary()?,
@@ -351,7 +352,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let endpoint = free_address()?.try_into()?;
     let mut authority = cluster::testing::bootstrap(NodeId::new(), endpoint)?;
     authority.info.libp2p = Some(controller);
-    let grant = cluster::Grant {
+    let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
         role: Role::Worker,
         expires_at: UnixMillis::now() + Duration::from_secs(900),
@@ -404,7 +405,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
     let mut authority = cluster::testing::authority()?;
     authority.info.libp2p = Some(controller);
-    let grant = cluster::Grant {
+    let grant = capsid_cluster_protocol::Grant {
         cluster: authority.info,
         role: Role::Worker,
         expires_at: UnixMillis::now() + Duration::from_secs(900),
@@ -777,7 +778,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let member = cluster::membership::load_membership(&node, Role::Worker)?;
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
-    let authenticated: MemberInfo = cluster::transport::request(
+    let authenticated: MemberInfo = capsid_cluster_protocol::request(
         &node,
         &member.cluster,
         Some(member.credentials()),

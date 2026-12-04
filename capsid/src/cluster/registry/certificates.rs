@@ -3,7 +3,7 @@ use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
 
 use super::{Registry, ensure_capacity};
-use crate::cluster::{Renewal, digest};
+use capsid_cluster_protocol::{Renewal, digest};
 use capsid_error::{Error, Result};
 
 const MAX_CERTIFICATES_PER_NODE: u32 = 64;

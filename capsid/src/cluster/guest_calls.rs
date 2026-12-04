@@ -4,7 +4,8 @@ use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 
 use super::{membership::load_membership, transport};
-use crate::{cluster::transport::Route, guest::{GuestCall, GuestReply}};
+use capsid_cluster_protocol::Route;
+use crate::guest::{GuestCall, GuestReply};
 use capsid_error::Result;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -20,7 +21,7 @@ pub(crate) async fn call(
     call: GuestCall,
 ) -> Result<GuestReply> {
     let member = load_membership(root, Role::Worker)?;
-    transport::request(
+    capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),

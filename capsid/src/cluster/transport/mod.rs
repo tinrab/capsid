@@ -1,7 +1,5 @@
-mod client;
 mod control;
 mod listener;
-mod route;
 mod routes;
 mod service;
 
@@ -17,77 +15,17 @@ use capsid_client::Attachment;
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{Category, cluster::Endpoint};
 use capsid_store::{Authority, node::NodeAddress};
-pub(crate) use client::{
-    any_controller, attachment_connect, connect_worker, request, request_bytes,
-};
-pub(crate) use route::{Route, Traffic};
 pub use service::Service;
 use tokio::sync::Semaphore;
 
 use super::{p2p, peers};
 use crate::{attachment::Broker, controller::ExecutionHandle};
+use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, REQUEST_TIMEOUT};
 use capsid_error::{Error, Result};
-
-pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-
-pub(crate) const LEADER_HEADER: &str = "x-capsid-leader";
-
-const CREDENTIAL_VERSION: &str = "1";
 
 const MAX_OPERATIONS: u32 = 32;
 
 const MAX_EGRESS_OPERATIONS: usize = 8;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum HttpError {
-    #[error("cluster HTTP")]
-    Http(#[from] hyper::Error),
-
-    #[error("cluster HTTP request")]
-    Request(#[from] hyper::http::Error),
-
-    #[error("cluster HTTP body: {0}")]
-    Body(Box<dyn StdError + Send + Sync>),
-}
-
-impl From<HttpError> for Error {
-    fn from(error: HttpError) -> Self {
-        Self::new(Category::Internal, "cluster transport").with_source(error)
-    }
-}
-
-pub(crate) async fn connect(
-    root: &Path,
-    info: &Info,
-    target: Endpoint,
-    traffic: Traffic,
-) -> Result<Attachment> {
-    let protocol = match traffic {
-        Traffic::Control => peers::CONTROL_PROTOCOL,
-        Traffic::Bulk => peers::BULK_PROTOCOL,
-    };
-    let peer = info.libp2p.map(|_| p2p::local_directory(root));
-    p2p::connect_destination(
-        peer.as_deref(),
-        control_destination(info, target)?,
-        protocol,
-    )
-    .await
-}
-
-pub(crate) fn control_destination(info: &Info, target: Endpoint) -> Result<NodeAddress> {
-    info.validate()?;
-    match info.control_transport {
-        ControlTransport::Tcp => Ok(NodeAddress::Tcp {
-            endpoint: target.into(),
-        }),
-        ControlTransport::Libp2p => Ok(NodeAddress::Libp2p {
-            peer: info
-                .libp2p
-                .ok_or_else(|| Error::internal("controller PeerId is missing"))?,
-        }),
-    }
-}
 
 #[derive(Clone)]
 struct Operations {
