@@ -220,7 +220,7 @@ def native_guest(root, report, options):
     mode = "jailed" if options.jailed else "diagnostic"
     # The proxy address an application uses, by runtime.
     proxy = "127.0.0.1:3128" if docker else "172.30.0.1:3128"
-    state = root / "capsid"
+    state = root / "s"
     state.mkdir(mode=0o700)
     key_path = root / "authority.key"
     daemon_args = ["--dns-upstream", "1.2.3.53"]
