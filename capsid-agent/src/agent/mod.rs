@@ -10,7 +10,7 @@ use std::{
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
-    GuestState, ProcessSettings, ReadinessProbe, VERSION,
+    GuestState, ProcessSettings, ReadinessProbe,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
     readiness,
@@ -27,7 +27,7 @@ use nix::{
 };
 
 use crate::{
-    checkpoint::Barrier,
+    barrier::Barrier,
     identity::ApplicationRoot,
     process::{LaunchContext, LogBuffer, Process, validate_command},
     readiness::Monitor,
@@ -280,42 +280,38 @@ impl Agent {
     pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
         self.dispatch(request)
             .unwrap_or_else(|error| GuestResult::Error {
-                message: error.diagnostic(),
+                message: capsid_guest::diagnostic(&error),
             })
     }
 
+    // Control::respond has already rejected a request in another protocol version.
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
-        if request.version != VERSION {
-            return Err(Error::Conflict(
-                "protocol version or run attempt does not match",
-            ));
-        }
-
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
             return Err(Error::Invalid("request_id must contain 1 to 128 bytes"));
         }
 
-        if let GuestAction::Checkpoint { version, action } = request.action {
-            let status = self.checkpoint_action(request.attempt_id, version, action)?;
-            return Ok(GuestResult::Checkpoint { status });
-        }
+        // A checkpoint names its own attempts and runs while the application is quiesced.
+        if !matches!(request.action, GuestAction::Checkpoint { .. }) {
+            if request.attempt_id != self.attempt {
+                return Err(Error::Conflict("run attempt does not match"));
+            }
 
-        if request.attempt_id != self.attempt {
-            return Err(Error::Conflict("run attempt does not match"));
-        }
-
-        if self.checkpoint.is_some()
-            && !matches!(
-                request.action,
-                GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
-            )
-        {
-            return Err(Error::Conflict("application is quiesced for checkpoint"));
+            if self.checkpoint.is_some()
+                && !matches!(
+                    request.action,
+                    GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
+                )
+            {
+                return Err(Error::Conflict("application is quiesced for checkpoint"));
+            }
         }
 
         let id = request.request_id;
         match request.action {
-            GuestAction::Checkpoint { .. } => Err(Error::Internal("checkpoint dispatch failed")),
+            GuestAction::Checkpoint { version, action } => {
+                let status = self.checkpoint_action(request.attempt_id, version, action)?;
+                Ok(GuestResult::Checkpoint { status })
+            }
             GuestAction::WorkspaceMount { binding } => self.mount_workspace(binding),
             GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(grant),
             GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(grant, force),
@@ -370,7 +366,7 @@ impl Agent {
         }
 
         for record in self.sessions.values_mut() {
-            record.session.tick()?;
+            record.session.tick();
         }
 
         let now = Instant::now();

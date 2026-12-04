@@ -1,4 +1,5 @@
 use capsid_authority::Transaction;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     access::Principal,
@@ -12,20 +13,21 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        autoscale, autoscale_queue, bundles, egress, find_volume, job_groups, jobs, ledgers,
+        ControllerStore, autoscale, autoscale_queue, bundles, egress, job_groups, jobs, ledgers,
         private_network,
         projects::{policy, quota},
-        resolve_mounts, validate_placed_mounts, workload_sources,
+        volumes::{find_volume, resolve_mounts, validate_placed_mounts},
+        workload_sources,
         workloads::{
-            ControllerStore, Request, Resource, StoreError, find, find_by_id, insert, receipts,
-            records, revision, save, scale_in_transaction,
+            Request, find, find_by_id, insert, revision, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
+            update_workload,
         },
         workspaces::declarations,
     },
-    receipts::RequestKind,
+    receipts::{self, RequestKind},
 };
 
 const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL";
@@ -34,7 +36,7 @@ fn template_mounts(
     connection: &Connection,
     project: ProjectId,
     template: &Template,
-) -> Result<Vec<VolumeMount>, StoreError> {
+) -> Result<Vec<VolumeMount>> {
     let mounts = resolve_mounts(connection, project, &template.launch.mounts)?;
     let target = match &template.placement {
         Placement::Local => None,
@@ -61,7 +63,7 @@ pub(crate) fn insert_revision(
     id: RevisionId,
     workload: WorkloadId,
     template: &Template,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     ledgers::check(connection, project, &template.launch.ledgers)?;
     let revision = Revision {
         workspaces: declarations::resolve(connection, project, &template.launch.workspaces)?,
@@ -83,7 +85,7 @@ fn replayed_deployment(
     project: ProjectId,
     id: RequestId,
     spec: &Spec,
-) -> Result<Option<Workload>, StoreError> {
+) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
         Some(project),
@@ -105,10 +107,10 @@ fn replayed_deployment(
 fn replayed_scale(
     connection: &Connection,
     project: Option<ProjectId>,
-    target: &str,
+    target: &Target<WorkloadId>,
     id: RequestId,
     replicas: u16,
-) -> Result<Option<Workload>, StoreError> {
+) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
         project,
@@ -120,9 +122,7 @@ fn replayed_scale(
                 workload,
                 replicas: accepted,
                 ..
-            } if accepted == replicas && (target == original || target == workload.to_string()) => {
-                Some(workload)
-            }
+            } if accepted == replicas && target.matches(&workload, &original) => Some(workload),
             _ => None,
         },
     )?
@@ -133,10 +133,10 @@ fn replayed_scale(
 fn replayed_rollback(
     connection: &Connection,
     project: Option<ProjectId>,
-    target: &str,
+    target: &Target<WorkloadId>,
     id: RequestId,
     selected: RevisionId,
-) -> Result<Option<Workload>, StoreError> {
+) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
         project,
@@ -148,9 +148,7 @@ fn replayed_rollback(
                 workload,
                 revision,
                 ..
-            } if revision == selected && (target == original || target == workload.to_string()) => {
-                Some(workload)
-            }
+            } if revision == selected && target.matches(&workload, &original) => Some(workload),
             _ => None,
         },
     )?
@@ -163,7 +161,7 @@ fn admit_deployment(
     project: ProjectId,
     spec: &Spec,
     source: Option<&RunSource>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
     policy::check(tx, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
@@ -180,11 +178,7 @@ fn admit_deployment(
     private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
 }
 
-fn redeclare(
-    tx: &Transaction<'_>,
-    mut workload: Workload,
-    spec: &Spec,
-) -> Result<Workload, StoreError> {
+fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Result<Workload> {
     if job_groups::membership(tx, workload.id)?.is_some() {
         return Err(StoreError::conflict(
             "group members are immutable; replay their accepted submission or use workload retry",
@@ -230,7 +224,7 @@ fn declare(
     project: ProjectId,
     spec: &Spec,
     created_by: Option<Principal>,
-) -> Result<Workload, StoreError> {
+) -> Result<Workload> {
     records::ensure_capacity(
         tx,
         DECLARED_WORKLOADS,
@@ -260,11 +254,7 @@ fn declare(
     Ok(workload)
 }
 
-fn accept_source(
-    tx: &Transaction<'_>,
-    workload: &Workload,
-    source: &RunSource,
-) -> Result<(), StoreError> {
+fn accept_source(tx: &Transaction<'_>, workload: &Workload, source: &RunSource) -> Result<()> {
     let revision = revision(tx, workload.revision)?;
     if workload_sources::find(tx, workload.revision)?.state == AcquisitionState::Deferred {
         workload_sources::accept_template(tx, &revision, source)?;
@@ -272,14 +262,14 @@ fn accept_source(
     Ok(())
 }
 
-pub fn deploy_with_source(
+pub(crate) fn deploy_with_source(
     tx: &Transaction<'_>,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
     source: Option<&RunSource>,
     created_by: Option<Principal>,
-) -> Result<Workload, StoreError> {
+) -> Result<Workload> {
     let spec = spec.into_inner();
     if let Some(workload) = replayed_deployment(tx, project, id, &spec)? {
         return Ok(workload);
@@ -304,7 +294,7 @@ pub fn deploy_with_source(
 
     reconcile_slots(tx, &mut workload)?;
     start_rollout(tx, &mut workload)?;
-    save(tx, &workload)?;
+    update_workload(tx, &workload)?;
     receipts::insert(
         tx,
         Some(project),
@@ -324,7 +314,7 @@ fn rollback_template(
     tx: &Transaction<'_>,
     workload: &Workload,
     prior: &Revision,
-) -> Result<Template, StoreError> {
+) -> Result<Template> {
     if prior.workload != workload.id {
         return Err(StoreError::conflict(
             "rollback revision belongs to another workload",
@@ -353,19 +343,11 @@ fn rollback_template(
 }
 
 impl ControllerStore {
-    pub fn replay_deploy_workload(
-        &self,
-        id: RequestId,
-        spec: &Spec,
-    ) -> Result<Option<Workload>, StoreError> {
+    pub fn replay_deploy_workload(&self, id: RequestId, spec: &Spec) -> Result<Option<Workload>> {
         replayed_deployment(&self.connection, self.project(), id, spec)
     }
 
-    pub fn deploy_workload(
-        &mut self,
-        id: RequestId,
-        spec: Valid<Spec>,
-    ) -> Result<Workload, StoreError> {
+    pub fn deploy_workload(&mut self, id: RequestId, spec: Valid<Spec>) -> Result<Workload> {
         self.deploy_workload_with_source(id, spec, None)
     }
 
@@ -374,8 +356,8 @@ impl ControllerStore {
         id: RequestId,
         spec: Valid<Spec>,
         source: Option<RunSource>,
-    ) -> Result<Workload, StoreError> {
-        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
+    ) -> Result<Workload> {
+        let project = self.project();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
             let before = match find(&tx, Some(project), &spec.template.name) {
@@ -395,25 +377,27 @@ impl ControllerStore {
 
     pub fn replay_scale_workload(
         &self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         replicas: u16,
-    ) -> Result<Option<Workload>, StoreError> {
-        replayed_scale(&self.connection, self.scope, target, id, replicas)
+    ) -> Result<Option<Workload>> {
+        let target = target.into();
+        replayed_scale(&self.connection, self.scope, &target, id, replicas)
     }
 
     pub fn scale_workload(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         replicas: u16,
-    ) -> Result<Workload, StoreError> {
+    ) -> Result<Workload> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_scale(&tx, self.scope, target, id, replicas)? {
+        if let Some(workload) = replayed_scale(&tx, self.scope, &target, id, replicas)? {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, target)?;
+        let mut workload = find(&tx, self.scope, &target)?;
         let added = replicas.saturating_sub(workload.desired_replicas);
         let template = revision(&tx, workload.revision)?;
         quota::admit(
@@ -429,7 +413,7 @@ impl ControllerStore {
             RequestKind::Workload,
             id,
             &Request::Scale {
-                target: target.into(),
+                target: target.to_string(),
                 workload: workload.id,
                 replicas,
                 selection: desired(&workload),
@@ -441,16 +425,17 @@ impl ControllerStore {
 
     pub fn rollback_workload(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         selected: RevisionId,
-    ) -> Result<Workload, StoreError> {
+    ) -> Result<Workload> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_rollback(&tx, self.scope, target, id, selected)? {
+        if let Some(workload) = replayed_rollback(&tx, self.scope, &target, id, selected)? {
             return Ok(workload);
         }
 
-        let mut workload = find(&tx, self.scope, target)?;
+        let mut workload = find(&tx, self.scope, &target)?;
         let prior = revision(&tx, selected)?;
         let template = rollback_template(&tx, &workload, &prior)?;
         let current = revision(&tx, workload.revision)?;
@@ -468,14 +453,14 @@ impl ControllerStore {
         workload.update = template.effective_update();
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload)?;
-        save(&tx, &workload)?;
+        update_workload(&tx, &workload)?;
         receipts::insert(
             &tx,
             self.scope,
             RequestKind::Workload,
             id,
             &Request::Rollback {
-                target: target.into(),
+                target: target.to_string(),
                 workload: workload.id,
                 revision: selected,
                 selection: desired(&workload),

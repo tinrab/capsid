@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs,
     net::Ipv4Addr,
     path::Path,
     time::{Duration, Instant},
@@ -8,7 +8,7 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ pub fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     Ok(read(root).ignore_not_found()?.unwrap_or_default())
 }
 
-fn lock(root: &Path) -> Result<File> {
+fn lock(root: &Path) -> Result<FileLock> {
     let lock = capsid_host::try_lock_file(&root.join(LOCK))?
         .ok_or_else(|| Error::busy("node protection is being updated"))?;
     if !lock.metadata()?.is_file() {

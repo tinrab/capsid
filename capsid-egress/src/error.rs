@@ -110,8 +110,7 @@ impl Error {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::Io(error) => io_category(error),
             Self::Model(error) => error.category(),
-            Self::Protocol(capsid_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) => Category::InvalidInput,
+            Self::Protocol(error) => Category::from_protocol(error),
             Self::Host(error) => error.category(),
             Self::Client(error) => error.category(),
         }

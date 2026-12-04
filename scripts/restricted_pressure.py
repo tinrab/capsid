@@ -6,7 +6,7 @@ import subprocess
 import time
 import uuid
 
-from test_egress_proxy import end
+from proxy_fixture import end
 
 
 def run(session, root, report, instance, execution_state, replace):
@@ -180,7 +180,7 @@ def run(session, root, report, instance, execution_state, replace):
         assert "unexpected" not in outcomes, evidence
         # Heartbeats keep the worker online beyond several reporting intervals.
         time.sleep(8)
-        nodes = command("cluster", "nodes", "--json")
+        nodes = command("cluster", "nodes")
         evidence["nodes_while_saturated"] = nodes
         assert any(
             node["id"] == instance["worker"] and node["availability"] == "online"

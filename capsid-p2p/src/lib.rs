@@ -6,7 +6,6 @@ mod error;
 mod identity;
 mod local;
 mod memory;
-mod millis;
 mod muxer;
 mod relay;
 mod runtime;

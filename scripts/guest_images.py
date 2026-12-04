@@ -165,7 +165,7 @@ def trusted_archive(source, destination):
 
 
 def digest(path):
-    with path.open("rb") as source:
+    with Path(path).open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 

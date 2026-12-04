@@ -6,30 +6,25 @@ With `--isolation standard`, the run documents what a plain `runc` container
 exposes and exits 0.
 """
 
-import argparse
 import json
 import sys
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import REPO, suite_parser
+from acceptance_report import Report
 from cli_session import CliSession
 
-REPO = Path(__file__).resolve().parent.parent
 IMAGE = "docker.io/library/python:3.13-alpine"
 CHECKS = REPO / "scripts/containment_checks.py"
 UNBOUNDED = 42
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument("--isolation", choices=["standard", "gvisor"], default="gvisor")
     parser.add_argument("--gvisor-runtime", default="runsc")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     gvisor = args.isolation == "gvisor"
@@ -49,7 +44,10 @@ def main():
         ],
     )
     program = CHECKS.read_text()
-    results = []
+    report = Report(args.report_dir, capsid=session.capsid, isolation=args.isolation)
+    # Each entry records one containment check and whether it held.
+    results = report.checks
+    completed = False
 
     def run(*argv, detach=False):
         return session.execute(
@@ -101,18 +99,18 @@ def main():
         )
         session.command("stop", "canary", timeout=120)
         session.command("rm", "canary", timeout=120)
+        completed = True
     finally:
         session.stop_daemon()
-        (args.report_dir / "report.json").write_text(
-            json.dumps({"isolation": args.isolation, "checks": results}, indent=2)
-            + "\n"
-        )
+        failed = [result["check"] for result in results if not result["ok"]]
+        if completed and not (gvisor and failed):
+            report.succeed()
+        report.save()
     for result in results:
         print(
             f"{'PASS' if result['ok'] else 'FAIL'}: {result['check']} ({result['detail']})",
             flush=True,
         )
-    failed = [result["check"] for result in results if not result["ok"]]
     if gvisor and failed:
         print(f"containment failed: {', '.join(failed)}", file=sys.stderr)
         return 1
@@ -120,4 +118,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

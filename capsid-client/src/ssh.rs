@@ -6,13 +6,12 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_model::api;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
-
-use capsid_model::api;
 
 use crate::{Error, Framed, Result};
 

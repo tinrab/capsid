@@ -1,5 +1,6 @@
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    env,
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -8,7 +9,6 @@ use std::{
 
 use capsid_model::Category;
 use capsid_protocol::read_bounded;
-use rustix::fs::OFlags;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -221,9 +221,9 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option
     read_json(path).ignore_not_found()
 }
 
-pub fn private_directory(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
+pub fn private_directory(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        Some(metadata) => {
             if !metadata.is_dir()
                 || metadata.uid() != rustix::process::geteuid().as_raw()
                 || metadata.permissions().mode() & 0o077 != 0
@@ -231,38 +231,65 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
                 return Err(Error::denied(format!(
                     "{} must be an owned private directory; existing directories are never chmodded implicitly",
                     path.display()
-                ))
-                .into_io());
+                )));
             }
             Ok(())
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
+        None => Ok(fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(path),
-        Err(error) => Err(error),
+            .create(path)?),
     }
 }
 
-pub fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        // NONBLOCK keeps a planted FIFO from blocking the open.
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
+// The first executable regular file named `name` on PATH.
+pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let search = env::var_os("PATH")?;
+    env::split_paths(&search)
+        .map(|directory| directory.join(name))
+        .find(|path| {
+            fs::metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.mode() & 0o111 != 0)
+        })
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent().ok_or_else(|| {
         Error::invalid(format!("{} has no parent directory", path.display())).into_io()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Seek, SeekFrom},
+        os::unix::fs::MetadataExt,
+    };
+
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
+        let directory = tempfile::tempdir()?;
+        let source_path = directory.path().join("source");
+        let mut source = File::create(&source_path)?;
+        source.write_all(b"head")?;
+        source.seek(SeekFrom::Start(64 * 1024 * 1024))?;
+        source.write_all(b"tail")?;
+        source.sync_all()?;
+        let source = File::open(&source_path)?;
+        let target_path = directory.path().join("target");
+        let target = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&target_path)?;
+        clone_file(&source, &target)?;
+        assert_eq!(fs::read(&target_path)?, fs::read(&source_path)?);
+        assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
+        fs::write(&target_path, b"changed")?;
+        assert!(fs::read(&source_path)?.starts_with(b"head"));
+        Ok(())
+    }
 }

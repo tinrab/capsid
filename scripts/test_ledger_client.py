@@ -249,7 +249,7 @@ class LedgerClientTest(unittest.TestCase):
                     self.ledger("results"),
                     handle,
                 ),
-                kwargs={"name": f"worker-{index}", "idle_ms": 1_000},
+                kwargs={"name": f"worker-{index}", "idle": 1},
             )
             for index in range(3)
         ]
@@ -257,11 +257,11 @@ class LedgerClientTest(unittest.TestCase):
             worker.start()
         deadline = time.monotonic() + 30
         results = swarm.coordinate(
-            self.ledger("tasks"), self.ledger("results"), items, 500, deadline
+            self.ledger("tasks"), self.ledger("results"), items, 0.5, deadline
         )
         # A restarted coordinator republishes nothing and sees the same results.
         again = swarm.coordinate(
-            self.ledger("tasks"), self.ledger("results"), items, 500, deadline
+            self.ledger("tasks"), self.ledger("results"), items, 0.5, deadline
         )
         for worker in workers:
             worker.join(timeout=30)
@@ -284,7 +284,7 @@ class LedgerClientTest(unittest.TestCase):
 
     def test_lease_excludes_other_writers(self):
         holder = self.ledger("session")
-        holder.acquire(10_000)
+        holder.acquire(10)
         holder.append({"by": "holder"})
         other = self.ledger("session")
         with self.assertRaises(capsid.CapsidError):
@@ -294,7 +294,7 @@ class LedgerClientTest(unittest.TestCase):
 
     def test_held_lease_renews_past_its_lifetime_and_releases_on_exit(self):
         holder = self.ledger("session")
-        with holder.hold(ttl_ms=300):
+        with holder.hold(ttl=0.3):
             time.sleep(1)
             holder.append({"by": "holder"})
             with self.assertRaises(capsid.CapsidError):

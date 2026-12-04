@@ -2,7 +2,7 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
-use capsid_database::Resource;
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
     grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
@@ -10,16 +10,12 @@ use capsid_egress::{
 use capsid_model::{
     AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, ProjectId, RequestId,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{
-    egress::{
-        ControllerStore, StoreError,
-        receipts::{self, RequestKind},
-        records, resolve, validate_selection,
-    },
-    find_instance,
+use crate::{
+    controller::{ControllerStore, egress::resolve, instances::find_instance},
+    receipts::{self, RequestKind},
 };
 
 const PUT_GRANT: &str = "
@@ -60,7 +56,7 @@ enum Expiry {
     Ignored,
 }
 
-fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError> {
+fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
     let grant: Grant = records::find(
         connection,
         "SELECT record FROM egress_grants WHERE id = ?1",
@@ -74,20 +70,13 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
     Ok(grant)
 }
 
-fn attempt_grant(
-    connection: &Connection,
-    attempt: AttemptId,
-) -> Result<Option<EgressGrantId>, StoreError> {
-    Ok(connection
-        .query_row(
-            "SELECT id FROM egress_grants WHERE attempt = ?1",
-            [attempt],
-            |row| row.get(0),
-        )
-        .optional()?)
+const ATTEMPT_GRANT: &str = "SELECT id FROM egress_grants WHERE attempt = ?1";
+
+fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<EgressGrantId>> {
+    records::value(connection, ATTEMPT_GRANT, [attempt])
 }
 
-fn save(connection: &Connection, grant: &Grant) -> Result<(), StoreError> {
+fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
     connection.execute(
         PUT_GRANT,
         params![
@@ -100,7 +89,7 @@ fn save(connection: &Connection, grant: &Grant) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>, StoreError> {
+fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>> {
     records::get(
         connection,
         "SELECT record FROM egress_operations WHERE id = ?1",
@@ -108,7 +97,7 @@ fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservatio
     )
 }
 
-fn save_operation(connection: &Connection, reservation: &Reservation) -> Result<(), StoreError> {
+fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
     connection.execute(
         PUT_OPERATION,
         params![
@@ -125,7 +114,7 @@ fn previous(
     project: Option<ProjectId>,
     id: RequestId,
     change: &Change,
-) -> Result<Option<Grant>, StoreError> {
+) -> Result<Option<Grant>> {
     let replayed = receipts::replay(
         connection,
         project,
@@ -137,7 +126,7 @@ fn previous(
     replayed.map(|grant| load(connection, grant)).transpose()
 }
 
-fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreError> {
+fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
     if records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)",
@@ -166,7 +155,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
     Ok(instance)
 }
 
-fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> {
+fn policy(connection: &Connection, grant: &Grant) -> Result<Policy> {
     let Definition::Policy(policy) = resolve(connection, None, grant.policy)?.definition else {
         return Err(StoreError::conflict(
             "network grant does not reference a policy",
@@ -175,14 +164,14 @@ fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> 
     Ok(policy)
 }
 
-fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
+fn scope(grant: &Grant, handle: &Handle) -> Result<()> {
     if grant.id != handle.grant || grant.scope != handle.scope {
         return Err(StoreError::conflict("network grant scope is not current"));
     }
     Ok(())
 }
 
-fn clock(grant: &Grant, now_ms: i64) -> Result<(), StoreError> {
+fn clock(grant: &Grant, now_ms: i64) -> Result<()> {
     if now_ms < 0 || now_ms < grant.observed_ms {
         return Err(StoreError::conflict(
             "network authority clock moved backwards",
@@ -197,7 +186,7 @@ fn current(
     handle: &Handle,
     now_ms: i64,
     expiry: Expiry,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     scope(grant, handle)?;
     clock(grant, now_ms)?;
     if grant.state != State::Active || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms) {
@@ -212,7 +201,7 @@ fn current(
     Ok(())
 }
 
-fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64, StoreError> {
+fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64> {
     if now_ms < 0 {
         return Err(StoreError::conflict("invalid network authority time"));
     }
@@ -229,7 +218,7 @@ fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64
         .ok_or_else(|| StoreError::conflict("network grant deadline overflow"))
 }
 
-fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>, StoreError> {
+fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>> {
     match target {
         Target::Proxy {
             destination,
@@ -249,7 +238,7 @@ fn target_limits(
     connection: &Connection,
     policy: &Policy,
     target: &Target,
-) -> Result<Option<Limits>, StoreError> {
+) -> Result<Option<Limits>> {
     let Some(name) = broker(target, policy)? else {
         return Ok(None);
     };
@@ -269,7 +258,7 @@ fn target_limits(
     Ok(Some(route.limits))
 }
 
-fn admit(usage: &mut Usage, limits: &Limits) -> Result<(), StoreError> {
+fn admit(usage: &mut Usage, limits: &Limits) -> Result<()> {
     if usage.active >= limits.concurrent
         || usage.requests >= limits.requests
         || usage.bytes >= limits.bytes
@@ -284,7 +273,7 @@ fn admit(usage: &mut Usage, limits: &Limits) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<(), StoreError> {
+fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<()> {
     let total = usage
         .bytes
         .checked_add(bytes)
@@ -296,14 +285,14 @@ fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<(), StoreErr
     Ok(())
 }
 
-fn broker_usage<'a>(grant: &'a mut Grant, route: &str) -> Result<&'a mut Usage, StoreError> {
+fn broker_usage<'a>(grant: &'a mut Grant, route: &str) -> Result<&'a mut Usage> {
     grant
         .brokers
         .get_mut(route)
         .ok_or_else(|| StoreError::conflict("missing broker accounting"))
 }
 
-fn release(grant: &mut Grant, target: &Target) -> Result<(), StoreError> {
+fn release(grant: &mut Grant, target: &Target) -> Result<()> {
     grant.usage.active = grant
         .usage
         .active
@@ -319,11 +308,7 @@ fn release(grant: &mut Grant, target: &Target) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn owned_operation(
-    connection: &Connection,
-    id: RequestId,
-    handle: &Handle,
-) -> Result<Reservation, StoreError> {
+fn owned_operation(connection: &Connection, id: RequestId, handle: &Handle) -> Result<Reservation> {
     let reservation = operation(connection, id)?
         .ok_or_else(|| StoreError::conflict("network operation unavailable"))?;
     if reservation.grant != handle.grant {
@@ -335,16 +320,13 @@ fn owned_operation(
 }
 
 impl ControllerStore {
-    pub fn get_attempt_egress_grant(
-        &self,
-        attempt: AttemptId,
-    ) -> Result<Option<Grant>, StoreError> {
+    pub fn get_attempt_egress_grant(&self, attempt: AttemptId) -> Result<Option<Grant>> {
         attempt_grant(&self.connection, attempt)?
             .map(|id| load(&self.connection, id))
             .transpose()
     }
 
-    pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
+    pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant> {
         load(&self.connection, id)
     }
 
@@ -353,7 +335,7 @@ impl ControllerStore {
         handle: &Handle,
         action: Action,
         now_ms: i64,
-    ) -> Result<Response, StoreError> {
+    ) -> Result<Response> {
         let reply = match action {
             Action::Check => Reply::Grant(self.authorize_egress_grant(handle, now_ms)?),
             Action::Snapshot => {
@@ -374,9 +356,7 @@ impl ControllerStore {
             Action::Cancel { id, target } => {
                 Reply::Reservation(self.cancel_egress_operation(id, handle, target)?)
             }
-            Action::Renew { request_id } => {
-                Reply::Grant(self.renew_egress_grant(request_id, handle, now_ms)?)
-            }
+            Action::Renew { id } => Reply::Grant(self.renew_egress_grant(id, handle, now_ms)?),
         };
         Ok(Response { now_ms, reply })
     }

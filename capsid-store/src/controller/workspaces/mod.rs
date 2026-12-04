@@ -3,27 +3,25 @@ mod create;
 pub(crate) mod declarations;
 mod observations;
 
-use attachments::{apply_detach, attach};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, VolumeId,
-    WorkspaceAttachmentId, WorkspaceId, workspace,
+    WorkspaceAttachmentId, WorkspaceId,
     workspace::{
-        AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent,
-        State, Workspace,
+        self, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
+        Intent, State, Workspace,
     },
 };
-pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{
-        ControllerStore, Resource, StoreError, Target, find_instance, find_volume,
-        receipts::{self, RequestKind},
-        records,
-    },
+    controller::{ControllerStore, workspaces::attachments::apply_detach},
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
+
+pub use observations::GrantReport;
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
@@ -127,7 +125,7 @@ fn insert_receipt(
     id: RequestId,
     receipt: &Receipt,
     limit: usize,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if receipts::count(connection, RequestKind::Workspace)? >= limit as u64 {
         return Err(StoreError::busy("workspace request history is full"));
     }
@@ -145,10 +143,7 @@ fn accepts_attachment(value: &Instance) -> bool {
         )
 }
 
-pub(crate) fn protects_instance(
-    connection: &Connection,
-    id: InstanceId,
-) -> Result<bool, StoreError> {
+pub(crate) fn protects_instance(connection: &Connection, id: InstanceId) -> Result<bool> {
     Ok(attachments(connection, None, Some(id))?
         .iter()
         .any(Attachment::protects_files))
@@ -157,7 +152,7 @@ pub(crate) fn protects_instance(
 pub(crate) fn startup_mounts(
     connection: &Connection,
     id: InstanceId,
-) -> Result<Vec<capsid_protocol::workspace::RequiredMount>, StoreError> {
+) -> Result<Vec<capsid_protocol::workspace::RequiredMount>> {
     Ok(attachments(connection, None, Some(id))?
         .into_iter()
         .filter(|value| value.intent == Intent::Attached)
@@ -169,10 +164,7 @@ pub(crate) fn startup_mounts(
         .collect())
 }
 
-pub(crate) fn references_attempt(
-    connection: &Connection,
-    attempt: AttemptId,
-) -> Result<bool, StoreError> {
+pub(crate) fn references_attempt(connection: &Connection, attempt: AttemptId) -> Result<bool> {
     records::exists(connection, REFERENCES_ATTEMPT, [attempt])
 }
 
@@ -180,7 +172,7 @@ fn find(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<WorkspaceId>>,
-) -> Result<Workspace, StoreError> {
+) -> Result<Workspace> {
     named::find_named(connection, scope, target)
 }
 
@@ -188,7 +180,7 @@ fn attachment(
     connection: &Connection,
     scope: Option<ProjectId>,
     id: WorkspaceAttachmentId,
-) -> Result<Attachment, StoreError> {
+) -> Result<Attachment> {
     records::find(
         connection,
         "SELECT record FROM workspace_attachments WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
@@ -204,23 +196,25 @@ fn attachments(
     connection: &Connection,
     workspace: Option<WorkspaceId>,
     owner: Option<InstanceId>,
-) -> Result<Vec<Attachment>, StoreError> {
+) -> Result<Vec<Attachment>> {
     records::list(connection, ATTACHMENTS, params![workspace, owner])
 }
 
-fn save(connection: &Connection, value: &Workspace) -> Result<(), StoreError> {
-    connection.execute(
+fn update_workspace(connection: &Connection, value: &Workspace) -> Result<()> {
+    records::update(
+        connection,
         UPDATE_WORKSPACE,
         params![
             (!matches!(value.state, State::Removed { .. })).then_some(&value.name),
             records::encode(value)?,
             value.id
         ],
-    )?;
-    Ok(())
+        Resource::Workspace,
+        value.id,
+    )
 }
 
-fn save_attachment(connection: &Connection, value: &Attachment) -> Result<(), StoreError> {
+fn update_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
     connection.execute(
         UPDATE_ATTACHMENT,
         params![records::encode(value)?, value.id],
@@ -228,7 +222,7 @@ fn save_attachment(connection: &Connection, value: &Attachment) -> Result<(), St
     Ok(())
 }
 
-fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<(), StoreError> {
+fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<()> {
     connection.execute(
         INSERT_ATTACHMENT,
         params![
@@ -238,11 +232,11 @@ fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<(), 
             value.instance
         ],
     )?;
-    save_attachment(connection, value)
+    update_attachment(connection, value)
 }
 
 impl ControllerStore {
-    pub fn list_volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>, StoreError> {
+    pub fn list_volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>> {
         let ids: Vec<String> = records::values(&self.connection, VOLUME_WORKSPACES, [volume])?;
         ids.into_iter()
             .map(|id| {
@@ -252,14 +246,11 @@ impl ControllerStore {
             .collect()
     }
 
-    pub fn find_workspace(
-        &self,
-        target: impl Into<Target<WorkspaceId>>,
-    ) -> Result<Workspace, StoreError> {
+    pub fn find_workspace(&self, target: impl Into<Target<WorkspaceId>>) -> Result<Workspace> {
         find(&self.connection, self.scope, target)
     }
 
-    pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
+    pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
         records::list(
             &self.connection,
             "SELECT record FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
@@ -267,9 +258,10 @@ impl ControllerStore {
         )
     }
 
-    pub fn inspect_workspace(&self, target: &str) -> Result<Inspection, StoreError> {
+    pub fn inspect_workspace(&self, target: impl Into<Target<WorkspaceId>>) -> Result<Inspection> {
+        let target = target.into();
         let tx = self.connection.snapshot()?;
-        let workspace = find(&tx, self.scope, target)?;
+        let workspace = find(&tx, self.scope, &target)?;
         let declarations::References { runs, workloads } =
             declarations::references(&tx, workspace.id)?;
         Ok(Inspection {
@@ -283,26 +275,24 @@ impl ControllerStore {
     pub fn resolve_workspaces(
         &self,
         requests: &[capsid_model::WorkspaceMountRequest],
-    ) -> Result<Vec<capsid_model::WorkspaceMount>, StoreError> {
+    ) -> Result<Vec<capsid_model::WorkspaceMount>> {
         declarations::resolve(&self.connection, self.project(), requests)
     }
 
-    pub fn find_workspace_attachment(
-        &self,
-        id: WorkspaceAttachmentId,
-    ) -> Result<Attachment, StoreError> {
+    pub fn find_workspace_attachment(&self, id: WorkspaceAttachmentId) -> Result<Attachment> {
         attachment(&self.connection, self.scope, id)
     }
 
-    pub fn list_reconciling_workspace_attachments(&self) -> Result<Vec<Attachment>, StoreError> {
+    pub fn list_reconciling_workspace_attachments(&self) -> Result<Vec<Attachment>> {
         records::list(&self.connection, RECONCILING_ATTACHMENTS, [])
     }
 
     pub fn remove_workspace(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkspaceId>>,
         request: RequestId,
-    ) -> Result<Workspace, StoreError> {
+    ) -> Result<Workspace> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -313,7 +303,7 @@ impl ControllerStore {
                 Receipt::Remove {
                     target: previous,
                     workspace,
-                } if previous == target => Some(workspace),
+                } if target.to_string() == previous => Some(workspace),
                 _ => None,
             },
         )?;
@@ -321,7 +311,7 @@ impl ControllerStore {
             return find(&tx, None, workspace);
         }
 
-        let mut value = find(&tx, self.scope, target)?;
+        let mut value = find(&tx, self.scope, &target)?;
         if matches!(value.state, State::Deleting { .. } | State::Removed { .. }) {
             return Err(StoreError::conflict(
                 "workspace removal was already accepted; reuse its receipt",
@@ -351,21 +341,18 @@ impl ControllerStore {
             self.scope,
             request,
             &Receipt::Remove {
-                target: target.to_owned(),
+                target: target.to_string(),
                 workspace: value.id,
             },
             workspace::MAX_REQUESTS,
         )?;
-        save(&tx, &value)?;
+        update_workspace(&tx, &value)?;
         tx.commit()?;
         Ok(value)
     }
 }
 
-pub(crate) fn instance_removing(
-    connection: &Connection,
-    owner: InstanceId,
-) -> Result<(), StoreError> {
+pub(crate) fn instance_removing(connection: &Connection, owner: InstanceId) -> Result<()> {
     if records::exists(connection, RETAINS_STORAGE, [owner])? {
         return Err(StoreError::busy(
             "storage instance retains workspaces; delete them before removing storage",
@@ -398,7 +385,7 @@ pub(crate) fn instance_removing(
             },
             workspace::MAX_REQUESTS,
         )?;
-        save_attachment(connection, &value)?;
+        update_attachment(connection, &value)?;
     }
     Ok(())
 }

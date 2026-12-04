@@ -1,7 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid peer configuration: {0}")]
-    Configuration(&'static str),
+    #[error("{0}")]
+    Invalid(&'static str),
 
     #[error("peer or protocol is not authorized")]
     Unauthorized,

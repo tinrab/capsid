@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 import tomllib
 import traceback
@@ -15,9 +14,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_network import stop
-from acceptance_process import process, resources, terminate_owned
+from acceptance_network import namespaced, stop
+from acceptance_process import process, resources, terminate_owned, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
 from guest_images import digest
 from job_group_cases import (
@@ -93,43 +94,34 @@ class Lab:
         self.network = None
         self.monitor = None
         self.groups = []
-        self.report = {
-            "result": "running",
-            "checks": [],
-            "state_root": str(self.root),
-            "scope": "two outbound-only worker namespaces on one Linux kernel; real KVM; diagnostic unjailed",
-            "capsid_sha256": digest(self.session.capsid),
-            "source_sha256": source_identity(),
-            "driver_sha256": digest(Path(__file__)),
-            "observer_sha256": digest(REPO / "scripts/job_group_observer.py"),
-            "topology_sha256": digest(REPO / "scripts/outbound_network.py"),
-            "guest_assets": json.loads(args.assets.read_bytes()),
-            "oci_manifest": json.loads((args.layout / "index.json").read_bytes())[
+        self.report = Report(
+            self.output,
+            capsid=self.session.capsid,
+            state_root=str(self.root),
+            scope="two outbound-only worker namespaces on one Linux kernel; real KVM; diagnostic unjailed",
+            source_sha256=source_identity(),
+            observer_sha256=digest(REPO / "scripts/job_group_observer.py"),
+            topology_sha256=digest(REPO / "scripts/outbound_network.py"),
+            guest_assets=json.loads(args.assets.read_bytes()),
+            oci_manifest=json.loads((args.layout / "index.json").read_bytes())[
                 "manifests"
             ][0]["digest"],
-        }
+        )
         self.save()
 
     def save(self):
-        (self.output / "report.json").write_text(
-            json.dumps(self.report, indent=2) + "\n"
-        )
+        self.report.save()
 
     def checked(self, name):
-        self.report["checks"].append(name)
-        self.save()
-        print("PASS:", name, flush=True)
+        self.report.checked(name, save=True)
 
     def wait(self, predicate, timeout=90, observe=True):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        def observed():
             if self.monitor and observe:
                 self.monitor.check()
-            value = predicate()
-            if value:
-                return value
-            time.sleep(0.1)
-        raise TimeoutError("job-group state did not converge")
+            return predicate()
+
+        return wait_until(observed, timeout, 0.1, description="job-group state")
 
     def inspect(self, target):
         return self.session.json("job-group", "inspect", target)
@@ -318,7 +310,7 @@ class Lab:
                 try:
                     current = self.inspect(group)
                     if current["group"]["state"] not in {"removing", "removed"}:
-                        self.session.command("job-group", "cancel", group, "--json")
+                        self.session.command("--json", "job-group", "cancel", group)
                         self.wait(
                             lambda: (
                                 self.inspect(group)["group"]["state"] == "cancelled"
@@ -328,7 +320,7 @@ class Lab:
                         )
                     current = self.inspect(group)
                     if current["group"]["state"] != "removed":
-                        self.session.command("job-group", "rm", group, "--json")
+                        self.session.command("--json", "job-group", "rm", group)
                         self.wait(
                             lambda: self.inspect(group)["group"]["state"] == "removed",
                             timeout=90,
@@ -363,9 +355,9 @@ class Lab:
             except Exception as error:
                 cleanup["errors"].append(f"namespace cleanup: {error}")
         if cleanup["errors"] or cleanup["forced_processes"]:
-            self.report["result"] = "failed"
+            self.report.fail()
         self.save()
-        if self.report["result"] == "pass":
+        if self.report.passed:
             shutil.rmtree(self.root)
 
 
@@ -415,7 +407,7 @@ def qualify_batch(lab):
         )
     assert (
         lab.session.execute(
-            "job-group", "wait", group, "--timeout-seconds", 1, "--json", expected=124
+            "--json", "job-group", "wait", group, "--timeout-seconds", 1, expected=124
         ).returncode
         == 124
     )
@@ -569,15 +561,15 @@ def lab(args):
         assert source_identity() == fixture.report["source_sha256"], (
             "source changed during qualification"
         )
-        fixture.report["result"] = "pass"
+        fixture.report.succeed()
     # With --inject-failure the driver stops with four VMs running; cleanup must
     # still stop every one of them without forcing processes.
     except InjectedFailure:
         injected = True
-        fixture.report["result"] = "failed"
+        fixture.report.fail()
         fixture.report["error"] = traceback.format_exc()
     except (Exception, KeyboardInterrupt):
-        fixture.report["result"] = "failed"
+        fixture.report.fail()
         fixture.report["error"] = traceback.format_exc()
         fixture.save()
         raise
@@ -592,21 +584,17 @@ def lab(args):
         assert cleanup["errors"] == cleanup["forced_processes"] == [], cleanup
         assert observations["error"] is None, observations["error"]
         assert max(observations["peak_application_vms"].values()) == 4
-        fixture.report["result"] = "pass"
+        fixture.report.succeed()
         fixture.checked(
             "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
         )
         fixture.save()
-    assert fixture.report["result"] == "pass", fixture.report["cleanup"]
+    assert fixture.report.passed, fixture.report["cleanup"]
     return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--layout", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--case",
@@ -639,14 +627,9 @@ def main():
     if args.inside:
         return lab(args)
     original = os.readlink("/proc/self/ns/net")
-    result = subprocess.run(
+    argv, env = namespaced(
+        __file__,
         [
-            "unshare",
-            "--user",
-            "--map-root-user",
-            "--net",
-            sys.executable,
-            str(Path(__file__).resolve()),
             "--inside",
             "--capsid",
             str(args.capsid),
@@ -660,16 +643,15 @@ def main():
             args.case,
             *(["--inject-failure"] if args.inject_failure else []),
         ],
-        env=dict(os.environ, CAPSID_OUTBOUND_HOST_NETNS=original),
-        check=False,
     )
+    result = subprocess.run(argv, env=env, check=False)
     assert os.readlink("/proc/self/ns/net") == original
     return result.returncode
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
-        sys.exit(1)
+        raise SystemExit(1) from None

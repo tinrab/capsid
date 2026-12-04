@@ -5,6 +5,10 @@ use std::{
     str::FromStr,
 };
 
+use capsid_protocol::{
+    ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
+    validate_process_input,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,45 +19,10 @@ use crate::{
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     private_network::{Attachment, tcp_ports},
+    reference::MAX_REFERENCE_BYTES,
     restart::Policy,
     template, validate_secret_bindings,
 };
-
-pub const MAX_ARGS: usize = 128;
-
-pub const MAX_ARG_BYTES: usize = 4096;
-
-pub const MAX_ENVIRONMENT: usize = 128;
-
-pub const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
-
-pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = 4096;
-
-pub(crate) const MAX_IMAGE_REFERENCE_BYTES: usize = 4096;
-
-pub fn validate_process_input(
-    argv: &[String],
-    environment: &BTreeMap<String, String>,
-) -> Result<()> {
-    if argv.len() > MAX_ARGS
-        || argv
-            .iter()
-            .any(|value| value.len() > MAX_ARG_BYTES || value.contains('\0'))
-        || environment.len() > MAX_ENVIRONMENT
-        || environment.iter().any(|(key, value)| {
-            key.is_empty()
-                || key.len() > MAX_ENVIRONMENT_NAME_BYTES
-                || key.contains(['=', '\0'])
-                || value.len() > MAX_ENVIRONMENT_VALUE_BYTES
-                || value.contains('\0')
-        })
-    {
-        return Err(Error::invalid(
-            "invalid application arguments or environment",
-        ));
-    }
-    Ok(())
-}
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
     volumes > 0 || workspaces.any(|access| access == Access::ReadWrite)
@@ -156,7 +125,7 @@ impl Source {
         match self {
             Self::Image(image)
                 if image.is_empty()
-                    || image.len() > MAX_IMAGE_REFERENCE_BYTES
+                    || image.len() > MAX_REFERENCE_BYTES
                     || image.contains(['\0', '\r', '\n']) =>
             {
                 Err(Error::invalid("invalid image reference"))
@@ -203,10 +172,10 @@ pub struct Launch {
     pub user: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_signal: Option<capsid_protocol::StopSignal>,
+    pub stop_signal: Option<StopSignal>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<capsid_protocol::ReadinessProbe>,
+    pub readiness: Option<ReadinessProbe>,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub restart: Policy,
@@ -328,7 +297,7 @@ impl Launch {
             return Err(Error::invalid("invalid entrypoint override"));
         }
 
-        capsid_protocol::ExecOverrides {
+        ExecOverrides {
             user: self.user.clone(),
             working_directory: self.working_directory.clone(),
             environment: Default::default(),
@@ -371,7 +340,7 @@ impl RunSpec {
 pub struct InstanceSpec {
     pub name: Name,
 
-    pub image: capsid_protocol::ContentDigest,
+    pub image: ContentDigest,
 
     pub argv: Vec<String>,
 
@@ -381,7 +350,7 @@ pub struct InstanceSpec {
     pub secret_environment: SecretBindings,
 
     #[serde(default)]
-    pub process: capsid_protocol::ProcessSettings,
+    pub process: ProcessSettings,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub restart: Policy,
@@ -482,7 +451,7 @@ impl InstanceSpec {
 pub struct NamedCreation {
     pub run: RunSpec,
 
-    pub manifest: capsid_protocol::ContentDigest,
+    pub manifest: ContentDigest,
 }
 
 #[cfg(test)]

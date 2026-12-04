@@ -1,41 +1,32 @@
 #!/usr/bin/env python3
 """Probe shared-workspace prerequisites inside the pinned real-KVM guest."""
 
-import argparse
 import base64
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import HELLO, suite_parser
+from acceptance_report import Report
 from guest_images import digest
-from smoke import prerequisites
-from test_guest import Guest, finish, launch
-
-REPO = Path(__file__).resolve().parent.parent
+from guest_vm import Guest, finish, launch
+from host_prerequisites import block, prerequisites
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
-    )
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=HELLO)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    report = {
-        "result": "failed",
-        "scope": "guest kernel prerequisites only; no shared filesystem qualification",
-        "diagnostic_unjailed": args.diagnostic_unjailed,
-        "prepared_sha256": digest(args.prepared),
-        "driver_sha256": digest(Path(__file__)),
-        "cleanup": [],
-    }
+    report = Report(
+        args.report_dir,
+        scope="guest kernel prerequisites only; no shared filesystem qualification",
+        diagnostic_unjailed=args.diagnostic_unjailed,
+        prepared_sha256=digest(args.prepared),
+        cleanup=[],
+    )
     guests = []
     work = Path(scratch.mkdtemp(prefix="capsid-ws-kernel-", default_dir="/var/tmp"))
     try:
@@ -65,7 +56,7 @@ def main():
         assert report["filesystems"]["nfs4"], report["probe"]
         guest.request({"kind": "stop", "grace_ms": 2000})
         finish(guest, {"kind": "code", "value": 0})
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = str(error)
         raise
@@ -79,17 +70,15 @@ def main():
                     {"identity": guest.identity, "forced": forced, "stopped": True}
                 )
                 if forced:
-                    report["result"] = "failed"
+                    report.fail()
             except Exception as error:
-                report["result"] = "failed"
+                report.fail()
                 report["cleanup"].append({"stopped": False, "error": str(error)})
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
         if all(guest.confirmed_stopped for guest in guests):
             shutil.rmtree(work)
     print(json.dumps(report, indent=2))
-    return 0 if report["result"] == "pass" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

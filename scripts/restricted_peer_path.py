@@ -1,10 +1,10 @@
 """Own an explicit direct or relay peer path in the disposable network namespace."""
 
 import json
-import socket
 import subprocess
 
-from test_egress_proxy import command, end, wait_for
+from acceptance_http import unused_port
+from proxy_fixture import command, end, wait_for
 
 
 class PeerPath:
@@ -46,9 +46,7 @@ class PeerPath:
         directory = self.root / "relay" / "peer"
         directory.parent.mkdir(mode=0o700)
         peer = self.local("peer", "init", "--state-dir", directory)["peer"]
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            self.relay_port = listener.getsockname()[1]
+        self.relay_port = unused_port()
         endpoint = f"/ip4/127.0.0.1/tcp/{self.relay_port}"
         relay_address = f"{endpoint}/p2p/{peer}"
         self.relays = [relay_address]

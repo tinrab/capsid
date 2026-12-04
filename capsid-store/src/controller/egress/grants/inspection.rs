@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits},
     grants::{
@@ -10,8 +11,12 @@ use capsid_egress::{
 use capsid_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
-use crate::controller::egress::grants::{
-    ControllerStore, StoreError, execution, load, operation, policy, records, resolve,
+use crate::controller::{
+    ControllerStore,
+    egress::{
+        grants::{execution, load, operation, policy},
+        resolve,
+    },
 };
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
@@ -27,7 +32,7 @@ fn page(
     grant: EgressGrantId,
     filter: OperationFilter,
     after: Option<RequestId>,
-) -> Result<OperationPage, StoreError> {
+) -> Result<OperationPage> {
     if let Some(id) = after {
         let cursor = operation(connection, id)?
             .ok_or_else(|| StoreError::conflict("network operation cursor not found"))?;
@@ -75,11 +80,7 @@ pub(crate) fn operation_query(filter: OperationFilter) -> String {
 }
 
 impl ControllerStore {
-    pub fn inspect_egress_grant(
-        &self,
-        id: EgressGrantId,
-        now_ms: i64,
-    ) -> Result<Inspection, StoreError> {
+    pub fn inspect_egress_grant(&self, id: EgressGrantId, now_ms: i64) -> Result<Inspection> {
         if now_ms < 0 {
             return Err(StoreError::conflict("invalid network inspection time"));
         }
@@ -150,7 +151,7 @@ impl ControllerStore {
         id: EgressGrantId,
         filter: OperationFilter,
         after: Option<RequestId>,
-    ) -> Result<OperationPage, StoreError> {
+    ) -> Result<OperationPage> {
         let tx = self.connection.snapshot()?;
         load(&tx, id)?;
         page(&tx, id, filter, after)

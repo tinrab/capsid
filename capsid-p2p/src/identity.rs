@@ -8,9 +8,9 @@ use std::{
 use libp2p::{PeerId, identity::Keypair};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Error, Result};
+use crate::{Error, IDENTITY_VERSION, Result};
 
 pub struct Identity {
     pub(crate) key: Keypair,
@@ -60,14 +60,7 @@ impl IdentityStore {
             ));
         }
 
-        let mut record = Record {
-            version: crate::IDENTITY_VERSION,
-            peer: replacement.peer_id(),
-            secret: replacement.key.to_protobuf_encoding()?,
-        };
-        let encoded = serde_json::to_vec(&record);
-        zeroize::Zeroize::zeroize(&mut record.secret);
-        let encoded = Zeroizing::new(encoded?);
+        let encoded = replacement.encode()?;
         let temporary = self
             .directory
             .join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
@@ -126,14 +119,7 @@ impl Identity {
         }
 
         check_directory(directory)?;
-        let mut record = Record {
-            version: crate::IDENTITY_VERSION,
-            peer: self.peer_id(),
-            secret: self.key.to_protobuf_encoding()?,
-        };
-        let encoded = serde_json::to_vec(&record);
-        zeroize::Zeroize::zeroize(&mut record.secret);
-        let encoded = Zeroizing::new(encoded?);
+        let encoded = self.encode()?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -143,6 +129,18 @@ impl Identity {
         file.sync_all()?;
         File::open(directory)?.sync_all()?;
         Ok(())
+    }
+
+    // Wipes the secret from the record and returns an encoding that wipes itself.
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut record = Record {
+            version: IDENTITY_VERSION,
+            peer: self.peer_id(),
+            secret: self.key.to_protobuf_encoding()?,
+        };
+        let encoded = serde_json::to_vec(&record);
+        record.secret.zeroize();
+        Ok(Zeroizing::new(encoded?))
     }
 
     pub fn load(directory: &Path) -> Result<Self> {
@@ -171,7 +169,7 @@ impl Identity {
         let secret = Zeroizing::new(record.secret);
         let key = Keypair::from_protobuf_encoding(&secret)
             .map_err(|_| Error::Identity("invalid peer key"))?;
-        if record.version != crate::IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
+        if record.version != IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
             return Err(Error::Identity("unsupported or inconsistent peer identity"));
         }
         Ok(Self { key })

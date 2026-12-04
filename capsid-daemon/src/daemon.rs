@@ -1,7 +1,5 @@
 use std::{
-    env,
-    fs::{self, File},
-    future,
+    env, fs, future,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,7 +17,7 @@ use capsid_cluster::{
 use capsid_controller::{Channel, Core};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::{FileLock, StateLayout, secret::HostKey};
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_recovery as recovery;
@@ -289,7 +287,7 @@ impl Controllers {
 fn check_state(root: &Path) -> Result<()> {
     recovery::check(root)?;
     cluster::check_standalone(root)?;
-    Ok(capsid_store::check_controller_binding(root)?)
+    Ok(capsid_worker_journal::check_controller_binding(root)?)
 }
 
 fn absolute(socket: &Path) -> Result<PathBuf> {
@@ -317,9 +315,8 @@ async fn drain(
         .map_err(|_| Error::internal("control worker panicked"))
 }
 
-fn lock_state(root: &Path) -> Result<File> {
-    capsid_host::private_directory(root)?;
-    capsid_host::try_lock_file(&root.join("daemon.lock"))?
+fn lock_state(root: &Path) -> Result<FileLock> {
+    capsid_host::lock_state(root)?
         .ok_or_else(|| Error::busy("another daemon owns this state directory"))
 }
 

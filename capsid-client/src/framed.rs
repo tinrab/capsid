@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use capsid_protocol::forwarding::MAX_DATA_BYTES;
+use capsid_protocol::forwarding::{DATA_HEADER_BYTES, MAX_DATA_BYTES, data_header, data_length};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{
@@ -21,7 +21,7 @@ use crate::error::Error;
 pub struct Framed<R, W> {
     reader: R,
     writer: W,
-    header: [u8; 4],
+    header: [u8; DATA_HEADER_BYTES],
     header_read: usize,
     remaining: usize,
     read_closed: bool,
@@ -35,11 +35,11 @@ impl<R, W> Framed<R, W> {
         Self {
             reader,
             writer,
-            header: [0; 4],
+            header: [0; DATA_HEADER_BYTES],
             header_read: 0,
             remaining: 0,
             read_closed: false,
-            outgoing: Vec::with_capacity(MAX_DATA_BYTES + 4),
+            outgoing: Vec::with_capacity(MAX_DATA_BYTES + DATA_HEADER_BYTES),
             written: 0,
             write_closed: false,
         }
@@ -94,21 +94,20 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
             }
 
             this.header_read += count;
-            if this.header_read < 4 {
+            if this.header_read < DATA_HEADER_BYTES {
                 continue;
             }
 
-            this.remaining = u32::from_be_bytes(this.header) as usize;
             this.header_read = 0;
-            if this.remaining > MAX_DATA_BYTES {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    capsid_protocol::Error::DataFrameSize,
-                )));
-            }
-            if this.remaining == 0 {
-                this.read_closed = true;
-                return Poll::Ready(Ok(()));
+            match data_length(this.header) {
+                Ok(Some(count)) => this.remaining = count,
+                Ok(None) => {
+                    this.read_closed = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Err(error) => {
+                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
+                }
             }
         }
 
@@ -146,8 +145,9 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
         }
 
         let count = bytes.len().min(MAX_DATA_BYTES);
-        this.outgoing
-            .extend_from_slice(&(count as u32).to_be_bytes());
+        let header = data_header(count)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        this.outgoing.extend_from_slice(&header);
         this.outgoing.extend_from_slice(&bytes[..count]);
         Poll::Ready(Ok(count))
     }
@@ -162,7 +162,7 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
         let this = self.get_mut();
         ready!(this.drain(cx))?;
         if !this.write_closed {
-            this.outgoing.extend_from_slice(&0u32.to_be_bytes());
+            this.outgoing.extend_from_slice(&[0; DATA_HEADER_BYTES]);
             this.write_closed = true;
         }
 

@@ -6,7 +6,7 @@ use crate::{Error, Result, path};
 
 pub const MAX_MOUNTS: usize = 8;
 
-const MAX_COMPONENT_BYTES: usize = 255;
+const RESERVED: [&str; 3] = ["/dev", "/proc", "/sys"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,19 +21,7 @@ pub struct Mount {
 pub fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let mut selected = BTreeSet::<&str>::new();
     for target in targets {
-        let relative = target
-            .strip_prefix('/')
-            .ok_or(Error::Invalid("volume target must be absolute"))?;
-        if !path::is_absolute(target.as_bytes())
-            || relative.is_empty()
-            || relative.split('/').any(|part| {
-                part.is_empty() || part == "." || part == ".." || part.len() > MAX_COMPONENT_BYTES
-            })
-            || target.chars().any(char::is_control)
-            || ["/dev", "/proc", "/sys"]
-                .iter()
-                .any(|reserved| target == *reserved || target.starts_with(&format!("{reserved}/")))
-        {
+        if !path::is_guest_target(target, &RESERVED) {
             return Err(Error::Invalid("invalid or reserved guest volume target"));
         }
 

@@ -1,5 +1,6 @@
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    InstanceSpec, ObservedState, PoolId, ProjectId, RequestId, TemplateId, Valid, Validate,
+    InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     run::{RunSource, RunStage},
 };
@@ -7,18 +8,18 @@ use rusqlite::params;
 
 use crate::{
     controller::{
-        pools::{
-            ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target,
-            budget, claims, find_intent, find_pool, members, previous, receipts, records, save,
-            templates,
-        },
+        ControllerStore,
+        instances::{INSTANCE_BY_CREATION, get_intent},
+        pools::{Receipt, budget, claims, find_pool, members, previous, update_pool},
         projects::policy,
+        templates,
     },
     named,
+    receipts::{self, RequestKind},
 };
 
 impl ControllerStore {
-    pub fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {
+    pub fn list_pools(&self) -> Result<Vec<Pool>> {
         records::list(
             &self.connection,
             "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
@@ -26,14 +27,11 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool, StoreError> {
+    pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool> {
         named::find_named(&self.connection, self.scope, target)
     }
 
-    pub fn replay_create_pool(
-        &self,
-        request: &pool::CreateRequest,
-    ) -> Result<Option<Pool>, StoreError> {
+    pub fn replay_create_pool(&self, request: &pool::CreateRequest) -> Result<Option<Pool>> {
         previous(
             &self.connection,
             self.scope,
@@ -49,7 +47,8 @@ impl ControllerStore {
         template: TemplateId,
         manifest: capsid_protocol::ContentDigest,
         sandbox: InstanceSpec,
-    ) -> Result<Pool, StoreError> {
+    ) -> Result<Pool> {
+        let project = self.project();
         let spec = spec.into_inner();
         let input = records::encode(&spec)?;
         let tx = self.connection.write()?;
@@ -72,11 +71,11 @@ impl ControllerStore {
             spec: Box::new(sandbox.clone()),
         };
         templates::admit_source(&tx, &source)?;
-        policy::check(&tx, self.scope.unwrap_or(ProjectId::DEFAULT), &sandbox)?;
+        policy::check(&tx, project, &sandbox)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)",
-            params![&spec.name, self.scope.unwrap_or(ProjectId::DEFAULT)],
+            params![&spec.name, project],
         )? {
             return Err(StoreError::conflict("pool name is already owned"));
         }
@@ -84,7 +83,7 @@ impl ControllerStore {
         let record = Pool {
             created_by: self.actor.clone(),
             id: PoolId::new(),
-            project: self.scope.unwrap_or(ProjectId::DEFAULT),
+            project: project,
             request_id: request,
             spec,
             template,
@@ -117,17 +116,18 @@ impl ControllerStore {
 
     pub fn put_pool(
         &mut self,
-        target: &str,
+        target: impl Into<Target<PoolId>>,
         request: pool::ChangeRequest,
-    ) -> Result<Pool, StoreError> {
-        let input = records::encode(&(target, &request.change))?;
+    ) -> Result<Pool> {
+        let target = target.into();
+        let input = records::encode(&(target.to_string(), &request.change))?;
         let tx = self.connection.write()?;
         if let Some(record) = previous(&tx, self.scope, request.request_id, &input)? {
             return Ok(record);
         }
 
         budget(&tx)?;
-        let mut record: Pool = named::find_named(&tx, self.scope, target)?;
+        let mut record: Pool = named::find_named(&tx, self.scope, &target)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
@@ -156,7 +156,7 @@ impl ControllerStore {
             }
         }
 
-        save(&tx, &record)?;
+        update_pool(&tx, &record)?;
         let receipt = Receipt {
             pool: record.id,
             input,
@@ -172,10 +172,7 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn inspect_pool(
-        &self,
-        target: impl Into<Target<PoolId>>,
-    ) -> Result<Inspection, StoreError> {
+    pub fn inspect_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
         let record: Pool = named::find_named(&tx, self.scope, target)?;
         let members = members::members(&tx, record.id)?
@@ -184,11 +181,11 @@ impl ControllerStore {
             .map(|member| {
                 Ok(MemberInspection {
                     instance: records::get(&tx, INSTANCE_BY_CREATION, [member.run_request])?,
-                    run: find_intent(&tx, member.run_request)?,
+                    run: get_intent(&tx, member.run_request)?,
                     member,
                 })
             })
-            .collect::<Result<Vec<_>, StoreError>>()?;
+            .collect::<Result<Vec<_>>>()?;
         let claims: Vec<_> = claims::list(&tx, record.id)?
             .into_iter()
             .filter(|claim| !matches!(claim.state, ClaimState::Ended { .. }))
@@ -233,13 +230,13 @@ impl ControllerStore {
         })
     }
 
-    pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<(), StoreError> {
+    pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<()> {
         let tx = self.connection.write()?;
         if records::encode(&find_pool(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::conflict("pool observation was superseded"));
         }
 
-        save(&tx, next)?;
+        update_pool(&tx, next)?;
         tx.commit()?;
         Ok(())
     }

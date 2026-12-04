@@ -98,7 +98,7 @@ pub fn execute(
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
-            let workload = store.remove_workload(&workload.id.to_string(), *request)?;
+            let workload = store.remove_workload(workload.id, *request)?;
             describe(root, store, name, workload)
         }
     }
@@ -383,7 +383,7 @@ fn describe_child(
 
 pub fn reap(store: &mut ControllerStore) -> Result<(), Error> {
     for workload in store.list_orphaned_children()? {
-        store.remove_workload(&workload.to_string(), RequestId::new())?;
+        store.remove_workload(workload, RequestId::new())?;
     }
     Ok(())
 }

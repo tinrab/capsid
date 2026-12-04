@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     WorkloadId,
     publication::{PublicationTarget, Route},
@@ -5,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::controller::{ControllerStore, StoreError, records};
+use crate::controller::ControllerStore;
 
 const PUT_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)
@@ -16,7 +17,7 @@ impl ControllerStore {
         &mut self,
         workload: WorkloadId,
         mut targets: Vec<PublicationTarget>,
-    ) -> Result<Route, StoreError> {
+    ) -> Result<Route> {
         targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
         let tx = self.connection.write()?;
         let old: Option<Route> = records::get(

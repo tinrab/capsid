@@ -41,13 +41,22 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
         fn visit_use_tree(&mut self, tree: &'ast UseTree) {
             if let UseTree::Path(outer) = tree
                 && outer.ident == "super"
-                && matches!(&*outer.tree, UseTree::Path(inner) if inner.ident == "super")
+                && climbs_again(&outer.tree)
             {
                 self.report(outer.span());
                 return;
             }
 
             visit::visit_use_tree(self, tree);
+        }
+    }
+
+    fn climbs_again(tree: &UseTree) -> bool {
+        match tree {
+            UseTree::Path(inner) => inner.ident == "super",
+            UseTree::Name(inner) => inner.ident == "super",
+            UseTree::Group(group) => group.items.iter().any(climbs_again),
+            UseTree::Rename(_) | UseTree::Glob(_) => false,
         }
     }
 
@@ -68,6 +77,12 @@ mod tests {
     fn test_super_super_in_imports_and_expressions_is_reported() {
         let code = "use super::super::store;\nfn run() { super::super::store::open(); }\n";
         assert_eq!(findings(check, code).len(), 2);
+    }
+
+    #[test]
+    fn test_super_super_inside_an_import_group_is_reported() {
+        let code = "use super::{super::store, sibling};\n";
+        assert_eq!(findings(check, code).len(), 1);
     }
 
     #[test]

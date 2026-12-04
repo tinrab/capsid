@@ -1,5 +1,6 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState,
     checkpoint::{Checkpoint, Export, RestoreSource, State},
@@ -10,10 +11,11 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{
-    COLLECTION_BATCH, HISTORY_CAPACITY, StoreError, Transactions, WorkerJournal, agent, records,
+    COLLECTION_BATCH, HISTORY_CAPACITY, WorkerJournal, agent, forget_removed, get_attempt,
+    management, next, retire_attempt, volumes,
 };
 
 const PROJECTION_TABLES: &str = "
@@ -34,9 +36,32 @@ const SAVE_OUTBOX: &str = "
     INSERT INTO execution_outbox VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
-const FORGET_REMOVED: &str = "
-    DELETE FROM attempts
-    WHERE id = ?1 AND json_extract(record, '$.cleanup') = 'resources_removed'";
+const HEAD: &str = "SELECT sequence, digest FROM execution_head WHERE id = 1";
+
+const SET_HEAD: &str = "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1";
+
+const INTENT: &str = "SELECT record FROM execution_intents WHERE instance = ?1";
+
+const INTENTS: &str = "SELECT record FROM execution_intents ORDER BY instance";
+
+const UPDATE_INTENT: &str = "UPDATE execution_intents SET record = ?1 WHERE instance = ?2";
+
+const OWNER: &str = "SELECT instance FROM execution_attempts WHERE attempt = ?1";
+
+const ATTEMPTS: &str = "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt";
+
+const BIND_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)";
+
+const UPDATE_ATTEMPT: &str =
+    "UPDATE execution_attempts SET record = ?1 WHERE attempt = ?2 AND instance = ?3";
+
+const DROP_ATTEMPT: &str = "DELETE FROM execution_attempts WHERE attempt = ?1";
+
+const OUTBOX: &str = "SELECT record FROM execution_outbox ORDER BY instance";
+
+const ACKNOWLEDGE: &str = "DELETE FROM execution_outbox WHERE instance = ?1";
+
+const OBSERVATION: &str = "worker observation sequence";
 
 const ACTIVE_INTENTS: &str = "
     SELECT COUNT(*) FROM execution_intents
@@ -55,7 +80,7 @@ const COLLECTIONS: &str = "
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Intent {
+pub(crate) struct Intent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collect: Vec<AttemptId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -68,90 +93,53 @@ pub struct Intent {
     collected: Vec<WorkerRecord>,
     instance: Instance,
     command: NonZeroU64,
-    pub observation: NonZeroU64,
+    pub(crate) observation: NonZeroU64,
     ownership: Option<WorkerRecord>,
     completion: Option<Completion>,
 }
 
-pub fn read(connection: &Connection) -> Result<Option<Receipt>, StoreError> {
+pub(crate) fn get_receipt(connection: &Connection) -> Result<Option<Receipt>> {
     if records::count(connection, PROJECTION_TABLES, [])? != 5 {
         return Err(StoreError::conflict(
             "worker execution projection is incomplete",
         ));
     }
 
-    let (sequence, digest): (i64, Option<String>) = connection.query_row(
-        "SELECT sequence, digest FROM execution_head WHERE id = 1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (sequence, digest): (i64, Option<ContentDigest>) =
+        connection.query_row(HEAD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     match (sequence, digest) {
         (0, None) => Ok(None),
-        (sequence, Some(digest)) if sequence > 0 && ContentDigest::from_hex(&digest).is_ok() => {
-            Ok(Some(Receipt {
-                sequence: positive(sequence)?,
-                digest,
-            }))
-        }
+        (sequence, Some(digest)) if sequence > 0 => Ok(Some(Receipt {
+            sequence: NonZeroU64::new(records::unsigned(sequence)?)
+                .ok_or_else(|| StoreError::corrupt("worker execution sequence"))?,
+            digest,
+        })),
         _ => Err(StoreError::conflict("worker execution history is invalid")),
     }
 }
 
-fn positive(sequence: i64) -> Result<NonZeroU64, StoreError> {
-    u64::try_from(sequence)
-        .ok()
-        .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::corrupt("worker execution sequence"))
+fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>> {
+    records::get(connection, INTENT, [id])
 }
 
-pub fn next(sequence: NonZeroU64) -> Result<NonZeroU64, StoreError> {
-    sequence
-        .get()
-        .checked_add(1)
-        .filter(|v| *v <= i64::MAX as u64)
-        .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::conflict("worker execution sequence exhausted"))
-}
-
-fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>, StoreError> {
-    records::get(
-        connection,
-        "SELECT record FROM execution_intents WHERE instance = ?1",
-        [id],
-    )
-}
-
-pub fn intent(connection: &Connection, id: InstanceId) -> Result<Intent, StoreError> {
-    let value = get_intent(connection, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
+    let value = get_intent(connection, id)?
+        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
     if value.instance.id != id {
         return Err(StoreError::corrupt("worker intent identity"));
     }
     Ok(value)
 }
 
-fn proof(connection: &Connection, attempt: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
-    records::get(
-        connection,
-        "SELECT record FROM attempts WHERE id = ?1",
-        [attempt],
-    )
+fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceId>> {
+    records::value(connection, OWNER, [attempt])
 }
 
-fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceId>, StoreError> {
-    Ok(connection
-        .query_row(
-            "SELECT instance FROM execution_attempts WHERE attempt = ?1",
-            [attempt],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-pub fn save(connection: &Connection, value: &Intent) -> Result<(), StoreError> {
+pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     let id = value.instance.id;
     connection.execute(SAVE_INTENT, params![id, records::encode(value)?])?;
     let observation = Observation {
-        management: super::management::worker_observations(connection, value.instance.id)?,
+        management: management::worker_observations(connection, value.instance.id)?,
         checkpoints: value.checkpoints.clone(),
         collected: value.collected.clone(),
         sequence: value.observation,
@@ -164,25 +152,21 @@ pub fn save(connection: &Connection, value: &Intent) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
-    records::list(
-        connection,
-        "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt",
-        [id],
-    )
+fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>> {
+    records::list(connection, ATTEMPTS, [id])
 }
 
 impl WorkerJournal {
-    pub fn get_execution_receipt(&self) -> Result<Option<Receipt>, StoreError> {
-        read(&self.connection)
+    pub fn get_execution_receipt(&self) -> Result<Option<Receipt>> {
+        get_receipt(&self.connection)
     }
 
-    pub fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
+    pub fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt> {
         let command = &delivery.command;
         let receipt = checked_receipt(command)?;
         let tx = self.connection.write()?;
         agent::check_session(&tx, &delivery.session)?;
-        let old = read(&tx)?;
+        let old = get_receipt(&tx)?;
         if let Some(old) = &old {
             if old == &receipt {
                 return Ok(receipt);
@@ -206,39 +190,31 @@ impl WorkerJournal {
             None => admit_intent(&tx, delivery)?,
         }
 
-        super::management::accept(&tx, command)?;
+        management::accept(&tx, command)?;
         bind_attempts(&tx, delivery)?;
         save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
         tx.execute(
-            "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1",
-            params![
-                i64::try_from(receipt.sequence.get())
-                    .map_err(|_| StoreError::corrupt("worker execution sequence"))?,
-                receipt.digest
-            ],
+            SET_HEAD,
+            params![records::signed(receipt.sequence.get())?, receipt.digest],
         )?;
         tx.commit()?;
         Ok(receipt)
     }
 
-    pub fn list_execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
-        let intents: Vec<Intent> = records::list(
-            &self.connection,
-            "SELECT record FROM execution_intents ORDER BY instance",
-            [],
-        )?;
-        Ok(intents.into_iter().map(|intent| intent.instance).collect())
+    pub fn list_execution_instances(&self) -> Result<Vec<Instance>> {
+        Ok(self
+            .execution_intents()?
+            .into_iter()
+            .map(|intent| intent.instance)
+            .collect())
     }
 
-    pub fn find_execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
-        Ok(intent(&self.connection, id)?.instance)
+    pub fn find_execution_instance(&self, id: InstanceId) -> Result<Instance> {
+        Ok(find_intent(&self.connection, id)?.instance)
     }
 
-    pub fn accepted_execution_command(
-        &self,
-        instance: &Instance,
-    ) -> Result<NonZeroU64, StoreError> {
-        let accepted = intent(&self.connection, instance.id)?;
+    pub fn accepted_execution_command(&self, instance: &Instance) -> Result<NonZeroU64> {
+        let accepted = find_intent(&self.connection, instance.id)?;
         if accepted.instance.attempt != instance.attempt
             || accepted.instance.spec != instance.spec
             || accepted.instance.worker != instance.worker
@@ -251,14 +227,11 @@ impl WorkerJournal {
         Ok(accepted.command)
     }
 
-    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         attempts(&self.connection, id)
     }
 
-    pub fn list_execution_collections(
-        &self,
-        after: Option<InstanceId>,
-    ) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_execution_collections(&self, after: Option<InstanceId>) -> Result<Vec<Attempt>> {
         let intents: Vec<Intent> = records::list(
             &self.connection,
             COLLECTIONS,
@@ -285,9 +258,9 @@ impl WorkerJournal {
         Ok(pending)
     }
 
-    pub fn collected_execution(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
+    pub fn collected_execution(&mut self, record: &WorkerRecord) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = intent(&tx, record.instance)?;
+        let mut value = find_intent(&tx, record.instance)?;
         if !value.collect.contains(&record.attempt) {
             return Ok(());
         }
@@ -301,7 +274,8 @@ impl WorkerJournal {
             ));
         }
 
-        let proof = proof(&tx, record.attempt)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let proof = get_attempt(&tx, record.attempt)?
+            .ok_or_else(|| StoreError::not_found(Resource::Attempt, record.attempt.to_string()))?;
         if proof.instance != record.instance || proof.cleanup != CleanupState::ResourcesRemoved {
             return Err(StoreError::conflict(
                 "cleanup has no durable local removal proof",
@@ -313,7 +287,7 @@ impl WorkerJournal {
         }
 
         value.collected.push(proof);
-        value.observation = next(value.observation)?;
+        value.observation = next(value.observation.get(), OBSERVATION)?;
         save(&tx, &value)?;
         Ok(tx.commit()?)
     }
@@ -323,9 +297,9 @@ impl WorkerJournal {
         id: InstanceId,
         attempt: AttemptId,
         state: ObservedState,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = intent(&tx, id)?;
+        let mut value = find_intent(&tx, id)?;
         if value.instance.observed == state
             || !capsid_model::accepts_observation(&value.instance, attempt, &state)
         {
@@ -333,7 +307,7 @@ impl WorkerJournal {
         }
 
         value.instance.observed = state.clone();
-        value.observation = next(value.observation)?;
+        value.observation = next(value.observation.get(), OBSERVATION)?;
         save(&tx, &value)?;
         let record = Attempt {
             id: attempt,
@@ -341,13 +315,13 @@ impl WorkerJournal {
             observed: state,
         };
         tx.execute(
-            "UPDATE execution_attempts SET record = ?1 WHERE attempt = ?2 AND instance = ?3",
+            UPDATE_ATTEMPT,
             params![records::encode(&record)?, attempt, id],
         )?;
         Ok(tx.commit()?)
     }
 
-    pub fn list_checkpoint_work(&self) -> Result<Vec<Checkpoint>, StoreError> {
+    pub fn list_checkpoint_work(&self) -> Result<Vec<Checkpoint>> {
         Ok(self
             .execution_intents()?
             .into_iter()
@@ -356,20 +330,20 @@ impl WorkerJournal {
             .collect())
     }
 
-    pub fn observe_checkpoint_work(&mut self, record: &Checkpoint) -> Result<(), StoreError> {
+    pub fn observe_checkpoint_work(&mut self, record: &Checkpoint) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = intent(&tx, record.instance)?;
+        let mut value = find_intent(&tx, record.instance)?;
         let Some(old) = value.checkpoints.iter_mut().find(|old| old.id == record.id) else {
             return Ok(());
         };
         old.clone_from(record);
-        value.observation = next(value.observation)?;
+        value.observation = next(value.observation.get(), OBSERVATION)?;
         save(&tx, &value)?;
         Ok(tx.commit()?)
     }
 
     // Checkpoints this worker captured whose copy the controllers asked for.
-    pub fn list_checkpoint_exports(&self) -> Result<Vec<Checkpoint>, StoreError> {
+    pub fn list_checkpoint_exports(&self) -> Result<Vec<Checkpoint>> {
         Ok(self
             .execution_intents()?
             .into_iter()
@@ -381,7 +355,7 @@ impl WorkerJournal {
     }
 
     // Templates the controllers asked this worker to capture.
-    pub fn list_template_captures(&self) -> Result<Vec<Template>, StoreError> {
+    pub fn list_template_captures(&self) -> Result<Vec<Template>> {
         Ok(self
             .execution_intents()?
             .into_iter()
@@ -390,7 +364,7 @@ impl WorkerJournal {
     }
 
     // The checkpoint each current attempt restores from.
-    pub fn list_restore_sources(&self) -> Result<Vec<(Instance, RestoreSource)>, StoreError> {
+    pub fn list_restore_sources(&self) -> Result<Vec<(Instance, RestoreSource)>> {
         Ok(self
             .execution_intents()?
             .into_iter()
@@ -398,15 +372,11 @@ impl WorkerJournal {
             .collect())
     }
 
-    fn execution_intents(&self) -> Result<Vec<Intent>, StoreError> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM execution_intents ORDER BY instance",
-            [],
-        )
+    fn execution_intents(&self) -> Result<Vec<Intent>> {
+        records::list(&self.connection, INTENTS, [])
     }
 
-    pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool, StoreError> {
+    pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool> {
         Ok(get_intent(&self.connection, id)?.is_some_and(|value| {
             value
                 .checkpoints
@@ -419,18 +389,14 @@ impl WorkerJournal {
         &self,
         id: InstanceId,
         attempt: AttemptId,
-    ) -> Result<Option<RestoreSource>, StoreError> {
+    ) -> Result<Option<RestoreSource>> {
         Ok(get_intent(&self.connection, id)?
             .filter(|value| value.instance.attempt == attempt)
             .and_then(|value| value.restore))
     }
 
-    pub fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM execution_outbox ORDER BY instance",
-            [],
-        )
+    pub fn list_execution_observations(&self) -> Result<Vec<Observation>> {
+        records::list(&self.connection, OUTBOX, [])
     }
 
     pub fn acknowledge_execution(
@@ -438,24 +404,21 @@ impl WorkerJournal {
         id: InstanceId,
         attempt: AttemptId,
         sequence: NonZeroU64,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = intent(&tx, id)?;
+        let mut value = find_intent(&tx, id)?;
         if value.instance.attempt != attempt || value.observation != sequence {
             return Ok(false);
         }
 
-        let changed = tx.execute("DELETE FROM execution_outbox WHERE instance = ?1", [id])?;
+        let changed = tx.execute(ACKNOWLEDGE, [id])?;
         if changed != 0 {
-            super::management::confirmed(&tx, id)?;
+            management::confirmed(&tx, id)?;
         }
 
         if value.instance.observed == ObservedState::Removed {
             value.completion = None;
-            tx.execute(
-                "UPDATE execution_intents SET record = ?1 WHERE instance = ?2",
-                params![records::encode(&value)?, id],
-            )?;
+            tx.execute(UPDATE_INTENT, params![records::encode(&value)?, id])?;
         }
 
         tx.commit()?;
@@ -468,11 +431,11 @@ impl WorkerJournal {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         application.validate()?;
         serial.validate()?;
         let tx = self.connection.write()?;
-        let mut value = intent(&tx, id)?;
+        let mut value = find_intent(&tx, id)?;
         if value.instance.attempt != attempt
             || !(value.instance.spec.auto_remove || value.instance.worker.is_some())
             || !matches!(
@@ -494,12 +457,12 @@ impl WorkerJournal {
         }
 
         value.completion = Some(completion);
-        value.observation = next(value.observation)?;
+        value.observation = next(value.observation.get(), OBSERVATION)?;
         save(&tx, &value)?;
         Ok(tx.commit()?)
     }
 
-    pub fn check_execution_history(&self) -> Result<(), StoreError> {
+    pub fn check_execution_history(&self) -> Result<()> {
         for record in self.list()? {
             if record.cleanup == CleanupState::ResourcesRemoved {
                 continue;
@@ -520,7 +483,7 @@ struct CommandOwnership {
     granted: HashSet<AttemptId>,
 }
 
-fn checked_receipt(command: &execution::Command) -> Result<Receipt, StoreError> {
+fn checked_receipt(command: &execution::Command) -> Result<Receipt> {
     let bytes = serde_json::to_vec(command)?;
     if command.protocol != versions::CLUSTER_PROTOCOL
         || bytes.len() > execution::MAX_COMMAND_BYTES
@@ -533,14 +496,11 @@ fn checked_receipt(command: &execution::Command) -> Result<Receipt, StoreError> 
 
     Ok(Receipt {
         sequence: command.sequence,
-        digest: ContentDigest::of(&bytes).hex().to_owned(),
+        digest: ContentDigest::of(&bytes),
     })
 }
 
-fn check_command(
-    connection: &Connection,
-    delivery: &Delivery,
-) -> Result<CommandOwnership, StoreError> {
+fn check_command(connection: &Connection, delivery: &Delivery) -> Result<CommandOwnership> {
     let command = &delivery.command;
     let incoming = &command.instance;
     if incoming
@@ -553,7 +513,7 @@ fn check_command(
     }
 
     incoming.spec.validate()?;
-    super::volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
+    volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
     if incoming.spec.argv.first().is_none_or(|v| v.is_empty()) {
         return Err(StoreError::invalid("invalid worker executable"));
     }
@@ -588,7 +548,7 @@ fn check_command(
 // A restored volume replaces the volume a stopped instance mounts; the spec
 // changes only in the volume IDs it names. The controller restores a volume
 // only once the instance stopped, so the old intent already asked for that.
-pub fn remapped(old: &Instance, incoming: &Instance) -> bool {
+pub(crate) fn remapped(old: &Instance, incoming: &Instance) -> bool {
     if old.desired == DesiredState::Running || old.spec.mounts.len() != incoming.spec.mounts.len() {
         return false;
     }
@@ -605,7 +565,7 @@ fn retire_attempts(
     old: &Intent,
     incoming: &Instance,
     commanded: &HashSet<AttemptId>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if old.instance.project != incoming.project
         || old.instance.worker != incoming.worker
         || old.instance.job_group != incoming.job_group
@@ -625,7 +585,7 @@ fn retire_attempts(
 
     let retained = attempts(connection, incoming.id)?;
     if old.instance.attempt != incoming.attempt {
-        let proof = proof(connection, old.instance.attempt)?;
+        let proof = get_attempt(connection, old.instance.attempt)?;
         // An unknown outcome is fine once termination is confirmed:
         // the controller retries one only under `unless_stopped`.
         if retained.iter().any(|a| a.id == incoming.attempt)
@@ -653,7 +613,7 @@ fn retire_attempts(
             continue;
         }
 
-        if proof(connection, attempt.id)?.is_none_or(|p| {
+        if get_attempt(connection, attempt.id)?.is_none_or(|p| {
             p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
         }) {
             return Err(StoreError::conflict(
@@ -661,20 +621,14 @@ fn retire_attempts(
             ));
         }
 
-        connection.execute(
-            "DELETE FROM execution_attempts WHERE attempt = ?1",
-            [attempt.id],
-        )?;
-        connection.execute(
-            "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
-            params![attempt.id, incoming.id],
-        )?;
-        connection.execute(FORGET_REMOVED, [attempt.id])?;
+        connection.execute(DROP_ATTEMPT, [attempt.id])?;
+        retire_attempt(connection, attempt.id, incoming.id)?;
+        forget_removed(connection, attempt.id)?;
     }
     Ok(())
 }
 
-fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
+fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
     let command = &delivery.command;
     records::ensure_capacity(
         connection,
@@ -691,7 +645,7 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<(), Stor
     Ok(())
 }
 
-fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
+fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<()> {
     let incoming = &delivery.command.instance;
     for attempt in &delivery.command.attempts {
         let owner = owner(connection, attempt.id)?;
@@ -708,7 +662,7 @@ fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<(), Sto
         }
 
         connection.execute(
-            "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)",
+            BIND_ATTEMPT,
             params![attempt.id, incoming.id, records::encode(attempt)?],
         )?;
     }
@@ -719,15 +673,12 @@ fn next_intent(
     delivery: &Delivery,
     previous: Option<Intent>,
     granted: &HashSet<AttemptId>,
-) -> Result<Intent, StoreError> {
+) -> Result<Intent> {
     let command = &delivery.command;
     let mut instance = command.instance.clone();
-    let same_attempt = previous
-        .as_ref()
-        .is_some_and(|p| p.instance.attempt == instance.attempt);
     let observation = previous
         .as_ref()
-        .map(|p| next(p.observation))
+        .map(|p| next(p.observation.get(), OBSERVATION))
         .transpose()?
         .unwrap_or(NonZeroU64::MIN);
     // The worker's copy of a checkpoint carries its progress on the work the
@@ -746,47 +697,32 @@ fn next_intent(
                 .clone()
         })
         .collect();
-    let Some(previous) = previous else {
-        return Ok(Intent {
-            collect: command.collect.clone(),
-            checkpoints,
-            restore: command.restore.clone(),
-            templates: command.templates.clone(),
-            collected: Vec::new(),
-            instance,
-            command: command.sequence,
-            observation,
-            ownership: None,
-            completion: None,
-        });
-    };
-
-    if same_attempt {
-        instance.observed = previous.instance.observed.clone();
+    let mut collected = Vec::new();
+    let mut ownership = None;
+    let mut completion = None;
+    if let Some(previous) = previous {
+        collected = previous
+            .collected
+            .into_iter()
+            .filter(|r| granted.contains(&r.attempt))
+            .collect();
+        if previous.instance.attempt == instance.attempt {
+            instance.observed = previous.instance.observed;
+            ownership = previous.ownership;
+            completion = previous.completion;
+        }
     }
     Ok(Intent {
         collect: command.collect.clone(),
         checkpoints,
         restore: command.restore.clone(),
         templates: command.templates.clone(),
-        collected: previous
-            .collected
-            .into_iter()
-            .filter(|r| granted.contains(&r.attempt))
-            .collect(),
+        collected,
         instance,
         command: command.sequence,
         observation,
-        ownership: if same_attempt {
-            previous.ownership
-        } else {
-            None
-        },
-        completion: if same_attempt {
-            previous.completion
-        } else {
-            None
-        },
+        ownership,
+        completion,
     })
 }
 
@@ -798,13 +734,13 @@ fn continues(incoming: &Checkpoint, old: &Checkpoint) -> bool {
     }
 }
 
-pub fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> Result<(), StoreError> {
+pub(crate) fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> Result<()> {
     let Some(mut value) = get_intent(connection, record.instance)? else {
         return Ok(());
     };
     if value.instance.attempt == record.attempt && value.ownership.as_ref() != Some(record) {
         value.ownership = Some(record.clone());
-        value.observation = next(value.observation)?;
+        value.observation = next(value.observation.get(), OBSERVATION)?;
         save(connection, &value)?;
     }
     Ok(())

@@ -85,7 +85,7 @@ pub async fn connect(
         Traffic::Control => CONTROL_PROTOCOL,
         Traffic::Bulk => BULK_PROTOCOL,
     };
-    let peer = info.libp2p.map(|_| root.peer_directory());
+    let peer = info.libp2p.map(|_| root.peer());
     connect_destination(
         peer.as_deref(),
         control_destination(info, target)?,

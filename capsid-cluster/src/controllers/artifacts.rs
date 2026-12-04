@@ -10,25 +10,24 @@ use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{file_digest, import_manifest, transfer_objects},
 };
-use capsid_authority::{Authority, ReplicatedConnection};
+use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, TemplateId, TransferId,
+    BackupId, CheckpointId, TemplateId, TransferId,
     checkpoint::{self, Export},
     template::{self, Manifest},
     volume::backup,
 };
 use capsid_protocol::{ContentDigest, ErrorReport};
-use capsid_store::{ControllerStore, referenced_images};
+use capsid_store::ControllerStore;
 use capsid_template::transfer;
 use capsid_transfer::{Part, checkpoint as checkpoints};
 use capsid_volume::transfer as volumes;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::ControllerConnections;
 
@@ -53,7 +52,7 @@ pub enum Fetch {
         offset: u64,
     },
     Checkpoint {
-        checkpoint: Uuid,
+        checkpoint: CheckpointId,
         part: Part,
         offset: u64,
     },
@@ -146,12 +145,12 @@ async fn replicate(
     let (missing, bundles, templates, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
-            let controller = ReplicatedConnection::open_controller(&authority)?;
-            let missing: Vec<_> = referenced_images(&controller)?
+            let store = ControllerStore::open(&authority)?;
+            let missing: Vec<_> = store
+                .referenced_images()?
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
-            let store = ControllerStore::open(&authority)?;
             let references = bundle::controller_references(&store)?;
             // The leader's pruning sweeps its own bundles; this sweeps the
             // copies a follower kept of removed ones.
@@ -203,7 +202,7 @@ async fn replicate(
                 templates,
                 exported,
                 backups,
-                controller.peer_addresses(),
+                store.peer_addresses(),
             ))
         })
         .await??

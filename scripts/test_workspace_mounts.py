@@ -1,30 +1,29 @@
 #!/usr/bin/env python3
 """Check init-owned dynamic mounts in three VMs; data routes are fixed fixtures."""
 
-import argparse
 import base64
 import json
 import select
 import shutil
 import socket
 import subprocess
-import sys
 import threading
-import time
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_arguments import REPO, WORKSPACE, suite_parser
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from guest_images import digest, make_disk
-from smoke import prerequisites
-from test_guest import Guest, launch
-from test_workspace_backend import execute
-from test_workspace_service import (
+from guest_vm import Guest, launch
+from host_prerequisites import block, prerequisites
+from workspace_guest import (
     DATA_PORT,
     VERSION,
     Observer,
     connect,
     constant,
+    execute,
     grant,
     identity,
     receive,
@@ -33,8 +32,6 @@ from test_workspace_service import (
     stop_guest,
     storage_guest,
 )
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 class ClientRoute:
@@ -149,27 +146,22 @@ def unmount(guest, binding, *, force=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=WORKSPACE)
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
     if reason := prerequisites(True):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(parents=True, exist_ok=False)
     work = Path(scratch.mkdtemp(prefix="capsid-ws-mounts-", default_dir="/var/tmp"))
     guests, routes = [], []
     observer = Observer(guests, work)
-    report = {
-        "result": "failed",
-        "scope": "init-owned mount lifecycle; three real diagnostic VMs; fixture data routing, no controller mount integration",
-        "prepared_sha256": digest(args.prepared),
-        "driver_sha256": digest(Path(__file__)),
-        "inputs": json.loads((args.prepared.parent / "inputs.json").read_text()),
-        "source_sha256": {
+    report = Report(
+        args.report_dir,
+        scope="init-owned mount lifecycle; three real diagnostic VMs; fixture data routing, no controller mount integration",
+        prepared_sha256=digest(args.prepared),
+        inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
+        source_sha256={
             str(path.relative_to(REPO)): digest(path)
             for path in sorted(
                 [
@@ -182,15 +174,11 @@ def main():
                 ]
             )
         },
-        "vm_limit": 3,
-        "configured_guest_memory_mib": 1024,
-        "checks": [],
-        "cleanup_errors": [],
-    }
-
-    def checked(message):
-        report["checks"].append(message)
-        print(f"PASS: {message}", flush=True)
+        vm_limit=3,
+        configured_guest_memory_mib=1024,
+        cleanup_errors=[],
+    )
+    checked = report.checked
 
     try:
         disk = work / "workspaces.ext4"
@@ -294,13 +282,13 @@ def main():
             "hold-workspace",
         )
         assert hold["kind"] == "exec"
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if execute(parent, "test -s /state/workspace-hold; echo $?").strip() == "0":
-                break
-            time.sleep(0.05)
-        else:
-            raise TimeoutError("workspace hold process did not start")
+        wait_until(
+            lambda: (
+                execute(parent, "test -s /state/workspace-hold; echo $?").strip() == "0"
+            ),
+            5,
+            description="workspace hold process start",
+        )
         unmount(parent, reader_mount)
         wait_mount(parent, reader["id"], "busy")
         execute(parent, '/bin/busybox kill -KILL "$(cat /state/workspace-hold)"')
@@ -359,7 +347,7 @@ def main():
         )
         for guest in guests:
             stop_guest(guest)
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = repr(error)
     finally:
@@ -391,14 +379,12 @@ def main():
             or report["observer"]["errors"]
             or report["live_processes"]
         ):
-            report["result"] = "failed"
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+            report.fail()
+        report.save()
         if all(g.confirmed_stopped for g in guests):
             shutil.rmtree(work)
     print(json.dumps(report, indent=2))
-    return 0 if report["result"] == "pass" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

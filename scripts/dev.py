@@ -1,22 +1,48 @@
 #!/usr/bin/env python3
-"""Run fast style and consistency checks shared by `just lint`."""
+"""Format the repository, or check formatting and style, for `just format`,
+`just format-check`, and `just lint`.
 
+Ruff's version and file selection come from `pyproject.toml`.
+"""
+
+import argparse
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-RUFF = ["uv", "tool", "run", "ruff==0.17.0"]
-PYTHON = ["scripts", "examples", "sdk", "capsid-oci-spec/tools"]
+
+
+def ruff():
+    settings = tomllib.loads((REPO / "pyproject.toml").read_text())
+    return ["uv", "tool", "run", "ruff" + settings["tool"]["ruff"]["required-version"]]
 
 
 def main():
-    for command in [
-        ["cargo", "fmt", "--all", "--", "--check"],
-        [sys.executable, "scripts/check_docs.py"],
-        [*RUFF, "check", "--no-cache", *PYTHON],
-        [*RUFF, "format", "--no-cache", "--check", *PYTHON],
-    ]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action", nargs="?", choices=("lint", "format", "format-check"), default="lint"
+    )
+    args = parser.parse_args()
+    if args.action == "format":
+        commands = [
+            ["cargo", "fmt", "--all"],
+            ["oxfmt", "."],
+            [*ruff(), "format", "--no-cache"],
+        ]
+    else:
+        commands = [
+            ["cargo", "fmt", "--all", "--", "--check"],
+            ["oxfmt", "--check", "."],
+            [*ruff(), "format", "--no-cache", "--check"],
+        ]
+    if args.action == "lint":
+        commands += [
+            [sys.executable, "scripts/check_docs.py"],
+            [*ruff(), "check", "--no-cache"],
+        ]
+    for command in commands:
         subprocess.run(command, cwd=REPO, check=True)
     return 0
 

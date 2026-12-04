@@ -86,7 +86,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     workload.desired_replicas = 2;
     workload.replicas.push(second.clone());
     let tx = store.connection.write()?;
-    save(&tx, &workload)?;
+    update_workload(&tx, &workload)?;
     insert_launch(
         &tx,
         workload.id,
@@ -675,12 +675,12 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     for instance in [first, second] {
         workload.replicas[0].state = State::Bound { instance };
         let tx = store.connection.write()?;
-        save(&tx, &workload)?;
+        update_workload(&tx, &workload)?;
         tx.commit()?;
     }
     workload.replicas.clear();
     let tx = store.connection.write()?;
-    save(&tx, &workload)?;
+    update_workload(&tx, &workload)?;
     tx.commit()?;
     let entries = store.read_ledger(ledger.id, Query::default())?.entries;
     let kinds: Vec<_> = entries

@@ -1,28 +1,34 @@
+use capsid_database::{Result, StoreError, target::Target};
 use capsid_model::{
-    Instance, ProjectId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId, workspace,
+    Instance, ProjectId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     workspace::{
-        Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent,
-        MountState, State, Workspace,
+        self, Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant,
+        Intent, MountState, State, Workspace,
     },
 };
 use rusqlite::Connection;
 
 use crate::{
-    controller::workspaces::{
-        ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment,
-        attachments, find, insert_attachment, insert_receipt, receipts, save_attachment,
+    controller::{
+        ControllerStore,
+        workspaces::{
+            Receipt, accepts_attachment, attachment, attachments, find, insert_attachment,
+            insert_receipt, update_attachment,
+        },
     },
     named,
+    receipts::{self, RequestKind},
 };
 
 impl ControllerStore {
     pub fn attach_workspace(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkspaceId>>,
         input: AttachRequest,
-    ) -> Result<Attachment, StoreError> {
+    ) -> Result<Attachment> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let value = attach(&tx, self.scope, target, input)?;
+        let value = attach(&tx, self.scope, &target, input)?;
         tx.commit()?;
         Ok(value)
     }
@@ -31,7 +37,7 @@ impl ControllerStore {
         &mut self,
         id: WorkspaceAttachmentId,
         input: DetachRequest,
-    ) -> Result<Attachment, StoreError> {
+    ) -> Result<Attachment> {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -75,7 +81,7 @@ impl ControllerStore {
             },
             workspace::MAX_REQUESTS,
         )?;
-        save_attachment(&tx, &value)?;
+        update_attachment(&tx, &value)?;
         tx.commit()?;
         Ok(value)
     }
@@ -112,9 +118,9 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
 pub(crate) fn attach(
     connection: &Connection,
     scope: Option<ProjectId>,
-    target: &str,
+    target: &Target<WorkspaceId>,
     input: AttachRequest,
-) -> Result<Attachment, StoreError> {
+) -> Result<Attachment> {
     capsid_protocol::workspace::validate_target(&input.target)?;
     let replayed = receipts::replay(
         connection,
@@ -126,7 +132,7 @@ pub(crate) fn attach(
                 target: previous,
                 input: old,
                 attachment: id,
-            } if previous == target && old == input => Some(id),
+            } if target.to_string() == previous && old == input => Some(id),
             _ => None,
         },
     )?;
@@ -168,7 +174,7 @@ pub(crate) fn attach(
         scope,
         input.request_id,
         &Receipt::Attach {
-            target: target.to_owned(),
+            target: target.to_string(),
             input,
             attachment: value.id,
         },
@@ -182,7 +188,7 @@ fn attaching_client(
     connection: &Connection,
     workspace: &Workspace,
     input: &AttachRequest,
-) -> Result<Instance, StoreError> {
+) -> Result<Instance> {
     let client: Instance = named::find_named(connection, Some(workspace.project), &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
         return Err(StoreError::conflict(
@@ -198,11 +204,7 @@ fn attaching_client(
     Ok(client)
 }
 
-fn check_target(
-    connection: &Connection,
-    client: &Instance,
-    target: &str,
-) -> Result<(), StoreError> {
+fn check_target(connection: &Connection, client: &Instance, target: &str) -> Result<()> {
     let current = attachments(connection, None, Some(client.id))?;
     let protected: Vec<_> = current
         .iter()
@@ -231,7 +233,7 @@ fn check_target(
     Ok(())
 }
 
-fn check_single_writer(connection: &Connection, workspace: WorkspaceId) -> Result<(), StoreError> {
+fn check_single_writer(connection: &Connection, workspace: WorkspaceId) -> Result<()> {
     if attachments(connection, Some(workspace), None)?
         .iter()
         .any(|value| value.access == Access::ReadWrite && value.execution.grant != Grant::Revoked)

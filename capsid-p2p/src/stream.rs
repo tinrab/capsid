@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_protocol::{FRAME_HEADER_BYTES, frame_length};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     time::{Instant, Sleep},
@@ -62,12 +63,9 @@ impl Stream {
     }
 
     pub async fn read_frame(&mut self) -> io::Result<Vec<u8>> {
-        let length = self.read_u32().await? as usize;
-        if length == 0 || length > self.frame_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, Error::FrameSize));
-        }
-
-        let mut bytes = vec![0; length];
+        let mut header = [0; FRAME_HEADER_BYTES];
+        self.read_exact(&mut header).await?;
+        let mut bytes = vec![0; frame_length(header, self.frame_bytes)?];
         self.read_exact(&mut bytes).await?;
         Ok(bytes)
     }

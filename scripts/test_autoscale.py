@@ -1,438 +1,423 @@
+#!/usr/bin/env python3
 """Small local autoscale workflow using real managed publications and two guests."""
 
-import argparse
-import hashlib
 import http.client
 import json
 import os
 import shutil
 import signal
-import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process, terminate_owned
+from acceptance_process import process, terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
-from test_readiness import PROGRAM
+from service_programs import PROGRAM
 
 REPO = Path(__file__).resolve().parent.parent
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-parser.add_argument(
-    "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-)
-parser.add_argument("--report-dir", type=Path, required=True)
-parser.add_argument("--diagnostic-unjailed", action="store_true")
-parser.add_argument(
-    "--faults",
-    action="store_true",
-    help="Use a binary built with --features fault-injection to exercise capacity waits.",
-)
-args = parser.parse_args()
-if reason := prerequisites(args.diagnostic_unjailed):
-    print("BLOCKED: " + reason, file=sys.stderr)
-    raise SystemExit(77)
-RUN = args.report_dir.resolve()
-RUN.mkdir(mode=0o700, parents=True, exist_ok=False)
-root = Path(tempfile.mkdtemp(prefix="as", dir="/var/tmp"))
-registry = RegistryFixture(REPO / "fixtures/oci/hello")
-faults = args.faults
-session = CliSession(
-    args.capsid.resolve(),
-    root,
-    RUN,
-    args.diagnostic_unjailed,
-    args.assets.resolve(),
-    daemon_args=("--registry-http-loopback", registry.authority),
-)
-observer = NodeObserver(session)
-checks, clients = [], []
-held = None
-peak_application_vms = 0
-report = {
-    "ok": False,
-    "run": str(RUN),
-    "root": str(root),
-    "faults": faults,
-    "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-    "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-    "assets_sha256": hashlib.sha256(args.assets.read_bytes()).hexdigest(),
-}
-port = unused_port()
-program = PROGRAM.replace(
-    "echo served > /tmp/www/data", "cat /proc/sys/kernel/random/boot_id > /tmp/www/data"
-).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
 
+def main():
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument(
+        "--faults",
+        action="store_true",
+        help="Use a binary built with --features fault-injection to exercise capacity waits.",
+    )
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        return block(reason)
+    RUN = args.report_dir.resolve()
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = Path(scratch.mkdtemp(prefix="as", default_dir="/var/tmp"))
+    registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    faults = args.faults
+    session = CliSession(
+        args.capsid.resolve(),
+        root,
+        RUN,
+        args.diagnostic_unjailed,
+        args.assets.resolve(),
+        daemon_args=("--registry-http-loopback", registry.authority),
+    )
+    observer = NodeObserver(session)
+    clients = []
+    held = None
+    peak_application_vms = 0
+    report = Report(
+        RUN,
+        capsid=session.capsid,
+        run=str(RUN),
+        root=str(root),
+        faults=faults,
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        assets_sha256=digest(args.assets),
+    )
+    port = unused_port()
+    program = PROGRAM.replace(
+        "echo served > /tmp/www/data",
+        "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
+    ).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
 
-def check(name, value=True):
-    if not value:
-        raise AssertionError(name)
-    checks.append(name)
-    print("PASS", name, flush=True)
+    def check(name, value=True):
+        if not value:
+            raise AssertionError(name)
+        report.checked(name)
 
+    def inspect():
+        nonlocal peak_application_vms
+        live = 0
+        for path in (root / "attempts").glob("*/status.json"):
+            value = json.loads(path.read_text())
+            if value.get("runtime", {}).get("kind") == "running" and process(
+                value["runtime"]["process"]
+            ):
+                live += 1
+        peak_application_vms = max(peak_application_vms, live)
+        assert live <= 3, "application VMM ceiling exceeded"
+        return session.json("workload", "inspect", "web")
 
-def inspect():
-    global peak_application_vms
-    live = 0
-    for path in (root / "attempts").glob("*/status.json"):
-        value = json.loads(path.read_text())
-        if value.get("runtime", {}).get("kind") == "running" and process(
-            value["runtime"]["process"]
+    def settled(count):
+        value = inspect()
+        if (
+            value["workload"]["desired_replicas"] != count
+            or len(value["replicas"]) != count
         ):
-            live += 1
-    peak_application_vms = max(peak_application_vms, live)
-    assert live <= 3, "application VMM ceiling exceeded"
-    return session.json("workload", "inspect", "web")
-
-
-def settled(count):
-    value = inspect()
-    if (
-        value["workload"]["desired_replicas"] != count
-        or len(value["replicas"]) != count
-    ):
+            return None
+        if (
+            all(
+                entry["replica"]["state"]["kind"] == "bound"
+                and entry["instance"]
+                and entry["instance"]["observed"].get("application_ready")
+                for entry in value["replicas"]
+            )
+            and len(value["publication"]["targets"]) == count
+        ):
+            return value
         return None
-    if (
-        all(
-            entry["replica"]["state"]["kind"] == "bound"
-            and entry["instance"]
-            and entry["instance"]["observed"].get("application_ready")
-            for entry in value["replicas"]
+
+    def definition(bad=False):
+        path = root / ("bad.toml" if bad else "web.toml")
+        path.write_text(
+            f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(program)}]\npublished_ports=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
+            + ("/missing" if bad else "/tmp/www/data")
+            + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
         )
-        and len(value["publication"]["targets"]) == count
-    ):
-        return value
-    return None
+        return path
 
+    def stream():
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/cgi-bin/stream")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise AssertionError(("stream status", response.status, response.read()))
+        boot = response.readline().strip().decode()
+        assert response.readline().strip() == b"tick"
+        item = [conn, response, boot]
+        clients.append(item)
+        return item
 
-def definition(bad=False):
-    path = root / ("bad.toml" if bad else "web.toml")
-    path.write_text(
-        f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(program)}]\npublished_ports=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
-        + ("/missing" if bad else "/tmp/www/data")
-        + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
-    )
-    return path
+    def close(item):
+        item[1].close()
+        item[0].close()
+        if item in clients:
+            clients.remove(item)
 
+    def stable(predicate, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            assert predicate(), "state changed during hold"
+            time.sleep(0.15)
 
-def stream():
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", "/cgi-bin/stream")
-    response = conn.getresponse()
-    if response.status != 200:
-        raise AssertionError(("stream status", response.status, response.read()))
-    boot = response.readline().strip().decode()
-    assert response.readline().strip() == b"tick"
-    item = [conn, response, boot]
-    clients.append(item)
-    return item
+    def publication_body():
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.request("GET", "/data")
+        response = conn.getresponse()
+        body = response.read().strip().decode()
+        assert response.status == 200
+        conn.close()
+        return body
 
-
-def close(item):
-    item[1].close()
-    item[0].close()
-    if item in clients:
-        clients.remove(item)
-
-
-def stable(predicate, seconds):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        assert predicate(), "state changed during hold"
-        time.sleep(0.15)
-
-
-def publication_body():
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-    conn.request("GET", "/data")
-    response = conn.getresponse()
-    body = response.read().strip().decode()
-    assert response.status == 200
-    conn.close()
-    return body
-
-
-def retiring():
-    value = inspect()
-    return (
-        value
-        if any(
-            entry["replica"]["state"]["kind"] == "retiring"
-            for entry in value["replicas"]
+    def retiring():
+        value = inspect()
+        return (
+            value
+            if any(
+                entry["replica"]["state"]["kind"] == "retiring"
+                for entry in value["replicas"]
+            )
+            else None
         )
-        else None
-    )
 
-
-def terminal():
-    return all(
-        (
-            value.get("runtime", {}).get("kind") != "running"
-            or not process(value["runtime"]["process"])
+    try:
+        session.start()
+        session.command(
+            "--json", "pull", f"{registry.authority}/test/app:latest", timeout=240
         )
-        and not process(value.get("supervisor", value.get("process")))
-        for category in ["attempts", "publishers", "preparations"]
-        for path in (root / category).glob("*/status.json")
-        for value in [json.loads(path.read_text())]
-    )
-
-
-try:
-    session.start()
-    session.command(
-        "pull", f"{registry.authority}/test/app:latest", "--json", timeout=240
-    )
-    (root / "faults").mkdir(mode=0o700)
-    capacity = root / "faults/service_capacity_busy"
-    config = definition()
-    session.command("deploy", config, "--json", timeout=150)
-    first = session.wait(lambda: settled(1), timeout=40)
-    original = first["replicas"][0]["instance"]
-    original_revision = first["workload"]["revision"]
-    original_boot = publication_body()
-    check(
-        "one ready service with an active local policy",
-        first["autoscale"]["mode"]["kind"] == "active",
-    )
-    sample = session.wait(lambda: inspect()["autoscale"]["demand"], timeout=10)
-    check(
-        "complete demand sample identifies current serving attempts",
-        sample["ready_replicas"] == 1
-        and sample["targets"] == first["publication"]["targets"],
-    )
-    if faults:
-        capacity.touch(mode=0o600)
-    for _ in range(3):
-        stream()
-    metrics = inspect()["autoscale"]
-    check(
-        "inspection reports a bounded sample age",
-        metrics["sample_age_ms"] is not None
-        and metrics["sample_age_ms"] <= metrics["sample_max_age_ms"],
-    )
-    decision = session.wait(
-        lambda: (
-            value if (value := inspect())["workload"]["desired_replicas"] == 2 else None
-        ),
-        timeout=30,
-    )
-    if faults:
-        session.wait(lambda: capacity.with_suffix(".reached").exists(), timeout=20)
-        pending = session.wait(
+        (root / "faults").mkdir(mode=0o700)
+        capacity = root / "faults/service_capacity_busy"
+        config = definition()
+        session.command("--json", "deploy", config, timeout=150)
+        first = session.wait(lambda: settled(1), timeout=40)
+        original = first["replicas"][0]["instance"]
+        original_revision = first["workload"]["revision"]
+        original_boot = publication_body()
+        check(
+            "one ready service with an active local policy",
+            first["autoscale"]["mode"]["kind"] == "active",
+        )
+        sample = session.wait(lambda: inspect()["autoscale"]["demand"], timeout=10)
+        check(
+            "complete demand sample identifies current serving attempts",
+            sample["ready_replicas"] == 1
+            and sample["targets"] == first["publication"]["targets"],
+        )
+        if faults:
+            capacity.touch(mode=0o600)
+        for _ in range(3):
+            stream()
+        metrics = inspect()["autoscale"]
+        check(
+            "inspection reports a bounded sample age",
+            metrics["sample_age_ms"] is not None
+            and metrics["sample_age_ms"] <= metrics["sample_max_age_ms"],
+        )
+        decision = session.wait(
             lambda: (
-                (
-                    value
-                    if any(
-                        "capacity" in (entry["replica"].get("blocked") or "")
-                        for entry in value["replicas"]
-                    )
-                    else None
-                )
-                if (value := inspect())
+                value
+                if (value := inspect())["workload"]["desired_replicas"] == 2
                 else None
             ),
+            timeout=30,
+        )
+        if faults:
+            session.wait(lambda: capacity.with_suffix(".reached").exists(), timeout=20)
+            pending = session.wait(
+                lambda: (
+                    (
+                        value
+                        if any(
+                            "capacity" in (entry["replica"].get("blocked") or "")
+                            for entry in value["replicas"]
+                        )
+                        else None
+                    )
+                    if (value := inspect())
+                    else None
+                ),
+                timeout=20,
+            )
+            attempts = set((root / "attempts").iterdir())
+            stable(
+                lambda: (
+                    inspect()["workload"]["desired_replicas"] == 2
+                    and set((root / "attempts").iterdir()) == attempts
+                ),
+                3,
+            )
+            check(
+                "capacity pressure preserves pending intent without allocating attempts",
+                len(attempts) == 1
+                and publication_body() == original_boot
+                and pending["autoscale"]["last_decision"]["desired_replicas"] == 2,
+            )
+            capacity.unlink()
+        receipt = decision["autoscale"]["last_decision"]["request_id"]
+        selected = {entry["replica"]["id"] for entry in decision["replicas"]}
+        session.crash_daemon()
+        session.start()
+        two = session.wait(lambda: settled(2), timeout=50)
+        check(
+            "automatic decision survives daemon crash without duplicate replicas",
+            {entry["replica"]["id"] for entry in two["replicas"]} == selected
+            and two["autoscale"]["last_decision"]["request_id"] == receipt,
+        )
+        boots = {publication_body() for _ in range(8)}
+        check(
+            "second replica becomes ready and receives connections",
+            len(boots) == 2 and original_boot in boots,
+        )
+        check(
+            "automatic scaling preserves template revision and image",
+            two["workload"]["revision"] == original_revision
+            and len({entry["instance"]["spec"]["image"] for entry in two["replicas"]})
+            == 1,
+        )
+        latest = max(two["replicas"], key=lambda entry: entry["replica"]["ordinal"])[
+            "instance"
+        ]
+        session.command("stop", latest["id"])
+        session.wait(
+            lambda: session.inspect(latest["id"])["observed"]["kind"] == "stopped",
             timeout=20,
         )
-        attempts = set((root / "attempts").iterdir())
         stable(
             lambda: (
                 inspect()["workload"]["desired_replicas"] == 2
-                and set((root / "attempts").iterdir()) == attempts
+                and {entry["replica"]["id"] for entry in inspect()["replicas"]}
+                == selected
             ),
             3,
         )
         check(
-            "capacity pressure preserves pending intent without allocating attempts",
-            len(attempts) == 1
-            and publication_body() == original_boot
-            and pending["autoscale"]["last_decision"]["desired_replicas"] == 2,
+            "active policy preserves a manually suspended replica",
+            "manually suspended"
+            in inspect()["autoscale"]["progress"].get("reason", ""),
         )
-        capacity.unlink()
-    receipt = decision["autoscale"]["last_decision"]["request_id"]
-    selected = {entry["replica"]["id"] for entry in decision["replicas"]}
-    session.crash_daemon()
-    session.start()
-    two = session.wait(lambda: settled(2), timeout=50)
-    check(
-        "automatic decision survives daemon crash without duplicate replicas",
-        {entry["replica"]["id"] for entry in two["replicas"]} == selected
-        and two["autoscale"]["last_decision"]["request_id"] == receipt,
-    )
-    boots = {publication_body() for _ in range(8)}
-    check(
-        "second replica becomes ready and receives connections",
-        len(boots) == 2 and original_boot in boots,
-    )
-    check(
-        "automatic scaling preserves template revision and image",
-        two["workload"]["revision"] == original_revision
-        and len({entry["instance"]["spec"]["image"] for entry in two["replicas"]}) == 1,
-    )
-    latest = max(two["replicas"], key=lambda entry: entry["replica"]["ordinal"])[
-        "instance"
-    ]
-    session.command("stop", latest["id"])
-    session.wait(
-        lambda: session.inspect(latest["id"])["observed"]["kind"] == "stopped",
-        timeout=20,
-    )
-    stable(
-        lambda: (
-            inspect()["workload"]["desired_replicas"] == 2
-            and {entry["replica"]["id"] for entry in inspect()["replicas"]} == selected
-        ),
-        3,
-    )
-    check(
-        "active policy preserves a manually suspended replica",
-        "manually suspended" in inspect()["autoscale"]["progress"].get("reason", ""),
-    )
-    session.command("start", latest["id"])
-    session.wait(lambda: settled(2), timeout=40)
-    latest_boot = session.command(
-        "exec", latest["id"], "--", "cat", "/proc/sys/kernel/random/boot_id"
-    ).strip()
-    keep = None
-    for _ in range(8):
-        item = stream()
-        if item[2] == latest_boot:
-            keep = item
-            break
-    assert keep is not None
-    for item in list(clients):
-        if item is not keep:
+        session.command("start", latest["id"])
+        session.wait(lambda: settled(2), timeout=40)
+        latest_boot = session.command(
+            "exec", latest["id"], "--", "cat", "/proc/sys/kernel/random/boot_id"
+        ).strip()
+        keep = None
+        for _ in range(8):
+            item = stream()
+            if item[2] == latest_boot:
+                keep = item
+                break
+        assert keep is not None
+        for item in list(clients):
+            if item is not keep:
+                close(item)
+        session.wait(lambda: inspect()["workload"]["desired_replicas"] == 1, timeout=30)
+        draining = session.wait(retiring, timeout=10)
+        check(
+            "scale-down keeps an existing retiring connection alive",
+            keep[1].readline().strip() == b"tick" and len(draining["replicas"]) == 2,
+        )
+        close(keep)
+        one = session.wait(lambda: settled(1), timeout=40)
+        check(
+            "scale-down drains back to the original healthy replica",
+            one["replicas"][0]["instance"]["id"] == original["id"],
+        )
+        manual = str(uuid.uuid4())
+        for _ in range(3):
+            stream()
+        session.command(
+            "--json", "scale", "web", "--replicas", 1, "--request-id", manual
+        )
+        stable(
+            lambda: (
+                inspect()["workload"]["desired_replicas"] == 1
+                and inspect()["autoscale"]["mode"]["kind"] == "paused"
+            ),
+            4,
+        )
+        check("manual scale owns the count while demand remains high")
+        session.command("--json", "workload", "autoscale", "resume", "web")
+        generation = inspect()["autoscale"]["generation"]
+        session.command(
+            "--json", "scale", "web", "--replicas", 1, "--request-id", manual
+        )
+        check(
+            "historical manual replay cannot pause a resumed policy",
+            inspect()["autoscale"]["mode"]["kind"] == "active"
+            and inspect()["autoscale"]["generation"] == generation,
+        )
+        session.wait(lambda: settled(2), timeout=40)
+        for item in list(clients):
             close(item)
-    session.wait(lambda: inspect()["workload"]["desired_replicas"] == 1, timeout=30)
-    draining = session.wait(retiring, timeout=10)
-    check(
-        "scale-down keeps an existing retiring connection alive",
-        keep[1].readline().strip() == b"tick" and len(draining["replicas"]) == 2,
-    )
-    close(keep)
-    one = session.wait(lambda: settled(1), timeout=40)
-    check(
-        "scale-down drains back to the original healthy replica",
-        one["replicas"][0]["instance"]["id"] == original["id"],
-    )
-    manual = str(uuid.uuid4())
-    for _ in range(3):
-        stream()
-    session.command("scale", "web", "--replicas", 1, "--request-id", manual, "--json")
-    stable(
-        lambda: (
-            inspect()["workload"]["desired_replicas"] == 1
-            and inspect()["autoscale"]["mode"]["kind"] == "paused"
-        ),
-        4,
-    )
-    check("manual scale owns the count while demand remains high")
-    session.command("workload", "autoscale", "resume", "web", "--json")
-    generation = inspect()["autoscale"]["generation"]
-    session.command("scale", "web", "--replicas", 1, "--request-id", manual, "--json")
-    check(
-        "historical manual replay cannot pause a resumed policy",
-        inspect()["autoscale"]["mode"]["kind"] == "active"
-        and inspect()["autoscale"]["generation"] == generation,
-    )
-    session.wait(lambda: settled(2), timeout=40)
-    for item in list(clients):
-        close(item)
-    session.wait(
-        lambda: (
-            (value := inspect())["autoscale"]["demand"] is not None
-            and value["autoscale"]["demand"]["serving_connections"] == 0
-        ),
-        timeout=10,
-    )
-    held = inspect()["publication"]["process"]
-    assert process(held)
-    os.kill(held["pid"], signal.SIGSTOP)
-    stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 9)
-    stale = inspect()["autoscale"]
-    check(
-        "stale zero metrics hold the current count",
-        stale["progress"]["kind"] == "blocked"
-        and "stale" in stale["progress"]["reason"],
-    )
-    os.kill(held["pid"], signal.SIGCONT)
-    held = None
-    session.wait(lambda: settled(1), timeout=40)
-    check("fresh zero metrics allow scale-down after a new stabilization window")
-    source = inspect()
-    stable_revision = source["workload"]["revision"]
-    session.command("deploy", definition(True), "--json", "--detach")
-    session.wait(
-        lambda: any(
-            entry["replica"].get("rollout")
-            and entry["replica"]["rollout"]["phase"]["kind"]
-            not in ["succeeded", "failed"]
-            for entry in inspect()["replicas"]
-        ),
-        timeout=20,
-    )
-    for _ in range(3):
-        stream()
-    stable(lambda: inspect()["workload"]["desired_replicas"] == 1, 4)
-    check(
-        "unresolved rollout blocks autoscaling and preserves healthy serving application",
-        publication_body() == original_boot
-        and "rollout" in inspect()["autoscale"]["progress"].get("reason", ""),
-    )
-    for item in list(clients):
-        close(item)
-    session.wait(
-        lambda: all(
-            not entry["replica"].get("rollout")
-            or entry["replica"]["rollout"]["phase"]["kind"] in ["succeeded", "failed"]
-            for entry in inspect()["replicas"]
-        ),
-        timeout=45,
-    )
-    session.command(
-        "workload", "rollback", "web", stable_revision, "--json", "--detach"
-    )
-    check(
-        "explicit rollback pauses policy ownership",
-        inspect()["autoscale"]["mode"]["kind"] == "paused",
-    )
-    session.command("workload", "rm", "web", "--json")
-    session.wait(terminal, timeout=45)
-    report["ok"] = True
-finally:
-    if held is not None and process(held):
+        session.wait(
+            lambda: (
+                (value := inspect())["autoscale"]["demand"] is not None
+                and value["autoscale"]["demand"]["serving_connections"] == 0
+            ),
+            timeout=10,
+        )
+        held = inspect()["publication"]["process"]
+        assert process(held)
+        os.kill(held["pid"], signal.SIGSTOP)
+        stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 9)
+        stale = inspect()["autoscale"]
+        check(
+            "stale zero metrics hold the current count",
+            stale["progress"]["kind"] == "blocked"
+            and "stale" in stale["progress"]["reason"],
+        )
         os.kill(held["pid"], signal.SIGCONT)
-    for item in list(clients):
-        close(item)
-    (root / "faults/service_capacity_busy").unlink(missing_ok=True)
-    if session.daemon is not None and session.daemon.poll() is None:
-        try:
-            session.command("workload", "rm", "web", "--json")
-            session.wait(terminal, timeout=45)
-        except (AssertionError, RuntimeError, TimeoutError):
-            pass
-        session.stop_daemon()
-    registry.close()
-    identities = observer.stop()
-    forced, remaining = terminate_owned(identities)
-    report.update(
-        peak_observed_application_vms=peak_application_vms,
-        checks=checks,
-        binary_sha256=hashlib.sha256(session.capsid.read_bytes()).hexdigest(),
-        processes=identities,
-        all_processes_terminal=not remaining,
-        forced_cleanup=forced,
-        disk_free_bytes=shutil.disk_usage(REPO).free,
-    )
-    report["ok"] = report["ok"] and not forced and not remaining
-    (RUN / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(RUN, flush=True)
+        held = None
+        session.wait(lambda: settled(1), timeout=40)
+        check("fresh zero metrics allow scale-down after a new stabilization window")
+        source = inspect()
+        stable_revision = source["workload"]["revision"]
+        session.command("--json", "deploy", definition(True), "--detach")
+        session.wait(
+            lambda: any(
+                entry["replica"].get("rollout")
+                and entry["replica"]["rollout"]["phase"]["kind"]
+                not in ["succeeded", "failed"]
+                for entry in inspect()["replicas"]
+            ),
+            timeout=20,
+        )
+        for _ in range(3):
+            stream()
+        stable(lambda: inspect()["workload"]["desired_replicas"] == 1, 4)
+        check(
+            "unresolved rollout blocks autoscaling and preserves healthy serving application",
+            publication_body() == original_boot
+            and "rollout" in inspect()["autoscale"]["progress"].get("reason", ""),
+        )
+        for item in list(clients):
+            close(item)
+        session.wait(
+            lambda: all(
+                not entry["replica"].get("rollout")
+                or entry["replica"]["rollout"]["phase"]["kind"]
+                in ["succeeded", "failed"]
+                for entry in inspect()["replicas"]
+            ),
+            timeout=45,
+        )
+        session.command(
+            "--json", "workload", "rollback", "web", stable_revision, "--detach"
+        )
+        check(
+            "explicit rollback pauses policy ownership",
+            inspect()["autoscale"]["mode"]["kind"] == "paused",
+        )
+        session.command("--json", "workload", "rm", "web")
+        session.wait(lambda: terminal(root), timeout=45)
+        report.succeed(diagnostic=args.diagnostic_unjailed)
+    finally:
+        if held is not None and process(held):
+            os.kill(held["pid"], signal.SIGCONT)
+        for item in list(clients):
+            close(item)
+        (root / "faults/service_capacity_busy").unlink(missing_ok=True)
+        if session.daemon is not None and session.daemon.poll() is None:
+            try:
+                session.command("--json", "workload", "rm", "web")
+                session.wait(lambda: terminal(root), timeout=45)
+            except (AssertionError, RuntimeError, TimeoutError):
+                pass
+            session.stop_daemon()
+        registry.close()
+        identities = observer.stop()
+        forced, remaining = terminate_owned(identities)
+        report.update(
+            peak_observed_application_vms=peak_application_vms,
+            processes=identities,
+            all_processes_terminal=not remaining,
+            forced_cleanup=forced,
+            disk_free_bytes=shutil.disk_usage(REPO).free,
+        )
+        if forced or remaining:
+            report.fail()
+        report.save()
+        print(RUN, flush=True)
 
-if not report["ok"]:
-    raise SystemExit(1)
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

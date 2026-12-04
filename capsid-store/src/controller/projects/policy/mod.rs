@@ -1,4 +1,4 @@
-use capsid_database::StoreError;
+use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Runtime,
     project::{Project, RuntimeChoice},
@@ -52,12 +52,12 @@ pub(crate) fn check<'a>(
     connection: &Connection,
     project: ProjectId,
     shape: impl Into<Shape<'a>>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let project = find(connection, project)?;
     allows(&project, &shape.into())
 }
 
-fn allows(project: &Project, shape: &Shape<'_>) -> Result<(), StoreError> {
+fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
     let policy = &project.policy;
     let choice = RuntimeChoice {
         runtime: shape.runtime,
@@ -141,7 +141,7 @@ pub(crate) fn placement<'c>(
     project: ProjectId,
     candidates: &'c [Candidate],
     target: Option<NodeId>,
-) -> Result<Vec<&'c Candidate>, StoreError> {
+) -> Result<Vec<&'c Candidate>> {
     let project = find(connection, project)?;
     let required = &project.policy.placement;
     let allowed: Vec<&Candidate> = candidates
@@ -163,7 +163,7 @@ pub(crate) fn placement<'c>(
 
 // The controller's own host carries no labels, so a project with placement
 // labels never runs there.
-pub(crate) fn admits_local(connection: &Connection, project: ProjectId) -> Result<(), StoreError> {
+pub(crate) fn admits_local(connection: &Connection, project: ProjectId) -> Result<()> {
     let project = find(connection, project)?;
     if project.policy.placement.is_empty() {
         return Ok(());

@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, StartupStage,
     failure::{self, Loss, LostWorker, Phase, WORKER_LOST},
@@ -6,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, StoreError, records, volumes::put_volume};
+use crate::controller::{ControllerStore, volumes::update_volume};
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
@@ -30,7 +31,7 @@ pub struct WorkerPresence {
     pub reported: bool,
 }
 
-pub fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, StoreError> {
+pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>> {
     records::get(
         connection,
         "SELECT record FROM worker_losses WHERE node = ?1",
@@ -40,10 +41,10 @@ pub fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, Store
 
 // A worker that the loss detector found unavailable, or that the operator
 // declared lost.
-pub fn unavailable(
+pub(crate) fn unavailable(
     connection: &Connection,
     node: NodeId,
-) -> Result<Option<failure::Retirement>, StoreError> {
+) -> Result<Option<failure::Retirement>> {
     if let Some(worker) = records::get::<LostWorker>(connection, LOST, [node])? {
         return Ok(Some(failure::Retirement {
             node,
@@ -59,7 +60,7 @@ pub fn unavailable(
         }))
 }
 
-pub fn lost(connection: &Connection, node: NodeId) -> Result<bool, StoreError> {
+pub(crate) fn lost(connection: &Connection, node: NodeId) -> Result<bool> {
     records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM lost_workers WHERE node = ?1)",
@@ -67,7 +68,7 @@ pub fn lost(connection: &Connection, node: NodeId) -> Result<bool, StoreError> {
     )
 }
 
-pub fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
+pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<()> {
     if lost(connection, node)? {
         return Err(StoreError::conflict(
             "the worker was declared lost and takes no work",
@@ -83,11 +84,11 @@ pub fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
 }
 
 impl ControllerStore {
-    pub fn worker_lost(&self, node: NodeId) -> Result<bool, StoreError> {
+    pub fn worker_lost(&self, node: NodeId) -> Result<bool> {
         lost(&self.connection, node)
     }
 
-    pub fn list_lost_workers(&self) -> Result<Vec<LostWorker>, StoreError> {
+    pub fn list_lost_workers(&self) -> Result<Vec<LostWorker>> {
         records::list(
             &self.connection,
             "SELECT record FROM lost_workers ORDER BY node",
@@ -103,7 +104,7 @@ impl ControllerStore {
         node: NodeId,
         request: RequestId,
         now: UnixMillis,
-    ) -> Result<LostWorker, StoreError> {
+    ) -> Result<LostWorker> {
         let tx = self.connection.write()?;
         if let Some(record) = records::get::<LostWorker>(&tx, LOST, [node])? {
             return Ok(record);
@@ -135,7 +136,7 @@ impl ControllerStore {
                 _ => volume::State::Lost,
             };
             volume.backup = None;
-            put_volume(&tx, &volume)?;
+            update_volume(&tx, &volume)?;
         }
 
         let backups: Vec<backup::Backup> = records::list(&tx, BACKUPS_ON_WORKER, [node])?;
@@ -156,7 +157,7 @@ impl ControllerStore {
 
     // Records what a lost worker can no longer report: its executions
     // failed, its removals finished, and its volumes' deletions done.
-    pub fn settle_lost_workers(&mut self) -> Result<(), StoreError> {
+    pub fn settle_lost_workers(&mut self) -> Result<()> {
         let lost = self.list_lost_workers()?;
         for worker in lost {
             let instances: Vec<Instance> =
@@ -195,7 +196,7 @@ impl ControllerStore {
             let tx = self.connection.write()?;
             for mut volume in deleting {
                 volume.state = volume::State::Removed;
-                put_volume(&tx, &volume)?;
+                update_volume(&tx, &volume)?;
             }
 
             tx.commit()?;
@@ -203,7 +204,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn list_worker_losses(&self) -> Result<Vec<Loss>, StoreError> {
+    pub fn list_worker_losses(&self) -> Result<Vec<Loss>> {
         records::list(
             &self.connection,
             "SELECT record FROM worker_losses ORDER BY node",
@@ -211,10 +212,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn worker_unavailable(
-        &self,
-        node: NodeId,
-    ) -> Result<Option<failure::Retirement>, StoreError> {
+    pub fn worker_unavailable(&self, node: NodeId) -> Result<Option<failure::Retirement>> {
         unavailable(&self.connection, node)
     }
 
@@ -223,7 +221,7 @@ impl ControllerStore {
         epoch: u64,
         now: &BootTime,
         workers: &[WorkerPresence],
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut changed = false;
         for worker in workers {

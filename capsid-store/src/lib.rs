@@ -1,55 +1,16 @@
-pub mod controller;
+mod controller;
 mod named;
 mod receipts;
 mod recovery;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-use std::path::Path;
-
-use capsid_host::{FileKind, StateLayout, file_kind};
-use capsid_model::versions;
 pub use controller::{
-    Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
-    Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,
+    Backend, Backends, Child, ChildDefinition, ControllerStore, Filter, GrantReport,
+    ManagementLease, Membership, NewInstance, Observation, Placement, PoolAccess,
+    RecoveryOwnership, VolumeReferences, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
-use rusqlite::Connection;
-
-use capsid_authority as authority;
-use capsid_database::StoreError;
-use capsid_worker_journal as worker;
-
-pub fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
-    let path = root.worker_db();
-    match file_kind(&path)? {
-        FileKind::Missing => return Ok(()),
-        FileKind::Regular => {}
-        FileKind::Other => {
-            return Err(StoreError::authority(
-                "worker journal is not a regular file",
-            ));
-        }
-    }
-
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == 0 {
-        // A journal that was never initialized holds no ownership or binding.
-        return Ok(());
-    }
-
-    if version != versions::STORE_SCHEMA {
-        return Err(StoreError::conflict(format!(
-            "unsupported worker database schema {version}"
-        )));
-    }
-
-    if let Some(epoch) = worker::validate(&connection)? {
-        authority::check_bound_epoch(&root.controller_db(), &epoch)?;
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests;

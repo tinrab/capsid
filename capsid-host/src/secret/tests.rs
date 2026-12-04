@@ -138,7 +138,7 @@ fn test_debug_output_redacts_key_and_plaintext() -> testing::Result {
     assert_eq!(format!("{key:?}"), "HostKey([redacted])");
     assert_eq!(
         format!("{:?}", key.open(context()?, &envelope)?),
-        "SecretValue([redacted])"
+        "secret::Value([redacted])"
     );
     Ok(())
 }
@@ -204,19 +204,19 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.key");
     let second = root.path().join("second.key");
-    HostKey::create(&first)?;
+    HostKey::generate(&first)?;
     let bytes = fs::read(&first)?;
     assert_eq!(bytes.len(), 32);
     assert_eq!(fs::metadata(&first)?.permissions().mode() & 0o777, 0o600);
-    assert!(HostKey::create(&first).is_err());
+    assert!(HostKey::generate(&first).is_err());
     assert_eq!(fs::read(&first)?, bytes);
-    HostKey::create(&second)?;
+    HostKey::generate(&second)?;
     assert_ne!(bytes, fs::read(&second)?);
     let envelope = HostKey::load(&first)?.seal(context()?, b"value")?;
     assert!(HostKey::load(&second)?.open(context()?, &envelope).is_err());
     let alias = root.path().join("alias");
     symlink(&first, &alias)?;
-    assert!(HostKey::create(&alias).is_err());
+    assert!(HostKey::generate(&alias).is_err());
     assert_eq!(fs::read(&first)?, bytes);
     assert_eq!(fs::read_dir(root.path())?.count(), 3);
     Ok(())

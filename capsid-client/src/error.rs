@@ -70,10 +70,6 @@ impl Error {
         Self::new(Category::Unsupported, message)
     }
 
-    pub(crate) fn timed_out(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(Category::TimedOut, message)
-    }
-
     pub(crate) fn internal(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(Category::Internal, message)
     }
@@ -115,8 +111,8 @@ impl Error {
             Self::NotLeader => Category::Busy,
             Self::Io(error) => io_category(error),
             Self::Model(error) => error.category(),
-            Self::Protocol(capsid_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
+            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Digest(_) => Category::InvalidInput,
             Self::Files(error) => files_category(error),
             Self::Image(error) => Category::from_failure(error.category()),
         }

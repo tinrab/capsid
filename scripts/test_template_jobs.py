@@ -1,19 +1,20 @@
+#!/usr/bin/env python3
 """Run local finite jobs from a pinned Python template with bounded group concurrency."""
 
-import argparse
 import json
 import shutil
-import sys
-import tempfile
-import time
 import uuid
 from pathlib import Path
 
-from acceptance_process import terminate_owned
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
+from acceptance_process import terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-from test_templates import WHEEL_SHA256, Fixture, ResourceLimits, digest, terminal
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 TASK = """import json, os, pathlib, sys, time
@@ -75,23 +76,6 @@ def definition(name, value=0, *, fail_once=False, mode="hold", timeout_ms=90000)
     }
 
 
-def write_definition(root, spec):
-    path = root / f"{spec['name']}.toml"
-    lines = [
-        f"{key} = {json.dumps(value)}"
-        for key, value in spec.items()
-        if not isinstance(value, dict)
-    ]
-    for table, values in spec.items():
-        if isinstance(values, dict):
-            lines.extend(["", f"[{table}]"])
-            lines.extend(
-                f"{key} = {json.dumps(value)}" for key, value in values.items()
-            )
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
 class Jobs(Fixture):
     def group(self, target):
         return self.request("GET", f"/v1/job-groups/{target}")
@@ -128,7 +112,7 @@ class Jobs(Fixture):
         return self.session.wait(ready, timeout=60)
 
     def remove_group(self, group):
-        self.session.command("job-group", "rm", group, "--json")
+        self.session.command("--json", "job-group", "rm", group)
         self.session.wait(
             lambda: self.group(group)["progress"] == "removed", timeout=60
         )
@@ -138,23 +122,18 @@ class Jobs(Fixture):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="tj", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="tj", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -167,28 +146,27 @@ def main():
     lab = Jobs(session)
     groups = []
     checks = []
-    report = {
-        "ok": False,
-        "root": str(root),
-        "checks": checks,
-        "driver_sha256": digest(Path(__file__)),
-        "helpers_sha256": digest(REPO / "scripts/test_templates.py"),
-        "assets_sha256": digest(args.assets),
-        "dependency_sha256": digest(args.wheel),
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-    }
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        checks=checks,
+        helpers_sha256=digest(REPO / "scripts/template_fixture.py"),
+        assets_sha256=digest(args.assets),
+        dependency_sha256=digest(args.wheel),
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+    )
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     try:
         session.start()
         if args.prepared:
             selection = ["--prepared", args.prepared.resolve()]
         else:
-            session.command("pull", args.image, "--json", timeout=300)
+            session.command("--json", "pull", args.image, timeout=300)
             session.wait(lambda: terminal(root, ["preparations"]), timeout=30)
             selection = [args.image, "--pull", "never"]
         session.command(
@@ -251,7 +229,7 @@ def main():
         sealed = root / "templates" / template_id / "private.ext4"
         sealed_digest = digest(sealed)
         session.command("rm", source["id"], timeout=60)
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "image", "prune", "--all", timeout=120)
         check("one prepared Python template survives source removal and image pruning")
 
         wrong_size = definition("invalid-size")
@@ -273,7 +251,7 @@ def main():
         lab.submit(cancelled, definition("cancel-active"))
         lab.submit(cancelled, definition("cancel-queued"))
         lab.running_members(cancelled, 1)
-        session.command("job-group", "cancel", cancelled, "--json")
+        session.command("--json", "job-group", "cancel", cancelled)
         cancelled_state = session.wait(
             lambda: (
                 lab.group(cancelled)
@@ -312,7 +290,7 @@ def main():
             timed_result["job"]["state"]["result"]["kind"] == "timed_out"
             and timed_result["job"]["attempts"] == 1,
         )
-        session.command("workload", "rm", timed_id, "--json")
+        session.command("--json", "workload", "rm", timed_id)
         session.wait(
             lambda: lab.workload(timed_id)["workload"]["state"]["kind"] == "removed",
             timeout=60,
@@ -394,13 +372,13 @@ def main():
                 if m["workload"] in identities
             },
         )
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "image", "prune", "--all", timeout=120)
         released = set()
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
+
+        def batch_finished():
             state = lab.group(group)
             if state["progress"] == "succeeded":
-                break
+                return True
             assert state["progress"] not in (
                 "failed",
                 "unknown",
@@ -431,9 +409,9 @@ def main():
                             or "outcome is unknown" in result.stderr
                         ), result.stderr
                         released.add(member["attempt"])
-            time.sleep(0.05)
-        else:
-            raise TimeoutError("batch did not finish")
+            return False
+
+        session.wait(batch_finished, timeout=120)
         final = session.json("job-group", "wait", group, "--timeout-seconds", "30")
         report["batch"] = final
         session.wait(lambda: terminal(root, ["attempts", "management"]), timeout=40)
@@ -586,19 +564,19 @@ def main():
             not lab.template(replacement["id"])["workload_consumers"],
         )
         session.command("rm", replacement_source["id"], timeout=60)
-        session.command("template", "rm", replacement["id"], "--json")
+        session.command("--json", "template", "rm", replacement["id"])
         session.wait(
             lambda: lab.template(replacement["id"])["state"]["kind"] == "deleted",
             timeout=30,
         )
-        report["ok"] = True
+        report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
                 for group in groups:
                     state = lab.group(group)
                     if state["group"]["state"] not in ("removed", "removing"):
-                        session.command("job-group", "cancel", group, "--json")
+                        session.command("--json", "job-group", "cancel", group)
                         session.wait(
                             lambda: (
                                 lab.group(group)["progress"]
@@ -611,10 +589,10 @@ def main():
                     target = (
                         value["workload"]["id"] if "workload" in value else value["id"]
                     )
-                    session.command("workload", "rm", target, "--json")
+                    session.command("--json", "workload", "rm", target)
                 for value in session.json("template", "ls"):
                     if value["deletion_request"] is None:
-                        session.command("template", "rm", value["id"], "--json")
+                        session.command("--json", "template", "rm", value["id"])
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"], timeout=40)
                     session.command("rm", instance["id"], timeout=40)
@@ -629,7 +607,6 @@ def main():
         limits.stop()
         forced, remaining = terminate_owned(identities)
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             all_processes_terminal=not remaining,
             forced_cleanup=forced,
@@ -637,10 +614,11 @@ def main():
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
             disk_free_bytes=shutil.disk_usage(REPO).free,
         )
-        report["ok"] = report["ok"] and not remaining and not forced and limits.valid()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if remaining or forced or not limits.valid():
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

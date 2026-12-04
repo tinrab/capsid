@@ -2,14 +2,14 @@ use std::fmt::{Display, Formatter, Result};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
+use crate::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrainRequest {
     pub request_id: RequestId,
 
-    pub timeout_seconds: u32,
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ pub struct DrainRequest {
 pub enum Mode {
     Enabled,
 
-    Draining { deadline_ms: u64 },
+    Draining { deadline: UnixMillis },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

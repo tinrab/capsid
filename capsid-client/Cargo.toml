@@ -14,6 +14,7 @@ include.workspace = true
 
 [dependencies]
 capsid-file.workspace = true
+capsid-host.workspace = true
 capsid-identity.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true

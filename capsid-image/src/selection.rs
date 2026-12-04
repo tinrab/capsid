@@ -1,13 +1,16 @@
 use capsid_oci_spec::{
     Validate,
     image::{Descriptor, ImageConfiguration, ImageIndex, ImageManifest, MediaType},
+    json,
 };
 use capsid_protocol::ContentDigest;
 use serde::de::DeserializeOwned;
 
 use crate::{
     Error, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES, Result,
-    error::invalid, limits::MAX_LAYERS, platform,
+    error::{Limit, invalid},
+    limits::MAX_LAYERS,
+    platform,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +47,7 @@ impl LayerEncoding {
     }
 }
 
-pub fn is_configuration(media: &MediaType) -> bool {
+pub(crate) fn is_configuration(media: &MediaType) -> bool {
     matches!(
         media,
         MediaType::ImageConfig | MediaType::DockerContainerConfig
@@ -62,13 +65,13 @@ pub fn decode<D: Documents, T: DeserializeOwned + Validate>(
     descriptor: &Descriptor,
 ) -> Result<T, D::Error> {
     let bytes = documents.read(descriptor)?;
-    Ok(capsid_oci_spec::json::from_slice(&bytes).map_err(Error::from)?)
+    Ok(json::from_slice(&bytes).map_err(Error::from)?)
 }
 
 pub fn check_descriptor(descriptor: &Descriptor, max: u64) -> Result<ContentDigest> {
     let digest = ContentDigest::try_from(&descriptor.digest)?;
     if descriptor.size.get() > max {
-        return Err(Error::Limit("the descriptor byte limit"));
+        return Err(Error::Limit(Limit::DescriptorBytes));
     }
 
     if descriptor
@@ -93,7 +96,7 @@ pub fn check_index(index: &ImageIndex, descriptor: &Descriptor, remaining: usize
     }
 
     if index.manifests.len() > remaining {
-        return Err(Error::Limit("the image index descriptor budget"));
+        return Err(Error::Limit(Limit::IndexDescriptors));
     }
     Ok(())
 }
@@ -110,7 +113,7 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
     }
 
     if manifest.layers.len() > MAX_LAYERS {
-        return Err(Error::Limit("the layer count limit"));
+        return Err(Error::Limit(Limit::Layers));
     }
 
     if manifest.artifact_type.is_some() {
@@ -133,16 +136,16 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
 
         total = total
             .checked_add(layer.size.get())
-            .ok_or(Error::Limit("the source byte limit"))?;
+            .ok_or(Error::Limit(Limit::SourceBytes))?;
     }
 
     if total > MAX_SOURCE_BYTES {
-        return Err(Error::Limit("the source byte limit"));
+        return Err(Error::Limit(Limit::SourceBytes));
     }
     Ok(())
 }
 
-pub fn check_configuration(
+pub(crate) fn check_configuration(
     configuration: &ImageConfiguration,
     manifest: &ImageManifest,
 ) -> Result<()> {
@@ -166,7 +169,7 @@ pub fn select<D: Documents>(documents: &D, roots: &[Descriptor]) -> Result<Descr
     let mut candidates = Vec::new();
     while let Some((descriptor, depth)) = pending.pop() {
         if remaining == 0 || depth > MAX_INDEX_DEPTH {
-            return Err(Error::Limit("the image index depth or descriptor budget").into());
+            return Err(Error::Limit(Limit::IndexDepth).into());
         }
 
         remaining -= 1;

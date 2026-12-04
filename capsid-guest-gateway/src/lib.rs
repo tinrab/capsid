@@ -4,7 +4,7 @@ pub mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
-use capsid_authority::commits::Commits;
+use capsid_authority::Commits;
 use capsid_egress::{
     access::Destination,
     gateway::proxy_address,

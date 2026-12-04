@@ -1,20 +1,23 @@
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime, VolumeId,
     relocation::MoveRequest,
     volume::{Export, Moving, Source, State, Volume, remote::CAPACITY},
 };
 
-use crate::controller::{
-    find_instance, put_instance,
-    volumes::{
-        ControllerStore, StoreError,
-        backups::reassign_backups,
-        catalog::{RETAINED_ON_WORKER, Receipt},
-        drain, failure, find_volume, insert_volume, put_volume,
-        receipts::{self, RequestKind},
-        records,
+use crate::{
+    controller::{
+        ControllerStore,
+        instances::{find_instance, update_instance},
+        placement,
+        volumes::{
+            backups::reassign_backups,
+            catalog::{RETAINED_ON_WORKER, Receipt},
+            find_volume, insert_volume, update_volume,
+        },
+        workloads,
     },
-    workloads,
+    receipts::{self, RequestKind},
 };
 
 const MOVING: &str = "
@@ -30,11 +33,7 @@ const MOUNTING: &str = "
 
 // Points the instances that mount a restored volume's old allocation at the
 // new one.
-fn remap_mounts(
-    connection: &rusqlite::Connection,
-    old: VolumeId,
-    new: VolumeId,
-) -> Result<(), StoreError> {
+fn remap_mounts(connection: &rusqlite::Connection, old: VolumeId, new: VolumeId) -> Result<()> {
     for mut instance in records::list::<Instance>(connection, MOUNTING, [old])? {
         for mount in &mut instance.spec.mounts {
             if mount.volume == old {
@@ -42,7 +41,7 @@ fn remap_mounts(
             }
         }
 
-        put_instance(connection, &instance)?;
+        update_instance(connection, &instance)?;
     }
     Ok(())
 }
@@ -51,11 +50,7 @@ impl ControllerStore {
     // Whether a volume can move: ready on a worker, not moving, and named by
     // nothing that would follow its identifier, except the stopped sandbox
     // that moves with it.
-    pub fn volume_movable(
-        &self,
-        volume: &Volume,
-        mounted_by: Option<InstanceId>,
-    ) -> Result<bool, StoreError> {
+    pub fn volume_movable(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
         if volume.worker.is_none()
             || volume.state != State::Ready
             || volume.moving.is_some()
@@ -114,11 +109,12 @@ impl ControllerStore {
     // volume's data takes over its name, and the old worker exports the data.
     pub fn move_volume(
         &mut self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: &MoveRequest,
         node: NodeId,
         mounted_by: Option<InstanceId>,
-    ) -> Result<Volume, StoreError> {
+    ) -> Result<Volume> {
+        let target = target.into();
         if let Some(volume) = receipts::replay(
             &self.connection,
             self.scope,
@@ -128,14 +124,14 @@ impl ControllerStore {
                 Receipt::Move {
                     volume,
                     target: original,
-                } if original == target => Some(volume),
+                } if target.to_string() == original => Some(volume),
                 _ => None,
             },
         )? {
             return self.find_volume(volume);
         }
 
-        let mut old = self.find_volume(target)?;
+        let mut old = self.find_volume(&target)?;
         if old.worker == Some(node) {
             return Err(StoreError::conflict("the volume is already on that worker"));
         }
@@ -147,8 +143,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        drain::admit(&tx, node)?;
-        failure::admit(&tx, node)?;
+        placement::admit_node(&tx, node)?;
         records::ensure_capacity(
             &tx,
             RETAINED_ON_WORKER,
@@ -177,7 +172,7 @@ impl ControllerStore {
             restore: false,
         });
         old.move_error = None;
-        put_volume(&tx, &old)?;
+        update_volume(&tx, &old)?;
         insert_volume(&tx, &new)?;
         receipts::insert(
             &tx,
@@ -186,7 +181,7 @@ impl ControllerStore {
             request.request_id,
             &Receipt::Move {
                 volume: new.id,
-                target: target.to_owned(),
+                target: target.to_string(),
             },
         )?;
         tx.commit()?;
@@ -194,7 +189,7 @@ impl ControllerStore {
     }
 
     // The worker that holds a moving volume finished uploading it.
-    pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<(), StoreError> {
+    pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<()> {
         let tx = self.connection.write()?;
         let mut volume = find_volume(&tx, None, id)?;
         match &mut volume.moving {
@@ -205,13 +200,13 @@ impl ControllerStore {
             None => return Err(StoreError::conflict("the volume is not moving")),
         }
 
-        put_volume(&tx, &volume)?;
+        update_volume(&tx, &volume)?;
         tx.commit()?;
         Ok(())
     }
 
     // The volume whose data a worker imports for the allocation it holds.
-    pub fn volume_import(&self, source: VolumeId, node: NodeId) -> Result<Volume, StoreError> {
+    pub fn volume_import(&self, source: VolumeId, node: NodeId) -> Result<Volume> {
         let old = self.find_volume(source)?;
         let to = old
             .moving
@@ -227,7 +222,7 @@ impl ControllerStore {
     // Advances every move by what the workers reported: a ready import
     // deletes the old allocation, and a failed one is deleted and gives the
     // old one its name back. Returns the old allocations of finished moves.
-    pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>, StoreError> {
+    pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>> {
         // Every controller tick calls this; a write transaction replicates
         // through the group, so it opens one only while a volume moves.
         if records::list::<Volume>(&self.connection, MOVING, [])?.is_empty() {
@@ -251,7 +246,7 @@ impl ControllerStore {
 
                     reassign_backups(&tx, old.id, new.id)?;
                     old.state = State::Deleting;
-                    put_volume(&tx, &old)?;
+                    update_volume(&tx, &old)?;
                 }
                 (State::Ready, State::Removed | State::Lost) => {
                     if restore {
@@ -261,18 +256,18 @@ impl ControllerStore {
                     reassign_backups(&tx, old.id, new.id)?;
                     old.state = State::Removed;
                     old.moving = None;
-                    put_volume(&tx, &old)?;
+                    update_volume(&tx, &old)?;
                     finished.push(old);
                 }
                 (State::Failed { reason }, _) => {
                     old.move_error = Some(reason.clone());
                     new.state = State::Deleting;
-                    put_volume(&tx, &new)?;
-                    put_volume(&tx, &old)?;
+                    update_volume(&tx, &new)?;
+                    update_volume(&tx, &old)?;
                 }
                 (State::Removed, _) => {
                     old.moving = None;
-                    put_volume(&tx, &old)?;
+                    update_volume(&tx, &old)?;
                     finished.push(old);
                 }
                 _ => {}

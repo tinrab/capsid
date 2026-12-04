@@ -13,25 +13,28 @@ child job starts from the app's package template; building it needs public
 egress, so run it in the test VM.
 """
 
-import argparse
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import suite_parser
 from acceptance_network import stop
+from acceptance_process import terminal
+from acceptance_report import Report
 from cli_session import CliSession
-from smoke import prerequisites
-from test_functions import start_cluster
-from test_templates import terminal
+from cluster_fixture import start_cluster
+from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
-PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+sys.path.insert(0, str(REPO / "sdk/python"))
+
+from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 SITE = """
 import http.server
@@ -195,12 +198,8 @@ def get(url):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument(
         "--cluster",
         action="store_true",
@@ -213,11 +212,10 @@ def main():
     )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="cwb", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="cwb", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -225,15 +223,13 @@ def main():
         args.diagnostic_unjailed,
         args.assets.resolve(),
     )
-    checks = []
-    report = {"ok": False, "checks": checks, "image": args.image}
+    report = Report(output, capsid=session.capsid, image=args.image)
     project = root / "project"
     workers = []
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def write_site(version):
         (project / "site_app.py").write_text(SITE.format(version=version))
@@ -289,7 +285,7 @@ def main():
             )
             session.wait(lambda: "site-serve" not in workloads(), 120)
             check("the service is gone after app.run() exits")
-            report["ok"] = True
+            report.succeed()
             return 0
 
         started = time.monotonic()
@@ -343,16 +339,16 @@ def main():
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         check("no endpoint outlives the suite")
-        report["ok"] = True
+        report.succeed()
     finally:
         for worker in workers:
             stop(worker)
         session.stop_daemon()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        if report["ok"]:
+        report.save()
+        if report.passed:
             shutil.rmtree(root)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

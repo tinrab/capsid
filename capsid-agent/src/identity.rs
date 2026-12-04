@@ -1,22 +1,27 @@
-use std::{
-    collections::BTreeSet,
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+use std::{collections::BTreeSet, fs::File, io, path::Path};
 
-use capsid_guest::{Error, Result, files::write_atomic};
-use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF};
+use capsid_guest::{
+    Error, Result,
+    files::{self, IgnoreNotFound, write_atomic},
+};
+use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
     fs::{Mode, OFlags, ResolveFlags},
     io::Errno,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::platform;
 
 const OWNER_FILE: &str = "owner.json";
+
+const MAX_OWNER_BYTES: u64 = 4096;
+
+const MAX_ACCOUNT_BYTES: u64 = 512 * 1024;
+
+const MAX_SUPPLEMENTARY_GROUPS: usize = 128;
 
 #[derive(Clone)]
 pub(crate) struct Identity {
@@ -25,7 +30,7 @@ pub(crate) struct Identity {
     pub groups: Vec<Gid>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedOwner {
     user: String,
@@ -39,24 +44,7 @@ fn owner_directory() -> Result<OwnedFd> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
-    match rustix::fs::mkdirat(&data, ".capsid-identity", Mode::from_raw_mode(0o700)) {
-        Ok(()) | Err(Errno::EXIST) => {}
-        Err(error) => return Err(error.into()),
-    }
-
-    let root = rustix::fs::openat(
-        &data,
-        ".capsid-identity",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?;
-    let stat = rustix::fs::fstat(&root)?;
-    if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(Error::Corrupt(
-            "launch identity must be private and owned by guest root",
-        ));
-    }
-    Ok(root)
+    files::private_directory_at(&data, platform::IDENTITY_STATE)
 }
 
 pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
@@ -70,33 +58,31 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
 
 pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
     let directory = owner_directory()?;
-    let file = match rustix::fs::openat(
+    let Some(file) = rustix::fs::openat(
         &directory,
         OWNER_FILE,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
         Mode::empty(),
-    ) {
-        Ok(file) => file,
-        Err(Errno::NOENT) => {
-            // Runtimes predating retained identity can still be managed. Read
-            // immutable image accounts, never the host or management accounts.
-            let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
-            return Ok(capsid_file::Owner::create(
-                identity.uid.as_raw(),
-                identity.gid.as_raw(),
-            )?);
-        }
-        Err(error) => return Err(error.into()),
+    )
+    .ignore_not_found()?
+    else {
+        // An application that never launched on this disk left no identity.
+        // Read the immutable image accounts, never the host or management ones.
+        let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
+        return Ok(capsid_file::Owner::create(
+            identity.uid.as_raw(),
+            identity.gid.as_raw(),
+        )?);
     };
     let stat = rustix::fs::fstat(&file)?;
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
         || stat.st_uid != 0
-        || stat.st_size > 4096
     {
         return Err(Error::Corrupt("invalid retained application identity"));
     }
 
-    let saved: SavedOwner = serde_json::from_reader(File::from(file).take(4097))?;
+    let saved: SavedOwner =
+        serde_json::from_slice(&read_bounded(File::from(file), MAX_OWNER_BYTES)?)?;
     if saved.user != user {
         return Err(Error::Conflict(
             "retained identity differs from the original application user",
@@ -120,10 +106,7 @@ impl ApplicationRoot {
     }
 
     fn etc(&self) -> Result<OwnedFd> {
-        match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
+        files::ensure_directory_at(&self.0, "etc", 0o755)?;
         self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)
     }
 
@@ -172,21 +155,17 @@ impl ApplicationRoot {
     }
 
     fn account_file(&self, path: &str) -> Result<String> {
-        let mut file = match self.file(path) {
+        let file = match self.file(path) {
             Ok(file) => file,
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(String::new());
             }
             Err(error) => return Err(error),
         };
-        let mut text = String::new();
-        (&mut file).take(512 * 1024 + 1).read_to_string(&mut text)?;
-        if text.len() > 512 * 1024 || text.contains('\0') {
-            return Err(Error::Corrupt(
-                "image account file is invalid or exceeds 512 KiB",
-            ));
-        }
-        Ok(text)
+        String::from_utf8(read_bounded(file, MAX_ACCOUNT_BYTES)?)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+            .ok_or(Error::Corrupt("image account file is invalid"))
     }
 
     pub(crate) fn resolve(&self, user: &str) -> Result<Identity> {
@@ -255,7 +234,7 @@ impl ApplicationRoot {
             None => entry.as_ref().map_or(0, |(_, _, gid)| *gid),
         };
         supplementary.remove(&gid);
-        if supplementary.len() > 128 {
+        if supplementary.len() > MAX_SUPPLEMENTARY_GROUPS {
             return Err(Error::Invalid(
                 "image user exceeds 128 supplementary groups",
             ));

@@ -16,10 +16,7 @@ include.workspace = true
 base64.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true
-capsid-oci-spec = { workspace = true, default-features = false, features = [
-    "image",
-    "distribution",
-] }
+capsid-oci-spec = { workspace = true, features = ["image", "distribution"] }
 capsid-protocol.workspace = true
 futures-util.workspace = true
 http-auth.workspace = true

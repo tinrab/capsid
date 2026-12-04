@@ -6,8 +6,8 @@ import subprocess
 import time
 import uuid
 
+from proxy_fixture import end
 from restricted_ownership import live
-from test_egress_proxy import end
 
 
 def run(session, root, report, instance, execution_state, peer_path, action, replace):
@@ -32,7 +32,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
     arguments = (
         ["stop", instance["id"], "--request-id", request]
         if action == "stop"
-        else ["workload", "rm", workload, "--request-id", request, "--json"]
+        else ["--json", "workload", "rm", workload, "--request-id", request]
     )
     for name in ("broker-stall-open", "broker-stall-closed"):
         (root / name).unlink(missing_ok=True)
@@ -137,9 +137,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
     session.wait(lambda: not any(live(process) for process in owned), timeout=15)
     if action == "remove":
         session.wait(
-            lambda: all(
-                value["id"] != workload for value in command("workload", "ls", "--json")
-            ),
+            lambda: all(value["id"] != workload for value in command("workload", "ls")),
             timeout=30,
         )
     after = session.wait(

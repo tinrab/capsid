@@ -8,24 +8,22 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import traceback
 import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, REPO, suite_parser
 from acceptance_http import unused_port
-from acceptance_network import command
-from acceptance_process import process
+from acceptance_network import POSTGRES, command, host_namespace, namespaced
+from acceptance_process import kill, process
+from acceptance_report import Report
 from cli_session import CliSession
 from guest_images import digest
 
-REPO = Path(__file__).resolve().parent.parent
-POSTGRES = "sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
-
 
 def lab(args):
-    original = os.environ.get("CAPSID_PRIVATE_HOST_NETNS")
+    original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("private-network acceptance requires a disposable namespace")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -33,40 +31,20 @@ def lab(args):
     session = CliSession(
         args.capsid, root, args.report_dir, not args.jailed, args.assets
     )
-    report = {
-        "schema_version": 1,
-        "result": "failed",
-        "checks": [],
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "probe_sha256": digest(REPO / "guest/private-network.rs"),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "postgres_manifest": POSTGRES,
-        "jailed": args.jailed,
-        "state_root": str(root),
-    }
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        probe_sha256=digest(REPO / "guest/private-network.rs"),
+        guest_assets=json.loads(args.assets.read_bytes()),
+        postgres_manifest=POSTGRES,
+        jailed=args.jailed,
+        state_root=str(root),
+    )
     identities, clean = [], False
-
-    def checked(label):
-        report["checks"].append(label)
-        print("PASS:", label, flush=True)
+    checked = report.checked
 
     def cli(*argv):
-        result = subprocess.run(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                *map(str, argv),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=session.environment,
-        )
-        if result.returncode:
-            raise AssertionError(f"capsid {argv}: {result.stdout}\n{result.stderr}")
-        return result.stdout
+        return session.command(*argv, timeout=300)
 
     def ready(name):
         def inspect():
@@ -128,9 +106,22 @@ def lab(args):
         session.start()
         assert "private_networks" in session.json("node", "inspect")["capabilities"]
         request = str(uuid.uuid4())
-        network = json.loads(
-            cli(
-                "--json",
+        network = session.json(
+            "network",
+            "create",
+            "app",
+            "--service",
+            "db:5432",
+            "--service",
+            "db:5433",
+            "--service",
+            "web:8080",
+            "--request-id",
+            request,
+            timeout=300,
+        )
+        assert (
+            session.json(
                 "network",
                 "create",
                 "app",
@@ -142,39 +133,20 @@ def lab(args):
                 "web:8080",
                 "--request-id",
                 request,
-            )
-        )
-        assert (
-            json.loads(
-                cli(
-                    "--json",
-                    "network",
-                    "create",
-                    "app",
-                    "--service",
-                    "db:5432",
-                    "--service",
-                    "db:5433",
-                    "--service",
-                    "web:8080",
-                    "--request-id",
-                    request,
-                )
+                timeout=300,
             )
             == network
         )
-        assert json.loads(cli("--json", "network", "inspect", "app")) == {
+        assert session.json("network", "inspect", "app", timeout=300) == {
             "network": network,
             "members": [],
         }
-        assert json.loads(cli("--json", "network", "ls")) == [network]
+        assert session.json("network", "ls", timeout=300) == [network]
         vip = network["services"][0]["address"]
         checked("network_catalogue_and_create_replay")
         cli("image", "import", args.layout, "--name", "api")
         cli("image", "import", args.postgres_layout, "--name", "postgres")
         if args.fault_injection:
-            from test_egress_faults import kill
-
             faults = root / "faults"
             faults.mkdir(mode=0o700)
             for point in (
@@ -566,7 +538,7 @@ def lab(args):
         checked(
             "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
         )
-        members = json.loads(cli("--json", "network", "inspect", "app"))["members"]
+        members = session.json("network", "inspect", "app", timeout=300)["members"]
         assert any(m["instance"] == api["id"] and m["active"] for m in members)
         assert any(m["instance"] == restarted["id"] and m["ready"] for m in members)
         caller = next(m for m in members if m["instance"] == api["id"])
@@ -629,16 +601,16 @@ def lab(args):
         )
         manifest.write_text(definition)
         deployment = str(uuid.uuid4())
-        first = json.loads(
-            cli("deploy", manifest, "--json", "--request-id", deployment)
+        first = session.json(
+            "deploy", manifest, "--request-id", deployment, timeout=300
         )
-        repeated = json.loads(
-            cli("deploy", manifest, "--json", "--request-id", deployment)
+        repeated = session.json(
+            "deploy", manifest, "--request-id", deployment, timeout=300
         )
         assert repeated["workload"]["id"] == first["workload"]["id"]
 
         def declared():
-            value = json.loads(cli("--json", "workload", "inspect", "private-client"))
+            value = session.json("workload", "inspect", "private-client", timeout=300)
             instance = value["instance"]
             return (
                 instance
@@ -651,7 +623,7 @@ def lab(args):
         assert probe("api", "http", "web:8080") == "capsid-private\n"
         # Change the template to replace a replica through normal reconciliation.
         manifest.write_text(definition.replace("memory_mib = 256", "memory_mib = 257"))
-        cli("deploy", manifest, "--json")
+        cli("--json", "deploy", manifest)
         replacement_client = session.wait(
             lambda: (
                 value
@@ -674,7 +646,7 @@ def lab(args):
                 'entrypoint = "/app/private-network"\nargv = ["query", "db:5432"]',
             )
         )
-        cli("deploy", manifest, "--json")
+        cli("--json", "deploy", manifest)
         finished = session.json("workload", "wait", "private-client")
         assert finished["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-client")
@@ -729,33 +701,22 @@ def lab(args):
                     session.command("rm", instance["id"])
         finally:
             session.stop_daemon()
-            mode = "jailed" if args.jailed else "diagnostic"
-            report["result"] = f"{mode}_pass" if clean else "failed"
-            (args.report_dir / "report.json").write_text(
-                json.dumps(report, indent=2) + "\n"
-            )
+            if clean:
+                report.succeed(diagnostic=not args.jailed)
+            report.save()
             if clean:
                 shutil.rmtree(root)
     print(f"PASS: {len(report['checks'])} private-network checks", flush=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets",
-        type=Path,
-        default=REPO / "fixtures/builder/builder.json",
+    parser = suite_parser(
+        __doc__,
+        "capsid",
+        "assets",
+        layout=PRIVATE_LAYOUT,
+        postgres_layout=POSTGRES_LAYOUT,
     )
-    parser.add_argument(
-        "--layout", type=Path, default=REPO / "fixtures/oci/private-network"
-    )
-    parser.add_argument(
-        "--postgres-layout",
-        type=Path,
-        default=REPO / "fixtures/oci/postgres",
-    )
-    parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument(
         "--fault-injection",
         action="store_true",
@@ -772,38 +733,33 @@ def main():
     if args.jailed and os.geteuid() != 0:
         parser.error("--jailed needs real root, as in the test VM")
     if not args.inside:
-        return subprocess.run(
+        argv, env = namespaced(
+            __file__,
             [
-                "unshare",
-                *([] if args.jailed else ["--user", "--map-root-user"]),
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
                 "--inside",
                 "--capsid",
-                str(args.capsid.resolve()),
+                args.capsid.resolve(),
                 "--assets",
-                str(args.assets.resolve()),
+                args.assets.resolve(),
                 "--layout",
-                str(args.layout.resolve()),
+                args.layout.resolve(),
                 "--postgres-layout",
-                str(args.postgres_layout.resolve()),
+                args.postgres_layout.resolve(),
                 "--report-dir",
-                str(args.report_dir),
+                args.report_dir,
                 *(["--fault-injection"] if args.fault_injection else []),
                 *(["--jailed"] if args.jailed else []),
             ],
-            env=dict(
-                os.environ, CAPSID_PRIVATE_HOST_NETNS=os.readlink("/proc/self/ns/net")
-            ),
-        ).returncode
+            map_root=not args.jailed,
+        )
+        return subprocess.run(argv, env=env).returncode
     lab(args)
     return 0
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
-        sys.exit(1)
+        raise SystemExit(1) from None

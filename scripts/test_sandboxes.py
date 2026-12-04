@@ -10,21 +10,21 @@ With `--cluster`, sandboxes also fork onto the other worker, move there and
 back, and move off a draining worker.
 """
 
-import argparse
 import contextlib
-import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import suite_parser
 from acceptance_network import stop
+from acceptance_process import terminal, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
-from smoke import prerequisites
-from test_functions import start_cluster
-from test_templates import terminal
+from cluster_fixture import start_cluster
+from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
@@ -191,9 +191,8 @@ def cluster(
     checkpoint.remove()
     box.remove()
     copy = root / "checkpoints" / checkpoint.id
-    deadline = time.monotonic() + 30
-    while copy.exists() and time.monotonic() < deadline:
-        time.sleep(0.5)
+    with contextlib.suppress(TimeoutError):
+        wait_until(lambda: not copy.exists(), 30, 0.5)
     check(
         "removing the checkpoint removes the copy on the controller", not copy.exists()
     )
@@ -227,9 +226,12 @@ def cluster(
         cli=cli,
     )
     started = time.monotonic()
-    while short.inspect()["observed"]["kind"] == "running":
-        assert time.monotonic() - started < 60, "lifetime did not stop the sandbox"
-        time.sleep(0.5)
+    wait_until(
+        lambda: short.inspect()["observed"]["kind"] != "running",
+        60,
+        0.5,
+        description="a lifetime stopping the sandbox",
+    )
     report["cluster_lifetime_seconds"] = round(time.monotonic() - started, 3)
     check(
         "a lifetime stops a sandbox on a worker",
@@ -239,12 +241,8 @@ def cluster(
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--image", default="docker.io/library/python:3.13-slim")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument("--image", default=capsid.options.DEFAULT_IMAGE)
     parser.add_argument(
         "--cluster",
         action="store_true",
@@ -252,11 +250,10 @@ def main():
     )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="csb", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="csb", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -264,14 +261,12 @@ def main():
         args.diagnostic_unjailed,
         args.assets.resolve(),
     )
-    checks = []
-    report = {"ok": False, "checks": checks, "image": args.image}
+    report = Report(output, capsid=session.capsid, image=args.image)
     workers = []
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     try:
         session.start()
@@ -304,7 +299,7 @@ def main():
             session.wait(lambda: session.json("ps") == [], 120)
             session.wait(lambda: terminal(root), 60)
             check("no sandbox outlives the suite")
-            report["ok"] = True
+            report.succeed()
             return 0
 
         def create(**options):
@@ -402,7 +397,7 @@ def main():
             "files written into a sandbox read back the same",
             box.read("/root/data/blob.bin") == bytes(range(256)) * 64,
         )
-        with tempfile.TemporaryDirectory() as folder:
+        with scratch.TemporaryDirectory() as folder:
             local = Path(folder)
             (local / "tree/inner").mkdir(parents=True)
             (local / "tree/inner/a.txt").write_text("a")
@@ -418,7 +413,7 @@ def main():
             )
 
         started = time.monotonic()
-        for index in range(300):
+        for _ in range(300):
             box.exec("true", check=True)
         report["many_commands_seconds"] = round(time.monotonic() - started, 3)
         check("a sandbox runs more commands than the guest retains")
@@ -485,9 +480,12 @@ def main():
 
         short = create(name="short", lifetime=5)
         started = time.monotonic()
-        while short.inspect()["observed"]["kind"] == "running":
-            assert time.monotonic() - started < 60, "lifetime did not stop the sandbox"
-            time.sleep(0.5)
+        wait_until(
+            lambda: short.inspect()["observed"]["kind"] != "running",
+            60,
+            0.5,
+            description="a lifetime stopping the sandbox",
+        )
         report["lifetime_seconds"] = round(time.monotonic() - started, 3)
         check(
             "a lifetime stops a forgotten sandbox",
@@ -498,16 +496,16 @@ def main():
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         check("no sandbox outlives the suite")
-        report["ok"] = True
+        report.succeed()
     finally:
         for worker in workers:
             stop(worker)
         session.stop_daemon()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        if report["ok"]:
+        report.save()
+        if report.passed:
             shutil.rmtree(root)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

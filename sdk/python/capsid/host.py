@@ -9,6 +9,7 @@ network API with a token.
 
 import json
 import os
+from typing import Any
 
 # `subprocess` and `shutil` are imported where they are used: sandboxes import
 # this module through `capsid.app` and never run the CLI.
@@ -17,7 +18,7 @@ import os
 class CliError(Exception):
     """A `capsid` command that exited with a failure status."""
 
-    def __init__(self, argv, status, stderr):
+    def __init__(self, argv: list[str], status: int, stderr: str) -> None:
         message = stderr.strip().removeprefix("capsid: ") or f"exit status {status}"
         super().__init__(f"capsid {' '.join(argv)}: {message}")
         self.argv = argv
@@ -29,8 +30,13 @@ class Cli:
     """One `capsid` binary and the daemon it reaches."""
 
     def __init__(
-        self, binary=None, socket=None, context=None, credentials=None, project=None
-    ):
+        self,
+        binary: str | None = None,
+        socket: str | os.PathLike[str] | None = None,
+        context: str | None = None,
+        credentials: str | os.PathLike[str] | None = None,
+        project: str | None = None,
+    ) -> None:
         import shutil
 
         if credentials is not None and (socket is not None or context is not None):
@@ -59,7 +65,7 @@ class Cli:
             return None
         return {**os.environ, "CAPSID_CREDENTIALS": self.credentials}
 
-    def output(self, *argv, timeout=None):
+    def output(self, *argv: object, timeout: float | None = None) -> bytes:
         """Run a command and return its standard output as bytes."""
         import subprocess
 
@@ -78,11 +84,11 @@ class Cli:
             )
         return result.stdout
 
-    def json(self, *argv, timeout=None):
+    def json(self, *argv: object, timeout: float | None = None) -> Any:
         """Run a command and parse its `--json` output."""
         return json.loads(self.output(*argv, timeout=timeout) or b"null")
 
-    def stream(self, *argv, timeout=None):
+    def stream(self, *argv: object, timeout: float | None = None) -> tuple[int, str]:
         """Run a command with its standard output on this process's, and return its status.
 
         The application output of `capsid run` and `capsid logs --follow` arrives

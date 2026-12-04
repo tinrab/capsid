@@ -12,7 +12,7 @@ use std::{
 use capsid_guest::transport::Transport;
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
-    ErrorReport,
+    AttemptId, ErrorReport,
     builder::{
         Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
         PREPARER, Report, Resolution, VERSION,
@@ -22,92 +22,135 @@ use capsid_protocol::{
     ports, read_frame, write_frame,
 };
 use clap::Parser;
-use thiserror::Error;
 
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Error)]
-enum BuilderError {
+const OCI_LAYOUT: &str = "/work/oci";
+
+const OCI_IMAGE: &str = "/work/oci:capsid";
+
+const ROOTFS: &str = "/work/rootfs";
+
+const OUTPUT_DEVICE: &str = "/dev/vdd";
+
+const OUTPUT_SECTORS: &str = "/sys/class/block/vdd/size";
+
+const UMOCI: &str = "/sbin/umoci";
+
+const MKE2FS: &str = "/sbin/mke2fs";
+
+const SECTOR_BYTES: u64 = 512;
+
+const MIB: u64 = 1024 * 1024;
+
+// Inodes beyond the measured file count, for what mke2fs itself creates, such
+// as lost+found.
+const EXTRA_INODES: u64 = 16;
+
+// Room for the ext4 journal and allocation metadata of a small image.
+const JOURNAL_RESERVE: u64 = 16 * MIB;
+
+// One quarter of the data size is left free for directory growth and block
+// allocation slack.
+const SLACK_DIVISOR: u64 = 4;
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
+
     #[error(transparent)]
     Io(#[from] io::Error),
+
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+
     #[error("invalid builder output capacity")]
     Capacity(#[source] ParseIntError),
+
     #[error("{0}")]
     Rejected(&'static str),
+
     #[error(transparent)]
     Guest(#[from] capsid_guest::Error),
+
     #[error("{0}")]
     Tool(String),
 }
+
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Parser)]
 struct Arguments {
     #[arg(long)]
     archive: PathBuf,
+
     #[arg(long)]
     reference: Option<String>,
 }
 
-fn run(arguments: Arguments) -> Result<(), BuilderError> {
-    let Some(attempt) = capsid_guest::boot::kernel_argument(KERNEL_ARGUMENT)? else {
-        return Err(BuilderError::Rejected(
+fn builder_attempt() -> Result<AttemptId> {
+    capsid_guest::boot::kernel_argument(KERNEL_ARGUMENT)?
+        .ok_or(Error::Rejected(
             "capsid-builder can run only inside its managed builder guest",
-        ));
-    };
-    if !fs::metadata("/dev/vdd")?.file_type().is_block_device() {
-        return Err(BuilderError::Rejected(
+        ))?
+        .parse()
+        .map_err(|_| Error::Rejected("invalid builder attempt"))
+}
+
+fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
+    if !fs::metadata(OUTPUT_DEVICE)?.file_type().is_block_device() {
+        return Err(Error::Rejected(
             "builder output is not its assigned block device",
         ));
     }
 
     let limits = ImageLimits::default();
-    if fs::metadata(&arguments.archive)?.len() > limits.source_bytes {
-        return Err(BuilderError::Rejected(
-            "OCI archive exceeds source byte limit",
-        ));
-    }
-
-    let layout = Path::new("/work/oci");
-    unpack_transport(File::open(&arguments.archive)?, layout, &limits)?;
-    let image = VerifiedImage::load(layout, arguments.reference.as_deref(), &limits)?;
+    let image = unpack(arguments, &limits)?;
     let resolution = Resolution {
         version: VERSION,
         attempt,
         manifest: image.manifest.clone(),
         defaults: image.defaults.clone(),
     };
-    let action = decide(&resolution)?;
-    if matches!(action, Action::Reuse) {
-        return report(resolution, Outcome::Reused);
+    let outcome = match decide(&resolution)? {
+        Action::Reuse => Outcome::Reused,
+        Action::Materialize => materialize(&image, &limits)?,
+    };
+    report(resolution, outcome)
+}
+
+fn unpack(arguments: &Arguments, limits: &ImageLimits) -> Result<VerifiedImage> {
+    if fs::metadata(&arguments.archive)?.len() > limits.source_bytes {
+        return Err(Error::Rejected("OCI archive exceeds source byte limit"));
     }
 
-    image.select_for_unpack(layout)?;
+    let layout = Path::new(OCI_LAYOUT);
+    unpack_transport(File::open(&arguments.archive)?, layout, limits)?;
+    Ok(VerifiedImage::load(
+        layout,
+        arguments.reference.as_deref(),
+        limits,
+    )?)
+}
+
+fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
+    image.select_for_unpack(Path::new(OCI_LAYOUT))?;
     // Runtime bundle generation resolves users during conversion. Only materialize
     // files here; the application guest owns identity resolution at launch.
     println!("{}", console::BUILDER_MATERIALIZING);
-    status(Command::new("/sbin/umoci").args([
-        "raw",
-        "unpack",
-        "--image",
-        "/work/oci:capsid",
-        "/work/rootfs",
-    ]))?;
-    let root = Path::new("/work/rootfs");
-    let (count, data_bytes) = measure_tree(root, limits.files)?;
-    let capacity = fs::read_to_string("/sys/class/block/vdd/size")?
+    status(Command::new(UMOCI).args(["raw", "unpack", "--image", OCI_IMAGE, ROOTFS]))?;
+    let (count, data_bytes) = measure_tree(Path::new(ROOTFS), limits.files)?;
+    let capacity = fs::read_to_string(OUTPUT_SECTORS)?
         .trim()
         .parse::<u64>()
-        .map_err(BuilderError::Capacity)?
-        .checked_mul(512)
-        .ok_or(BuilderError::Rejected("builder output capacity overflow"))?;
+        .map_err(Error::Capacity)?
+        .checked_mul(SECTOR_BYTES)
+        .ok_or(Error::Rejected("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
-    status(Command::new("/sbin/mke2fs").args([
+    status(Command::new(MKE2FS).args([
         "-q",
         "-F",
         "-t",
@@ -115,25 +158,22 @@ fn run(arguments: Arguments) -> Result<(), BuilderError> {
         "-b",
         &BLOCK_SIZE.to_string(),
         "-N",
-        &(count + 16).to_string(),
+        &(count + EXTRA_INODES).to_string(),
         "-E",
         "lazy_itable_init=0,lazy_journal_init=0",
         "-d",
-        "/work/rootfs",
-        "/dev/vdd",
+        ROOTFS,
+        OUTPUT_DEVICE,
         &(output_bytes / BLOCK_SIZE).to_string(),
     ]))?;
-    File::open("/dev/vdd")?.sync_all()?;
-    report(
-        resolution,
-        Outcome::Materialized {
-            output_bytes,
-            files: count,
-        },
-    )
+    File::open(OUTPUT_DEVICE)?.sync_all()?;
+    Ok(Outcome::Materialized {
+        output_bytes,
+        files: count,
+    })
 }
 
-fn report(resolution: Resolution, outcome: Outcome) -> Result<(), BuilderError> {
+fn report(resolution: Resolution, outcome: Outcome) -> Result<()> {
     let result = Report {
         resolution,
         outcome,
@@ -147,11 +187,11 @@ fn report(resolution: Resolution, outcome: Outcome) -> Result<(), BuilderError> 
     Ok(())
 }
 
-fn decide(resolution: &Resolution) -> Result<Action, BuilderError> {
+fn decide(resolution: &Resolution) -> Result<Action> {
     let listener = Transport::Vsock.listen(ports::BUILDER)?;
     let mut stream = listener
         .accept_within(DECISION_TIMEOUT)?
-        .ok_or(BuilderError::Rejected(
+        .ok_or(Error::Rejected(
             "host did not connect for a builder decision",
         ))?;
     stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
@@ -159,14 +199,14 @@ fn decide(resolution: &Resolution) -> Result<Action, BuilderError> {
     write_frame(&mut stream, resolution)?;
     let decision: Decision = read_frame(&mut stream)?;
     if decision.version != VERSION || decision.attempt != resolution.attempt {
-        return Err(BuilderError::Rejected(
+        return Err(Error::Rejected(
             "builder decision has the wrong version or attempt",
         ));
     }
     Ok(decision.action)
 }
 
-fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64), BuilderError> {
+fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64)> {
     let mut stack = vec![path.to_owned()];
     let mut count = 0;
     let mut bytes = 0u64;
@@ -174,16 +214,14 @@ fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64), BuilderError> {
     while let Some(path) = stack.pop() {
         count += 1;
         if count > limit {
-            return Err(BuilderError::Rejected(
-                "materialized file count limit exceeded",
-            ));
+            return Err(Error::Rejected("materialized file count limit exceeded"));
         }
 
         let metadata = fs::symlink_metadata(&path)?;
         if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
             bytes = bytes
                 .checked_add(metadata.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE)
-                .ok_or(BuilderError::Rejected("materialized size overflow"))?;
+                .ok_or(Error::Rejected("materialized size overflow"))?;
         }
         if metadata.is_dir() {
             for entry in fs::read_dir(path)? {
@@ -194,31 +232,31 @@ fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64), BuilderError> {
     Ok((count, bytes))
 }
 
-fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64, BuilderError> {
+fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64> {
     // Reserve directory/inode space, a journal, and free blocks for materialization.
     let bytes = files
         .checked_mul(BLOCK_SIZE)
         .and_then(|metadata| data_bytes.checked_add(metadata))
-        .and_then(|bytes| bytes.checked_add(bytes / 4))
-        .and_then(|bytes| bytes.checked_add(16 * 1024 * 1024))
-        .and_then(|bytes| bytes.checked_add(1024 * 1024 - 1))
-        .map(|bytes| (bytes / (1024 * 1024) * 1024 * 1024).max(MIN_OUTPUT_MIB * 1024 * 1024))
-        .ok_or(BuilderError::Rejected("materialized size overflow"))?;
+        .and_then(|bytes| bytes.checked_add(bytes / SLACK_DIVISOR))
+        .and_then(|bytes| bytes.checked_add(JOURNAL_RESERVE))
+        .and_then(|bytes| bytes.checked_add(MIB - 1))
+        .map(|bytes| (bytes / MIB * MIB).max(MIN_OUTPUT_MIB * MIB))
+        .ok_or(Error::Rejected("materialized size overflow"))?;
     if bytes > capacity {
-        return Err(BuilderError::Rejected(
+        return Err(Error::Rejected(
             "materialized filesystem exceeds output disk limit",
         ));
     }
     Ok(bytes)
 }
 
-fn status(command: &mut Command) -> Result<(), BuilderError> {
+fn status(command: &mut Command) -> Result<()> {
     const STDERR_LIMIT: usize = 4096;
     let mut child = command.stderr(Stdio::piped()).spawn()?;
     let mut stderr = child
         .stderr
         .take()
-        .ok_or(BuilderError::Rejected("missing tool stderr"))?;
+        .ok_or(Error::Rejected("missing tool stderr"))?;
     let mut tail = Vec::with_capacity(2 * STDERR_LIMIT);
     let mut buffer = [0u8; STDERR_LIMIT];
     loop {
@@ -248,7 +286,7 @@ fn status(command: &mut Command) -> Result<(), BuilderError> {
     }
 
     if !status.success() {
-        return Err(BuilderError::Tool(format!(
+        return Err(Error::Tool(format!(
             "{} failed: {status}{}",
             command.get_program().to_string_lossy(),
             if detail.is_empty() {
@@ -262,28 +300,33 @@ fn status(command: &mut Command) -> Result<(), BuilderError> {
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let arguments = Arguments::parse();
+    let attempt = match builder_attempt() {
+        Ok(attempt) => attempt,
         Err(error) => {
-            let failure = match &error {
-                BuilderError::Image(error) => ImageFailure::new(error.category(), error.report()),
-                BuilderError::Io(error) | BuilderError::Guest(capsid_guest::Error::Io(error)) => {
-                    ImageFailure::from_io(error, FailureCategory::ConversionFailed)
-                }
-                error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
-            };
-            if let Ok(Some(attempt)) = capsid_guest::boot::kernel_argument(KERNEL_ARGUMENT)
-                && let Ok(report) = serde_json::to_string(&FailureReport {
-                    version: VERSION,
-                    attempt,
-                    failure,
-                })
-            {
-                eprintln!("{}{report}", console::BUILDER_FAILURE);
-            }
-            ExitCode::FAILURE
+            // Without an attempt the host cannot match a failure report to a build.
+            eprintln!("capsid-builder failed: {}", error.report());
+            return ExitCode::FAILURE;
         }
+    };
+    let Err(error) = run(attempt, &arguments) else {
+        return ExitCode::SUCCESS;
+    };
+    let failure = match &error {
+        Error::Image(error) => ImageFailure::new(error.category(), error.report()),
+        Error::Io(error) | Error::Guest(capsid_guest::Error::Io(error)) => {
+            ImageFailure::from_io(error, FailureCategory::ConversionFailed)
+        }
+        error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
+    };
+    if let Ok(report) = serde_json::to_string(&FailureReport {
+        version: VERSION,
+        attempt,
+        failure,
+    }) {
+        eprintln!("{}{report}", console::BUILDER_FAILURE);
     }
+    ExitCode::FAILURE
 }
 
 #[cfg(test)]
@@ -307,13 +350,12 @@ mod tests {
     }
 
     #[test]
-    fn test_successful_tool_with_stderr_does_not_become_a_failure() -> Result<(), BuilderError> {
+    fn test_successful_tool_with_stderr_does_not_become_a_failure() -> Result<()> {
         status(Command::new("/bin/sh").args(["-c", "printf 'tool warning\\n' >&2"]))
     }
 
     #[test]
-    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow()
-    -> Result<(), BuilderError> {
+    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> Result<()> {
         let capacity = 512 * 1024 * 1024;
         assert_eq!(
             filesystem_size(20, 2 * 1024 * 1024, capacity)?,

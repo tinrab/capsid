@@ -1,4 +1,5 @@
 use capsid_authority::Transaction;
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, JobRunId, ObservedState,
     job::{
@@ -11,11 +12,9 @@ use capsid_model::{
 use rusqlite::params;
 
 use crate::controller::{
-    job_groups::{
-        ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
-        save, workloads,
-    },
-    jobs,
+    ControllerStore,
+    job_groups::{Membership, members, membership, next_order, update_group},
+    jobs, workloads,
 };
 
 pub struct Observation {
@@ -63,7 +62,7 @@ fn observe_member(
     tx: &Transaction<'_>,
     observation: &Observation,
     now: &BootTime,
-) -> Result<Option<Eligible>, StoreError> {
+) -> Result<Option<Eligible>> {
     let Some(mut member) = membership(tx, observation.member.workload)? else {
         return Ok(None);
     };
@@ -126,11 +125,11 @@ fn observe_member(
     )
 }
 
-fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<(), StoreError> {
+fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<()> {
     if matches!(run.state, JobState::Retrying { .. }) {
         let order = next_order(tx)?;
         tx.execute(REQUEUE, params![order, member.workload])?;
-        member.queue_order = ordinal(order)?;
+        member.queue_order = records::unsigned(order)?;
     }
 
     tx.execute(RELEASE, [member.workload])?;
@@ -139,11 +138,7 @@ fn release(tx: &Transaction<'_>, member: &mut Membership, run: &Run) -> Result<(
     Ok(())
 }
 
-fn dispatch(
-    tx: &Transaction<'_>,
-    groups: &mut [Group],
-    mut eligible: Vec<Eligible>,
-) -> Result<(), StoreError> {
+fn dispatch(tx: &Transaction<'_>, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
     eligible.sort_by_key(|candidate| candidate.member.queue_order);
     let mut last: u64 = groups
         .iter()
@@ -175,19 +170,16 @@ fn dispatch(
             break;
         };
         let Eligible { member, run } = eligible.remove(candidate);
-        last = last
-            .checked_add(1)
-            .filter(|value| *value <= i64::MAX as u64)
-            .ok_or_else(|| StoreError::conflict("group dispatch order exhausted"))?;
-        let order = i64::try_from(last).map_err(|_| StoreError::corrupt("group dispatch order"))?;
+        last = records::next_sequence(last, "group dispatch order")?;
+        let order = records::signed(last)?;
         tx.execute(ADMIT, params![run, order, member.workload])?;
         groups[group].last_dispatch = last;
-        save(tx, &groups[group])?;
+        update_group(tx, &groups[group])?;
     }
     Ok(())
 }
 
-fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<(), StoreError> {
+fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
     for member in &members(tx, Some(group.id))? {
@@ -209,7 +201,7 @@ fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<(), StoreError> {
     };
     if let Some(next) = next {
         group.state = next;
-        save(tx, group)?;
+        update_group(tx, group)?;
     }
     Ok(())
 }
@@ -219,7 +211,7 @@ impl ControllerStore {
         &mut self,
         observations: &[Observation],
         now: &BootTime,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut groups: Vec<Group> = records::list(&tx, LIVE_GROUPS, [])?;
         let mut eligible = Vec::new();

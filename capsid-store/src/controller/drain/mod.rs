@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     drain::{self, Blocker, Mode, Phase, Policy},
@@ -9,10 +10,9 @@ use capsid_model::{
 use capsid_protocol::reason;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::controller::{
-    ControllerStore, StoreError,
+use crate::{
+    controller::{ControllerStore, failure, relocations},
     receipts::{self, RequestKind},
-    records, relocations,
 };
 
 struct Drain {
@@ -23,7 +23,7 @@ struct Drain {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Mutation {
-    Drain { node: NodeId, timeout_seconds: u32 },
+    Drain { node: NodeId, timeout_ms: u64 },
     Resume { node: NodeId },
 }
 
@@ -41,7 +41,7 @@ const LAUNCH_OWNER: &str = "
     JOIN instances i ON i.creation_request = l.request
     WHERE i.id = ?1";
 
-pub fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>, StoreError> {
+pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>> {
     records::get(
         connection,
         "SELECT record FROM node_policies WHERE node = ?1",
@@ -49,7 +49,7 @@ pub fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>, S
     )
 }
 
-pub fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migration>, StoreError> {
+pub(crate) fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migration>> {
     Ok(policy(connection, node)?
         .filter(|p| matches!(p.mode, Mode::Draining { .. }))
         .map(|p| Migration {
@@ -58,7 +58,7 @@ pub fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migratio
         }))
 }
 
-pub fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
+pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<()> {
     if draining(connection, node)?.is_some() {
         return Err(StoreError::busy(
             "worker is draining; resume scheduling before assigning new execution or storage",
@@ -74,7 +74,7 @@ impl ControllerStore {
         request: RequestId,
         input: Mutation,
         now: UnixMillis,
-    ) -> Result<drain::Inspection, StoreError> {
+    ) -> Result<drain::Inspection> {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -85,16 +85,14 @@ impl ControllerStore {
         )?;
         if replayed.is_none() {
             let mode = match &input {
-                Mutation::Drain {
-                    timeout_seconds, ..
-                } => {
-                    if !(1..=86400).contains(timeout_seconds) {
+                Mutation::Drain { timeout_ms, .. } => {
+                    if !(1000..=86_400_000).contains(timeout_ms) {
                         return Err(StoreError::invalid(
-                            "drain timeout must be 1..86400 seconds",
+                            "drain timeout must be 1000..86400000 ms",
                         ));
                     }
                     Mode::Draining {
-                        deadline_ms: now.after(u64::from(*timeout_seconds) * 1000).as_ms(),
+                        deadline: now.after(*timeout_ms),
                     }
                 }
                 Mutation::Resume { .. } => Mode::Enabled,
@@ -119,13 +117,13 @@ impl ControllerStore {
         node: NodeId,
         request: drain::DrainRequest,
         now: UnixMillis,
-    ) -> Result<drain::Inspection, StoreError> {
+    ) -> Result<drain::Inspection> {
         self.put_node_policy(
             node,
             request.request_id,
             Mutation::Drain {
                 node,
-                timeout_seconds: request.timeout_seconds,
+                timeout_ms: request.timeout_ms,
             },
             now,
         )
@@ -136,12 +134,12 @@ impl ControllerStore {
         node: NodeId,
         request: RequestId,
         now: UnixMillis,
-    ) -> Result<drain::Inspection, StoreError> {
+    ) -> Result<drain::Inspection> {
         self.put_node_policy(node, request, Mutation::Resume { node }, now)
     }
 
     // The volumes that draining workers still have to move.
-    pub fn drain_volume_moves(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn drain_volume_moves(&self) -> Result<Vec<Volume>> {
         let mut moves = Vec::new();
         for policy in self.list_node_policies()? {
             if !matches!(policy.mode, Mode::Draining { .. }) {
@@ -159,7 +157,7 @@ impl ControllerStore {
         Ok(moves)
     }
 
-    pub fn list_node_policies(&self) -> Result<Vec<Policy>, StoreError> {
+    pub fn list_node_policies(&self) -> Result<Vec<Policy>> {
         records::list(
             &self.connection,
             "SELECT record FROM node_policies ORDER BY node",
@@ -167,14 +165,10 @@ impl ControllerStore {
         )
     }
 
-    pub fn node_drain(
-        &self,
-        node: NodeId,
-        now: UnixMillis,
-    ) -> Result<drain::Inspection, StoreError> {
+    pub fn node_drain(&self, node: NodeId, now: UnixMillis) -> Result<drain::Inspection> {
         let policy = policy(&self.connection, node)?;
         let Some(Policy {
-            mode: Mode::Draining { deadline_ms },
+            mode: Mode::Draining { deadline },
             request_id,
             ..
         }) = &policy
@@ -194,7 +188,7 @@ impl ControllerStore {
         let blockers = self.drain_blockers(&drain)?;
         let phase = if blockers.is_empty() {
             Phase::Drained
-        } else if now.reached(*deadline_ms) {
+        } else if now >= *deadline {
             Phase::DeadlineExceeded
         } else if blockers.iter().any(Blocker::requires_operator) {
             Phase::Blocked
@@ -210,9 +204,9 @@ impl ControllerStore {
         })
     }
 
-    fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>, StoreError> {
+    fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>> {
         // A lost worker holds nothing that waiting would bring back.
-        if super::failure::lost(&self.connection, drain.node)? {
+        if failure::lost(&self.connection, drain.node)? {
             return Ok(Vec::new());
         }
 
@@ -251,7 +245,7 @@ impl ControllerStore {
         Ok(blockers)
     }
 
-    fn instance_blocker(&self, drain: &Drain, instance: &Instance) -> Result<Blocker, StoreError> {
+    fn instance_blocker(&self, drain: &Drain, instance: &Instance) -> Result<Blocker> {
         if instance.desired == DesiredState::Absent {
             return Ok(Blocker::RemovingInstance {
                 instance: instance.id,
@@ -298,7 +292,7 @@ impl ControllerStore {
         instance: &Instance,
         workload: &Workload,
         launch: RequestId,
-    ) -> Result<Blocker, StoreError> {
+    ) -> Result<Blocker> {
         let revision = self.find_workload_revision(workload.revision)?;
         let mut progressing = workload.state == Lifecycle::Active
             && matches!(revision.spec.placement, Placement::Cluster { .. })

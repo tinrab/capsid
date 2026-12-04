@@ -11,7 +11,7 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, InstanceId,
+    AttemptId, CheckpointId, InstanceId,
     checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
@@ -19,7 +19,6 @@ use capsid_protocol::{ContentDigest, Hasher};
 use capsid_runtime::Purpose;
 pub use capture::{cancel_capture, capture, guest};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
@@ -35,7 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 #[serde(deny_unknown_fields)]
 pub struct CaptureFailure {
     pub version: u32,
-    pub checkpoint: Uuid,
+    pub checkpoint: CheckpointId,
     pub source_resumed: bool,
     pub error: String,
 }
@@ -94,7 +93,7 @@ pub fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub struct CaptureIntent {
     pub version: u32,
-    pub id: Uuid,
+    pub id: CheckpointId,
     pub instance: InstanceId,
     pub source_attempt: AttemptId,
 }
@@ -124,7 +123,7 @@ pub fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> 
     Ok(())
 }
 
-pub fn directory(root: &Path, id: Uuid) -> PathBuf {
+pub fn directory(root: &Path, id: CheckpointId) -> PathBuf {
     root.join("checkpoints").join(id.to_string())
 }
 

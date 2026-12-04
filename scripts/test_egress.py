@@ -18,16 +18,24 @@ import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import available, fetch, unused_port
-from acceptance_network import Namespace, command, ready, serve_dns, serve_http, stop
+from acceptance_network import (
+    Namespace,
+    command,
+    host_namespace,
+    namespaced,
+    ready,
+    serve_dns,
+    serve_http,
+    stop,
+)
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def lab(args):
-    original = os.environ.get("CAPSID_EGRESS_HOST_NETNS")
+    original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError(
             "egress acceptance requires its disposable network namespace"
@@ -51,16 +59,13 @@ def lab(args):
         ),
         default_egress=None,
     )
-    report = {
-        "schema_version": 1,
-        "result": "failed",
-        "checks": [],
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "real_internet_tested": False,
-    }
-    checks, processes = report["checks"], []
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        guest_assets=json.loads(args.assets.read_bytes()),
+        real_internet_tested=False,
+    )
+    checks, processes = report.checks, []
     world, clean = None, False
     try:
         command("ip", "link", "set", "lo", "up")
@@ -133,7 +138,7 @@ def lab(args):
                 response.close()
             for name in ("http.jsonl", "node-http.jsonl"):
                 (args.report_dir / name).unlink()
-            checks.append("denied_destinations_have_live_positive_controls")
+            report.checked("denied_destinations_have_live_positive_controls")
             session.start()
             session.command("image", "import", args.layout, "--name", "hello")
             port = unused_port()
@@ -171,7 +176,7 @@ def lab(args):
             lease_path = status_path.with_name("network.json")
             lease = json.loads(lease_path.read_bytes())
             report["lease"] = lease
-            checks.append(
+            report.checked(
                 "default_public_policy_is_persisted_with_attempt_owned_network_lease"
             )
 
@@ -192,7 +197,7 @@ def lab(args):
                     "-",
                     f"http://{address}:18080/allowed",
                 )
-            checks.append("guest_http_works_by_public_address_and_managed_dns")
+            report.checked("guest_http_works_by_public_address_and_managed_dns")
             query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x06capsid\x04test\x00\x00\x01\x00\x01"
             data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
             output = execute(
@@ -207,7 +212,7 @@ def lab(args):
                 and answer[2:4] == b"\x12\x34"
                 and socket.inet_aton("93.184.216.34") in answer
             ), answer
-            checks.append("guest_dns_tcp_frontend_returns_verified_public_answer")
+            report.checked("guest_dns_tcp_frontend_returns_verified_public_answer")
             report["private_dns_answer"] = execute(
                 "/bin/busybox", "nslookup", "private.capsid.test", "172.30.0.1"
             )
@@ -231,12 +236,12 @@ def lab(args):
                     f"http://{address}:18080/denied",
                     expected=1,
                 )
-            checks.append(
+            report.checked(
                 "private_dns_metadata_node_and_protected_destinations_and_host_dnat_are_denied"
             )
             execute("/bin/busybox", "sh", "-c", "echo published > /tmp/index.html")
             assert fetch(port) == b"published\n"
-            checks.append("publication_and_exec_work_alongside_egress")
+            report.checked("publication_and_exec_work_alongside_egress")
             before = json.loads(status_path.read_bytes())
             session.crash_daemon()
             assert fetch(port) == b"published\n"
@@ -261,7 +266,7 @@ def lab(args):
             assert session.inspect("net")["attempt"] == instance["attempt"]
             changed = ["none" if value == "public" else value for value in launch]
             assert "different" in session.execute(*changed, expected=1).stderr
-            checks.append(
+            report.checked(
                 "daemon_restart_and_retry_preserve_original_network_and_policy"
             )
             session.command(
@@ -300,7 +305,7 @@ def lab(args):
                 "-",
                 "http://public.capsid.test:18080/second",
             )
-            checks.append("concurrent_public_instances_reserve_distinct_uplinks")
+            report.checked("concurrent_public_instances_reserve_distinct_uplinks")
             session.command(
                 "run",
                 "-d",
@@ -343,7 +348,7 @@ def lab(args):
                 "http://93.184.216.34:18080/isolated",
                 expected=1,
             )
-            checks.append("none_policy_omits_nic_and_has_no_public_egress")
+            report.checked("none_policy_omits_nic_and_has_no_public_egress")
             session.command(
                 "run",
                 "-d",
@@ -393,13 +398,13 @@ def lab(args):
             after = session.inspect("orphan")
             assert after["attempt"] == orphan["attempt"]
             assert after["observed"]["kind"] == "unknown"
-            checks.append(
+            report.checked(
                 "supervisor_loss_stops_dns_and_vm_preserves_unknown_outcome_and_does_not_replay_vm"
             )
             session.command("stop", "orphan")
             session.command("rm", "orphan")
             assert not alive(snapshot["runtime"]["process"])
-            checks.append("worker_collects_orphan_network_only_after_vmm_termination")
+            report.checked("worker_collects_orphan_network_only_after_vmm_termination")
             for name in ("isolated", "second", "net"):
                 session.command("stop", name)
                 session.command("rm", name)
@@ -421,7 +426,7 @@ def lab(args):
             assert not any(e["path"] in ("/denied", "/isolated") for e in entries), (
                 entries
             )
-            checks.append(
+            report.checked(
                 "stop_and_removal_release_owned_interfaces_tables_resolvers_and_listener"
             )
             clean = True
@@ -439,11 +444,10 @@ def lab(args):
                     process.stdout.close()
             if world:
                 world.close()
-            report["result"] = "diagnostic_pass" if clean else "failed"
+            if clean:
+                report.succeed(diagnostic=True)
             report["state_root"] = None if clean else str(root)
-            (args.report_dir / "report.json").write_text(
-                json.dumps(report, indent=2) + "\n"
-            )
+            report.save()
             if clean:
                 shutil.rmtree(root)
     print(f"PASS: {len(checks)} CLI egress and recovery checks")
@@ -457,46 +461,32 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--serve-dns":
         serve_dns("93.184.216.53")
         return 0
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
-    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
     if not args.inside:
-        env = dict(
-            os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")
-        )
-        return subprocess.run(
+        argv, env = namespaced(
+            __file__,
             [
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
                 "--inside",
                 "--capsid",
-                str(args.capsid.resolve()),
+                args.capsid.resolve(),
                 "--assets",
-                str(args.assets.resolve()),
+                args.assets.resolve(),
                 "--layout",
-                str(args.layout.resolve()),
+                args.layout.resolve(),
                 "--report-dir",
-                str(args.report_dir),
+                args.report_dir,
             ],
-            env=env,
-        ).returncode
+        )
+        return subprocess.run(argv, env=env).returncode
     return lab(args)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
-        sys.exit(1)
+        raise SystemExit(1) from None

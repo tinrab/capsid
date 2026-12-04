@@ -297,7 +297,7 @@ pub fn capture(
         let compatibility = compatibility(firecracker)?;
         let stage = vm.join(STAGE);
         fs::remove_dir_all(&stage).ignore_not_found()?;
-        capsid_host::private_directory(&stage)?;
+        capsid_host::private_directory(&stage).map_err(Error::from)?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&stage)?;
         }

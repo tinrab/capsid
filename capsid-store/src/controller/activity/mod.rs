@@ -1,14 +1,17 @@
-use capsid_database::records::{decode, encode};
+use capsid_database::{
+    Result,
+    records::{self, decode, encode},
+};
 use capsid_model::{
-    ProjectId,
-    access::{Principal, TokenId},
+    ProjectId, TokenId,
+    access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
     project,
     time::UnixMillis,
 };
 use rusqlite::params;
 
-use crate::controller::{ControllerStore, StoreError};
+use crate::controller::ControllerStore;
 
 // Which entries a reader sees; the API narrows it to what the caller's role
 // allows before the store runs it.
@@ -28,7 +31,7 @@ pub struct Filter {
 impl ControllerStore {
     // Appends an entry and drops what is past the retention window or the
     // row limit, whichever is reached first.
-    pub fn record_activity(&mut self, entry: &Entry) -> Result<u64, StoreError> {
+    pub fn record_activity(&mut self, entry: &Entry) -> Result<u64> {
         let tx = self.connection.write()?;
         tx.execute(
             "INSERT INTO activity (at, project, principal, token, record)
@@ -41,12 +44,12 @@ impl ControllerStore {
                 encode(entry)?,
             ],
         )?;
-        let sequence = u64::try_from(tx.last_insert_rowid()).unwrap_or_default();
+        let sequence = records::unsigned(tx.last_insert_rowid())?;
         tx.execute(
             "DELETE FROM activity WHERE at < ?1 OR sequence <= ?2",
             params![
                 UnixMillis::from_ms(entry.at.as_ms().saturating_sub(RETENTION_MS)),
-                i64::try_from(sequence.saturating_sub(MAX_ENTRIES)).unwrap_or_default(),
+                records::signed(sequence.saturating_sub(MAX_ENTRIES))?,
             ],
         )?;
         tx.commit()?;
@@ -54,7 +57,7 @@ impl ControllerStore {
     }
 
     // The newest entries that match, oldest first.
-    pub fn list_activity(&self, filter: &Filter) -> Result<Vec<Entry>, StoreError> {
+    pub fn list_activity(&self, filter: &Filter) -> Result<Vec<Entry>> {
         let principal = filter.principal.as_ref().map(encode).transpose()?;
         let mut statement = self.connection.prepare_cached(
             "SELECT activity.sequence, activity.record, projects.name FROM activity
@@ -85,7 +88,7 @@ impl ControllerStore {
             .map(|row| {
                 let (sequence, record, project_name) = row?;
                 let mut entry: Entry = decode(&record)?;
-                entry.sequence = u64::try_from(sequence).unwrap_or_default();
+                entry.sequence = records::unsigned(sequence)?;
                 // `default` has no row in `projects`.
                 entry.project_name = match entry.project {
                     Some(ProjectId::DEFAULT) => Some(project::DEFAULT.to_owned()),
@@ -93,7 +96,7 @@ impl ControllerStore {
                 };
                 Ok(entry)
             })
-            .collect::<Result<Vec<_>, StoreError>>()?;
+            .collect::<Result<Vec<_>>>()?;
         entries.reverse();
         Ok(entries)
     }

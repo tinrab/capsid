@@ -1,6 +1,6 @@
 use std::{borrow::Cow, io};
 
-use capsid_protocol::image::FailureCategory;
+use capsid_protocol::{DigestError, Error as ProtocolError, image::FailureCategory};
 use serde::{Deserialize, Serialize};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -105,6 +105,14 @@ impl Category {
         }
     }
 
+    pub fn from_protocol(error: &ProtocolError) -> Self {
+        if error.is_invalid_input() {
+            Self::InvalidInput
+        } else {
+            Self::Internal
+        }
+    }
+
     pub fn from_failure(category: FailureCategory) -> Self {
         match category {
             FailureCategory::InvalidInput | FailureCategory::ResourceLimit => Self::InvalidInput,
@@ -140,10 +148,10 @@ pub enum Error {
     PolicyReference(#[source] Box<Error>),
 
     #[error(transparent)]
-    Protocol(#[from] capsid_protocol::Error),
+    Protocol(#[from] ProtocolError),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
+    Digest(#[from] DigestError),
 
     #[error("invalid OCI value")]
     Oci(#[from] capsid_oci_spec::ValidationError),
@@ -178,12 +186,10 @@ impl Error {
             Self::Unsupported(_) => Category::Unsupported,
             Self::Denied(_) => Category::PermissionDenied,
             Self::Internal(_) | Self::Encoding(_) => Category::Internal,
-            Self::Protocol(capsid_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_)
-            | Self::Digest(_)
-            | Self::Oci(_)
-            | Self::Schedule(_)
-            | Self::TimeZone(_) => Category::InvalidInput,
+            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Digest(_) | Self::Oci(_) | Self::Schedule(_) | Self::TimeZone(_) => {
+                Category::InvalidInput
+            }
         }
     }
 }

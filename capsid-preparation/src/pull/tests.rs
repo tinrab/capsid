@@ -130,7 +130,7 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let key_path = root.path().join("host.key");
-    HostKey::create(&key_path)?;
+    HostKey::generate(&key_path)?;
     let key = HostKey::load(&key_path)?;
     store.put_secret(
         RequestId::new(),

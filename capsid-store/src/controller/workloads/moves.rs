@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId, RevisionId,
     relocation::Relocation,
@@ -5,11 +6,15 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::workloads::{
-    ControllerStore, StoreError, created,
-    deploy::insert_revision,
-    find_by_id, records, revision, save,
-    scaling::{add_replica, increment, retire},
+use crate::controller::{
+    ControllerStore,
+    workloads::{
+        created,
+        deploy::insert_revision,
+        find_by_id, revision,
+        scaling::{add_replica, increment, retire},
+        update_workload,
+    },
 };
 
 // Whether a service's replica can move with its volumes: a single-replica
@@ -20,7 +25,7 @@ pub(crate) fn check_movable(
     workload: &Workload,
     instance: &Instance,
     lost: bool,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let definition = revision(connection, workload.revision)?;
     if workload.job.is_some() || definition.spec.kind == Kind::Job {
         return Err(StoreError::conflict(
@@ -87,7 +92,7 @@ impl ControllerStore {
     // template resolves the volume names to their new allocations, the
     // replica on the old worker retires, and a replica launched under the
     // move's replacement request takes its place. Repeating it does nothing.
-    pub fn remap_service(&mut self, record: &Relocation) -> Result<(), StoreError> {
+    pub fn remap_service(&mut self, record: &Relocation) -> Result<()> {
         let id = record
             .workload
             .ok_or_else(|| StoreError::conflict("the move is not a service's"))?;
@@ -120,21 +125,18 @@ impl ControllerStore {
             .ok_or_else(|| StoreError::conflict("the moved replica no longer serves"))?;
         retire(&tx, replica, drain_timeout_ms)?;
         add_replica(&tx, &mut workload, record.replacement_request)?;
-        save(&tx, &workload)?;
+        update_workload(&tx, &workload)?;
         tx.commit()?;
         Ok(())
     }
 
     // The instance a workload launched for a request, once it exists.
-    pub fn find_created_instance(
-        &self,
-        request: RequestId,
-    ) -> Result<Option<Instance>, StoreError> {
+    pub fn find_created_instance(&self, request: RequestId) -> Result<Option<Instance>> {
         created(&self.connection, request)
     }
 }
 
-fn records_launch(connection: &Connection, record: &Relocation) -> Result<bool, StoreError> {
+fn records_launch(connection: &Connection, record: &Relocation) -> Result<bool> {
     records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",

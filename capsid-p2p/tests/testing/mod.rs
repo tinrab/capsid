@@ -34,7 +34,7 @@ pub(crate) fn config(network: &str, peers: Vec<Peer>) -> Config {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_timeout: Duration::from_secs(5),
+            operation_timeout_ms: 5_000,
             ..Limits::default()
         },
     }

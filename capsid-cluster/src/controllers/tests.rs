@@ -9,8 +9,8 @@ use capsid_authority::Authority;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
-    InstanceSpec, RequestId, Valid,
-    ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
+    InstanceSpec, LeaseToken, RequestId, Valid,
+    ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, NewInstance, testing::valid_name};

@@ -127,7 +127,7 @@ impl Service {
         };
         let bound = self.operations.run(lookup()).await?;
         let mut remote = capsid_cluster_protocol::connect_destination(
-            Some(&self.root.peer_directory()),
+            Some(&self.root.peer()),
             NodeAddress::Libp2p { peer },
             capsid_cluster_protocol::DATA_PROTOCOL,
         )

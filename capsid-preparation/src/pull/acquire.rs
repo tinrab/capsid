@@ -9,7 +9,7 @@ use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_image::pack_layout;
+use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
 use capsid_model::TransferId;
 use capsid_protocol::ContentDigest;
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
@@ -202,22 +202,14 @@ fn pack(
     writer: &Writer,
 ) -> Result<(ObjectSpec, Writer)> {
     let layout = writer.staging()?.join("layout");
-    fs::create_dir_all(layout.join("blobs/sha256"))?;
+    fs::create_dir_all(layout.join(BLOBS_DIR))?;
     for object in &selection.objects {
-        fs::hard_link(
-            cas(root, object),
-            layout.join("blobs/sha256").join(object.digest.hex()),
-        )?;
+        fs::hard_link(cas(root, object), blob_path(&layout, &object.digest))?;
     }
 
-    fs::write(
-        layout.join("oci-layout"),
-        b"{\"imageLayoutVersion\":\"1.0.0\"}",
-    )?;
-    fs::write(
-        layout.join("index.json"),
-        serde_json::to_vec(&serde_json::json!({"schemaVersion":2,"manifests":[image.manifest()]}))?,
-    )?;
+    for (name, bytes) in layout_files(image.manifest().clone())? {
+        fs::write(layout.join(name), bytes)?;
+    }
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
     pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
     file.sync_all()?;

@@ -1,7 +1,7 @@
 use std::{fmt::Display, str::FromStr};
 
 use capsid_database::{
-    Resource, StoreError,
+    Resource, Result, StoreError,
     records::{get, list},
     target::Target,
 };
@@ -24,7 +24,7 @@ pub(crate) fn get_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: &Target<T::Id>,
-) -> Result<Option<T>, StoreError> {
+) -> Result<Option<T>> {
     match target {
         Target::Id(id) => get(connection, T::BY_ID, params![id, scope]),
         Target::Name(name) => {
@@ -43,20 +43,17 @@ pub(crate) fn find_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<T::Id>>,
-) -> Result<T, StoreError> {
+) -> Result<T> {
     let target = target.into();
     get_named(connection, scope, &target)?
         .ok_or_else(|| StoreError::not_found(T::RESOURCE, target.to_string()))
 }
 
 // By ID in every project, for the controller's own loops.
-pub(crate) fn get_id<T: Named>(
-    connection: &Connection,
-    id: &T::Id,
-) -> Result<Option<T>, StoreError> {
+pub(crate) fn get_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<Option<T>> {
     get(connection, T::BY_ID, params![id, Option::<ProjectId>::None])
 }
 
-pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T, StoreError> {
+pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T> {
     get_id(connection, id)?.ok_or_else(|| StoreError::not_found(T::RESOURCE, id.to_string()))
 }

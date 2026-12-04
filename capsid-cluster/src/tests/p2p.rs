@@ -48,7 +48,7 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_timeout: Duration::from_secs(10),
+            operation_timeout_ms: 10_000,
             ..Limits::default()
         },
     }
@@ -63,14 +63,14 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let worker = temporary.path().join("worker");
         capsid_host::private_directory(&controller)?;
         capsid_host::private_directory(&worker)?;
-        let worker_identity = Identity::create(&worker.peer_directory())?;
+        let worker_identity = Identity::create(&worker.peer())?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
         install_peer_profile(
             &controller,
             &profile(peer_address.clone(), vec![permission(worker_peer, vec![])]),
         )?;
-        let controller_peer = Identity::load(&controller.peer_directory())?.peer_id();
+        let controller_peer = Identity::load(&controller.peer())?.peer_id();
         install_peer_profile(
             &worker,
             &profile(
@@ -144,7 +144,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(bindings[0].node, enrolled.node);
         assert_eq!(bindings[0].peer, worker_peer);
         let reserved = capsid_membership::peers::BindRequest::sign(
-            &Identity::load(&controller.peer_directory())?,
+            &Identity::load(&controller.peer())?,
             &enrolled,
             RequestId::new(),
         )?;
@@ -159,10 +159,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let bindings = service.peer_bindings().await?;
         assert_eq!(bindings[0].peer, worker_peer);
         assert_eq!(bindings[0].generation, 2);
-        assert_eq!(
-            Identity::load(&worker.peer_directory())?.peer_id(),
-            worker_peer
-        );
+        assert_eq!(Identity::load(&worker.peer())?.peer_id(), worker_peer);
         let member = capsid_membership::load_membership(&worker, Role::Worker)?;
         let mut network =
             capsid_membership::p2p::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
@@ -279,7 +276,7 @@ fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() 
         .protocols
         .insert("unknown-management-v1".into());
     assert!(install_peer_profile(root.path(), &config).is_err());
-    assert!(!root.path().peer_directory().exists());
+    assert!(!root.path().peer().exists());
     Ok(())
 }
 
@@ -300,7 +297,7 @@ fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
         .collect();
     config.validate()?;
     assert!(install_peer_profile(root.path(), &config).is_err());
-    assert!(!root.path().peer_directory().exists());
+    assert!(!root.path().peer().exists());
     Ok(())
 }
 
@@ -449,7 +446,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let node = temporary.path().join("node");
         capsid_host::private_directory(&controller)?;
         capsid_host::private_directory(&node)?;
-        let old = Identity::create(&node.peer_directory())?.peer_id();
+        let old = Identity::create(&node.peer())?.peer_id();
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
         let listen = address()?;
@@ -460,7 +457,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
                 vec![permission(old, vec![]), permission(new, vec![])],
             ),
         )?;
-        let control = Identity::load(&controller.peer_directory())?.peer_id();
+        let control = Identity::load(&controller.peer())?.peer_id();
         install_peer_profile(
             &node,
             &profile(
@@ -548,7 +545,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
-        assert_eq!(Identity::load(&node.peer_directory())?.peer_id(), new);
+        assert_eq!(Identity::load(&node.peer())?.peer_id(), new);
         assert_eq!(fs::read(node.membership())?, membership);
         assert_eq!(fs::read(node.peer_config())?, profile);
         // An installed local key has no authority until an administrator accepts it.
@@ -600,8 +597,8 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     for root in [&controller, &source, &destination] {
         capsid_host::private_directory(root)?;
     }
-    let source_peer = Identity::create(&source.peer_directory())?.peer_id();
-    let destination_peer = Identity::create(&destination.peer_directory())?.peer_id();
+    let source_peer = Identity::create(&source.peer())?.peer_id();
+    let destination_peer = Identity::create(&destination.peer())?.peer_id();
     let controller_address = address()?;
     let source_address = address()?;
     let destination_address = address()?;
@@ -615,7 +612,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             ],
         ),
     )?;
-    let controller_peer = Identity::load(&controller.peer_directory())?.peer_id();
+    let controller_peer = Identity::load(&controller.peer())?.peer_id();
     for (root, listen, remote, remote_address) in [
         (
             &source,
@@ -767,7 +764,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let replacement = temporary.path().join("replacement");
     capsid_host::private_directory(&controller)?;
     capsid_host::private_directory(&node)?;
-    let old = Identity::create(&node.peer_directory())?.peer_id();
+    let old = Identity::create(&node.peer())?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;
     install_peer_profile(
@@ -777,7 +774,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
             vec![permission(old, vec![]), permission(new, vec![])],
         ),
     )?;
-    let control = Identity::load(&controller.peer_directory())?.peer_id();
+    let control = Identity::load(&controller.peer())?.peer_id();
     install_peer_profile(
         &node,
         &profile(

@@ -90,7 +90,7 @@ pub fn controller_references(store: &ControllerStore) -> Result<BTreeSet<Content
     }
 
     for workload in store.list_workloads()? {
-        for revision in store.list_workload_revisions(&workload.id.to_string())? {
+        for revision in store.list_workload_revisions(workload.id)? {
             referenced.extend(
                 revision
                     .spec

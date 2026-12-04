@@ -5,21 +5,24 @@ use std::{
 };
 
 use capsid_image::{
-    MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES, platform,
+    BLOBS_DIR, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
+    descriptor_matches, layout_files,
     selection::{self, Document, Documents},
 };
+use capsid_model::RegistryReference;
 use capsid_oci_spec::{
     DescriptorSize,
-    image::{Descriptor, ImageIndex, ImageManifest, MediaType, OciLayout},
+    image::{Descriptor, ImageIndex, ImageManifest, MediaType},
 };
 use capsid_protocol::{ContentDigest, Hasher};
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
-use capsid_model::RegistryReference;
-
-use crate::{Error, RegistrySession, Result, transport::check_length};
+use crate::{
+    Error, RegistrySession, Result,
+    transport::{Endpoint, check_length},
+};
 
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
@@ -156,7 +159,7 @@ impl RegistrySession {
 
     async fn fetch_root(&mut self) -> Result<Metadata> {
         let selector = self.reference.selector().to_owned();
-        let response = self.get("manifests", &selector).await?;
+        let response = self.get(Endpoint::Manifests, &selector).await?;
         let header = |name: &str| {
             response
                 .headers()
@@ -206,11 +209,11 @@ impl RegistrySession {
             }
 
             remaining -= 1;
-            if !platform::descriptor_matches(&descriptor) {
+            if !descriptor_matches(&descriptor) {
                 continue;
             }
 
-            self.fetch_missing("manifests", &descriptor, metadata)
+            self.fetch_missing(Endpoint::Manifests, &descriptor, metadata)
                 .await?;
             match Document::of(&descriptor.media_type) {
                 Some(Document::Index) => {
@@ -228,7 +231,7 @@ impl RegistrySession {
                     let manifest: ImageManifest =
                         selection::decode(&Collected(metadata), &descriptor)?;
                     selection::check_manifest(&manifest, &descriptor)?;
-                    self.fetch_missing("blobs", &manifest.config, metadata)
+                    self.fetch_missing(Endpoint::Blobs, &manifest.config, metadata)
                         .await?;
                 }
                 None => return Err(Error::Invalid("unsupported nested manifest media type")),
@@ -241,7 +244,7 @@ impl RegistrySession {
 
     async fn fetch_missing(
         &mut self,
-        kind: &str,
+        endpoint: Endpoint,
         descriptor: &Descriptor,
         metadata: &mut Vec<Metadata>,
     ) -> Result<()> {
@@ -249,14 +252,14 @@ impl RegistrySession {
             .iter()
             .all(|entry| entry.descriptor.digest != descriptor.digest)
         {
-            metadata.push(self.metadata(kind, descriptor).await?);
+            metadata.push(self.metadata(endpoint, descriptor).await?);
         }
         Ok(())
     }
 
-    async fn metadata(&mut self, kind: &str, descriptor: &Descriptor) -> Result<Metadata> {
+    async fn metadata(&mut self, endpoint: Endpoint, descriptor: &Descriptor) -> Result<Metadata> {
         selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
-        let response = self.get(kind, descriptor.digest.as_ref()).await?;
+        let response = self.get(endpoint, descriptor.digest.as_ref()).await?;
         let bytes = self.bytes(response, descriptor.size.get()).await?;
         verify(descriptor, &bytes)?;
         Ok(Metadata {
@@ -267,7 +270,9 @@ impl RegistrySession {
 
     pub async fn download(&mut self, descriptor: &Descriptor, path: &Path) -> Result<()> {
         let expected = selection::check_descriptor(descriptor, MAX_SOURCE_BYTES)?;
-        let response = self.get("blobs", descriptor.digest.as_ref()).await?;
+        let response = self
+            .get(Endpoint::Blobs, descriptor.digest.as_ref())
+            .await?;
         check_length(&response, descriptor.size.get())?;
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
@@ -307,7 +312,7 @@ impl RegistrySession {
         }
 
         tokio::fs::create_dir(root).await?;
-        let blobs = root.join("blobs/sha256");
+        let blobs = root.join(BLOBS_DIR);
         tokio::fs::create_dir_all(&blobs).await?;
         let mut written = HashSet::new();
         for metadata in &image.metadata {
@@ -324,12 +329,9 @@ impl RegistrySession {
             }
         }
 
-        let layout =
-            capsid_oci_spec::json::to_vec(&OciLayout::new()).map_err(capsid_image::Error::from)?;
-        tokio::fs::write(root.join("oci-layout"), layout).await?;
-        let index = capsid_oci_spec::json::to_vec(&ImageIndex::new(vec![image.manifest.clone()]))
-            .map_err(capsid_image::Error::from)?;
-        tokio::fs::write(root.join("index.json"), index).await?;
+        for (name, bytes) in layout_files(image.manifest.clone())? {
+            tokio::fs::write(root.join(name), bytes).await?;
+        }
         Ok(())
     }
 }

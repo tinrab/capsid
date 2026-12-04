@@ -45,7 +45,6 @@ use capsid_transfer::{Part, Step, checkpoint as checkpoints};
 use capsid_volume::transfer as volumes;
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::{egress_authority, private_services, secret_environment, workspaces};
 
@@ -120,7 +119,7 @@ pub(crate) struct VolumeChunk {
 pub(crate) struct CheckpointChunk {
     pub session: WorkerSession,
     pub instance: InstanceId,
-    pub checkpoint: Uuid,
+    pub checkpoint: CheckpointId,
     pub part: Part,
     pub offset: u64,
 }
@@ -138,7 +137,7 @@ pub(crate) struct Upload {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
-    Checkpoint { id: Uuid },
+    Checkpoint { id: CheckpointId },
     Template { id: TemplateId },
     Volume { id: VolumeId },
     Backup { id: BackupId },
@@ -340,7 +339,7 @@ fn management_grant(
     })?;
     if lease.node != node
         || lease.intent.desired != Desired::Open
-        || now.reached(lease.intent.expires_ms)
+        || now >= lease.intent.expires_at
         || lease.state.terminated()
         || !store.management_accepted(id)?
     {
@@ -645,7 +644,7 @@ fn checkpoint(worker: Worker<'_>, request: &CheckpointChunk) -> Result<Vec<u8>> 
             ));
         }
 
-        let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
+        let record = store.find_checkpoint(request.checkpoint)?;
         if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
             return Err(Error::busy(
                 "checkpoint is still being exported to the controllers",
@@ -723,10 +722,10 @@ fn receive_checkpoint(
     root: &Path,
     store: &mut ControllerStore,
     node: NodeId,
-    id: Uuid,
+    id: CheckpointId,
     step: Step,
 ) -> Result<bool> {
-    let record = store.find_checkpoint(CheckpointId::from_uuid(id))?;
+    let record = store.find_checkpoint(id)?;
     source_worker(store, record.instance, node)?;
     if record.state != State::Ready {
         return Err(Error::conflict("checkpoint is not ready to export"));

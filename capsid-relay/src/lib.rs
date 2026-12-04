@@ -1,3 +1,5 @@
+mod error;
+
 use std::{
     io::{self, Read, Write},
     mem,
@@ -11,10 +13,15 @@ use std::{
 };
 
 use capsid_protocol::{
-    Error,
-    forwarding::{CONNECT_TIMEOUT, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT},
+    Error as ProtocolError,
+    forwarding::{
+        CONNECT_TIMEOUT, DATA_HEADER_BYTES, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT, data_header,
+        data_length, verify_receipt,
+    },
 };
 use socket2::Socket;
+
+pub use error::Error;
 
 pub const WORKER_STACK_BYTES: usize = 256 * 1024;
 
@@ -28,10 +35,6 @@ const SOCKET_BUFFER_BYTES: usize = 64 * 1024;
 pub struct StopFlag(Arc<AtomicBool>);
 
 impl StopFlag {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn stop(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -225,7 +228,11 @@ fn encode(mut tcp: Socket, mut transport: Socket, activity: &Activity) -> io::Re
     let mut bytes = [0; MAX_DATA_BYTES];
     loop {
         let count = receive(&mut tcp, &mut bytes, activity)?;
-        send(&mut transport, &(count as u32).to_be_bytes(), activity)?;
+        send(
+            &mut transport,
+            &data_header(count).map_err(invalid)?,
+            activity,
+        )?;
         if count == 0 {
             return Ok(());
         }
@@ -237,20 +244,12 @@ fn encode(mut tcp: Socket, mut transport: Socket, activity: &Activity) -> io::Re
 fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::Result<()> {
     let mut bytes = [0; MAX_DATA_BYTES];
     loop {
-        let mut header = [0; 4];
+        let mut header = [0; DATA_HEADER_BYTES];
         receive_exact(&mut transport, &mut header, activity)?;
-        let count = u32::from_be_bytes(header) as usize;
-        if count == 0 {
+        let Some(count) = data_length(header).map_err(invalid)? else {
             tcp.shutdown(Shutdown::Write)?;
             return Ok(());
-        }
-
-        if count > MAX_DATA_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                Error::DataFrameSize,
-            ));
-        }
+        };
 
         receive_exact(&mut transport, &mut bytes[..count], activity)?;
         send(tcp, &bytes[..count], activity)?;
@@ -290,18 +289,18 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: StopFlag) -> io::Result<(
         activity.fail();
     }
 
-    let returned = worker.join().map_err(|_| {
-        // no-slop-allow: no-literal-io-errors -- this I/O-only crate reports a lost relay worker as a transport failure
-        io::Error::other("TCP relay worker panicked")
-    })?;
+    let returned = worker
+        .join()
+        .map_err(|_| io::Error::other(Error::WorkerPanicked))?;
     result.and(returned)?;
     send(&mut transport, RECEIPT, &activity)?;
-    let mut receipt = [0; 4];
+    let mut receipt = [0; RECEIPT.len()];
     receive_exact(&mut transport, &mut receipt, &activity)?;
-    if &receipt != RECEIPT {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, Error::Receipt));
-    }
-    Ok(())
+    verify_receipt(receipt).map_err(invalid)
+}
+
+fn invalid(error: ProtocolError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]

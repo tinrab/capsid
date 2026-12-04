@@ -28,7 +28,7 @@ SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
 
 import capsid  # noqa: E402
-from capsid import app as capsid_app  # noqa: E402
+from capsid import function, options  # noqa: E402
 
 TASKS = """
 import os
@@ -400,13 +400,13 @@ class Sdk(unittest.TestCase):
 
     def test_a_different_python_minor_version_is_refused_without_retries(self):
         tasks = self.module("tasks", TASKS)
-        saved = capsid_app.PYTHON
-        capsid_app.PYTHON = "3.0"
+        saved = function.PYTHON
+        function.PYTHON = "3.0"
         try:
             with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
                 tasks.flaky.remote(str(self.directory / "counter"), 0)
         finally:
-            capsid_app.PYTHON = saved
+            function.PYTHON = saved
         self.assertEqual(raised.exception.kind, "capsid.VersionMismatch")
         self.assertIn("same minor version", str(raised.exception))
         self.assertEqual([call[0] for call in self.calls()].count("run"), 1)
@@ -458,7 +458,7 @@ class Sdk(unittest.TestCase):
         ]
         self.assertEqual(len(cold), 1)
         self.assertNotIn("--template", cold[0])
-        self.assertIn(capsid_app.DEFAULT_IMAGE, cold[0])
+        self.assertIn(options.DEFAULT_IMAGE, cold[0])
 
     def test_calls_outside_app_run_are_refused(self):
         tasks = self.module("tasks", TASKS)
@@ -471,9 +471,9 @@ class Sdk(unittest.TestCase):
         app = capsid.App("cluster", cluster=True, packages=["six==1.17.0"])
         app.function(egress="none")(len)
         app = capsid.App("cluster", cluster=True)
-        for options in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
+        for refused in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
             with self.assertRaises(ValueError):
-                app.function(**options)(len)
+                app.function(**refused)(len)
 
     def test_a_cluster_member_is_a_job_that_starts_from_its_package_template(self):
         import tomllib
@@ -495,14 +495,14 @@ class Sdk(unittest.TestCase):
         )
         declared = app.function(retries=2, timeout=30)(len)
         app._templates[declared.options.source] = "py-0123456789abcdef"
-        group = capsid_app._Group(declared, 4)
+        group = function._Group(declared, 4)
         code = "sha256:" + "a" * 64
         group.submit([f"{code}:/srv/capsid"], {"CAPSID_FUNCTION": "tasks:size"})
         [definition] = definitions
         self.assertEqual(definition["kind"], "job")
         self.assertEqual(definition["template"], "py-0123456789abcdef")
         self.assertNotIn("image", definition)
-        self.assertEqual(definition["argv"], capsid_app.RUNNER)
+        self.assertEqual(definition["argv"], options.RUNNER)
         self.assertEqual(
             definition["bundles"], [{"bundle": code, "target": "/srv/capsid"}]
         )

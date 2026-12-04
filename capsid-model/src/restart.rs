@@ -1,5 +1,6 @@
-use std::{fmt, str::FromStr};
+use std::str::FromStr;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,15 +9,14 @@ use crate::{
     time::{Backoff, BootTime},
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Policy {
-    #[default]
-    Never,
-
-    OnFailure,
-
-    UnlessStopped,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Policy {
+        #[default]
+        Never = "never",
+        OnFailure = "on_failure",
+        UnlessStopped = "unless_stopped",
+    }
 }
 
 impl Policy {
@@ -34,28 +34,13 @@ impl Policy {
     }
 }
 
-impl fmt::Display for Policy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Never => "never",
-            Self::OnFailure => "on_failure",
-            Self::UnlessStopped => "unless_stopped",
-        })
-    }
-}
-
 impl FromStr for Policy {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "never" => Ok(Self::Never),
-            "on_failure" => Ok(Self::OnFailure),
-            "unless_stopped" => Ok(Self::UnlessStopped),
-            _ => Err(Error::invalid(
-                "restart policy requires never, on_failure, or unless_stopped",
-            )),
-        }
+        Self::from_name(value).ok_or_else(|| {
+            Error::invalid("restart policy requires never, on_failure, or unless_stopped")
+        })
     }
 }
 

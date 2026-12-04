@@ -2,11 +2,7 @@ use std::{collections::BTreeMap, fmt, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ErrorReport;
-
-const MAX_FAILURE_REASON_BYTES: usize = 4096;
-
-const TRUNCATION: &str = "...";
+use crate::{ErrorReport, reason, truncate};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,51 +54,31 @@ impl ImageDefaults {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailureCategory {
-    #[default]
-    Unclassified,
-
-    InvalidInput,
-
-    ContentUnavailable,
-
-    ConversionFailed,
-
-    GuestIncompatible,
-
-    ResourceLimit,
-
-    DeadlineExceeded,
-
-    Interrupted,
-
-    UnknownOutcome,
+crate::named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum FailureCategory {
+        #[default]
+        Unclassified = "unclassified",
+        InvalidInput = "invalid_input",
+        ContentUnavailable = "content_unavailable",
+        ConversionFailed = "conversion_failed",
+        GuestIncompatible = "guest_incompatible",
+        ResourceLimit = "resource_limit",
+        DeadlineExceeded = "deadline_exceeded",
+        Interrupted = "interrupted",
+        UnknownOutcome = "unknown_outcome",
+    }
 }
 
 impl FailureCategory {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unclassified => "unclassified",
-            Self::InvalidInput => "invalid_input",
-            Self::ContentUnavailable => "content_unavailable",
-            Self::ConversionFailed => "conversion_failed",
-            Self::GuestIncompatible => "guest_incompatible",
-            Self::ResourceLimit => "resource_limit",
-            Self::DeadlineExceeded => "deadline_exceeded",
-            Self::Interrupted => "interrupted",
-            Self::UnknownOutcome => "unknown_outcome",
-        }
-    }
-
     pub fn diagnostic(self, stage: &str, reason: &str) -> String {
         format!("{stage} [{}]: {reason}", self.as_str())
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 #[serde(deny_unknown_fields)]
+#[error("[{}] {}", .category.as_str(), .reason)]
 pub struct ImageFailure {
     pub category: FailureCategory,
 
@@ -110,19 +86,13 @@ pub struct ImageFailure {
 }
 
 impl ImageFailure {
+    // The reason reaches terminals and logs, so control characters arrive
+    // escaped.
     pub fn new(category: FailureCategory, reason: impl fmt::Display) -> Self {
-        let mut bounded = String::new();
-        for character in reason.to_string().chars().flat_map(char::escape_debug) {
-            if bounded.len() + character.len_utf8() > MAX_FAILURE_REASON_BYTES - TRUNCATION.len() {
-                bounded.push_str(TRUNCATION);
-                break;
-            }
-
-            bounded.push(character);
-        }
+        let escaped = reason.to_string().escape_debug().to_string();
         Self {
             category,
-            reason: bounded,
+            reason: truncate(&escaped, reason::MAX_CHARS),
         }
     }
 
@@ -152,17 +122,10 @@ impl ImageFailure {
     }
 
     pub fn is_bounded(&self) -> bool {
-        self.reason.len() <= MAX_FAILURE_REASON_BYTES && !self.reason.chars().any(char::is_control)
+        self.reason.chars().count() <= reason::MAX_CHARS
+            && !self.reason.chars().any(char::is_control)
     }
 }
-
-impl fmt::Display for ImageFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "[{}] {}", self.category.as_str(), self.reason)
-    }
-}
-
-impl std::error::Error for ImageFailure {}
 
 #[cfg(test)]
 mod tests {
@@ -171,9 +134,8 @@ mod tests {
     #[test]
     fn test_diagnostics_cannot_emit_terminal_controls_or_exceed_the_bound() {
         let failure = ImageFailure::new(FailureCategory::InvalidInput, "\u{1b}[31m\n".repeat(1000));
-        assert!(failure.reason.len() <= MAX_FAILURE_REASON_BYTES);
+        assert_eq!(failure.reason.chars().count(), reason::MAX_CHARS);
         assert!(failure.is_bounded());
-        assert!(failure.reason.ends_with(TRUNCATION));
     }
 
     #[test]

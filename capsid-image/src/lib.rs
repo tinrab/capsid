@@ -4,15 +4,18 @@ mod error;
 mod layout;
 mod limits;
 mod metadata;
-pub mod platform;
+mod oci_layout;
+mod platform;
 pub mod selection;
 #[cfg(test)]
 mod testing;
 mod transport;
 
-pub use error::{Error, Result};
+pub use error::{Error, Limit, Result};
 pub use layout::VerifiedImage;
 pub use limits::{
     ImageLimits, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
 };
+pub use oci_layout::{BLOBS_DIR, INDEX_FILE, LAYOUT_FILE, blob_path, layout_files};
+pub use platform::descriptor_matches;
 pub use transport::{pack_layout, unpack_transport};

@@ -42,7 +42,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Re
         let node = instance
             .worker
             .ok_or_else(|| Error::internal("remote instance has no worker"))?;
-        let recovered = capsid_store::recovery_ownership(database.connection(), &instance)?;
+        let recovered = database.recovery_ownership(&instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {
             DesiredState::Running => false,

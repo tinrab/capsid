@@ -1,36 +1,30 @@
 #!/usr/bin/env python3
 """Lose a worker for good and bring its sandbox, service, and job back on another."""
 
-import argparse
 import http.client
 import json
 import os
 import shutil
 import signal
 import subprocess
-import sys
-import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
+from cluster_fixture import join, start_worker
 from node_observer import NodeObserver
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
-    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -49,59 +43,33 @@ def main():
     assert len(available) >= 6, "the suite gives each worker three CPUs"
     cpus = [available[0:3], available[3:6]]
     agents, nodes = [], []
-    report = {"result": "failed", "checks": [], "state_root": str(root)}
+    report = Report(output, capsid=capsid, state_root=str(root))
+    checked = report.checked
 
-    def checked(label):
-        report["checks"].append(label)
-        print(f"PASS: {label}", flush=True)
-
+    # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=120):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                value = predicate()
-                if value:
-                    return value
-            except (OSError, http.client.HTTPException, subprocess.CalledProcessError):
-                pass
-            time.sleep(0.2)
-        raise TimeoutError("expected state did not arrive")
+        return wait_until(
+            predicate,
+            timeout,
+            0.2,
+            description="expected state",
+            ignored=(OSError, http.client.HTTPException, subprocess.CalledProcessError),
+        )
 
     def start_agent(index, expect_online=True):
         worker = workers[index]
-        with (output / f"agent-{index}-{len(agents)}.log").open("wb") as log:
-            child = subprocess.Popen(
-                [
-                    "taskset",
-                    "-c",
-                    ",".join(map(str, cpus[index])),
-                    str(capsid),
-                    "worker",
-                    "--state-dir",
-                    str(worker.root),
-                    "--diagnostic-unjailed",
-                    "--label",
-                    "pool=compute",
-                    "--ingress-endpoint",
-                    f"127.0.0.1:{unused_port()}",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-            )
+        child = start_worker(
+            session,
+            worker.root,
+            output / f"agent-{index}-{len(agents)}.log",
+            node=nodes[index],
+            labels=["pool=compute"],
+            cpus=cpus[index],
+            expect_online=expect_online,
+            timeout=120,
+        )
         agents.append(child)
         worker.daemon = child
-        if not expect_online:
-            return child
-
-        def online():
-            assert child.poll() is None, "worker exited"
-            return any(
-                node["id"] == nodes[index] and node["availability"] == "online"
-                for node in session.json("cluster", "nodes")
-            )
-
-        wait(online)
         return child
 
     def workload(name):
@@ -159,23 +127,7 @@ def main():
         for index, worker in enumerate(workers):
             grant = root / f"grant-{index}.json"
             session.command("cluster", "token", "--output", grant)
-            joined = subprocess.run(
-                [
-                    str(capsid),
-                    "--json",
-                    "node",
-                    "join",
-                    "--state-dir",
-                    str(worker.root),
-                    "--enrollment-file",
-                    str(grant),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-            )
-            nodes.append(json.loads(joined.stdout)["node"])
+            nodes.append(join(session, worker.root, grant, timeout=30))
         start_agent(0)
         session.command(
             "image", "import", args.layout.resolve(), "--name", "base", timeout=300
@@ -330,8 +282,8 @@ def main():
         session.command("rm", "held")
         for name in ("stateful", "batch"):
             session.command("workload", "rm", name)
-        report["result"] = "pass"
-    except Exception:  # noqa: BLE001 - retain feature and cleanup evidence
+        report.succeed()
+    except Exception:
         report["error"] = traceback.format_exc()
         for key, argv in (
             ("moves", ("moves",)),
@@ -342,7 +294,7 @@ def main():
         ):
             try:
                 report[key] = session.json(*argv)
-            except Exception:  # noqa: BLE001 - evidence is best effort
+            except Exception:
                 report[key] = traceback.format_exc()
     finally:
         try:
@@ -367,15 +319,15 @@ def main():
             )
             shutil.rmtree(root)
             report["state_removed"] = True
-        except Exception:  # noqa: BLE001 - keep uncertain owned state for inspection
+        except Exception:
             report["cleanup_error"] = traceback.format_exc()
-            report["result"] = "failed"
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["result"] != "pass":
+            report.fail()
+        report.save()
+    if not report.passed:
         print(report.get("error", report.get("cleanup_error", "test failed")))
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

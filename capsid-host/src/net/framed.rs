@@ -1,4 +1,6 @@
-use capsid_protocol::forwarding::MAX_DATA_BYTES;
+use capsid_protocol::forwarding::{
+    DATA_HEADER_BYTES, MAX_DATA_BYTES, RECEIPT, data_header, data_length, verify_receipt,
+};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::{
@@ -6,11 +8,7 @@ use crate::{
     net::Activity,
 };
 
-const RECEIPT: &[u8; 4] = b"DONE";
-
-// Relays a raw byte stream over the guest forwarding protocol: length-prefixed
-// data frames, a zero-length frame for end of stream, then a completion
-// receipt in each direction once both directions have ended.
+// Relays a raw byte stream over the guest forwarding protocol's data frames.
 pub async fn relay_framed<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
@@ -24,7 +22,7 @@ where
             let mut buffer = [0; MAX_DATA_BYTES];
             loop {
                 let count = source.read(&mut buffer).await?;
-                outgoing.write_u32(u32::try_from(count)?).await?;
+                outgoing.write_all(&data_header(count)?).await?;
                 if count == 0 {
                     outgoing.flush().await?;
                     return Ok::<_, Error>(());
@@ -38,15 +36,12 @@ where
         let decode = async {
             let mut buffer = [0; MAX_DATA_BYTES];
             loop {
-                let count = usize::try_from(incoming.read_u32().await?)?;
-                if count == 0 {
+                let mut header = [0; DATA_HEADER_BYTES];
+                incoming.read_exact(&mut header).await?;
+                let Some(count) = data_length(header)? else {
                     destination.shutdown().await?;
                     return Ok::<_, Error>(());
-                }
-
-                if count > buffer.len() {
-                    return Err(capsid_protocol::Error::DataFrameSize.into());
-                }
+                };
 
                 incoming.read_exact(&mut buffer[..count]).await?;
                 destination.write_all(&buffer[..count]).await?;
@@ -59,9 +54,7 @@ where
         outgoing.flush().await?;
         let mut receipt = [0; RECEIPT.len()];
         incoming.read_exact(&mut receipt).await?;
-        if receipt != *RECEIPT {
-            return Err(capsid_protocol::Error::Receipt.into());
-        }
+        verify_receipt(receipt)?;
         Ok(())
     };
     activity.bound(transfer).await

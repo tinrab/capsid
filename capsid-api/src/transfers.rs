@@ -50,10 +50,7 @@ impl Transfers {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use capsid_model::{
-        TransferId,
-        access::{Principal, TokenId},
-    };
+    use capsid_model::{TokenId, TransferId, access::Principal};
 
     use super::{RETENTION, Transfers};
 

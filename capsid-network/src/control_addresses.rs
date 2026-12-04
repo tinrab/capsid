@@ -61,7 +61,7 @@ mod tests {
     fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials() -> TestResult
     {
         let root = tempfile::tempdir()?;
-        std::fs::create_dir(root.path().peer_directory())?;
+        std::fs::create_dir(root.path().peer())?;
         let remote = capsid_p2p::Identity::generate().peer_id();
         let config: capsid_p2p::Config = serde_json::from_value(serde_json::json!({
             "network":"test", "listen":["/ip4/1.2.3.4/tcp/1234"],

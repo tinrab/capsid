@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 
 use openraft::{
@@ -15,8 +15,9 @@ use rusqlite::{
 };
 
 use crate::{
-    BasicNode, Error, NodeId, Outcome, Result, TypeConfig,
+    BasicNode, Error, MemberId, Outcome, Result, TypeConfig,
     error::storage,
+    lock,
     log::{self, connect, first_index, last_index, read_meta, write_meta},
     snapshot::{self, Files},
 };
@@ -27,7 +28,10 @@ const PROGRESS: &str = "progress";
 
 const MAX_NAME_BYTES: u32 = 1024;
 
-type Applied = (Option<LogId<NodeId>>, StoredMembership<NodeId, BasicNode>);
+type Applied = (
+    Option<LogId<MemberId>>,
+    StoredMembership<MemberId, BasicNode>,
+);
 
 pub fn applied_index(database: &Connection) -> Result<Option<u64>> {
     let exists: bool = database.query_row(
@@ -139,7 +143,7 @@ impl Database {
             return Ok(rejected);
         }
 
-        let mut connection = self.lock();
+        let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         let mut record = applied(&transaction)?;
         for (log_id, command) in targeted {
@@ -174,13 +178,9 @@ impl Database {
     }
 
     fn applied_index(&self) -> Result<u64> {
-        Ok(applied(&self.lock())?.0.map_or(0, |log_id| log_id.index))
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.connection
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        Ok(applied(&lock(&self.connection))?
+            .0
+            .map_or(0, |log_id| log_id.index))
     }
 
     fn scratch(&self) -> PathBuf {
@@ -192,7 +192,7 @@ impl Database {
     fn copy_into(&self, out: &mut File) -> Result<()> {
         let scratch = self.scratch();
         let result = (|| {
-            self.lock().backup(MAIN_DB, &scratch, None)?;
+            lock(&self.connection).backup(MAIN_DB, &scratch, None)?;
             let mut copy = File::open(&scratch)?;
             let size = copy.metadata()?.len();
             out.write_all(&(self.name.len() as u32).to_be_bytes())?;
@@ -218,8 +218,7 @@ impl Database {
             }
 
             drop(file);
-            self.lock()
-                .restore(MAIN_DB, &scratch, None::<fn(Progress)>)?;
+            lock(&self.connection).restore(MAIN_DB, &scratch, None::<fn(Progress)>)?;
             Ok(())
         })();
         let _ = fs::remove_file(&scratch);
@@ -288,17 +287,11 @@ impl DatabaseStore {
         Ok(store)
     }
 
-    fn log(&self) -> MutexGuard<'_, Connection> {
-        self.log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn catch_up(&self) -> Result<()> {
         let Some(progress) = self.state()?.0 else {
             return Ok(());
         };
-        let log = self.log();
+        let log = lock(&self.log);
         let first = first_index(&log)?.unwrap_or(progress.index + 1);
         for database in self.databases.iter() {
             let mut from = database.applied_index()?;
@@ -337,7 +330,7 @@ impl DatabaseStore {
     }
 
     fn state(&self) -> Result<Applied> {
-        Ok(read_meta(&self.log(), PROGRESS)?.unwrap_or_default())
+        Ok(read_meta(&lock(&self.log), PROGRESS)?.unwrap_or_default())
     }
 
     fn apply_entries(&self, entries: Vec<Entry<TypeConfig>>) -> Result<Vec<Outcome>> {
@@ -356,7 +349,7 @@ impl DatabaseStore {
 
         // Written after the databases: a crash in between only re-applies
         // entries, which each database skips by its own record.
-        write_meta(&self.log(), PROGRESS, &progress)?;
+        write_meta(&lock(&self.log), PROGRESS, &progress)?;
         Ok(entries
             .iter()
             .map(|entry| {
@@ -394,7 +387,7 @@ impl DatabaseStore {
 
     async fn install(
         &self,
-        meta: &SnapshotMeta<NodeId, BasicNode>,
+        meta: &SnapshotMeta<MemberId, BasicNode>,
         snapshot: tokio::fs::File,
     ) -> Result<()> {
         let mut file = self.snapshots.install(meta, snapshot).await?;
@@ -414,7 +407,7 @@ impl DatabaseStore {
             return Err(Error::MissingDatabase(missing.name.clone()));
         }
         write_meta(
-            &self.log(),
+            &lock(&self.log),
             PROGRESS,
             &(meta.last_log_id, meta.last_membership.clone()),
         )
@@ -431,7 +424,7 @@ impl DatabaseStore {
 impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
     async fn build_snapshot(
         &mut self,
-    ) -> std::result::Result<Snapshot<TypeConfig>, StorageError<NodeId>> {
+    ) -> std::result::Result<Snapshot<TypeConfig>, StorageError<MemberId>> {
         self.build().map_err(storage)
     }
 }
@@ -439,14 +432,14 @@ impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
 impl RaftStateMachine<TypeConfig> for DatabaseStore {
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> std::result::Result<Applied, StorageError<NodeId>> {
+    async fn applied_state(&mut self) -> std::result::Result<Applied, StorageError<MemberId>> {
         self.state().map_err(storage)
     }
 
     async fn apply<I>(
         &mut self,
         entries: I,
-    ) -> std::result::Result<Vec<Outcome>, StorageError<NodeId>>
+    ) -> std::result::Result<Vec<Outcome>, StorageError<MemberId>>
     where
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
@@ -461,21 +454,21 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
 
     async fn begin_receiving_snapshot(
         &mut self,
-    ) -> std::result::Result<Box<tokio::fs::File>, StorageError<NodeId>> {
+    ) -> std::result::Result<Box<tokio::fs::File>, StorageError<MemberId>> {
         Ok(Box::new(self.snapshots.receive().map_err(storage)?))
     }
 
     async fn install_snapshot(
         &mut self,
-        meta: &SnapshotMeta<NodeId, BasicNode>,
+        meta: &SnapshotMeta<MemberId, BasicNode>,
         snapshot: Box<tokio::fs::File>,
-    ) -> std::result::Result<(), StorageError<NodeId>> {
+    ) -> std::result::Result<(), StorageError<MemberId>> {
         self.install(meta, *snapshot).await.map_err(storage)
     }
 
     async fn get_current_snapshot(
         &mut self,
-    ) -> std::result::Result<Option<Snapshot<TypeConfig>>, StorageError<NodeId>> {
+    ) -> std::result::Result<Option<Snapshot<TypeConfig>>, StorageError<MemberId>> {
         self.current().map_err(storage)
     }
 }

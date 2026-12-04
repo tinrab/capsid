@@ -10,7 +10,6 @@ import socket
 import ssl
 import struct
 import subprocess
-import sys
 import time
 import traceback
 import uuid
@@ -18,16 +17,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, REPO, suite_parser
 from acceptance_capture import TcpCapture
 from acceptance_http import unused_port
-from acceptance_network import command
-from acceptance_process import process
+from acceptance_network import POSTGRES, command, host_namespace, namespaced
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
+from cluster_fixture import join
 from guest_images import PROTOCOL_VERSION, digest
 from node_observer import NodeObserver
-from test_private_network import POSTGRES
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def frame(stream, value):
@@ -83,7 +82,7 @@ def start_database_query(stream):
 
 
 def lab(args):
-    original = os.environ.get("CAPSID_PRIVATE_HOST_NETNS")
+    original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("worker acceptance requires a disposable namespace")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -98,38 +97,30 @@ def lab(args):
     namespaces, ids, contexts = [], [], []
     control_port, ingress_port = unused_port(), unused_port()
     control_host, backend_host = "10.44.1.1", "10.44.2.2"
-    report = {
-        "schema_version": 1,
-        "result": "failed",
-        "checks": [],
-        "scope": "two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; diagnostic unjailed",
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "probe_sha256": digest(REPO / "guest/private-network.rs"),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "postgres_manifest": json.loads(
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        scope="two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; diagnostic unjailed",
+        probe_sha256=digest(REPO / "guest/private-network.rs"),
+        guest_assets=json.loads(args.assets.read_bytes()),
+        postgres_manifest=json.loads(
             (args.postgres_layout / "index.json").read_bytes()
         )["manifests"][0]["digest"],
-        "state_root": str(root),
-    }
+        state_root=str(root),
+    )
     assert report["postgres_manifest"] == POSTGRES, (
         "select the pinned PostgreSQL fixture"
     )
-
-    def checked(label):
-        report["checks"].append(label)
-        print("PASS:", label, flush=True)
+    checked = report.checked
 
     def wait(predicate, timeout=90):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                if value := predicate():
-                    return value
-            except (OSError, http.client.HTTPException):
-                pass
-            time.sleep(0.1)
-        raise TimeoutError("expected private worker state did not arrive")
+        return wait_until(
+            predicate,
+            timeout,
+            0.1,
+            description="expected private worker state",
+            ignored=(OSError, http.client.HTTPException),
+        )
 
     def node_session(index):
         record = json.loads((workers[index].root / "agent-status.json").read_bytes())
@@ -158,6 +149,8 @@ def lab(args):
         finally:
             connection.close()
 
+    # cluster_fixture.start_worker cannot run the worker inside its own network
+    # namespace through nsenter, so this suite keeps its own launcher.
     def start_agent(index, ingress=True):
         worker = workers[index]
         path = args.report_dir / f"worker-{index}-{len(agents)}.log"
@@ -351,19 +344,7 @@ def lab(args):
         for index, worker in enumerate(workers):
             grant = root / f"grant{index}.json"
             session.command("cluster", "token", "--output", grant)
-            joined = json.loads(
-                command(
-                    str(session.capsid),
-                    "--json",
-                    "node",
-                    "join",
-                    "--state-dir",
-                    str(worker.root),
-                    "--enrollment-file",
-                    str(grant),
-                )
-            )
-            ids.append(joined["node"])
+            ids.append(join(session, worker.root, grant))
             node = start_agent(index)
             assert "private_networks" in node["report"]["capabilities"]
             membership = json.loads((worker.root / "membership.json").read_bytes())
@@ -605,7 +586,7 @@ def lab(args):
             f'[private_network]\nnetwork = "{network["id"]}"\nallow = ["db:5432"]\n'
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "worker0"\n'
         )
-        session.command("deploy", manifest, "--json")
+        session.command("--json", "deploy", manifest)
         job = session.json("workload", "wait", "private-job")
         assert job["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-job")
@@ -635,18 +616,8 @@ def lab(args):
                 if not clean:
                     report["instances_at_failure"] = instances
                     for instance in instances:
-                        diagnostic = subprocess.run(
-                            [
-                                str(session.capsid),
-                                "--socket",
-                                str(session.socket_path),
-                                "logs",
-                                instance["id"],
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=10,
-                            env=session.environment,
+                        diagnostic = session.execute(
+                            "logs", instance["id"], expected=None, timeout=10
                         )
                         (args.report_dir / f"failed-{instance['id']}.log").write_text(
                             (diagnostic.stdout + diagnostic.stderr)[-32768:]
@@ -695,71 +666,51 @@ def lab(args):
                 network_clean = True
             finally:
                 success = clean and cleanup_complete and network_clean
-                report["result"] = "diagnostic_pass" if success else "failed"
-                (args.report_dir / "report.json").write_text(
-                    json.dumps(report, indent=2) + "\n"
-                )
+                if success:
+                    report.succeed(diagnostic=True)
+                report.save()
                 if success:
                     shutil.rmtree(root)
     print(f"PASS: {len(report['checks'])} private worker checks", flush=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets",
-        type=Path,
-        default=REPO / "fixtures/builder/builder.json",
+    parser = suite_parser(
+        __doc__,
+        "capsid",
+        "assets",
+        layout=PRIVATE_LAYOUT,
+        postgres_layout=POSTGRES_LAYOUT,
     )
-    parser.add_argument(
-        "--layout",
-        type=Path,
-        default=REPO / "fixtures/oci/private-network",
-    )
-    parser.add_argument(
-        "--postgres-layout",
-        type=Path,
-        default=REPO / "fixtures/oci/postgres",
-    )
-    parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     for field in ("capsid", "assets", "layout", "postgres_layout", "report_dir"):
         setattr(args, field, getattr(args, field).resolve())
     if not args.inside:
-        return subprocess.run(
+        argv, env = namespaced(
+            __file__,
             [
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
                 "--inside",
                 "--capsid",
-                str(args.capsid),
+                args.capsid,
                 "--assets",
-                str(args.assets),
+                args.assets,
                 "--layout",
-                str(args.layout),
+                args.layout,
                 "--postgres-layout",
-                str(args.postgres_layout),
+                args.postgres_layout,
                 "--report-dir",
-                str(args.report_dir),
+                args.report_dir,
             ],
-            env={
-                **os.environ,
-                "CAPSID_PRIVATE_HOST_NETNS": os.readlink("/proc/self/ns/net"),
-            },
-        ).returncode
+        )
+        return subprocess.run(argv, env=env).returncode
     lab(args)
     return 0
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
-        sys.exit(1)
+        raise SystemExit(1) from None

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Drive the real local CLI, daemon, supervisor, and application VM together."""
 
-import argparse
 import json
 import os
 import select
@@ -14,35 +13,37 @@ import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_process import process, terminate_owned
-from cli_session import CliSession, UnixHTTP
+from acceptance_report import Report
+from cli_session import CliSession
 from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
-    )
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
     parser.add_argument("--readiness-file")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     root = Path(scratch.mkdtemp(prefix="capsid-cli-", default_dir="/var/tmp"))
     session = CliSession(args.capsid, root, args.report_dir, args.diagnostic_unjailed)
     socket_path = session.socket_path
     command, wait, inspect = session.command, session.wait, session.inspect
     start, stop_daemon = session.start, session.stop_daemon
-    checks = []
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        host_kernel=os.uname().release,
+        prepared_sha256=digest(args.prepared),
+        observer_sha256=digest(REPO / "scripts/node_observer.py"),
+    )
+    checks = report.checks
     clean = False
     observer = NodeObserver(session)
     readiness = ("--readiness-file", args.readiness_file) if args.readiness_file else ()
@@ -101,20 +102,12 @@ def main():
         # state, and retry it through the CLI using the same request identity.
         lost_request = str(uuid.uuid4())
         spec = dict(first["spec"], name="lost")
-        connection = UnixHTTP(socket_path)
-        connection.request(
-            "POST",
-            "/v1/instances",
-            json.dumps({"request_id": lost_request, "spec": spec}),
-            {"Content-Type": "application/json"},
+        connection = session.send(
+            "/v1/instances", {"request_id": lost_request, "spec": spec}
         )
         lost = wait(
             lambda: next(
-                (
-                    i
-                    for i in json.loads(command("ps", "--json"))
-                    if i["spec"]["name"] == "lost"
-                ),
+                (i for i in session.json("ps") if i["spec"]["name"] == "lost"),
                 None,
             )
         )
@@ -135,7 +128,7 @@ def main():
             *readiness,
         )
         assert inspect("lost")["attempt"] == lost["attempt"]
-        assert len(json.loads(command("ps", "--json"))) == 2
+        assert len(session.json("ps")) == 2
         checks.append("lost_create_response_deduplication")
 
         exec_id = str(uuid.uuid4())
@@ -160,18 +153,13 @@ def main():
             "-c",
             "echo once >> /state/lost-exec; echo recovered",
         ]
-        connection = UnixHTTP(socket_path)
-        connection.request(
-            "POST",
+        connection = session.send(
             "/v1/instances/hello/exec-sessions",
-            json.dumps(
-                {
-                    "request_id": lost_exec_id,
-                    "argv": lost_exec_argv,
-                    "options": {"tty": False, "stdin": False},
-                }
-            ),
-            {"Content-Type": "application/json"},
+            {
+                "request_id": lost_exec_id,
+                "argv": lost_exec_argv,
+                "options": {"tty": False, "stdin": False},
+            },
         )
         wait(
             lambda: (
@@ -231,7 +219,7 @@ def main():
             assert stopped["observed"]["kind"] == "stopped", stopped
             assert "CAPSID_APP_READY" in command("logs", name)
             command("rm", name)
-        assert json.loads(command("ps", "--json")) == []
+        assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
         checks += [
@@ -272,16 +260,16 @@ def main():
                     shutil.copyfile(source, destination / name)
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                for instance in json.loads(command("ps", "--json")):
+                for instance in session.json("ps"):
                     try:
                         command("stop", instance["id"])
                         command("rm", instance["id"])
-                    except Exception as error:  # noqa: BLE001 - retain cleanup evidence
+                    except Exception as error:
                         print(
                             f"cleanup pending for {instance['id']}: {error}",
                             file=sys.stderr,
                         )
-                leftovers = json.loads(command("ps", "--json"))
+                leftovers = session.json("ps")
                 if leftovers:
                     clean = False
             else:
@@ -293,27 +281,17 @@ def main():
             observed = observer.stop()
             if any(process(record) for record in observed):
                 raise RuntimeError("recorded lifecycle process remains live")
-        except Exception:  # noqa: BLE001 - retain observer failure evidence
+        except Exception:
             clean = False
             cleanup_error = traceback.format_exc()
-        report = {
-            "schema_version": 1,
-            "result": ("diagnostic_pass" if args.diagnostic_unjailed else "jailed_pass")
-            if clean
-            else "failed",
-            "checks": checks,
-            "host_kernel": os.uname().release,
-            "capsid_sha256": digest(session.capsid),
-            "prepared_sha256": digest(args.prepared),
-            "driver_sha256": digest(Path(__file__)),
-            "observer_sha256": digest(REPO / "scripts/node_observer.py"),
-            "observed_processes": observed,
-            "cleanup_error": cleanup_error,
-            "state_root": None if clean else str(root),
-        }
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
+        report.update(
+            observed_processes=observed,
+            cleanup_error=cleanup_error,
+            state_root=None if clean else str(root),
         )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -336,8 +314,8 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        sys.exit(main())
-    except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - report acceptance failure
+        raise SystemExit(main())
+    except (Exception, KeyboardInterrupt) as error:
         traceback.print_exc()
         print(f"FAIL: {error}", file=sys.stderr)
         sys.exit(1)

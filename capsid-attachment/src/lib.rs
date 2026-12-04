@@ -158,7 +158,7 @@ fn check_management_open(store: &ControllerStore, target: &Target) -> Result<()>
     if lease.node != target.node
         || lease.intent.instance != target.instance
         || lease.intent.desired != Desired::Open
-        || UnixMillis::now().reached(lease.intent.expires_ms)
+        || UnixMillis::now() >= lease.intent.expires_at
         || lease.state.released()
     {
         return Err(Error::denied(

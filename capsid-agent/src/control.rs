@@ -1,13 +1,12 @@
 use std::time::Duration;
 
 use capsid_guest::{
-    ACCEPT_POLL, Result,
+    ACCEPT_POLL, Result, diagnostic,
     transport::{Stream, Transport},
 };
 use capsid_protocol::{
-    ErrorReport, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
-    boot::BootConfig, checkpoint::Action, console, decode_frame, ports, read_frame_body,
-    write_frame,
+    GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned, boot::BootConfig,
+    checkpoint::Action, console, decode_frame, ports, read_frame_body, write_frame,
 };
 
 use crate::{agent::Agent, copy, forwarding::Forwarding, sessions};
@@ -37,7 +36,7 @@ impl Attachments {
         self.forwarding.check()?;
         self.sessions.check()?;
         self.copy.check()?;
-        self.copy.set_owner(agent.copy_owner()?)?;
+        self.copy.set_owner(agent.copy_owner()?);
         self.forwarding.set_ready(agent.publication_ready());
         self.forwarding.set_active(agent.forwarding_active());
         Ok(())
@@ -74,7 +73,7 @@ impl<'a> Control<'a> {
             if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?
                 && let Err(error) = self.respond(&mut stream)
             {
-                eprintln!("guest request failed: {}", error.report());
+                eprintln!("guest request failed: {}", diagnostic(&error));
             }
         }
 
@@ -134,7 +133,7 @@ impl<'a> Control<'a> {
     // Attachments hold guest sockets open; a checkpoint must close them before
     // quiescing and reopen them when the barrier is released.
     fn prepare_checkpoint(&mut self, request: &GuestRequest) -> Result<()> {
-        if request.version != VERSION || request.attempt_id != self.agent.attempt() {
+        if request.attempt_id != self.agent.attempt() {
             return Ok(());
         }
 

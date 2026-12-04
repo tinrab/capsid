@@ -1,6 +1,7 @@
 use capsid_authority::Transaction;
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, ObservedState, ProjectId, RequestId, WorkloadId,
+    DesiredState, ObservedState, ProjectId, ReporterEpoch, RequestId, WorkloadId,
     autoscale::{
         Control, Decision, Mode, Source,
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
@@ -11,10 +12,9 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, StoreError, autoscale, find_instance,
+use crate::{
+    controller::{ControllerStore, autoscale, instances::find_instance, workloads},
     receipts::{self, RequestKind},
-    records, workloads,
 };
 
 const PUT: &str = "
@@ -27,7 +27,7 @@ const PENDING: &str = "
         IN ('quiescing', 'idle', 'cancelling', 'retiring')
     ORDER BY workload";
 
-fn state(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
+fn state(connection: &Connection, id: WorkloadId) -> Result<State> {
     Ok(records::get(
         connection,
         "SELECT record FROM autoscale_queues WHERE workload = ?1",
@@ -36,16 +36,12 @@ fn state(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
     .unwrap_or_default())
 }
 
-fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<(), StoreError> {
+fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<()> {
     connection.execute(PUT, params![id, records::encode(state)?])?;
     Ok(())
 }
 
-pub(crate) fn supersede(
-    connection: &Connection,
-    id: WorkloadId,
-    reason: &str,
-) -> Result<(), StoreError> {
+pub(crate) fn supersede(connection: &Connection, id: WorkloadId, reason: &str) -> Result<()> {
     let mut state = state(connection, id)?;
     if let Some(retirement) = &mut state.retirement
         && matches!(retirement.phase, Phase::Quiescing { .. } | Phase::Idle)
@@ -58,7 +54,7 @@ pub(crate) fn supersede(
     Ok(())
 }
 
-fn queue_control(connection: &Connection, workload: &Workload) -> Result<Control, StoreError> {
+fn queue_control(connection: &Connection, workload: &Workload) -> Result<Control> {
     let control = autoscale::get(connection, workload.id)?
         .ok_or_else(|| StoreError::conflict("service has no autoscale policy"))?;
     if workload.state != Lifecycle::Active || !matches!(control.policy.source, Source::Queue { .. })
@@ -70,7 +66,7 @@ fn queue_control(connection: &Connection, workload: &Workload) -> Result<Control
     Ok(control)
 }
 
-fn no_barrier(state: &State) -> Result<(), StoreError> {
+fn no_barrier(state: &State) -> Result<()> {
     if state
         .retirement
         .as_ref()
@@ -87,7 +83,7 @@ fn current_target(
     connection: &Connection,
     workload: &Workload,
     target: &PublicationTarget,
-) -> Result<bool, StoreError> {
+) -> Result<bool> {
     if !workload.replicas.iter().any(|replica| {
         replica.state
             == capsid_model::workload::State::Bound {
@@ -107,7 +103,7 @@ fn selected<'a>(
     id: RequestId,
     authority: &Authority,
     target: &PublicationTarget,
-) -> Result<&'a mut Retirement, StoreError> {
+) -> Result<&'a mut Retirement> {
     let retirement = state
         .retirement
         .as_mut()
@@ -123,9 +119,9 @@ fn selected<'a>(
 fn replayed_mutation(
     connection: &Connection,
     project: Option<ProjectId>,
-    target: &str,
+    target: &Target<WorkloadId>,
     mutation: &Mutation,
-) -> Result<Option<State>, StoreError> {
+) -> Result<Option<State>> {
     receipts::replay(
         connection,
         project,
@@ -137,9 +133,7 @@ fn replayed_mutation(
                 workload,
                 operation,
                 result,
-            } if *operation == mutation.operation
-                && (target == original || target == workload.to_string()) =>
-            {
+            } if *operation == mutation.operation && target.matches(&workload, &original) => {
                 Some(*result)
             }
             _ => None,
@@ -153,7 +147,7 @@ fn apply(
     state: &mut State,
     operation: &Operation,
     now: &BootTime,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     match operation {
         Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
             let control = queue_control(connection, workload)?;
@@ -176,7 +170,7 @@ fn apply(
 
             state.authority = Some(Authority {
                 reporter: *reporter,
-                epoch: uuid::Uuid::new_v4(),
+                epoch: ReporterEpoch::new(),
                 policy_generation: control.generation,
             });
             state.observation = None;
@@ -234,7 +228,7 @@ fn acknowledge_idle(
     authority: &Authority,
     target: &PublicationTarget,
     now: &BootTime,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let control = queue_control(connection, workload)?;
     if control.mode != Mode::Active
         || authority.policy_generation != control.generation
@@ -271,7 +265,7 @@ fn acknowledge_idle(
     Ok(())
 }
 
-fn cancel(state: &mut State, retirement: RequestId) -> Result<(), StoreError> {
+fn cancel(state: &mut State, retirement: RequestId) -> Result<()> {
     let operation = state
         .retirement
         .as_mut()
@@ -294,7 +288,7 @@ fn cancel(state: &mut State, retirement: RequestId) -> Result<(), StoreError> {
 }
 
 impl ControllerStore {
-    pub fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<(), StoreError> {
+    pub fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<()> {
         let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
         for id in pending {
             let workload = self.find_workload(id)?;
@@ -304,33 +298,30 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn cancel_queue_retirement(
-        &mut self,
-        workload: WorkloadId,
-        reason: &str,
-    ) -> Result<(), StoreError> {
+    pub fn cancel_queue_retirement(&mut self, workload: WorkloadId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
         supersede(&tx, workload, reason)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn autoscale_queue(&self, workload: WorkloadId) -> Result<State, StoreError> {
+    pub fn autoscale_queue(&self, workload: WorkloadId) -> Result<State> {
         state(&self.connection, workload)
     }
 
     pub fn put_autoscale_queue(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         mutation: &Mutation,
         now: &BootTime,
-    ) -> Result<State, StoreError> {
+    ) -> Result<State> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(state) = replayed_mutation(&tx, self.scope, target, mutation)? {
+        if let Some(state) = replayed_mutation(&tx, self.scope, &target, mutation)? {
             return Ok(state);
         }
 
-        let workload = workloads::find(&tx, self.scope, target)?;
+        let workload = workloads::find(&tx, self.scope, &target)?;
         let mut state = state(&tx, workload.id)?;
         apply(&tx, &workload, &mut state, &mutation.operation, now)?;
         put(&tx, workload.id, &state)?;
@@ -340,7 +331,7 @@ impl ControllerStore {
             RequestKind::Workload,
             mutation.request_id,
             &workloads::Request::Queue {
-                target: target.into(),
+                target: target.to_string(),
                 workload: workload.id,
                 operation: Box::new(mutation.operation.clone()),
                 result: Box::new(state.clone()),
@@ -352,12 +343,13 @@ impl ControllerStore {
 
     pub fn report_autoscale_queue(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         report: &Report,
         now: &BootTime,
-    ) -> Result<State, StoreError> {
+    ) -> Result<State> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let workload = workloads::find(&tx, self.scope, target)?;
+        let workload = workloads::find(&tx, self.scope, &target)?;
         let control = queue_control(&tx, &workload)?;
         let mut state = state(&tx, workload.id)?;
         if state.authority.as_ref() != Some(&report.authority)
@@ -419,7 +411,7 @@ impl ControllerStore {
         workload: &Workload,
         target: &PublicationTarget,
         now: &BootTime,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let current = workloads::find_by_id(&tx, workload.id)?;
         let owner = queue_control(&tx, &current)?;
@@ -467,7 +459,7 @@ impl ControllerStore {
         workload: &Workload,
         control: Option<&Control>,
         now: &BootTime,
-    ) -> Result<State, StoreError> {
+    ) -> Result<State> {
         let tx = self.connection.write()?;
         let mut state = state(&tx, workload.id)?;
         let old = state.clone();
@@ -535,7 +527,7 @@ pub(crate) fn commit_retirement(
     workload: &mut Workload,
     control: &Control,
     decision: &Decision,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let mut state = state(tx, workload.id)?;
     let operation = state
         .retirement
@@ -564,7 +556,7 @@ fn check_workers(
     state: &State,
     report: &Report,
     capacity_per_replica: u32,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let mut active = 0_u64;
     for (index, worker) in report.workers.iter().enumerate() {
         if worker.active > capacity_per_replica

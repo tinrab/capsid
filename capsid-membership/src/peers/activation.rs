@@ -11,7 +11,7 @@ use crate::p2p::{self, PeerTraffic};
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
     let _node = crate::lock(root)?;
-    let directory = root.peer_directory();
+    let directory = root.peer();
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
     let identity = [root.cluster_identity(), root.cluster_bootstrap()]
@@ -35,7 +35,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::Me
     };
     check_start(root, cluster.id, peer)?;
     let prepared = p2p::prepare_profile(profile, &cluster, peer, traffic)?;
-    capsid_host::atomic_json(&directory.join("config.json"), &prepared.config)?;
+    capsid_host::atomic_json(&root.peer_config(), &prepared.config)?;
     Ok(prepared.memory)
 }
 
@@ -71,7 +71,7 @@ pub fn activate(
 ) -> Result<Activation> {
     let _node = crate::lock(root)?;
     let membership = crate::load_membership(root, role)?;
-    let directory = root.peer_directory();
+    let directory = root.peer();
     let mut store = IdentityStore::open(&directory)?;
     let current = Identity::load(&directory)?.peer_id();
     let replacement = Identity::load(identity_directory)?;
@@ -82,7 +82,7 @@ pub fn activate(
         ));
     }
 
-    let mut config: Config = private_read(&directory.join("config.json"))?;
+    let mut config: Config = private_read(&root.peer_config())?;
     p2p::resolve_peer_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
     config.memory_reservation()?;
     let desired = Activation {
@@ -93,7 +93,7 @@ pub fn activate(
         expected,
         peer,
     };
-    let path = root.join("peer-activation.json");
+    let path = root.peer_activation();
     let retained = if capsid_cluster_protocol::present(&path)? {
         Some(private_read::<Activation>(&path)?)
     } else {
@@ -136,7 +136,7 @@ pub fn activate(
 }
 
 pub fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
-    let path = root.join("peer-activation.json");
+    let path = root.peer_activation();
     if capsid_cluster_protocol::present(&path)? {
         let activation: Activation = private_read(&path)?;
         if activation.version != versions::STATE_RECORD

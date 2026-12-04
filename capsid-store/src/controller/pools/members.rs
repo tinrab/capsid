@@ -1,32 +1,46 @@
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     Name, PoolId, RequestId, RunSpec, Source,
     pool::{self, Member, MemberState, State},
     run::RunSource,
     time::BootTime,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use crate::controller::pools::{ControllerStore, Resource, StoreError, find_pool, records};
+use crate::controller::{ControllerStore, pools::find_pool};
 
-pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreError> {
-    records::list(
-        connection,
-        "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid",
-        [pool],
-    )
+const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
+
+const MEMBER: &str = "SELECT record FROM pool_members WHERE request = ?1";
+
+const MEMBER_POOL: &str = "SELECT pool FROM pool_members WHERE request = ?1";
+
+const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request = ?1";
+
+const COMPARE_MEMBER: &str =
+    "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3";
+
+pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
+    records::list(connection, MEMBERS, [pool])
 }
 
-pub(crate) fn save_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
-    connection.execute(
-        "UPDATE pool_members SET record = ?2 WHERE request = ?1",
+pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<()> {
+    let changed = connection.execute(
+        UPDATE_MEMBER,
         params![member.run_request, records::encode(member)?],
     )?;
+    if changed != 1 {
+        return Err(StoreError::not_found(
+            Resource::Pool,
+            member.run_request.to_string(),
+        ));
+    }
     Ok(())
 }
 
-fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Result<(), StoreError> {
+fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Result<()> {
     let changed = connection.execute(
-        "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3",
+        COMPARE_MEMBER,
         params![
             old.run_request,
             records::encode(next)?,
@@ -41,13 +55,8 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
     Ok(())
 }
 
-pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Member, StoreError> {
-    let record: String = connection.query_row(
-        "SELECT record FROM pool_members WHERE request = ?1",
-        [request],
-        |row| row.get(0),
-    )?;
-    records::decode(&record)
+pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Member> {
+    records::find(connection, MEMBER, [request], Resource::Pool, request)
 }
 
 pub(crate) struct MemberLaunch {
@@ -58,15 +67,8 @@ pub(crate) struct MemberLaunch {
 pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
-) -> Result<Option<MemberLaunch>, StoreError> {
-    let owner: Option<PoolId> = connection
-        .query_row(
-            "SELECT pool FROM pool_members WHERE request = ?1",
-            [request],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(owner) = owner else {
+) -> Result<Option<MemberLaunch>> {
+    let Some(owner) = records::value::<PoolId>(connection, MEMBER_POOL, [request])? else {
         return Ok(None);
     };
     let record = find_pool(connection, owner)?;
@@ -86,15 +88,11 @@ pub(crate) fn launch_source(
 }
 
 impl ControllerStore {
-    pub fn list_pool_members(&self, pool: PoolId) -> Result<Vec<Member>, StoreError> {
+    pub fn list_pool_members(&self, pool: PoolId) -> Result<Vec<Member>> {
         members(&self.connection, pool)
     }
 
-    pub fn allocate_pool_member(
-        &mut self,
-        pool: PoolId,
-        now: &BootTime,
-    ) -> Result<Option<Member>, StoreError> {
+    pub fn allocate_pool_member(&mut self, pool: PoolId, now: &BootTime) -> Result<Option<Member>> {
         let tx = self.connection.write()?;
         let record = find_pool(&tx, pool)?;
         if record.state != State::Active
@@ -146,18 +144,14 @@ impl ControllerStore {
         Ok(Some(member))
     }
 
-    pub fn begin_pool_member(&mut self, member: &Member) -> Result<(), StoreError> {
+    pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
         let MemberLaunch { run, source } = launch_source(&self.connection, member.run_request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, member.run_request.to_string()))?;
         self.begin_run(member.run_request, run, source)?;
         Ok(())
     }
 
-    pub fn observe_pool_member(
-        &mut self,
-        old: &Member,
-        state: MemberState,
-    ) -> Result<(), StoreError> {
+    pub fn observe_pool_member(&mut self, old: &Member, state: MemberState) -> Result<()> {
         let mut next = old.clone();
         next.state = state;
         let tx = self.connection.write()?;
@@ -166,11 +160,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn pool_readiness_deadline(
-        &mut self,
-        old: &Member,
-        deadline: BootTime,
-    ) -> Result<Member, StoreError> {
+    pub fn pool_readiness_deadline(&mut self, old: &Member, deadline: BootTime) -> Result<Member> {
         let mut next = old.clone();
         if next.ready_deadline.is_none() {
             next.ready_deadline = Some(deadline);

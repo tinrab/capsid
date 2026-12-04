@@ -23,16 +23,23 @@ import socket
 import threading
 import urllib.parse
 import uuid
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any
 
 SOCKET = "/run/capsid/capsid.sock"
 LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
 
 
+def _milliseconds(seconds):
+    """The API takes waits and lease lifetimes in milliseconds; the SDK takes seconds."""
+    return round(seconds * 1000)
+
+
 class CapsidError(Exception):
     """A categorized rejection, such as `conflict` or `permission_denied`."""
 
-    def __init__(self, status, code, message):
+    def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(f"{code}: {message}")
         self.status = status
         self.code = code
@@ -53,7 +60,7 @@ class _UnixConnection(http.client.HTTPConnection):
 class Client:
     """One connection target: the sandbox's local Capsid socket."""
 
-    def __init__(self, socket_path=None, timeout=45):
+    def __init__(self, socket_path: str | None = None, timeout: float = 45) -> None:
         self.socket_path = socket_path or os.environ.get("CAPSID_SOCKET", SOCKET)
         self.timeout = timeout
 
@@ -62,7 +69,15 @@ class Client:
             return _UnixConnection(self.socket_path, self.timeout)
         return http.client.HTTPConnection(*LOOPBACK, timeout=self.timeout)
 
-    def call(self, method, path, query=None, body=None, headers=None, raw=None):
+    def call(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        raw: bytes | None = None,
+    ) -> Any:
         """Send one request and return its JSON reply, or raise `CapsidError`.
 
         `raw` sends bytes as the body instead of `body` encoded as JSON.
@@ -106,12 +121,12 @@ def _client(client):
     return _default
 
 
-def identity(client=None):
+def identity(client: Client | None = None) -> dict[str, Any]:
     """This sandbox's identity: instance, attempt, workload, replica, and grants."""
     return _client(client).call("GET", "/self")
 
 
-def result(data, client=None):
+def result(data: bytes, client: Client | None = None) -> Any:
     """Post this attempt's result, at most 1 MiB of bytes; a later post replaces it.
 
     The host reads it with `capsid result <instance>` after the process exits.
@@ -120,7 +135,7 @@ def result(data, client=None):
     return _client(client).call("POST", "/result", raw=bytes(data))
 
 
-def brokers(client=None):
+def brokers(client: Client | None = None) -> list[dict[str, Any]]:
     """This sandbox's broker routes: `name`, `url`, `methods`, `paths`, `remaining`.
 
     A broker forwards requests to a fixed upstream and adds a credential the
@@ -129,7 +144,7 @@ def brokers(client=None):
     return _client(client).call("GET", "/brokers")
 
 
-def broker(name, client=None):
+def broker(name: str, client: Client | None = None) -> str:
     """The base URL of broker route `name`, for an HTTP client or SDK."""
     for route in brokers(client):
         if route["name"] == name:
@@ -140,10 +155,16 @@ def broker(name, client=None):
 class Ledger:
     """One ledger bound to this sandbox, selected by its binding name."""
 
-    def __init__(self, name, client=None, socket_path=None, timeout=45):
+    def __init__(
+        self,
+        name: str,
+        client: Client | None = None,
+        socket_path: str | None = None,
+        timeout: float = 45,
+    ) -> None:
         self.name = name
         self.client = client or Client(socket_path, timeout)
-        self.lease_token = None
+        self.lease_token: str | None = None
 
     def _call(self, method, path, query=None, body=None, headers=None):
         headers = dict(headers or {})
@@ -152,7 +173,9 @@ class Ledger:
         target = f"/ledgers/{urllib.parse.quote(self.name)}{path}"
         return self.client.call(method, target, query, body, headers)
 
-    def append(self, data, expect_next=None, request_id=None):
+    def append(
+        self, data: Any, expect_next: int | None = None, request_id: str | None = None
+    ) -> int:
         """Commit one JSON value and return its index.
 
         Retrying with the same `request_id` after a lost response never appends
@@ -162,64 +185,70 @@ class Ledger:
         headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
         return self._call("POST", "/entries", query, data, headers)["index"]
 
-    def read(self, start=1, limit=None, wait_ms=0):
-        """Return a page: `snapshot` (when `start` was truncated), `entries`, `next`."""
-        query = {"from": start, "wait_ms": wait_ms}
+    def read(
+        self, start: int = 1, limit: int | None = None, wait: float = 0
+    ) -> dict[str, Any]:
+        """Return a page: `snapshot` (when `start` was truncated), `entries`, `next`.
+
+        With `wait`, waits up to that many seconds for entries past `start`.
+        """
+        query = {"from": start, "wait_ms": _milliseconds(wait)}
         if limit is not None:
             query["limit"] = limit
         return self._call("GET", "/entries", query)
 
-    def follow(self, start=1, wait_ms=10_000):
+    def follow(self, start: int = 1, wait: float = 10) -> Iterator[dict[str, Any]]:
         """Yield the covering snapshot, if any, then every entry, forever."""
         while True:
-            page = self.read(start, wait_ms=wait_ms)
+            page = self.read(start, wait=wait)
             if page.get("snapshot") is not None:
                 yield {"snapshot": page["snapshot"]}
             yield from page["entries"]
             start = page["next"]
 
-    def snapshot(self, index, data, request_id=None):
+    def snapshot(self, index: int, data: Any, request_id: str | None = None) -> int:
         """Store state covering entries up to `index`; Capsid deletes those entries."""
         headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
         return self._call("POST", "/snapshot", {"index": index}, data, headers)["index"]
 
-    def acquire(self, ttl_ms=30_000):
-        """Acquire or renew the exclusive lease; later writes present its token."""
-        lease = self._call("POST", "/lease", {"ttl_ms": ttl_ms})
+    def acquire(self, ttl: float = 30) -> dict[str, Any]:
+        """Acquire or renew the exclusive lease for `ttl` seconds; later writes
+        present its token."""
+        lease = self._call("POST", "/lease", {"ttl_ms": _milliseconds(ttl)})
         self.lease_token = lease["token"]
         return lease
 
-    def release(self):
+    def release(self) -> None:
         """Release the lease held by this sandbox."""
         self._call("POST", "/lease", {"release": "true"})
         self.lease_token = None
 
-    def hold(self, ttl_ms=30_000):
+    def hold(self, ttl: float = 30) -> "_Held":
         """Hold the lease for a `with` block, renewing it in the background.
 
-        Renewal runs every third of `ttl_ms`. If it fails, the lease may
+        Renewal runs every third of `ttl` seconds. If it fails, the lease may
         lapse; later writes then fail with `conflict` rather than interleave.
         """
-        return _Held(self, ttl_ms)
+        return _Held(self, ttl)
 
 
 class _Held:
-    def __init__(self, ledger, ttl_ms):
+    def __init__(self, ledger, ttl):
         self.ledger = ledger
-        self.ttl_ms = ttl_ms
+        self.ttl = ttl
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._renew, daemon=True)
         self.error = None
 
     def __enter__(self):
-        lease = self.ledger.acquire(self.ttl_ms)
+        lease = self.ledger.acquire(self.ttl)
         self.thread.start()
         return lease
 
     def _renew(self):
-        while not self.stopped.wait(self.ttl_ms / 3000):
+        while not self.stopped.wait(self.ttl / 3):
             try:
-                self.ledger.acquire(self.ttl_ms)
+                self.ledger.acquire(self.ttl)
             except (CapsidError, OSError) as error:
                 self.error = error
                 return
@@ -231,24 +260,24 @@ class _Held:
 
 
 def spawn(
-    name,
-    image,
-    argv=None,
-    kind="job",
-    replicas=1,
-    environment=None,
-    resources=None,
-    egress="none",
-    ledgers=None,
-    restart=None,
-    children=None,
-    bundles=None,
-    working_directory=None,
-    job=None,
-    request_id=None,
-    client=None,
-    template=None,
-):
+    name: str,
+    image: str | None,
+    argv: Sequence[str] | None = None,
+    kind: str = "job",
+    replicas: int = 1,
+    environment: Mapping[str, str] | None = None,
+    resources: Mapping[str, Any] | None = None,
+    egress: str = "none",
+    ledgers: Mapping[str, str] | None = None,
+    restart: str | None = None,
+    children: Mapping[str, Any] | None = None,
+    bundles: Iterable[Mapping[str, str]] | None = None,
+    working_directory: str | None = None,
+    job: Mapping[str, Any] | None = None,
+    request_id: str | None = None,
+    client: Client | None = None,
+    template: str | None = None,
+) -> "Child":
     """Start a child workload within this sandbox's children budget.
 
     The child starts from `image`, or from `template` when given; the budget
@@ -264,7 +293,7 @@ def spawn(
     `[{"bundle": digest, "target": path}]`, and `job` takes the `[job]` settings.
     """
     client = _client(client)
-    definition = {
+    definition: dict[str, Any] = {
         "name": name,
         "kind": kind,
         "egress": egress,
@@ -299,7 +328,7 @@ def spawn(
     return Child(name, client)
 
 
-def children(client=None):
+def children(client: Client | None = None) -> list[dict[str, Any]]:
     """Inspections of this sandbox's current children."""
     return _client(client).call("GET", "/children")
 
@@ -307,44 +336,57 @@ def children(client=None):
 class Child:
     """A workload this sandbox started."""
 
-    def __init__(self, name, client=None):
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
         self.client = _client(client)
 
-    def inspect(self, wait_ms=0):
-        """The child's inspection; for a job, wait up to `wait_ms` for its result."""
-        query = {"wait_ms": wait_ms} if wait_ms else None
+    def inspect(self, wait: float = 0) -> dict[str, Any]:
+        """The child's inspection; for a job, wait up to `wait` seconds for its result."""
+        query = {"wait_ms": _milliseconds(wait)} if wait else None
         return self.client.call(
             "GET", f"/children/{urllib.parse.quote(self.name)}", query
         )
 
-    def logs(self, replica=0, attempt=None, serial=False, offset=0, wait_ms=0):
+    def logs(
+        self,
+        replica: int = 0,
+        attempt: str | None = None,
+        serial: bool = False,
+        offset: int = 0,
+        wait: float = 0,
+    ) -> dict[str, Any]:
         """Output of a replica's attempt from `offset`: `text`, `next_offset`.
 
-        Without `attempt`, reads the current attempt. With `wait_ms`, waits
-        up to that long for output past `offset`, to follow a running child.
+        Without `attempt`, reads the current attempt. With `wait`, waits up to
+        that many seconds for output past `offset`, to follow a running child.
         """
-        query = {"replica": replica, "offset": offset}
+        query: dict[str, Any] = {"replica": replica, "offset": offset}
         if attempt is not None:
             query["attempt"] = attempt
-        if wait_ms:
-            query["wait_ms"] = wait_ms
+        if wait:
+            query["wait_ms"] = _milliseconds(wait)
         if serial:
             query["serial"] = "true"
         return self.client.call(
             "GET", f"/children/{urllib.parse.quote(self.name)}/logs", query
         )
 
-    def follow(self, replica=0, offset=0):
+    def follow(self, replica: int = 0, offset: int = 0) -> Iterator[str]:
         """Yield a running replica's output as it arrives, forever."""
         while True:
-            page = self.logs(replica, offset=offset, wait_ms=10_000)
+            page = self.logs(replica, offset=offset, wait=10)
             if page["text"]:
                 yield page["text"]
             offset = page["next_offset"]
 
-    def exec(self, argv, replica=0, wait_ms=30_000, request_id=None):
-        """Run `argv` in a running replica and wait up to `wait_ms` for it.
+    def exec(
+        self,
+        argv: Iterable[str],
+        replica: int = 0,
+        wait: float = 30,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run `argv` in a running replica and wait up to `wait` seconds for it.
 
         Returns `state` (`running` or `exited`), the command's `request` and
         `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
@@ -354,31 +396,36 @@ class Child:
         return self.client.call(
             "POST",
             f"/children/{urllib.parse.quote(self.name)}/exec",
-            {"wait_ms": wait_ms},
+            {"wait_ms": _milliseconds(wait)},
             {"argv": list(argv), "replica": replica},
             headers,
         )
 
-    def command(self, request, attempt, replica=0, wait_ms=30_000):
-        """Status of a command `exec` started, waiting up to `wait_ms`."""
+    def command(
+        self, request: str, attempt: str, replica: int = 0, wait: float = 30
+    ) -> dict[str, Any]:
+        """Status of a command `exec` started, waiting up to `wait` seconds."""
         return self.client.call(
             "GET",
             f"/children/{urllib.parse.quote(self.name)}/exec/{request}",
-            {"replica": replica, "attempt": attempt, "wait_ms": wait_ms},
+            {"replica": replica, "attempt": attempt, "wait_ms": _milliseconds(wait)},
         )
 
-    def wait(self, wait_ms=30_000):
-        """Wait for a job child's final result and return its inspection."""
+    def wait(self, poll: float = 30) -> dict[str, Any]:
+        """Wait for a job child's final result and return its inspection.
+
+        Each inspection waits up to `poll` seconds before the next.
+        """
         while True:
-            child = self.inspect(wait_ms)
+            child = self.inspect(poll)
             if (child.get("job") or {}).get("state", {}).get("kind") == "finished":
                 return child
 
-    def result(self, replica=0, attempt=None):
+    def result(self, replica: int = 0, attempt: str | None = None) -> bytes:
         """The bytes a job child posted with `capsid.result()`, read in chunks."""
         data = b""
         while True:
-            query = {"replica": replica, "offset": len(data)}
+            query: dict[str, Any] = {"replica": replica, "offset": len(data)}
             if attempt is not None:
                 query["attempt"] = attempt
             chunk = self.client.call(
@@ -393,7 +440,7 @@ class Child:
             if not part:
                 raise CapsidError(500, "internal", "the child's result ended early")
 
-    def remove(self, request_id=None):
+    def remove(self, request_id: str | None = None) -> Any:
         """Remove the child and its instances."""
         headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
         return self.client.call(

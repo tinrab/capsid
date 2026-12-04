@@ -3,7 +3,7 @@ pub mod queue;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProcessIdentity, RequestId, WorkloadId,
+    ObserverId, ProcessIdentity, RequestId, WorkloadId,
     error::{Error, Result},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
@@ -271,7 +271,7 @@ pub struct Control {
 
     pub progress: Progress,
 
-    pub observer: Option<uuid::Uuid>,
+    pub observer: Option<ObserverId>,
 
     pub observer_started: Option<BootTime>,
 }

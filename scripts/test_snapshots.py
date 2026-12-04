@@ -9,19 +9,23 @@ randomness, and machine identity, and that a damaged snapshot falls back to a
 boot.
 """
 
-import argparse
 import json
 import shutil
 import sys
-import tempfile
 import time
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import suite_parser
+from acceptance_process import terminal
+from acceptance_report import Report
 from cli_session import CliSession
-from smoke import prerequisites
-from test_templates import terminal
+from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "sdk/python"))
+
+from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 PROBE = (
     "import json, os, time;"
@@ -38,19 +42,14 @@ def state(record):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--image", default="docker.io/library/python:3.13-slim")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="csn", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="csn", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -58,13 +57,11 @@ def main():
         args.diagnostic_unjailed,
         args.assets.resolve(),
     )
-    checks = []
-    report = {"ok": False, "checks": checks, "image": args.image, "runs": {}}
+    report = Report(output, capsid=session.capsid, image=args.image, runs={})
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def run(name, *options, memory=256, source=None):
         started = time.monotonic()
@@ -213,14 +210,14 @@ def main():
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         check("no instance outlives its run")
-        report["ok"] = True
+        report.succeed()
     finally:
         session.stop_daemon()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        if report["ok"]:
+        report.save()
+        if report.passed:
             shutil.rmtree(root)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

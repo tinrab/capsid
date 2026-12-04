@@ -4,7 +4,7 @@ import json
 import subprocess
 import time
 
-from test_egress_proxy import wait_for
+from proxy_fixture import wait_for
 
 
 def run(
@@ -260,7 +260,7 @@ def run(
         else:
             old = next(
                 item
-                for item in command("cluster", "nodes", "--json")
+                for item in command("cluster", "nodes")
                 if item["id"] == instance["worker"]
             )
             worker_role.daemon = restart_worker(offline)
@@ -272,7 +272,7 @@ def run(
                     item["id"] == instance["worker"]
                     and item["availability"] == "online"
                     and item["agent"] != old["agent"]
-                    for item in command("cluster", "nodes", "--json")
+                    for item in command("cluster", "nodes")
                 )
 
             session.wait(fresh, timeout=30)

@@ -12,7 +12,7 @@ use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
+    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId, mib,
     time::BootId,
     volume::{Spec, Volume},
 };
@@ -236,7 +236,7 @@ fn format(
         fs::remove_file(stage)?;
     }
 
-    let capacity = disk::mib(config.spec.size_mib);
+    let capacity = mib(config.spec.size_mib);
     let file = disk::allocate(stage, capacity)?;
     fault::point(root, "volume_allocated", config.attempt)?;
     run_formatter(config, claims, stage)?;

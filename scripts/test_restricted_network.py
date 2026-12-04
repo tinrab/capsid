@@ -4,7 +4,6 @@
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import secrets
@@ -14,16 +13,18 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
+import proxy_fixture as fixture
 import restricted_agents
 import restricted_workloads
-import test_egress_proxy as fixture
+import scratch
+from acceptance_http import unused_port
 from acceptance_process import process as process_alive
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import STATE_RECORD_VERSION
+from guest_images import STATE_RECORD_VERSION, digest
 from registry_fixture import RegistryFixture
 from restricted_peer_path import PeerPath
 
@@ -32,7 +33,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 @contextlib.contextmanager
 def state_directory(directory="/tmp"):
-    root = Path(tempfile.mkdtemp(prefix="capsid-rn-", dir=directory))
+    root = Path(scratch.mkdtemp(prefix="capsid-rn-", default_dir=directory))
     try:
         yield root
     except BaseException:
@@ -45,6 +46,14 @@ def state_directory(directory="/tmp"):
 
 def emit(value):
     print(json.dumps(value), flush=True)
+
+
+def save(directory, summary, options):
+    """Write a completed run's summary as the suite report and print it."""
+    report = Report(directory, **summary)
+    report.succeed(diagnostic=not options.jailed)
+    report.save()
+    emit(report)
 
 
 def complete_checksum(packet):
@@ -153,10 +162,7 @@ def peer_profiles(session, root, directories, peer_path):
             env=session.environment,
         )
         identities[role] = json.loads(initialized.stdout)["peer"]
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        addresses[role] = f"/ip4/127.0.0.1/tcp/{port}"
+        addresses[role] = f"/ip4/127.0.0.1/tcp/{unused_port()}"
     peer_path.configure(identities, addresses)
     profiles = {}
     for role in directories:
@@ -288,9 +294,7 @@ def native_guest(root, report, options):
                 if libp2p
                 else {}
             )
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                endpoint = f"127.0.0.1:{listener.getsockname()[1]}"
+            endpoint = f"127.0.0.1:{unused_port()}"
             session.command(
                 "cluster",
                 "init",
@@ -334,9 +338,7 @@ def native_guest(root, report, options):
                 env=session.environment,
             )
             node = json.loads(joined.stdout)["node"]
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                ingress = f"127.0.0.1:{listener.getsockname()[1]}"
+            ingress = f"127.0.0.1:{unused_port()}"
             with (report / "worker.log").open("wb") as output:
                 worker = subprocess.Popen(
                     [
@@ -378,23 +380,9 @@ def native_guest(root, report, options):
         routes = {}
         if broker:
             token = (root / "broker.token").read_bytes()
-            secret = subprocess.run(
-                [
-                    session.capsid,
-                    "--socket",
-                    session.socket_path,
-                    "secret",
-                    "put",
-                    "mock-api",
-                    "--json",
-                ],
-                input=token,
-                capture_output=True,
-                check=True,
-                timeout=10,
-                env=session.environment,
-            )
-            reference = json.loads(secret.stdout)["reference"]
+            reference = session.json(
+                "secret", "put", "mock-api", input=token.decode(), timeout=10
+            )["reference"]
             route_path = root / "broker-route.json"
             route_path.write_text(
                 json.dumps(
@@ -567,18 +555,9 @@ def native_guest(root, report, options):
                     "credentials_absent_from_retained_metadata_and_results",
                 ],
                 "all_processes_ended": True,
-                "binary_sha256": hashlib.sha256(
-                    session.capsid.read_bytes()
-                ).hexdigest(),
-                "builder_assets_sha256": hashlib.sha256(
-                    session.guest_assets.read_bytes()
-                ).hexdigest(),
-                "driver_sha256": hashlib.sha256(
-                    Path(__file__).read_bytes()
-                ).hexdigest(),
-                "workload_driver_sha256": hashlib.sha256(
-                    Path(restricted_workloads.__file__).read_bytes()
-                ).hexdigest(),
+                "binary_sha256": digest(session.capsid),
+                "builder_assets_sha256": digest(session.guest_assets),
+                "workload_driver_sha256": digest(Path(restricted_workloads.__file__)),
             }
         if brokered:
             # Public egress sets no proxy; the broker URL is the only gateway hint.
@@ -1160,9 +1139,8 @@ def native_guest(root, report, options):
             ],
             "all_processes_ended": session.daemon.poll() is not None
             and (worker is None or worker.poll() is not None),
-            "binary_sha256": hashlib.sha256(session.capsid.read_bytes()).hexdigest(),
-            "guest_manifest_sha256": hashlib.sha256(prepared.read_bytes()).hexdigest(),
-            "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "binary_sha256": digest(session.capsid),
+            "guest_manifest_sha256": digest(prepared),
         }
     finally:
         if stalled is not None and stalled.poll() is None:
@@ -1360,19 +1338,13 @@ def inside(report, options):
                     )
                     fixture.end(upstream)
                     assert upstream.returncode == 0
-                    (report / "summary.json").write_text(
-                        json.dumps(summary, indent=2) + "\n"
-                    )
-                    emit(summary)
+                    save(report, summary, options)
                     return
                 if vm:
                     summary = native_guest(root, report, options)
                     fixture.end(upstream)
                     assert upstream.returncode == 0
-                    (report / "summary.json").write_text(
-                        json.dumps(summary, indent=2) + "\n"
-                    )
-                    emit(summary)
+                    save(report, summary, options)
                     return
                 api_socket = root / "authority.sock"
                 authority_config = root / "authority.json"
@@ -1494,9 +1466,9 @@ def inside(report, options):
                 subprocess.run(
                     ["nft", "-f", "-"],
                     input=(
-                        "table ip fixture_dnat {\n chain prerouting {\n type nat hook prerouting priority -110;\n"
-                        "ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
-                    ).encode(),
+                        b"table ip fixture_dnat {\n chain prerouting {\n type nat hook prerouting priority -110;\n"
+                        b"ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
+                    ),
                     check=True,
                     stdout=subprocess.PIPE,
                     timeout=5,
@@ -1539,12 +1511,9 @@ def inside(report, options):
                     "all_processes_ended": all(
                         process.poll() is not None for process in processes
                     ),
-                    "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                    "binary_sha256": digest(binary),
                 }
-                (report / "summary.json").write_text(
-                    json.dumps(summary, indent=2) + "\n"
-                )
-                emit(summary)
+                save(report, summary, options)
             finally:
                 diagnostics = {}
                 for label, process in [("owner", owner), ("guest", client)]:
@@ -1817,4 +1786,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

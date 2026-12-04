@@ -3,8 +3,10 @@ use std::{
     ffi::{CStr, CString},
     fs::File,
     io::{self, Read},
+    mem,
     os::fd::OwnedFd,
     path::Path,
+    vec,
 };
 
 use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
@@ -39,7 +41,7 @@ pub struct Publication {
 struct CaptureDirectory {
     root: Root,
     path: Vec<u8>,
-    names: std::vec::IntoIter<Vec<u8>>,
+    names: vec::IntoIter<Vec<u8>>,
 }
 
 impl CaptureDirectory {
@@ -489,7 +491,7 @@ impl Publisher<'_> {
     }
 
     fn finish_directories(&mut self) -> Result<()> {
-        let directories = std::mem::take(&mut self.new_directories);
+        let directories = mem::take(&mut self.new_directories);
         if directories.is_empty() {
             return Ok(());
         }

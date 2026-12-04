@@ -4,10 +4,10 @@ use syn::{
 };
 
 use super::{
-    super::{context::Context, diagnostic::Diagnostic},
     error_support::{conditional, derived, is_source_field},
     path_name,
 };
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn standard_error(ty: &Type) -> bool {
     let ty = match ty {

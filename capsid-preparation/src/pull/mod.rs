@@ -11,7 +11,7 @@ use capsid_artifact::{ObjectSpec, Roots};
 use capsid_error::{Error, Result};
 use capsid_host::secret::HostKey;
 use capsid_image::MAX_SOURCE_BYTES;
-use capsid_image_catalog::pulls::PullJournal;
+use capsid_image_catalog::PullJournal;
 use capsid_model::{
     PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
 };

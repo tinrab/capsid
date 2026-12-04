@@ -1,20 +1,22 @@
 use std::{
     collections::BTreeSet,
-    ffi::CStr,
     fs::File,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_file::{Durability, Owner, Root, Snapshot};
-use capsid_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
+use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
+use capsid_guest::{
+    Error, Result, Server, diagnostic,
+    files::{self as guest_files, IgnoreNotFound, TEMPORARY_PREFIX},
+    transport::Transport,
+};
 use capsid_protocol::{
-    AttemptId, ContentDigest, ErrorReport, RequestId,
+    AttemptId, ContentDigest, MAX_FRAME_BYTES, RequestId,
     copy::{self, Ack, Action, Receipt, Request, Response},
-    ports, read_frame, write_frame,
+    ports, read_bounded, read_frame, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -51,9 +53,9 @@ struct Disk {
 impl Disk {
     fn open() -> Result<Self> {
         let data = Root::open(platform::data_root())?;
-        let private = private_directory(&data, c".capsid-copy")?;
-        let journal = private_directory(&private, c"journal")?;
-        let scratch = private_directory(&private, c"scratch")?;
+        let private = private_directory(&data, platform::COPY_STATE)?;
+        let journal = private_directory(&private, "journal")?;
+        let scratch = private_directory(&private, "scratch")?;
         // Snapshots contain flat, numbered regular files only. Validate all
         // children before collecting a previous boot's private scratch files.
         for entry in fs::Dir::read_from(&scratch)? {
@@ -72,11 +74,8 @@ impl Disk {
                 return Err(Error::Corrupt("unrecognized private copy scratch entry"));
             }
 
-            let directory = Root::open(&PathBuf::from(format!(
-                "/proc/self/fd/{}/{}",
-                scratch.as_raw_fd(),
-                name.to_string_lossy()
-            )))?;
+            let directory =
+                Root::open(&guest_files::fd_path(&scratch).join(&*name.to_string_lossy()))?;
             let mut files = Vec::new();
             for child in fs::Dir::read_from(&directory)? {
                 let child = child?;
@@ -140,29 +139,22 @@ impl Disk {
     }
 
     fn read(&self, id: RequestId) -> Result<Option<Record>> {
-        let fd = match fs::openat(
+        let Some(fd) = fs::openat(
             &self.journal,
             format!("{id}.json"),
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
-        ) {
-            Ok(fd) => fd,
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(error.into()),
+        )
+        .ignore_not_found()?
+        else {
+            return Ok(None);
         };
         let stat = fs::fstat(&fd)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
             return Err(Error::Corrupt("invalid copy journal record"));
         }
 
-        let mut bytes = Vec::new();
-        File::from(fd)
-            .take(capsid_protocol::MAX_FRAME_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > capsid_protocol::MAX_FRAME_BYTES {
-            return Err(Error::Corrupt("copy journal record exceeds its limit"));
-        }
-
+        let bytes = read_bounded(File::from(fd), MAX_FRAME_BYTES as u64)?;
         let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != capsid_protocol::VERSION {
             return Err(Error::Corrupt("unsupported copy journal version"));
@@ -172,31 +164,18 @@ impl Disk {
 
     fn save(&self, id: RequestId, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
-        if bytes.len() > capsid_protocol::MAX_FRAME_BYTES {
+        if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Corrupt("copy journal record exceeds its limit"));
         }
 
-        capsid_guest::files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
+        guest_files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
     }
 }
 
-fn private_directory(parent: &Root, name: &CStr) -> Result<Root> {
-    match fs::mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(error) => return Err(error.into()),
-    }
-
-    let directory = Root::open(&PathBuf::from(format!(
-        "/proc/self/fd/{}/{}",
-        parent.as_raw_fd(),
-        name.to_string_lossy()
-    )))?;
-    let stat = fs::fstat(&directory)?;
-    if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(Error::Corrupt(
-            "copy state directory must be private and owned by guest root",
-        ));
-    }
+fn private_directory(parent: &Root, name: &str) -> Result<Root> {
+    guest_files::ensure_directory_at(parent, name, 0o700)?;
+    let directory = Root::open(&guest_files::fd_path(parent).join(name))?;
+    guest_files::require_private(&directory)?;
     Ok(directory)
 }
 
@@ -357,7 +336,7 @@ fn transfer(
         stop,
     };
     let root = Root::open(platform::application_root())?;
-    let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
+    let scratch = guest_files::fd_path(&disk.scratch);
     match &request.action {
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
         Action::Upload {
@@ -394,7 +373,7 @@ fn download(
     respond(wire, &Response::Ready)?;
     let snapshot = match Snapshot::capture(root, path, scratch) {
         Ok(snapshot) => snapshot,
-        Err(error) => return Ok(Snapshot::send_failure(wire, &error.report().to_string())?),
+        Err(error) => return Ok(send_failure(wire, &diagnostic(&error))?),
     };
     let receipt = Receipt {
         request_id,
@@ -403,7 +382,7 @@ fn download(
         bytes: snapshot.size_bytes(),
     };
     if let Err(error) = snapshot.send(wire) {
-        return Ok(Snapshot::send_failure(wire, &error.report().to_string())?);
+        return Ok(send_failure(wire, &diagnostic(&error))?);
     }
     complete(wire, receipt)
 }
@@ -484,7 +463,7 @@ impl Upload<'_> {
         respond(wire, &Response::Ready)?;
         let snapshot = match Snapshot::receive(wire, self.scratch) {
             Ok(snapshot) => snapshot,
-            Err(error) => return reject(wire, &rejected(&capsid_guest::diagnostic(&error))),
+            Err(error) => return reject(wire, &rejected(&diagnostic(&error))),
         };
         if snapshot.tree().identity()? != *self.identity {
             return reject(
@@ -544,9 +523,8 @@ impl Service {
         Ok(Self { owner, server })
     }
 
-    pub(crate) fn set_owner(&self, owner: Option<Owner>) -> Result<()> {
+    pub(crate) fn set_owner(&self, owner: Option<Owner>) {
         *capsid_guest::lock(&self.owner) = owner;
-        Ok(())
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {

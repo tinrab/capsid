@@ -30,7 +30,7 @@ fn config(peers: Vec<Peer>) -> Config {
             management_streams: 4,
             management_reserved: 2,
             commands: 2,
-            operation_timeout: Duration::from_secs(5),
+            operation_timeout_ms: 5_000,
             ..Limits::default()
         },
         ..testing::config("priority-tests", peers)
@@ -185,7 +185,7 @@ async fn test_closed_local_subscribers_release_capacity_without_another_message(
     let directory = root.path().join("a");
     let identity = Identity::create(&directory)?;
     let mut settings = config(vec![]);
-    settings.limits.operation_timeout = Duration::from_secs(30);
+    settings.limits.operation_timeout_ms = 30_000;
     let runtime = Runtime::start(identity, settings, None)?;
     let server = LocalServer::bind(runtime.handle(), &directory)?;
     let stop = CancellationToken::new();
@@ -240,12 +240,12 @@ async fn test_closed_local_request_cancels_an_unanswered_peer_stream() -> Result
     let b = Identity::create(&root.path().join("b"))?;
     let (a_id, b_id) = (a.peer_id(), b.peer_id());
     let mut settings = config(vec![permission(a_id)]);
-    settings.limits.operation_timeout = Duration::from_secs(30);
+    settings.limits.operation_timeout_ms = 30_000;
     let mut b = Runtime::start(b, settings, None)?;
     let mut remote = permission(b_id);
     remote.addresses.push(listening(&b).await?);
     let mut settings = config(vec![remote]);
-    settings.limits.operation_timeout = Duration::from_secs(30);
+    settings.limits.operation_timeout_ms = 30_000;
     let a = Runtime::start(a, settings, None)?;
     let server = LocalServer::bind(a.handle(), &directory)?;
     let stop = CancellationToken::new();
@@ -342,7 +342,7 @@ async fn test_bulk_rate_limit_does_not_delay_control_requests() -> Result {
     peer.addresses.push(listening(&b).await?);
     let mut settings = config(vec![peer]);
     settings.limits.bulk_bytes_per_second = 8 * 1024;
-    settings.limits.operation_timeout = Duration::from_secs(1);
+    settings.limits.operation_timeout_ms = 1_000;
     let a = Runtime::start(a, settings, None)?;
     let mut incoming = b.take_incoming()?;
     let mut data = a.handle().open(b_id, "data-v1").await?;
@@ -490,7 +490,7 @@ async fn test_application_connections_leave_room_for_a_new_control_peer() -> Res
         }]);
         settings.management = None;
         settings.topics.clear();
-        settings.limits.operation_timeout = Duration::from_secs(1);
+        settings.limits.operation_timeout_ms = 1_000;
         clients.push(Runtime::start(identity, settings, None)?);
     }
     let mut held = Vec::new();

@@ -3,15 +3,29 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_model::{AttemptId, PreparationId, WorkloadId};
+use capsid_model::{
+    AttemptId, CheckpointId, InstanceId, PreparationId, TemplateId, VolumeId, WorkloadId,
+};
 use capsid_protocol::ContentDigest;
 
 pub const IMAGE_MANIFEST: &str = "prepared.json";
 
 pub trait StateLayout {
+    fn daemon_lock(&self) -> PathBuf;
+
     fn attempts(&self) -> PathBuf;
 
     fn attempt(&self, id: AttemptId) -> AttemptDir;
+
+    fn instances(&self) -> PathBuf;
+
+    fn instance(&self, id: InstanceId) -> InstanceDir;
+
+    fn jails(&self) -> PathBuf;
+
+    fn firecracker_jails(&self) -> PathBuf;
+
+    fn jail(&self, attempt: AttemptId) -> PathBuf;
 
     fn membership(&self) -> PathBuf;
 
@@ -24,6 +38,14 @@ pub trait StateLayout {
     fn prunes_db(&self) -> PathBuf;
 
     fn images_db(&self) -> PathBuf;
+
+    fn cache(&self) -> PathBuf;
+
+    fn cache_config(&self) -> PathBuf;
+
+    fn cache_lock(&self) -> PathBuf;
+
+    fn cache_leases(&self) -> PathBuf;
 
     fn artifacts(&self) -> PathBuf;
 
@@ -39,6 +61,10 @@ pub trait StateLayout {
 
     fn image(&self, id: &ContentDigest) -> ImageDir;
 
+    fn docker_images(&self) -> PathBuf;
+
+    fn docker_gpus_lock(&self) -> PathBuf;
+
     fn conversions(&self) -> PathBuf;
 
     fn conversion(&self, key: &str) -> PathBuf;
@@ -51,6 +77,48 @@ pub trait StateLayout {
 
     fn publisher(&self, id: WorkloadId) -> PublisherDir;
 
+    fn volumes(&self) -> PathBuf;
+
+    fn volume(&self, id: VolumeId) -> PathBuf;
+
+    fn volume_exports(&self) -> PathBuf;
+
+    fn volume_backups(&self) -> PathBuf;
+
+    fn templates(&self) -> PathBuf;
+
+    fn template(&self, id: TemplateId) -> PathBuf;
+
+    fn template_locks(&self) -> PathBuf;
+
+    fn template_lock(&self, id: TemplateId) -> PathBuf;
+
+    fn checkpoints(&self) -> PathBuf;
+
+    fn checkpoint(&self, id: CheckpointId) -> PathBuf;
+
+    fn snapshots(&self) -> PathBuf;
+
+    fn disk_leases(&self) -> PathBuf;
+
+    fn disk_lease_owners(&self) -> PathBuf;
+
+    fn management(&self) -> PathBuf;
+
+    fn management_attempt(&self, id: AttemptId) -> PathBuf;
+
+    fn management_garbage(&self) -> PathBuf;
+
+    fn private_networks(&self) -> PathBuf;
+
+    fn network_protection(&self) -> PathBuf;
+
+    fn network_protection_lock(&self) -> PathBuf;
+
+    fn faults(&self) -> PathBuf;
+
+    fn fault(&self, name: &str) -> PathBuf;
+
     fn enrollment_pending(&self) -> PathBuf;
 
     fn renewal_pending(&self) -> PathBuf;
@@ -59,7 +127,7 @@ pub trait StateLayout {
 
     fn recovery_marker(&self) -> PathBuf;
 
-    fn cluster_directory(&self) -> PathBuf;
+    fn cluster(&self) -> PathBuf;
 
     fn cluster_identity(&self) -> PathBuf;
 
@@ -71,18 +139,67 @@ pub trait StateLayout {
 
     fn worker_connectivity(&self) -> PathBuf;
 
-    fn peer_directory(&self) -> PathBuf;
+    fn agent_status(&self) -> PathBuf;
+
+    fn peer(&self) -> PathBuf;
+
+    fn peer_identity(&self) -> PathBuf;
 
     fn peer_config(&self) -> PathBuf;
+
+    fn peer_binding(&self) -> PathBuf;
+
+    fn peer_binding_pending(&self) -> PathBuf;
+
+    fn peer_binding_request(&self) -> PathBuf;
+
+    fn peer_activation(&self) -> PathBuf;
+
+    fn proxy_definition(&self) -> PathBuf;
+
+    fn proxy_status(&self) -> PathBuf;
+
+    fn relay_definition(&self) -> PathBuf;
+
+    fn relay_status(&self) -> PathBuf;
+
+    fn egress_socket(&self) -> PathBuf;
+
+    fn private_socket(&self) -> PathBuf;
 }
 
 impl StateLayout for Path {
+    fn daemon_lock(&self) -> PathBuf {
+        self.join("daemon.lock")
+    }
+
     fn attempts(&self) -> PathBuf {
         self.join("attempts")
     }
 
     fn attempt(&self, id: AttemptId) -> AttemptDir {
         AttemptDir(self.attempts().join(id.to_string()))
+    }
+
+    fn instances(&self) -> PathBuf {
+        self.join("instances")
+    }
+
+    fn instance(&self, id: InstanceId) -> InstanceDir {
+        InstanceDir(self.instances().join(id.to_string()))
+    }
+
+    fn jails(&self) -> PathBuf {
+        self.join("jails")
+    }
+
+    // The jailer places each chroot under `<chroot base>/<binary name>/<id>`.
+    fn firecracker_jails(&self) -> PathBuf {
+        self.jails().join("firecracker")
+    }
+
+    fn jail(&self, attempt: AttemptId) -> PathBuf {
+        self.firecracker_jails().join(attempt.to_string())
     }
 
     fn membership(&self) -> PathBuf {
@@ -102,11 +219,27 @@ impl StateLayout for Path {
     }
 
     fn prunes_db(&self) -> PathBuf {
-        self.join("cache").join("prunes.db")
+        self.cache().join("prunes.db")
     }
 
     fn images_db(&self) -> PathBuf {
         self.join("images.db")
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.join("cache")
+    }
+
+    fn cache_config(&self) -> PathBuf {
+        self.cache().join("config.json")
+    }
+
+    fn cache_lock(&self) -> PathBuf {
+        self.cache().join("budget.lock")
+    }
+
+    fn cache_leases(&self) -> PathBuf {
+        self.cache().join("leases")
     }
 
     fn artifacts(&self) -> PathBuf {
@@ -137,6 +270,14 @@ impl StateLayout for Path {
         ImageDir(self.images().join(id.hex()))
     }
 
+    fn docker_images(&self) -> PathBuf {
+        self.join("docker-images")
+    }
+
+    fn docker_gpus_lock(&self) -> PathBuf {
+        self.join("docker-gpus.lock")
+    }
+
     fn conversions(&self) -> PathBuf {
         self.join("conversions")
     }
@@ -161,6 +302,90 @@ impl StateLayout for Path {
         PublisherDir(self.publishers().join(id.to_string()))
     }
 
+    fn volumes(&self) -> PathBuf {
+        self.join("volumes")
+    }
+
+    fn volume(&self, id: VolumeId) -> PathBuf {
+        self.volumes().join(id.to_string())
+    }
+
+    fn volume_exports(&self) -> PathBuf {
+        self.join("volume-exports")
+    }
+
+    fn volume_backups(&self) -> PathBuf {
+        self.join("volume-backups")
+    }
+
+    fn templates(&self) -> PathBuf {
+        self.join("templates")
+    }
+
+    fn template(&self, id: TemplateId) -> PathBuf {
+        self.templates().join(id.to_string())
+    }
+
+    fn template_locks(&self) -> PathBuf {
+        self.join("template-locks")
+    }
+
+    fn template_lock(&self, id: TemplateId) -> PathBuf {
+        self.template_locks().join(format!("{id}.lock"))
+    }
+
+    fn checkpoints(&self) -> PathBuf {
+        self.join("checkpoints")
+    }
+
+    fn checkpoint(&self, id: CheckpointId) -> PathBuf {
+        self.checkpoints().join(id.to_string())
+    }
+
+    fn snapshots(&self) -> PathBuf {
+        self.join("snapshots")
+    }
+
+    fn disk_leases(&self) -> PathBuf {
+        self.join("disk-leases")
+    }
+
+    fn disk_lease_owners(&self) -> PathBuf {
+        self.disk_leases().join("owners")
+    }
+
+    fn management(&self) -> PathBuf {
+        self.join("management")
+    }
+
+    fn management_attempt(&self, id: AttemptId) -> PathBuf {
+        self.management().join(id.to_string())
+    }
+
+    fn management_garbage(&self) -> PathBuf {
+        self.join("management-gc")
+    }
+
+    fn private_networks(&self) -> PathBuf {
+        self.join("private-networks.json")
+    }
+
+    fn network_protection(&self) -> PathBuf {
+        self.join("network-protected.json")
+    }
+
+    fn network_protection_lock(&self) -> PathBuf {
+        self.join("network-protected.lock")
+    }
+
+    fn faults(&self) -> PathBuf {
+        self.join("faults")
+    }
+
+    fn fault(&self, name: &str) -> PathBuf {
+        self.faults().join(name)
+    }
+
     fn enrollment_pending(&self) -> PathBuf {
         self.join("enrollment.pending.json")
     }
@@ -177,20 +402,20 @@ impl StateLayout for Path {
         self.join("recovery.json")
     }
 
-    fn cluster_directory(&self) -> PathBuf {
+    fn cluster(&self) -> PathBuf {
         self.join("cluster")
     }
 
     fn cluster_identity(&self) -> PathBuf {
-        self.cluster_directory().join("identity.json")
+        self.cluster().join("identity.json")
     }
 
     fn cluster_bootstrap(&self) -> PathBuf {
-        self.cluster_directory().join("bootstrap.json")
+        self.cluster().join("bootstrap.json")
     }
 
     fn cluster_bootstrap_lock(&self) -> PathBuf {
-        self.cluster_directory().join("bootstrap.lock")
+        self.cluster().join("bootstrap.lock")
     }
 
     fn controller_endpoints(&self) -> PathBuf {
@@ -201,17 +426,98 @@ impl StateLayout for Path {
         self.join("worker-connectivity.json")
     }
 
-    fn peer_directory(&self) -> PathBuf {
+    fn agent_status(&self) -> PathBuf {
+        self.join("agent-status.json")
+    }
+
+    fn peer(&self) -> PathBuf {
         self.join("peer")
     }
 
+    fn peer_identity(&self) -> PathBuf {
+        self.peer().join("identity.json")
+    }
+
     fn peer_config(&self) -> PathBuf {
-        self.peer_directory().join("config.json")
+        self.peer().join("config.json")
+    }
+
+    fn peer_binding(&self) -> PathBuf {
+        self.join("peer-binding.json")
+    }
+
+    fn peer_binding_pending(&self) -> PathBuf {
+        self.join("peer-binding.pending.json")
+    }
+
+    fn peer_binding_request(&self) -> PathBuf {
+        self.join("peer-binding.request.json")
+    }
+
+    fn peer_activation(&self) -> PathBuf {
+        self.join("peer-activation.json")
+    }
+
+    fn proxy_definition(&self) -> PathBuf {
+        self.join("proxy-definition.json")
+    }
+
+    fn proxy_status(&self) -> PathBuf {
+        self.join("proxy-status.json")
+    }
+
+    fn relay_definition(&self) -> PathBuf {
+        self.join("relay-definition.json")
+    }
+
+    fn relay_status(&self) -> PathBuf {
+        self.join("relay-status.json")
+    }
+
+    fn egress_socket(&self) -> PathBuf {
+        self.join("egress.sock")
+    }
+
+    fn private_socket(&self) -> PathBuf {
+        self.join("private.sock")
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttemptDir(PathBuf);
+// Each directory type is a path that only `StateLayout` builds.
+macro_rules! directory {
+    ($($name:ident),+ $(,)?) => {$(
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $name(PathBuf);
+
+        impl Deref for $name {
+            type Target = Path;
+
+            fn deref(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl AsRef<Path> for $name {
+            fn as_ref(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl From<$name> for PathBuf {
+            fn from(directory: $name) -> Self {
+                directory.0
+            }
+        }
+    )+};
+}
+
+directory!(
+    AttemptDir,
+    InstanceDir,
+    ImageDir,
+    PreparationDir,
+    PublisherDir
+);
 
 impl AttemptDir {
     pub fn status(&self) -> PathBuf {
@@ -258,56 +564,27 @@ impl AttemptDir {
         self.0.join("result")
     }
 
-    pub fn into_path_buf(self) -> PathBuf {
-        self.0
+    // The VM root of an unjailed attempt; a jailed one lives in its jail.
+    pub fn vm(&self) -> PathBuf {
+        self.0.join("vm")
     }
 }
 
-impl Deref for AttemptDir {
-    type Target = Path;
+impl InstanceDir {
+    pub fn private_disk(&self) -> PathBuf {
+        self.0.join("private.ext4")
+    }
 
-    fn deref(&self) -> &Path {
-        &self.0
+    pub fn channel(&self) -> PathBuf {
+        self.0.join("channel")
     }
 }
-
-impl AsRef<Path> for AttemptDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl From<AttemptDir> for PathBuf {
-    fn from(directory: AttemptDir) -> Self {
-        directory.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImageDir(PathBuf);
 
 impl ImageDir {
     pub fn manifest(&self) -> PathBuf {
         self.0.join(IMAGE_MANIFEST)
     }
 }
-
-impl Deref for ImageDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for ImageDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparationDir(PathBuf);
 
 impl PreparationDir {
     pub fn config(&self) -> PathBuf {
@@ -347,23 +624,6 @@ impl PreparationDir {
     }
 }
 
-impl Deref for PreparationDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for PreparationDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublisherDir(PathBuf);
-
 impl PublisherDir {
     pub fn config(&self) -> PathBuf {
         self.0.join("config.json")
@@ -391,19 +651,5 @@ impl PublisherDir {
 
     pub fn ingress(&self) -> PathBuf {
         self.0.join("ingress")
-    }
-}
-
-impl Deref for PublisherDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for PublisherDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
     }
 }

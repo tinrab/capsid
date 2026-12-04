@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
-    RequestId, ServiceId, Valid, private_network,
+    RequestId, ServiceId, Valid,
     private_network::{
-        Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
+        self, Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
         NetworkSpec, Service, ServicePort,
     },
     workload::{Lifecycle, State, Workload},
@@ -12,12 +13,9 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    controller::{
-        ControllerStore, Resource, StoreError, Target,
-        receipts::{self, RequestKind},
-        records,
-    },
+    controller::ControllerStore,
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
 
 const WORKLOAD_OWNER: &str = "
@@ -71,7 +69,7 @@ pub(crate) fn validate_attachment(
     connection: &Connection,
     project: ProjectId,
     attachment: Option<&Attachment>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if let Some(attachment) = attachment {
         named::find_named::<Network>(connection, Some(project), attachment.network)?
             .validate_attachment(attachment)?;
@@ -96,7 +94,7 @@ pub struct Backends {
 }
 
 impl ControllerStore {
-    fn private_role(&self, instance: &Instance) -> Result<PrivateRole, StoreError> {
+    fn private_role(&self, instance: &Instance) -> Result<PrivateRole> {
         let owner: Option<(String, String)> = self
             .connection
             .query_row(WORKLOAD_OWNER, [instance.id], |row| {
@@ -147,13 +145,17 @@ impl ControllerStore {
         Ok(PrivateRole::default())
     }
 
-    pub fn inspect_private_network(&self, target: &str) -> Result<Inspection, StoreError> {
-        let network = self.find_private_network(target)?;
+    pub fn inspect_private_network(
+        &self,
+        target: impl Into<Target<NetworkId>>,
+    ) -> Result<Inspection> {
+        let target = target.into();
+        let network = self.find_private_network(&target)?;
         let instances = self.list_instances()?;
         let roles = instances
             .iter()
             .map(|instance| Ok((instance.id, self.private_role(instance)?)))
-            .collect::<Result<BTreeMap<_, _>, StoreError>>()?;
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let members = instances
             .iter()
             .filter_map(|instance| {
@@ -215,11 +217,7 @@ impl ControllerStore {
         Ok(Inspection { network, members })
     }
 
-    fn private_source(
-        &self,
-        request: &ConnectRequest,
-        worker: Option<NodeId>,
-    ) -> Result<Source, StoreError> {
+    fn private_source(&self, request: &ConnectRequest, worker: Option<NodeId>) -> Result<Source> {
         let source = self.find_instance(request.instance)?;
         // The owning worker checks its live local attempt before
         // asking. A job can connect before its first application observation
@@ -270,7 +268,7 @@ impl ControllerStore {
         &self,
         request: &ConnectRequest,
         worker: Option<NodeId>,
-    ) -> Result<Backend, StoreError> {
+    ) -> Result<Backend> {
         let Backends { service, instances } = self.private_destinations(request, worker)?;
         let instance = instances.into_iter().next().ok_or_else(|| {
             StoreError::conflict("private service has no ready backend on a reachable worker")
@@ -282,7 +280,7 @@ impl ControllerStore {
         &self,
         request: &ConnectRequest,
         worker: Option<NodeId>,
-    ) -> Result<Backends, StoreError> {
+    ) -> Result<Backends> {
         let Source {
             network,
             service,
@@ -327,7 +325,7 @@ impl ControllerStore {
         service: ServiceId,
         target: InstanceId,
         attempt: AttemptId,
-    ) -> Result<Instance, StoreError> {
+    ) -> Result<Instance> {
         let Source {
             network,
             service: current,
@@ -360,14 +358,11 @@ impl ControllerStore {
         Ok(instance)
     }
 
-    pub fn find_private_network(
-        &self,
-        target: impl Into<Target<NetworkId>>,
-    ) -> Result<Network, StoreError> {
+    pub fn find_private_network(&self, target: impl Into<Target<NetworkId>>) -> Result<Network> {
         named::find_named(&self.connection, self.scope, target)
     }
 
-    pub fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
+    pub fn list_private_networks(&self) -> Result<Vec<Network>> {
         records::list(
             &self.connection,
             "SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
@@ -376,10 +371,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn validate_private_attachment(
-        &self,
-        attachment: Option<&Attachment>,
-    ) -> Result<(), StoreError> {
+    pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
         validate_attachment(&self.connection, self.project(), attachment)
     }
 
@@ -387,7 +379,8 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<NetworkSpec>,
-    ) -> Result<Network, StoreError> {
+    ) -> Result<Network> {
+        let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(network) = receipts::replay(
@@ -402,8 +395,6 @@ impl ControllerStore {
         )? {
             return Ok(network);
         }
-
-        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)",
@@ -481,9 +472,10 @@ impl ControllerStore {
 
     pub fn remove_private_network(
         &mut self,
-        target: &str,
+        target: impl Into<Target<NetworkId>>,
         request: RequestId,
-    ) -> Result<Network, StoreError> {
+    ) -> Result<Network> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(network) = receipts::replay(
             &tx,
@@ -494,14 +486,14 @@ impl ControllerStore {
                 Receipt::Remove {
                     target: old,
                     network,
-                } if old == target => Some(network),
+                } if target.to_string() == old => Some(network),
                 _ => None,
             },
         )? {
             return Ok(network);
         }
 
-        let network: Network = named::find_named(&tx, self.scope, target)?;
+        let network: Network = named::find_named(&tx, self.scope, &target)?;
         let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
         let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
         let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
@@ -516,7 +508,7 @@ impl ControllerStore {
             [network.id],
         )?;
         let receipt = Receipt::Remove {
-            target: target.into(),
+            target: target.to_string(),
             network: network.clone(),
         };
         receipts::insert(

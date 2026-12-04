@@ -250,7 +250,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
             target: target.clone(),
         },
         grants::Action::Renew {
-            request_id: RequestId::new(),
+            id: RequestId::new(),
         },
     ] {
         assert!(
@@ -524,10 +524,7 @@ fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another
         } else {
             let error = result.err().ok_or("over-capacity request was admitted")?;
             assert_eq!(error.category(), Category::QuotaExceeded);
-            let forwarded = Error::response(
-                error.category().status(),
-                b"authority denied or unavailable",
-            );
+            let forwarded = Error::response(error.status(), b"authority denied or unavailable");
             assert_eq!(forwarded.category(), Category::QuotaExceeded);
         }
     }

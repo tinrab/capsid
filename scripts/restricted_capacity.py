@@ -5,8 +5,6 @@ import subprocess
 import time
 import uuid
 
-from cli_session import UnixHTTP
-
 
 def run(session, report, definition, policy):
     def command(*args):
@@ -22,13 +20,12 @@ def run(session, report, definition, policy):
             "--egress-policy",
             policy,
             "--detach",
-            "--json",
             "--request-id",
             str(uuid.uuid4()),
         )
 
     def remove(name):
-        for workload in command("workload", "ls", "--json"):
+        for workload in command("workload", "ls"):
             if workload["name"] == name:
                 session.command("workload", "rm", workload["id"])
 
@@ -111,7 +108,7 @@ def run(session, report, definition, policy):
             timeout=30,
         )
         run_id = pending["job"]["id"]
-        job_args = ["workload", "wait", waiting, "--run", run_id, "--json"]
+        job_args = ["--json", "workload", "wait", waiting, "--run", run_id]
         job_waiter = watch(job_args, job_log)
         job_prefix = f"job run {run_id} workload {pending['workload']['id']} request {pending['workload']['replicas'][0]['run_request']}: waiting for placement:"
         session.wait(lambda: diagnostic(job_waiter, job_log, job_prefix))
@@ -187,28 +184,16 @@ def run(session, report, definition, policy):
         after_restart = standalone()
         assert after_restart["source"] == standalone_pending["source"]
         assert after_restart.get("worker") == owner.get("worker")
-        connection = UnixHTTP(session.socket_path)
-        try:
-            connection.request(
-                "POST",
-                "/v1/runs",
-                body=json.dumps(
-                    {
-                        "request_id": standalone_request,
-                        "worker": owner.get("worker"),
-                        "run": standalone_pending["run"],
-                    }
-                ),
-                headers={"Content-Type": "application/json"},
-            )
-            response = connection.getresponse()
-            replay = json.loads(response.read())
-            assert (
-                response.status == 200
-                and replay["source"] == standalone_pending["source"]
-            ), replay
-        finally:
-            connection.close()
+        replay = session.request(
+            "POST",
+            "/v1/runs",
+            {
+                "request_id": standalone_request,
+                "worker": owner.get("worker"),
+                "run": standalone_pending["run"],
+            },
+        )
+        assert replay["source"] == standalone_pending["source"], replay
         job_waiter = watch(job_args, job_log, "a")
         standalone_waiter = watch(standalone_args, standalone_log, "a")
         remove(blocker)

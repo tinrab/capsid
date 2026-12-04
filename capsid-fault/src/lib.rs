@@ -1,36 +1,37 @@
 use std::{
     fmt::Display,
+    fs::File,
     path::{Path, PathBuf},
     process, thread,
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
+use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId,
 };
 use serde::Serialize;
 
-use capsid_error::{Error, Result};
-
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
 const FAST_RESTART_DELAY_MS: u64 = 10;
 
-#[cfg(feature = "fault-injection")]
 const MAX_SELECTION_BYTES: u64 = 32;
 
 // What a reached fault was acting on, recorded under its kind's name.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Record {
-    Attempt(String),
+    Attempt(AttemptId),
 
-    Transfer(String),
+    Transfer(TransferId),
 
-    RequestId(String),
+    Request(RequestId),
 
-    Workload(String),
+    Workload(WorkloadId),
 
+    // Scripts read the subject of a held reply under this name.
     Binding(String),
 }
 
@@ -50,25 +51,25 @@ pub trait Subject: Display {
 
 impl Subject for AttemptId {
     fn record(&self) -> Record {
-        Record::Attempt(self.to_string())
+        Record::Attempt(*self)
     }
 }
 
 impl Subject for TransferId {
     fn record(&self) -> Record {
-        Record::Transfer(self.to_string())
+        Record::Transfer(*self)
     }
 }
 
 impl Subject for RequestId {
     fn record(&self) -> Record {
-        Record::RequestId(self.to_string())
+        Record::Request(*self)
     }
 }
 
 impl Subject for WorkloadId {
     fn record(&self) -> Record {
-        Record::Workload(self.to_string())
+        Record::Workload(*self)
     }
 }
 
@@ -82,11 +83,15 @@ impl Fault {
             return Ok(None);
         }
 
-        let flag = root.join("faults").join(name);
+        let flag = root.fault(name);
         Ok(flag.try_exists()?.then_some(Self { flag }))
     }
 
-    fn selected(root: &Path, name: &str, subject: &impl Display) -> Result<Option<Self>> {
+    fn selected(
+        root: &Path,
+        name: &str,
+        subject: &(impl Display + ?Sized),
+    ) -> Result<Option<Self>> {
         if let Some(fault) = Self::armed(root, name)? {
             return Ok(Some(fault));
         }
@@ -142,11 +147,9 @@ fn inject(
 }
 
 pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
-    for selector in [name.to_owned(), format!("{name}-{subject}")] {
-        if let Some(fault) = Fault::armed(root, &selector)? {
-            fault.reach(subject.record())?;
-            fault.hold()?;
-        }
+    if let Some(fault) = Fault::selected(root, name, &subject)? {
+        fault.reach(subject.record())?;
+        fault.hold()?;
     }
     Ok(())
 }
@@ -204,8 +207,8 @@ pub fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
     }
 }
 
-pub async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> {
-    if !ENABLED || !hold_reply(root, name, binding).await? {
+pub async fn reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+    if !ENABLED || !hold_reply(root, name, subject.to_string()).await? {
         return Ok(());
     }
 
@@ -214,13 +217,16 @@ pub async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> {
     ))
 }
 
-#[cfg(feature = "fault-injection")]
-pub async fn delay_reply(root: &Path, name: &str, binding: &str) -> Result<()> {
-    hold_reply(root, name, binding).await.map(drop)
+pub async fn delay_reply(root: &Path, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
+    if !ENABLED {
+        return Ok(());
+    }
+
+    hold_reply(root, name, subject.to_string()).await.map(drop)
 }
 
-async fn hold_reply(root: &Path, name: &str, binding: &str) -> Result<bool> {
-    let (root, name, binding) = (root.to_owned(), name.to_owned(), binding.to_owned());
+async fn hold_reply(root: &Path, name: &str, binding: String) -> Result<bool> {
+    let (root, name) = (root.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
             return Ok(false);
@@ -234,15 +240,18 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> Result<bool> {
     .await?
 }
 
-#[cfg(feature = "fault-injection")]
 pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()> {
+    if !ENABLED {
+        return Ok(());
+    }
+
     let root = root.to_owned();
     tokio::task::spawn_blocking(move || {
         let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {
             return Ok(());
         };
         let selection =
-            capsid_protocol::read_bounded(std::fs::File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
+            capsid_protocol::read_bounded(File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
         let code = match selection.as_slice() {
             b"permission_denied\n" => Category::PermissionDenied,
             b"quota_exceeded\n" => Category::QuotaExceeded,

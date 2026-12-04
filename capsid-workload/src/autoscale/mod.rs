@@ -9,7 +9,7 @@ use std::{
 use capsid_database::StoreError;
 use capsid_host::diagnostic;
 use capsid_model::{
-    DesiredState, ObservedState,
+    DesiredState, ObservedState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
@@ -57,14 +57,14 @@ fn waiting(reason: impl Into<String>) -> Blocked {
 }
 
 pub struct Controller {
-    observer: uuid::Uuid,
+    observer: ObserverId,
     last_poll: Option<Instant>,
 }
 
 impl Controller {
     pub fn new() -> Self {
         Self {
-            observer: uuid::Uuid::new_v4(),
+            observer: ObserverId::new(),
             last_poll: None,
         }
     }

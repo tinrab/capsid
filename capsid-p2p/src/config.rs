@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(300);
+const OPERATION_TIMEOUT_MS: u64 = 300_000;
 
-const MIN_DURATION: Duration = Duration::from_secs(1);
+const MIN_DURATION_MS: u64 = 1_000;
 
-const RESERVATION_LIFETIME: Duration = Duration::from_secs(600);
+const RESERVATION_LIFETIME_MS: u64 = 600_000;
 
-const CIRCUIT_LIFETIME: Duration = Duration::from_secs(600);
+const CIRCUIT_LIFETIME_MS: u64 = 600_000;
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_PEERS: usize = 128;
 
@@ -43,9 +43,9 @@ const MAX_STREAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 const MAX_BYTES_PER_SECOND: u64 = 1024 * 1024 * 1024;
 
-const MAX_DURATION: Duration = Duration::from_secs(3600);
+const MAX_DURATION_MS: u64 = 3_600_000;
 
-const MIN_RELAY_DURATION: Duration = Duration::from_secs(10);
+const MIN_RELAY_DURATION_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StreamClass {
@@ -77,8 +77,7 @@ pub struct Limits {
 
     pub bulk_bytes_per_second: u64,
 
-    #[serde(rename = "operation_timeout_ms", with = "crate::millis")]
-    pub operation_timeout: Duration,
+    pub operation_timeout_ms: u64,
 
     pub gossip_bytes: usize,
 
@@ -99,7 +98,7 @@ impl Default for Limits {
             frame_bytes: 1024 * 1024,
             stream_bytes: 256 * 1024 * 1024,
             bulk_bytes_per_second: 8 * 1024 * 1024,
-            operation_timeout: OPERATION_TIMEOUT,
+            operation_timeout_ms: OPERATION_TIMEOUT_MS,
             gossip_bytes: 16 * 1024,
             gossip_per_second: 8,
             validations: 8,
@@ -108,7 +107,11 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn operation_timeout(&self) -> Duration {
+        Duration::from_millis(self.operation_timeout_ms)
+    }
+
+    fn validate(&self) -> Result<()> {
         let valid = (1..=128).contains(&self.connections)
             && (1..=256).contains(&self.streams)
             && (1..=32).contains(&self.management_streams)
@@ -118,14 +121,12 @@ impl Limits {
             && (1..=1024 * 1024).contains(&self.frame_bytes)
             && (1..=MAX_STREAM_BYTES).contains(&self.stream_bytes)
             && (50..=MAX_BYTES_PER_SECOND).contains(&self.bulk_bytes_per_second)
-            && (MIN_DURATION..=MAX_DURATION).contains(&self.operation_timeout)
+            && (MIN_DURATION_MS..=MAX_DURATION_MS).contains(&self.operation_timeout_ms)
             && (1..=64 * 1024).contains(&self.gossip_bytes)
             && (1..=64).contains(&self.gossip_per_second)
             && (1..=32).contains(&self.validations);
         if !valid {
-            return Err(Error::Configuration(
-                "resource limit outside supported bounds",
-            ));
+            return Err(Error::Invalid("resource limit outside supported bounds"));
         }
         Ok(())
     }
@@ -136,47 +137,44 @@ impl Limits {
 pub struct RelayLimits {
     pub reservations: usize,
 
-    #[serde(rename = "reservation_lifetime_ms", with = "crate::millis")]
-    pub reservation_lifetime: Duration,
+    pub reservation_lifetime_ms: u64,
 
     pub circuits: usize,
 
-    #[serde(rename = "circuit_lifetime_ms", with = "crate::millis")]
-    pub circuit_lifetime: Duration,
+    pub circuit_lifetime_ms: u64,
 
     pub circuit_bytes: u64,
 
     pub bytes_per_second: u64,
 
-    #[serde(rename = "idle_timeout_ms", with = "crate::millis")]
-    pub idle_timeout: Duration,
+    pub idle_timeout_ms: u64,
 }
 
 impl Default for RelayLimits {
     fn default() -> Self {
         Self {
             reservations: 16,
-            reservation_lifetime: RESERVATION_LIFETIME,
+            reservation_lifetime_ms: RESERVATION_LIFETIME_MS,
             circuits: 16,
-            circuit_lifetime: CIRCUIT_LIFETIME,
+            circuit_lifetime_ms: CIRCUIT_LIFETIME_MS,
             circuit_bytes: 512 * 1024 * 1024,
             bytes_per_second: 64 * 1024 * 1024,
-            idle_timeout: IDLE_TIMEOUT,
+            idle_timeout_ms: IDLE_TIMEOUT_MS,
         }
     }
 }
 
 impl RelayLimits {
-    fn check(&self) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         let valid = (1..=128).contains(&self.reservations)
-            && (MIN_RELAY_DURATION..=MAX_DURATION).contains(&self.reservation_lifetime)
+            && (MIN_RELAY_DURATION_MS..=MAX_DURATION_MS).contains(&self.reservation_lifetime_ms)
             && (1..=128).contains(&self.circuits)
-            && (MIN_RELAY_DURATION..=MAX_DURATION).contains(&self.circuit_lifetime)
+            && (MIN_RELAY_DURATION_MS..=MAX_DURATION_MS).contains(&self.circuit_lifetime_ms)
             && (1024..=MAX_STREAM_BYTES).contains(&self.circuit_bytes)
             && (50..=MAX_BYTES_PER_SECOND).contains(&self.bytes_per_second)
-            && (MIN_DURATION..=MAX_DURATION).contains(&self.idle_timeout);
+            && (MIN_DURATION_MS..=MAX_DURATION_MS).contains(&self.idle_timeout_ms);
         if !valid {
-            return Err(Error::Configuration("relay limit outside supported bounds"));
+            return Err(Error::Invalid("relay limit outside supported bounds"));
         }
         Ok(())
     }
@@ -282,11 +280,11 @@ impl Config {
 
     pub(crate) fn validated(self) -> Result<Validated> {
         self.check_counts()?;
-        self.limits.check()?;
+        self.limits.validate()?;
         if let Some(relay) = &self.relay_server {
-            relay.check()?;
+            relay.validate()?;
             if self.advertise.is_empty() {
-                return Err(Error::Configuration(
+                return Err(Error::Invalid(
                     "relay server requires an advertised reservation address",
                 ));
             }
@@ -321,7 +319,7 @@ impl Config {
             || self.protocols.len() > MAX_PROTOCOLS
             || self.topics.len() > MAX_TOPICS
         {
-            return Err(Error::Configuration("too many configured entries"));
+            return Err(Error::Invalid("too many configured peer entries"));
         }
         Ok(())
     }
@@ -341,7 +339,7 @@ impl Config {
             || !management.priority_protocols.is_empty()
                 && (reserved == 0 || reserved > self.limits.management_streams)
         {
-            return Err(Error::Configuration(
+            return Err(Error::Invalid(
                 "invalid or overlapping management protocols",
             ));
         }
@@ -355,9 +353,7 @@ impl Config {
             if peer.addresses.len() > MAX_PEER_ADDRESSES
                 || peer.protocols.len() > MAX_PEER_PROTOCOLS
             {
-                return Err(Error::Configuration(
-                    "too many peer addresses or permissions",
-                ));
+                return Err(Error::Invalid("too many peer addresses or permissions"));
             }
 
             for address in &peer.addresses {
@@ -365,13 +361,11 @@ impl Config {
             }
 
             if !peer.protocols.is_subset(&known) {
-                return Err(Error::Configuration(
-                    "peer permission names an unknown protocol",
-                ));
+                return Err(Error::Invalid("peer permission names an unknown protocol"));
             }
 
             if peers.insert(peer.id, peer.clone()).is_some() {
-                return Err(Error::Configuration("duplicate peer identity"));
+                return Err(Error::Invalid("duplicate peer identity"));
             }
         }
         Ok(peers)
@@ -380,16 +374,12 @@ impl Config {
     fn check_relays(&self, peers: &BTreeMap<PeerId, Peer>) -> Result<()> {
         for address in &self.relays {
             let Some(Protocol::P2p(peer)) = address.iter().last() else {
-                return Err(Error::Configuration(
-                    "relay address requires expected PeerId",
-                ));
+                return Err(Error::Invalid("relay address requires expected PeerId"));
             };
             dial_address(address, peer)?;
             if address.iter().any(|part| part == Protocol::P2pCircuit) || !peers.contains_key(&peer)
             {
-                return Err(Error::Configuration(
-                    "relay must be a configured direct peer",
-                ));
+                return Err(Error::Invalid("relay must be a configured direct peer"));
             }
         }
         Ok(())
@@ -415,14 +405,14 @@ impl Config {
             .map(|(protocol, wire)| {
                 name(protocol)?;
                 let wire = StreamProtocol::try_from_owned(wire)
-                    .map_err(|_| Error::Configuration("invalid protocol"))?;
+                    .map_err(|_| Error::Invalid("invalid peer protocol name"))?;
                 Ok((protocol.clone(), wire))
             })
             .collect()
     }
 
     pub(crate) fn deadline(&self) -> Duration {
-        self.limits.operation_timeout
+        self.limits.operation_timeout()
     }
 
     pub(crate) fn topic(&self, name: &str) -> String {
@@ -444,7 +434,7 @@ fn name(value: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
-        return Err(Error::Configuration(
+        return Err(Error::Invalid(
             "names require 1 to 64 ASCII letters, digits, hyphens, or underscores",
         ));
     }
@@ -457,7 +447,7 @@ fn tcp_address(address: &Multiaddr, port: Port) -> Result<()> {
         || !matches!(parts.next(), Some(Protocol::Tcp(number)) if matches!(port, Port::AnyOrZero) || number != 0)
         || parts.next().is_some()
     {
-        return Err(Error::Configuration(
+        return Err(Error::Invalid(
             "only explicit IP/TCP addresses are supported",
         ));
     }
@@ -467,7 +457,7 @@ fn tcp_address(address: &Multiaddr, port: Port) -> Result<()> {
 fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
     let mut address = address.clone();
     if address.pop() != Some(Protocol::P2p(expected)) {
-        return Err(Error::Configuration(
+        return Err(Error::Invalid(
             "dial address must end with the expected PeerId",
         ));
     }
@@ -475,7 +465,7 @@ fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
     if address.iter().last() == Some(Protocol::P2pCircuit) {
         address.pop();
         if !matches!(address.pop(), Some(Protocol::P2p(_))) {
-            return Err(Error::Configuration("relay path requires relay PeerId"));
+            return Err(Error::Invalid("relay path requires relay PeerId"));
         }
     }
     tcp_address(&address, Port::Explicit)

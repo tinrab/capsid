@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Config, Error, Identity, Result,
+    Config, Error, Identity, Result, VERSION,
     config::Validated,
     memory::{GOSSIP_CONTROL_BYTES, INTERNAL_STREAMS},
     muxer::Config as MuxerConfig,
@@ -102,7 +102,7 @@ pub(crate) fn build(
                     format!("/capsid/{}/identify/1", config.network),
                     key.public(),
                 )
-                .with_agent_version(format!("capsid-p2p/{}", crate::VERSION))
+                .with_agent_version(format!("capsid-p2p/{VERSION}"))
                 .with_cache_size(0),
             ),
             gossip: gossip.into(),
@@ -174,7 +174,7 @@ fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
         filter,
         gossip::Admission::new(config),
     )
-    .map_err(Error::Configuration)?;
+    .map_err(Error::Invalid)?;
     for peer in config.peers.iter().filter(|peer| peer.gossip) {
         gossip.add_explicit_peer(&peer.id);
     }
@@ -253,10 +253,10 @@ fn relay_server(config: &Config, key: &Keypair) -> Option<relay::Behaviour> {
     let settings = relay::Config {
         max_reservations: limits.reservations,
         max_reservations_per_peer: 1,
-        reservation_duration: limits.reservation_lifetime,
+        reservation_duration: Duration::from_millis(limits.reservation_lifetime_ms),
         max_circuits: limits.circuits,
         max_circuits_per_peer: limits.circuits.min(MAX_CIRCUITS_PER_PEER),
-        max_circuit_duration: limits.circuit_lifetime,
+        max_circuit_duration: Duration::from_millis(limits.circuit_lifetime_ms),
         max_circuit_bytes: limits.circuit_bytes,
         ..relay::Config::default()
     };

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prove finite job results, bounded retry, uncertainty, and recovery with real KVM."""
 
-import argparse
 import json
 import os
 import shutil
@@ -12,11 +11,12 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_arguments import suite_parser
+from acceptance_process import process, remember
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
@@ -24,9 +24,7 @@ LOOP = "while :; do sleep 1; done"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument(
         "--faults",
         action="store_true",
@@ -37,17 +35,14 @@ def main():
         action="store_true",
         help="run only the live-job controller-loss proof",
     )
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument(
         "--defer-persistent-storage",
         action="store_true",
         help="omit the named-volume case and report partial qualification",
     )
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-jobs-", default_dir="/var/tmp"))
@@ -64,36 +59,20 @@ def main():
     )
     faults = root / "faults"
     faults.mkdir(mode=0o700)
-    checks, identities, results = [], {}, {}
+    identities, results = {}, {}
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "runs": results,
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "faults_injected": args.faults,
-        "deferred_checks": ["named_volume_persistence"]
+    # A run with deferred checks passes only partially; `deferred_checks` says which.
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        runs=results,
+        guest_assets=json.loads(args.assets.read_bytes()),
+        faults_injected=args.faults,
+        deferred_checks=["named_volume_persistence"]
         if args.defer_persistent_storage
         else [],
-    }
-
-    def checked(name):
-        checks.append(name)
-        print(f"PASS: {name}", flush=True)
-
-    def remember():
-        for path in (root / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = [value["supervisor"]]
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
+    )
+    checked = report.checked
 
     def definition(name, command, *, settings="", extra="", volume=None):
         path = root / f"{name}.toml"
@@ -138,7 +117,7 @@ def main():
             expected=expected,
         )
         results[name] = value
-        remember()
+        remember(root, identities, ("attempts",))
         return value
 
     def pause(name):
@@ -148,7 +127,7 @@ def main():
         return flag
 
     def remove(name):
-        remember()
+        remember(root, identities, ("attempts",))
         session.command("workload", "rm", name)
 
     try:
@@ -175,7 +154,7 @@ def main():
         live = session.wait(lambda: running("survivor"), timeout=60)
         instance = live["instance"]
         session.wait(lambda: "attempt-1" in session.command("logs", instance["id"]))
-        remember()
+        remember(root, identities, ("attempts",))
         lost_request = str(uuid.uuid4())
         connection = session.send(
             "/v1/workloads",
@@ -331,7 +310,7 @@ def main():
             definition("timed", LOOP, settings="timeout_ms = 2000"), expected=124
         )
         assert timed["job_submission"]["state"]["result"]["kind"] == "timed_out"
-        remember()
+        remember(root, identities, ("attempts",))
         assert timed["instance"]["observed"]["kind"] in ("stopped", "failed")
         snapshot = json.loads(
             (
@@ -349,7 +328,7 @@ def main():
             lambda: "attempt-1" in session.command("logs", live["instance"]["id"])
         )
         session.command("exec", live["instance"]["id"], "--", "/bin/busybox", "sync")
-        remember()
+        remember(root, identities, ("attempts",))
         snapshot = json.loads(
             (
                 root / "attempts" / live["instance"]["attempt"] / "status.json"
@@ -440,7 +419,7 @@ def main():
             deploy(definition("paused", COUNTER + "exit 19", settings=settings), "-d")
             session.wait(lambda: scheduled.with_suffix(".reached").exists())
             paused = inspect("paused")
-            remember()
+            remember(root, identities, ("attempts",))
             session.crash_daemon()
             session.start()
             assert inspect("paused")["job"]["state"] == paused["job"]["state"]
@@ -511,7 +490,7 @@ def main():
         try:
             if session.daemon is None or session.daemon.poll() is not None:
                 session.start()
-            remember()
+            remember(root, identities, ("attempts",))
             for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
@@ -524,20 +503,9 @@ def main():
             clean = False
         report["observed_processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            (
-                "diagnostic_partial"
-                if args.defer_persistent_storage
-                else "diagnostic_pass"
-            )
-            if clean and args.diagnostic_unjailed
-            else ("partial" if args.defer_persistent_storage else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -546,4 +514,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

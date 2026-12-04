@@ -118,23 +118,20 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     let member = crate::load_membership(root, role)?;
     let data_connectivity = match role {
         Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
-        Role::Proxy => {
-            match private_read(&root.join("relay-definition.json")).ignore_not_found()? {
-                Some(connectivity) => DataConnectivity::Relay(connectivity),
-                None => DataConnectivity::ServiceProxy {
-                    kind: ServiceProxy::ServiceProxy,
-                    selection: RouteSelection::ControllerAuthorizedRoutes,
-                },
-            }
-        }
+        Role::Proxy => match private_read(&root.relay_definition()).ignore_not_found()? {
+            Some(connectivity) => DataConnectivity::Relay(connectivity),
+            None => DataConnectivity::ServiceProxy {
+                kind: ServiceProxy::ServiceProxy,
+                selection: RouteSelection::ControllerAuthorizedRoutes,
+            },
+        },
         Role::Controller => {
             return Err(Error::invalid(
                 "controllers do not use worker credential flows",
             ));
         }
     };
-    let binding: Option<Binding> =
-        private_read(&root.join("peer-binding.json")).ignore_not_found()?;
+    let binding: Option<Binding> = private_read(&root.peer_binding()).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
         binding.version != versions::STATE_RECORD
             || binding.cluster != member.cluster.id
@@ -147,7 +144,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     }
 
     let local_peer = if member.cluster.libp2p.is_some() {
-        Some(PeerIdentity::load(&root.peer_directory())?.peer_id())
+        Some(PeerIdentity::load(&root.peer())?.peer_id())
     } else {
         None
     };
@@ -190,8 +187,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
 async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
     let query = async {
         let mut socket =
-            capsid_p2p::connect_control(&root.peer_directory(), &capsid_p2p::LocalRequest::Inspect)
-                .await?;
+            capsid_p2p::connect_control(&root.peer(), &capsid_p2p::LocalRequest::Inspect).await?;
         capsid_p2p::receive_local::<capsid_p2p::LocalReply>(&mut socket).await
     };
     match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
@@ -236,9 +232,9 @@ pub async fn bind_membership(
     role: Role,
     member: &capsid_identity::Membership,
 ) -> Result<Binding> {
-    let identity = PeerIdentity::load(&root.peer_directory())?;
-    let path = root.join("peer-binding.pending.json");
-    let retained = root.join("peer-binding.request.json");
+    let identity = PeerIdentity::load(&root.peer())?;
+    let path = root.peer_binding_pending();
+    let retained = root.peer_binding_request();
     let pending: Option<BindRequest> = if present(&path)? {
         Some(private_read(&path)?)
     } else if present(&retained)? {
@@ -283,7 +279,7 @@ pub async fn bind_membership(
         ));
     }
 
-    capsid_host::atomic_json(&root.join("peer-binding.json"), &binding)?;
+    capsid_host::atomic_json(&root.peer_binding(), &binding)?;
     capsid_host::atomic_json(&retained, &request)?;
     if present(&path)? {
         crate::remove_synced(&path)?;

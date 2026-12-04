@@ -20,7 +20,7 @@ fn ready() -> Result<(Journal, WorkspaceId, AttemptId)> {
     let mut journal = Journal::empty(id());
     let workspace = WorkspaceId::new();
     let storage = AttemptId::new();
-    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    journal.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     journal
         .workspaces
         .get_mut(&workspace)
@@ -120,11 +120,11 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
         .get_mut(&workspace)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageState::Removed;
-    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    journal.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Removed);
     assert!(
         journal
-            .create(
+            .allocate(
                 WorkspaceId::new(),
                 MIN_STORAGE_UID,
                 quota(),
@@ -134,7 +134,7 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
     );
     assert!(
         journal
-            .create(workspace, 1_000_001, quota(), 1024 * 1024 * 1024)
+            .allocate(workspace, 1_000_001, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     Ok(())
@@ -148,10 +148,10 @@ fn test_capacity_counts_metadata_and_failed_creates() -> Result<()> {
         inodes: 16,
         ..quota()
     };
-    journal.create(first, MIN_STORAGE_UID, allocation, 16 * 1024 * 1024)?;
+    journal.allocate(first, MIN_STORAGE_UID, allocation, 16 * 1024 * 1024)?;
     assert!(
         journal
-            .create(WorkspaceId::new(), 1_000_001, allocation, 16 * 1024 * 1024)
+            .allocate(WorkspaceId::new(), 1_000_001, allocation, 16 * 1024 * 1024)
             .is_err()
     );
     assert_eq!(journal.workspaces.len(), 1);
@@ -228,7 +228,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     let workspace = WorkspaceId::new();
     journal.delete(workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
-    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    journal.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
     journal
         .workspaces
@@ -238,7 +238,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
     let mut recovered = Journal::load(directory.path(), &journal.boot)?;
-    recovered.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    recovered.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(
         recovered.workspaces[&workspace].state,
         StorageState::Removed
@@ -246,7 +246,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     assert!(recovered.delete(workspace, 1_000_001, quota()).is_err());
     assert!(
         recovered
-            .create(
+            .allocate(
                 WorkspaceId::new(),
                 MIN_STORAGE_UID,
                 quota(),

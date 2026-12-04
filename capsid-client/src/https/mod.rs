@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_host::with_deadline;
 use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
@@ -64,7 +65,7 @@ impl fmt::Debug for Credentials {
 }
 
 impl Credentials {
-    pub fn create(
+    pub fn new(
         ca_certificate: String,
         servers: Vec<Server>,
         token: String,
@@ -177,18 +178,19 @@ impl Https {
     async fn connect_to(&self, server: &Server) -> Result<Attachment> {
         let name = ServerName::try_from(capsid_identity::controller_name(server.node))
             .map_err(|error| Error::invalid("invalid controller name").with_source(error))?;
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&server.address))
-            .await
-            .map_err(|_| Error::timed_out(format!("connect to {} timed out", server.address)))?
-            .map_err(|error| {
-                Error::from(error).context(format!("connect to {}", server.address))
-            })?;
-        let stream = tokio::time::timeout(
+        let stream = with_deadline(
             CONNECT_TIMEOUT,
+            &format!("connect to {}", server.address),
+            TcpStream::connect(&server.address),
+        )
+        .await?
+        .map_err(|error| Error::from(error).context(format!("connect to {}", server.address)))?;
+        let stream = with_deadline(
+            CONNECT_TIMEOUT,
+            &format!("TLS with {}", server.address),
             TlsConnector::from(Arc::clone(&self.config)).connect(name, stream),
         )
-        .await
-        .map_err(|_| Error::timed_out(format!("TLS with {} timed out", server.address)))?
+        .await?
         .map_err(|error| {
             Error::denied(format!(
                 "{} did not prove it is controller {}",

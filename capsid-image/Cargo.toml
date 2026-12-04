@@ -13,7 +13,7 @@ categories = ["encoding"]
 include.workspace = true
 
 [dependencies]
-capsid-oci-spec = { workspace = true, default-features = false, features = ["image"] }
+capsid-oci-spec = { workspace = true, features = ["image"] }
 capsid-protocol.workspace = true
 flate2.workspace = true
 rustix = { workspace = true, features = ["fs"] }

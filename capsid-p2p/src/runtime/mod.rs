@@ -370,7 +370,7 @@ impl Runtime {
         let validated = Arc::new(config.validated()?);
         let peer = identity.peer_id();
         if validated.peers.contains_key(&peer) {
-            return Err(Error::Configuration(
+            return Err(Error::Invalid(
                 "local identity cannot be a configured remote peer",
             ));
         }

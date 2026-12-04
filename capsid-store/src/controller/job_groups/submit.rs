@@ -1,4 +1,4 @@
-use capsid_database::StoreError;
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     JobGroupId, ProjectId, RequestId, Valid,
     job::group::{self, Group, State},
@@ -9,11 +9,11 @@ use rusqlite::{Connection, params};
 
 use crate::{
     ControllerStore,
-    controller::job_groups::{
-        INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
+    controller::{
+        job_groups::{INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order},
         workloads,
     },
-    receipts::RequestKind,
+    receipts::{self, RequestKind},
 };
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
@@ -21,10 +21,10 @@ const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 fn submitted(
     connection: &Connection,
     project: Option<ProjectId>,
-    target: &str,
+    target: &Target<JobGroupId>,
     id: RequestId,
     spec: &Spec,
-) -> Result<Option<Workload>, StoreError> {
+) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
         project,
@@ -36,9 +36,7 @@ fn submitted(
                 group,
                 spec: original,
                 workload,
-            } if (target == accepted || target == group.to_string()) && *original == *spec => {
-                Some(workload)
-            }
+            } if target.matches(&group, &accepted) && *original == *spec => Some(workload),
             _ => None,
         },
     )?
@@ -49,18 +47,16 @@ fn submitted(
 impl ControllerStore {
     pub fn replay_job_group_submission(
         &self,
-        target: &str,
+        target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: &Spec,
-    ) -> Result<Option<Workload>, StoreError> {
-        submitted(&self.connection, self.scope, target, id, spec)
+    ) -> Result<Option<Workload>> {
+        let target = target.into();
+        submitted(&self.connection, self.scope, &target, id, spec)
     }
 
-    pub fn create_job_group(
-        &mut self,
-        id: RequestId,
-        spec: Valid<group::Spec>,
-    ) -> Result<Group, StoreError> {
+    pub fn create_job_group(&mut self, id: RequestId, spec: Valid<group::Spec>) -> Result<Group> {
+        let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(group) = receipts::replay(
@@ -89,14 +85,14 @@ impl ControllerStore {
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",
-            params![&spec.name, self.scope.unwrap_or(ProjectId::DEFAULT)],
+            params![&spec.name, project],
         )? {
             return Err(StoreError::conflict("job-group name is already in use"));
         }
 
         let group = Group {
             id: JobGroupId::new(),
-            project: self.scope.unwrap_or(ProjectId::DEFAULT),
+            project: project,
             spec: spec.clone(),
             state: State::Active,
             last_dispatch: 0,
@@ -122,20 +118,22 @@ impl ControllerStore {
     #[cfg(any(test, feature = "testing"))]
     pub fn submit_group_job(
         &mut self,
-        target: &str,
+        target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: Valid<Spec>,
-    ) -> Result<Workload, StoreError> {
-        self.submit_group_job_with_source(target, id, spec, None)
+    ) -> Result<Workload> {
+        let target = target.into();
+        self.submit_group_job_with_source(&target, id, spec, None)
     }
 
     pub fn submit_group_job_with_source(
         &mut self,
-        target: &str,
+        target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: Valid<Spec>,
         source: Option<RunSource>,
-    ) -> Result<Workload, StoreError> {
+    ) -> Result<Workload> {
+        let target = target.into();
         if spec.template.kind != Kind::Job {
             return Err(StoreError::conflict("job groups accept finite jobs only"));
         }
@@ -145,11 +143,11 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        if let Some(workload) = submitted(&tx, self.scope, target, id, &spec)? {
+        if let Some(workload) = submitted(&tx, self.scope, &target, id, &spec)? {
             return Ok(workload);
         }
 
-        let group = find(&tx, self.scope, target)?;
+        let group = find(&tx, self.scope, &target)?;
         if group.state != State::Active {
             return Err(StoreError::conflict(
                 "job group no longer accepts submissions",
@@ -206,7 +204,7 @@ impl ControllerStore {
             self.scope,
             id,
             &Request::Submit {
-                target: target.into(),
+                target: target.to_string(),
                 group: group.id,
                 spec: Box::new(spec.into_inner()),
                 workload: workload.id,

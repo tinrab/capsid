@@ -78,11 +78,11 @@ pub fn state(socket: &Path) -> Result<Option<VmState>> {
 }
 
 pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
-    put(socket, "PATCH", "/vm", &VmStateBody { state })
+    send_json(socket, "PATCH", "/vm", &VmStateBody { state })
 }
 
 pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
-    put(
+    send_json(
         socket,
         "PUT",
         "/snapshot/create",
@@ -95,7 +95,7 @@ pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()>
 }
 
 pub fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) -> Result<()> {
-    put(
+    send_json(
         socket,
         "PUT",
         "/snapshot/load",
@@ -111,7 +111,7 @@ pub fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) ->
     )
 }
 
-fn put(socket: &Path, method: &str, path: &str, body: &impl Serialize) -> Result<()> {
+fn send_json(socket: &Path, method: &str, path: &str, body: &impl Serialize) -> Result<()> {
     send(socket, method, path, Some(serde_json::to_vec(body)?))?;
     Ok(())
 }

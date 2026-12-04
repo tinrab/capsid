@@ -7,7 +7,6 @@ of each role; every project operation after that goes through those files and
 the TLS endpoint.
 """
 
-import argparse
 import json
 import os
 import shutil
@@ -19,6 +18,8 @@ import traceback
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
+from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
 from registry_fixture import RegistryFixture
@@ -37,45 +38,6 @@ cli = Cli(binary=sys.argv[1], credentials=sys.argv[2])
 sandbox = Sandbox.attach("web", cli=cli)
 print(sandbox.exec("echo", "from-sdk", check=True).text, end="")
 """
-
-
-class Token:
-    """Runs the CLI with one credentials file and no socket."""
-
-    def __init__(self, session, credentials):
-        self.session = session
-        self.environment = {
-            **session.environment,
-            "CAPSID_CREDENTIALS": str(credentials),
-        }
-
-    def execute(self, *argv, expected=0, timeout=60, input=None):
-        result = subprocess.run(
-            [str(self.session.capsid), *map(str, argv)],
-            input=input,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            env=self.environment,
-        )
-        if expected is not None and result.returncode != expected:
-            raise AssertionError(
-                f"capsid {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
-            )
-        return result
-
-    def command(self, *argv, **options):
-        return self.execute(*argv, **options).stdout
-
-    def json(self, *argv, **options):
-        return json.loads(self.command("--json", *argv, **options))
-
-    def refused(self, *argv, contains):
-        result = self.execute(*argv, expected=None)
-        assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
-        assert contains in result.stderr, result.stderr
-        return result.stderr
 
 
 def record_id(value):
@@ -114,15 +76,7 @@ def listening(endpoint):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
-    )
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "prepared", "assets")
     args = parser.parse_args()
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -156,13 +110,9 @@ def main():
         ),
     )
     prepared = args.prepared.resolve()
-    checks = []
     worker = None
-    report = {"result": "failed", "checks": checks, "state_root": str(root)}
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
+    report = Report(output, capsid=session.capsid, state_root=str(root))
+    checked = report.checked
 
     def run(token, name, *extra, node=None, **options):
         placement = ("--node", node) if node else ()
@@ -204,7 +154,7 @@ def main():
                 *extra,
             )
             assert credentials.stat().st_mode & 0o777 == 0o600
-            return Token(session, credentials)
+            return session.with_credentials(credentials)
 
         for project in ("alpha", "beta"):
             session.command("project", "create", project)
@@ -609,7 +559,7 @@ def main():
         assert {entry["project_name"] for entry in alpha.json("activity")} == {"alpha"}
         checked("activity_names_tokens_and_shows_each_role_its_share")
 
-        report["result"] = "passed"
+        report.succeed()
     except Exception:
         traceback.print_exc()
     finally:
@@ -627,7 +577,7 @@ def main():
                     session.command("--all-projects", "rm", instance["id"])
                 session.wait(lambda: not session.json("--all-projects", "ps"), 60)
         except Exception:
-            report["result"] = "failed"
+            report.fail()
             report["cleanup_error"] = traceback.format_exc()
             traceback.print_exc()
         if worker is not None and worker.poll() is None:
@@ -638,13 +588,13 @@ def main():
                 worker.kill()
         session.stop_daemon()
         registry.close()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        if report["result"] == "passed":
+        report.save()
+        if report.passed:
             shutil.rmtree(root, ignore_errors=True)
         else:
             print(f"RETAINED: {root}", file=sys.stderr)
-    return 0 if report["result"] == "passed" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

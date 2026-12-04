@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::Definition,
     grants::{
@@ -11,18 +12,25 @@ use capsid_host::secret::{HostKey, Value};
 use capsid_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
-use crate::controller::egress::grants::{
-    Change, ControllerStore, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt,
-    StoreError, attempt_grant, clock, current, deadline, execution, load, owned_operation, policy,
-    previous,
+use crate::{
+    controller::{
+        ControllerStore,
+        egress::{
+            grants::{
+                Change, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt, attempt_grant,
+                clock, current, deadline, execution, load, owned_operation, policy, previous,
+                put_grant, put_grant_operation, release, target_limits,
+            },
+            resolve, validate_selection,
+        },
+    },
     receipts::{self, RequestKind},
-    records, release, resolve, save, save_operation, target_limits, validate_selection,
 };
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 
 impl ControllerStore {
-    pub fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant, StoreError> {
+    pub fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant> {
         if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
             let grant = self.find_egress_grant(id)?;
             let handle = Handle {
@@ -42,21 +50,13 @@ impl ControllerStore {
         }
     }
 
-    pub fn authorize_egress_grant(
-        &self,
-        handle: &Handle,
-        now_ms: i64,
-    ) -> Result<Grant, StoreError> {
+    pub fn authorize_egress_grant(&self, handle: &Handle, now_ms: i64) -> Result<Grant> {
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         Ok(grant)
     }
 
-    pub fn authorized_egress_snapshot(
-        &self,
-        handle: &Handle,
-        now_ms: i64,
-    ) -> Result<Snapshot, StoreError> {
+    pub fn authorized_egress_snapshot(&self, handle: &Handle, now_ms: i64) -> Result<Snapshot> {
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let policy = policy(&self.connection, &grant)?;
@@ -75,7 +75,7 @@ impl ControllerStore {
         })
     }
 
-    pub fn issue_egress_grant(&mut self, request: Issue, now_ms: i64) -> Result<Grant, StoreError> {
+    pub fn issue_egress_grant(&mut self, request: Issue, now_ms: i64) -> Result<Grant> {
         let authority = self.authority_epoch()?.uuid();
         let change = Change::Issue {
             scope: request.scope.clone(),
@@ -121,7 +121,7 @@ impl ControllerStore {
                 .map(|name| (name.clone(), Usage::default()))
                 .collect(),
         };
-        save(&tx, &grant)?;
+        put_grant(&tx, &grant)?;
         let receipt = Receipt {
             change,
             grant: grant.id,
@@ -142,7 +142,7 @@ impl ControllerStore {
         request: RequestId,
         handle: &Handle,
         now_ms: i64,
-    ) -> Result<Grant, StoreError> {
+    ) -> Result<Grant> {
         let change = Change::Renew {
             handle: handle.clone(),
         };
@@ -155,7 +155,7 @@ impl ControllerStore {
         current(&tx, &grant, handle, now_ms, Expiry::Ignored)?;
         grant.deadline_ms = deadline(&tx, now_ms, &policy(&tx, &grant)?)?;
         grant.observed_ms = now_ms;
-        save(&tx, &grant)?;
+        put_grant(&tx, &grant)?;
         let receipt = Receipt {
             change,
             grant: grant.id,
@@ -170,7 +170,7 @@ impl ControllerStore {
         request: RequestId,
         id: EgressGrantId,
         now_ms: i64,
-    ) -> Result<Grant, StoreError> {
+    ) -> Result<Grant> {
         let change = Change::Revoke { grant: id };
         let tx = self.connection.write()?;
         if let Some(grant) = previous(&tx, self.scope, request, &change)? {
@@ -184,7 +184,7 @@ impl ControllerStore {
         }
 
         grant.observed_ms = now_ms;
-        save(&tx, &grant)?;
+        put_grant(&tx, &grant)?;
         let receipt = Receipt { change, grant: id };
         receipts::insert(&tx, self.scope, RequestKind::EgressGrant, request, &receipt)?;
         tx.commit()?;
@@ -197,7 +197,7 @@ impl ControllerStore {
         id: RequestId,
         key: &HostKey,
         now_ms: i64,
-    ) -> Result<Value, StoreError> {
+    ) -> Result<Value> {
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let operation = owned_operation(&self.connection, id, handle)?;
@@ -234,11 +234,7 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn confirm_egress_termination(
-        &mut self,
-        owner: &Scope,
-        now_ms: i64,
-    ) -> Result<(), StoreError> {
+    pub fn confirm_egress_termination(&mut self, owner: &Scope, now_ms: i64) -> Result<()> {
         let tx = self.connection.write()?;
         let id = attempt_grant(&tx, owner.attempt)?;
         let old: Option<Scope> = records::get(
@@ -270,11 +266,7 @@ impl ControllerStore {
     }
 }
 
-fn owned_grant(
-    connection: &Connection,
-    id: EgressGrantId,
-    owner: &Scope,
-) -> Result<Grant, StoreError> {
+fn owned_grant(connection: &Connection, id: EgressGrantId, owner: &Scope) -> Result<Grant> {
     let grant = load(connection, id)?;
     if &grant.scope != owner {
         return Err(StoreError::conflict(
@@ -284,11 +276,7 @@ fn owned_grant(
     Ok(grant)
 }
 
-fn settled(
-    connection: &Connection,
-    id: Option<EgressGrantId>,
-    owner: &Scope,
-) -> Result<bool, StoreError> {
+fn settled(connection: &Connection, id: Option<EgressGrantId>, owner: &Scope) -> Result<bool> {
     let Some(id) = id else {
         return Ok(true);
     };
@@ -301,7 +289,7 @@ fn revoke_terminated(
     id: EgressGrantId,
     owner: &Scope,
     now_ms: i64,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let mut grant = owned_grant(connection, id, owner)?;
     if grant.state == State::Active {
         grant.state = State::Revoked {
@@ -315,10 +303,10 @@ fn revoke_terminated(
             "network handlers remain after termination recovery",
         ));
     }
-    save(connection, &grant)
+    put_grant(connection, &grant)
 }
 
-fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<(), StoreError> {
+fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<()> {
     let pending: Vec<Reservation> = records::list(connection, PENDING_OPERATIONS, [grant.id])?;
     if pending.len() > MAX_PENDING_OPERATIONS {
         return Err(StoreError::conflict(
@@ -336,7 +324,7 @@ fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<(), Store
         };
         release(grant, &operation.target)?;
         operation.state = OperationState::Closed { outcome };
-        save_operation(connection, &operation)?;
+        put_grant_operation(connection, &operation)?;
     }
     Ok(())
 }

@@ -220,7 +220,7 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
     relay_config.listen = vec![address.clone()];
     relay_config.advertise = vec![address.clone()];
     relay_config.relay_server = Some(RelayLimits {
-        reservation_lifetime: Duration::from_secs(10),
+        reservation_lifetime_ms: 10_000,
         ..RelayLimits::default()
     });
     let relay = Runtime::start(relay, relay_config, None)?;
@@ -296,7 +296,7 @@ fn test_relay_server_requires_an_advertised_reservation_address() -> Result {
     config.relay_server = Some(RelayLimits::default());
     assert!(matches!(
         config.validate(),
-        Err(Error::Configuration(
+        Err(Error::Invalid(
             "relay server requires an advertised reservation address"
         ))
     ));

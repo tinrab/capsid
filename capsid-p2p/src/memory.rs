@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Config, Result, local::MAX_LOCAL_FRAME_BYTES};
+use crate::{Config, MEMORY_RESERVATION_VERSION, Result, local::MAX_LOCAL_FRAME_BYTES};
 
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const INTERNAL_STREAMS: usize = 16;
@@ -18,7 +18,7 @@ pub struct MemoryReservation {
 
 impl MemoryReservation {
     pub fn fits(self, total_mib: u64) -> bool {
-        self.version == crate::MEMORY_RESERVATION_VERSION
+        self.version == MEMORY_RESERVATION_VERSION
             && (RUNTIME_MIB..=total_mib).contains(&self.memory_mib)
     }
 }
@@ -72,7 +72,7 @@ pub(crate) fn reservation(config: &Config) -> MemoryReservation {
         (limits.circuits + limits.reservations) as u64 * MIB
     });
     MemoryReservation {
-        version: crate::MEMORY_RESERVATION_VERSION,
+        version: MEMORY_RESERVATION_VERSION,
         memory_mib: RUNTIME_MIB
             + (connections + handshakes + local + frames + commands + gossip + relay).div_ceil(MIB),
     }

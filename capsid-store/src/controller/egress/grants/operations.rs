@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError};
 use capsid_egress::{
     access::Policy,
     grants::{Handle, OperationState, Outcome, Reservation, Target},
@@ -5,9 +6,12 @@ use capsid_egress::{
 use capsid_model::RequestId;
 use rusqlite::Connection;
 
-use crate::controller::egress::grants::{
-    ControllerStore, Expiry, StoreError, admit, broker, broker_usage, charge, current, load,
-    operation, owned_operation, policy, release, save, save_operation, scope, target_limits,
+use crate::controller::{
+    ControllerStore,
+    egress::grants::{
+        Expiry, admit, broker, broker_usage, charge, current, load, operation, owned_operation,
+        policy, put_grant, put_grant_operation, release, scope, target_limits,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,7 +27,7 @@ impl ControllerStore {
         handle: &Handle,
         target: Target,
         now_ms: i64,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
@@ -65,8 +69,8 @@ impl ControllerStore {
             bytes: 0,
             state: OperationState::Admitted,
         };
-        save(&tx, &grant)?;
-        save_operation(&tx, &reservation)?;
+        put_grant(&tx, &grant)?;
+        put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
         Ok(reservation)
     }
@@ -77,7 +81,7 @@ impl ControllerStore {
         handle: &Handle,
         through_bytes: u64,
         now_ms: i64,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         self.reserve_bytes(id, handle, through_bytes, now_ms, Credit::Exact)
     }
 
@@ -87,7 +91,7 @@ impl ControllerStore {
         handle: &Handle,
         through_bytes: u64,
         now_ms: i64,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         self.reserve_bytes(id, handle, through_bytes, now_ms, Credit::Available)
     }
 
@@ -98,7 +102,7 @@ impl ControllerStore {
         through_bytes: u64,
         now_ms: i64,
         credit: Credit,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
@@ -129,8 +133,8 @@ impl ControllerStore {
             .bytes
             .checked_add(additional)
             .ok_or_else(|| StoreError::conflict("network byte credit overflow"))?;
-        save(&tx, &grant)?;
-        save_operation(&tx, &reservation)?;
+        put_grant(&tx, &grant)?;
+        put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
         Ok(reservation)
     }
@@ -140,7 +144,7 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         now_ms: i64,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
@@ -148,8 +152,8 @@ impl ControllerStore {
 
         reservation.state = OperationState::Dispatched;
         grant.observed_ms = now_ms;
-        save(&tx, &grant)?;
-        save_operation(&tx, &reservation)?;
+        put_grant(&tx, &grant)?;
+        put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
         Ok(reservation)
     }
@@ -159,7 +163,7 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         outcome: Outcome,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
@@ -184,8 +188,8 @@ impl ControllerStore {
         release(&mut grant, &reservation.target)?;
 
         reservation.state = OperationState::Closed { outcome };
-        save(&tx, &grant)?;
-        save_operation(&tx, &reservation)?;
+        put_grant(&tx, &grant)?;
+        put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
         Ok(reservation)
     }
@@ -195,7 +199,7 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         target: Target,
-    ) -> Result<Reservation, StoreError> {
+    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         scope(&grant, handle)?;
@@ -240,14 +244,14 @@ impl ControllerStore {
             usage.requests = usage.requests.saturating_add(1).min(limits.requests);
         }
 
-        save(&tx, &grant)?;
-        save_operation(&tx, &reservation)?;
+        put_grant(&tx, &grant)?;
+        put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
         Ok(reservation)
     }
 }
 
-fn route_name<'a>(target: &'a Target, policy: &Policy) -> Result<&'a str, StoreError> {
+fn route_name<'a>(target: &'a Target, policy: &Policy) -> Result<&'a str> {
     broker(target, policy)?.ok_or_else(|| StoreError::conflict("missing broker route"))
 }
 
@@ -256,7 +260,7 @@ fn open_operation(
     id: RequestId,
     handle: &Handle,
     now_ms: i64,
-) -> Result<Reservation, StoreError> {
+) -> Result<Reservation> {
     let reservation = owned_operation(connection, id, handle)?;
     if now_ms >= reservation.deadline_ms {
         return Err(StoreError::conflict("network operation deadline expired"));

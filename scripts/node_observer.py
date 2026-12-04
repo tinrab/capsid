@@ -59,7 +59,7 @@ class NodeObserver:
                 self._remember()
             except (FileNotFoundError, ProcessLookupError):
                 pass
-            except Exception:  # noqa: BLE001 - propagate observer failures when joining
+            except Exception:
                 self.error = traceback.format_exc()
                 return
 

@@ -2,21 +2,17 @@
 
 import http.client
 import json
-import socket
 import subprocess
 import uuid
+
+from acceptance_http import unused_port
 
 
 def run(session, root, report, instance, definition):
     def command(*args):
         return session.json(*args)
 
-    def port():
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            return listener.getsockname()[1]
-
-    published_port = port()
+    published_port = unused_port()
     command(
         "deploy",
         definition(
@@ -29,7 +25,6 @@ def run(session, root, report, instance, definition):
             publish=[f"127.0.0.1:{published_port}:8080"],
         ),
         "--detach",
-        "--json",
         "--request-id",
         str(uuid.uuid4()),
     )
@@ -108,7 +103,7 @@ def run(session, root, report, instance, definition):
     remote = json.loads(initialized.stdout)["peer"]
     profile = {
         "network": "protected-endpoint",
-        "listen": [f"/ip4/127.0.0.1/tcp/{port()}"],
+        "listen": [f"/ip4/127.0.0.1/tcp/{unused_port()}"],
         "advertise": [],
         "peers": [
             {
@@ -130,7 +125,7 @@ def run(session, root, report, instance, definition):
         "cluster",
         "init",
         "--endpoint",
-        f"127.0.0.1:{port()}",
+        f"127.0.0.1:{unused_port()}",
         "--peer-config",
         path,
         "--control-transport",

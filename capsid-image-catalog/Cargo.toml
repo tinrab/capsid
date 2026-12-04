@@ -16,8 +16,11 @@ include.workspace = true
 capsid-database.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 serde.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

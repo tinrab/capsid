@@ -68,7 +68,7 @@ async fn renewed_authority(context: gateway::Context) -> Result<Arc<LocalAuthori
     let authority = Arc::new(LocalAuthority::new(context.api_socket, context.handle));
     authority
         .request(Action::Renew {
-            request_id: RequestId::new(),
+            id: RequestId::new(),
         })
         .await?;
     authority.request(Action::Snapshot).await?;

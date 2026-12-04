@@ -8,6 +8,8 @@ use std::{borrow::Cow, error::Error as StdError, fmt, io, str::FromStr};
 
 use capsid_model::{Category, api::NOT_LEADER};
 
+pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("{resource} not found: {name}")]
@@ -282,7 +284,7 @@ impl fmt::Display for AuthorityEpoch {
 impl FromStr for AuthorityEpoch {
     type Err = StoreError;
 
-    fn from_str(value: &str) -> Result<Self, StoreError> {
+    fn from_str(value: &str) -> Result<Self> {
         Self::from_record(value)
     }
 }
@@ -292,7 +294,7 @@ impl AuthorityEpoch {
         self.0
     }
 
-    pub fn from_record(value: &str) -> Result<Self, StoreError> {
+    pub fn from_record(value: &str) -> Result<Self> {
         uuid::Uuid::parse_str(value)
             .map(Self)
             .map_err(|_| StoreError::authority("invalid controller authority epoch"))

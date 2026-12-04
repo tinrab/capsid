@@ -2,15 +2,15 @@ mod backing;
 mod formatter;
 
 use std::{
-    fs::{self, File},
+    fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
-pub use backing::{Ext4, allocate, mib, reserve};
-use capsid_host::{IgnoreNotFound, StateLayout};
+pub use backing::{Ext4, allocate, reserve};
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, versions, volume::Ownership,
 };
@@ -156,20 +156,10 @@ struct Record {
 }
 
 pub struct DiskLease {
-    _lock: DiskLock,
+    // The durable record still fences a VMM that outlives the lock.
+    _lock: FileLock,
     path: PathBuf,
     record: Record,
-}
-
-struct DiskLock(File);
-
-impl Drop for DiskLock {
-    fn drop(&mut self) {
-        // Concurrent fork/exec briefly inherits descriptors despite CLOEXEC.
-        // Explicit unlock prevents those copies from extending this guard's
-        // lock lifetime. The durable record still fences any surviving VMM.
-        let _ = self.0.unlock();
-    }
 }
 
 impl DiskLease {
@@ -304,7 +294,6 @@ impl DiskLease {
             .ok_or_else(|| {
                 Error::busy(format!("writable disk {stem} has an active ownership lock"))
             })?;
-        let lock = DiskLock(lock);
         let path = directory.join(format!("{stem}.json"));
         let record = match capsid_host::read_json_optional::<Record>(&path)? {
             Some(record) if record.schema_version == 1 && record.disk == disk => record,

@@ -6,10 +6,11 @@ import shutil
 import signal
 import socket
 import subprocess
-import time
 from pathlib import Path
 
 import scratch
+from acceptance_http import unused_port
+from acceptance_process import wait_until
 
 
 class SshFixture:
@@ -24,9 +25,7 @@ class SshFixture:
         self.authorized = self.root / "authorized_keys"
         self.authorized.write_bytes(self.key.with_suffix(".pub").read_bytes())
         self.authorized.chmod(0o600)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            self.port = listener.getsockname()[1]
+        self.port = unused_port()
         self.known_hosts = self.root / "known_hosts"
         self.trust_host()
         self.server_config = self.root / "sshd_config"
@@ -65,16 +64,22 @@ class SshFixture:
                 stdout=log,
                 stderr=log,
             )
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
+
+        def alive():
             if self.server.poll() is not None:
                 raise RuntimeError((self.root / "sshd.log").read_text())
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
-                    return
-            except OSError:
-                time.sleep(0.05)
-        raise TimeoutError("disposable sshd did not listen")
+
+        def listening():
+            with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                return True
+
+        wait_until(
+            listening,
+            10,
+            description="disposable sshd listener",
+            ignored=(OSError,),
+            alive=alive,
+        )
 
     def stop(self):
         if self.server and self.server.poll() is None:

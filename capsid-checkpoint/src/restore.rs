@@ -136,7 +136,7 @@ pub fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     resume(
         config,
         vm,
-        CheckpointId::from_uuid(restore.checkpoint),
+        restore.checkpoint,
         restore.source_attempt,
         restore.fork,
     )

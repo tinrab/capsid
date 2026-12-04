@@ -18,24 +18,22 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch as fetch_from
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from cluster_fixture import join, online, start_worker
 from node_observer import NodeObserver
-from test_updates import SERVER
+from service_programs import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument(
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
@@ -68,32 +66,24 @@ def main():
     ]
     proxy_address, proxy_port = "127.0.0.4", unused_port()
     port = unused_port()
-    report = {
-        "result": "failed",
-        "checks": [],
-        "capsid_sha256": digest(capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(guest_assets.read_bytes()),
-        "state_root": str(root),
-        "actual_separate_machine": False,
-        "scope": "one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
-        "diagnostic_unjailed": args.diagnostic_unjailed,
-        "worker_ingress_endpoints": endpoints,
-        "proxy_endpoint": f"{proxy_address}:{proxy_port}",
-    }
+    report = Report(
+        report_dir,
+        capsid=capsid,
+        guest_assets=json.loads(guest_assets.read_bytes()),
+        state_root=str(root),
+        actual_separate_machine=False,
+        scope="one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
+        diagnostic_unjailed=args.diagnostic_unjailed,
+        worker_ingress_endpoints=endpoints,
+        proxy_endpoint=f"{proxy_address}:{proxy_port}",
+    )
+    checked = report.checked
 
-    def checked(label):
-        report["checks"].append(label)
-        print(f"PASS: {label}", flush=True)
-
+    # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=90):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            value = predicate()
-            if value:
-                return value
-            time.sleep(0.1)
-        raise TimeoutError("expected cluster placement state did not arrive")
+        return wait_until(
+            predicate, timeout, 0.1, description="expected cluster placement state"
+        )
 
     def run(*argv):
         result = subprocess.run(
@@ -109,54 +99,24 @@ def main():
     def enroll(index):
         grant = root / f"grant-{index}.json"
         session.command("cluster", "token", "--output", grant)
-        return run(
-            "node",
-            "join",
-            "--state-dir",
-            workers[index].root,
-            "--enrollment-file",
-            grant,
-        )["node"]
+        return join(session, workers[index].root, grant, timeout=90)
 
     def start_agent(index, label="compute", ingress=True):
         worker = workers[index]
-        with (report_dir / f"worker-{index}-{len(agents)}.log").open("wb") as log:
-            child = subprocess.Popen(
-                [
-                    "taskset",
-                    "-c",
-                    ",".join(map(str, cpus[:2])),
-                    str(capsid),
-                    "worker",
-                    "--state-dir",
-                    str(worker.root),
-                    *(["--diagnostic-unjailed"] if args.diagnostic_unjailed else []),
-                    "--label",
-                    f"pool={label}",
-                    *(["--ingress-endpoint", endpoints[index]] if ingress else []),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-            )
+        child = start_worker(
+            session,
+            worker.root,
+            report_dir / f"worker-{index}-{len(agents)}.log",
+            node=ids[index],
+            labels=[f"pool={label}"],
+            ingress=endpoints[index] if ingress else False,
+            cpus=cpus[:2],
+            unjailed=args.diagnostic_unjailed,
+            expect_online=False,
+        )
         worker.daemon = child
         agents.append(child)
-
-        def online():
-            assert child.poll() is None, f"worker {index} exited"
-            nodes = session.json("cluster", "nodes")
-            if not (worker.root / "agent-status.json").exists():
-                return False
-            saved = json.loads((worker.root / "agent-status.json").read_bytes())
-            return saved["process"]["pid"] == child.pid and any(
-                n["id"] == ids[index]
-                and n["availability"] == "online"
-                and n["agent"]
-                == json.loads((worker.root / "agent-status.json").read_bytes())["agent"]
-                for n in nodes
-            )
-
-        wait(online)
+        wait(lambda: online(session, worker.root, child, ids[index]))
         return child
 
     def inspect(name="web"):
@@ -580,8 +540,8 @@ def main():
         checked(
             "scale_to_zero_withdraws_routes_and_workload_removal_collects_workers_disks_and_the_stable_listener"
         )
-        report["result"] = "pass"
-    except Exception:  # noqa: BLE001 - retain native failure evidence
+        report.succeed()
+    except Exception:
         report["error"] = traceback.format_exc()
     finally:
         try:
@@ -622,11 +582,11 @@ def main():
             assert all(not process(p) for p in report["processes"])
             shutil.rmtree(root)
             report["state_removed"] = True
-        except Exception:  # noqa: BLE001 - retain native failure evidence
+        except Exception:
             report["cleanup_error"] = traceback.format_exc()
-            report["result"] = "failed"
-        (report_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["result"] != "pass":
+            report.fail()
+        report.save()
+    if not report.passed:
         print(report.get("error", report.get("cleanup_error", "failed")))
         return 1
     return 0

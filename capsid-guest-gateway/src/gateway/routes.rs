@@ -7,15 +7,15 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
-use capsid_authority::commits::MAX_READ_WAIT;
+use capsid_authority::MAX_READ_WAIT;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, LeaseToken, NodeId, RequestId, Resources,
     ledger::{
-        Access, AppendRequest, Binding, Lease, LeaseRequest, LeaseToken, LedgerOperation,
-        LedgerReply, MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page,
-        Query as LedgerQuery, SnapshotRequest,
+        Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
+        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page, Query as LedgerQuery,
+        SnapshotRequest,
     },
     logs::LogStream,
     run::MAX_RESULT_BYTES,
@@ -23,7 +23,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ContentDigest, ErrorReport,
-    guest::{REQUEST_HEADER, VERSION},
+    guest::{PATH_PREFIX, REQUEST_HEADER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
@@ -113,7 +113,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/children/{name}/exec", post(exec))
         .route("/children/{name}/exec/{request}", get(exec_status));
     Router::new()
-        .nest(VERSION, routes)
+        .nest(PATH_PREFIX, routes)
         .fallback(unknown)
         .method_not_allowed_fallback(unknown)
         .with_state(context)
@@ -588,8 +588,7 @@ fn lease_token(headers: &HeaderMap) -> Result<Option<LeaseToken>> {
             value
                 .to_str()
                 .ok()
-                .and_then(|value| value.parse().ok())
-                .map(LeaseToken)
+                .and_then(|value| value.parse::<LeaseToken>().ok())
                 .ok_or_else(|| Error::invalid("x-capsid-lease must be a lease token"))
         })
         .transpose()

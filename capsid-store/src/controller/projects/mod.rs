@@ -1,4 +1,4 @@
-use capsid_database::{Resource, StoreError, records, target::Target};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     ProjectId,
     project::{CreateRequest, MAX_PROJECTS, PROJECT_NAME, Project, Remaining, UpdateRequest},
@@ -7,7 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{ControllerStore, tokens},
     receipts::{self, RequestKind},
 };
 
@@ -43,48 +43,44 @@ const CONTENTS: [(&str, &str); 14] = [
     ("runs", "run_intents"),
 ];
 
-pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>, StoreError> {
+pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>> {
     if id == ProjectId::DEFAULT {
         return Ok(Some(Project::default_project(UnixMillis::from_ms(0))));
     }
     records::get(connection, BY_ID, [id])
 }
 
-pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project, StoreError> {
+pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
     get(connection, id)?.ok_or_else(|| StoreError::not_found(Resource::Project, id.to_string()))
 }
 
-fn lookup(connection: &Connection, target: &str) -> Result<Project, StoreError> {
-    let found = match Target::<ProjectId>::parse(target) {
-        Target::Id(id) => get(connection, id)?,
+fn lookup(connection: &Connection, target: Target<ProjectId>) -> Result<Project> {
+    let found = match &target {
+        Target::Id(id) => get(connection, *id)?,
         Target::Name(name) if name == capsid_model::project::DEFAULT => {
             get(connection, ProjectId::DEFAULT)?
         }
         Target::Name(name) => records::get(connection, BY_NAME, [name])?,
     };
-    found.ok_or_else(|| StoreError::not_found(Resource::Project, target))
+    found.ok_or_else(|| StoreError::not_found(Resource::Project, target.to_string()))
 }
 
 impl ControllerStore {
-    pub fn find_project(&self, target: &str) -> Result<Project, StoreError> {
-        lookup(&self.connection, target)
+    pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
+        lookup(&self.connection, target.into())
     }
 
-    pub fn get_project(&self, id: ProjectId) -> Result<Project, StoreError> {
+    pub fn get_project(&self, id: ProjectId) -> Result<Project> {
         find(&self.connection, id)
     }
 
-    pub fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut projects = vec![Project::default_project(UnixMillis::from_ms(0))];
         projects.extend(records::list::<Project>(&self.connection, LIST, [])?);
         Ok(projects)
     }
 
-    pub fn create_project(
-        &mut self,
-        request: &CreateRequest,
-        now: UnixMillis,
-    ) -> Result<Project, StoreError> {
+    pub fn create_project(&mut self, request: &CreateRequest, now: UnixMillis) -> Result<Project> {
         PROJECT_NAME.validate(&request.name)?;
         let tx = self.connection.write()?;
         if let Some(project) = receipts::replay(
@@ -141,11 +137,11 @@ impl ControllerStore {
 
     pub fn update_project(
         &mut self,
-        target: &str,
+        target: impl Into<Target<ProjectId>>,
         update: &UpdateRequest,
-    ) -> Result<Project, StoreError> {
+    ) -> Result<Project> {
         let tx = self.connection.write()?;
-        let mut project = lookup(&tx, target)?;
+        let mut project = lookup(&tx, target.into())?;
         if project.is_default() {
             return Err(StoreError::invalid(
                 "the default project has no quota or policy to change",
@@ -153,15 +149,21 @@ impl ControllerStore {
         }
 
         update.apply(&mut project)?;
-        tx.execute(UPDATE, params![project.id, records::encode(&project)?])?;
+        records::update(
+            &tx,
+            UPDATE,
+            params![project.id, records::encode(&project)?],
+            Resource::Project,
+            project.id,
+        )?;
         tx.commit()?;
         Ok(project)
     }
 
     // Removes an empty project and its tokens; otherwise lists what remains.
-    pub fn remove_project(&mut self, target: &str) -> Result<Project, StoreError> {
+    pub fn remove_project(&mut self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let tx = self.connection.write()?;
-        let project = lookup(&tx, target)?;
+        let project = lookup(&tx, target.into())?;
         if project.is_default() {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
@@ -179,14 +181,14 @@ impl ControllerStore {
             )));
         }
 
-        super::tokens::remove_project_tokens(&tx, project.id)?;
+        tokens::remove_project_tokens(&tx, project.id)?;
         tx.execute(DELETE, [project.id])?;
         tx.commit()?;
         Ok(project)
     }
 }
 
-fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remaining>, StoreError> {
+fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remaining>> {
     let mut found = Vec::new();
     for (kind, table) in CONTENTS {
         let names: Vec<String> = records::values(

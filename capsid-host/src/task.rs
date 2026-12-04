@@ -1,15 +1,7 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
-
-// A poisoned lock means a holder panicked; the guarded state is plain data that
-// every holder leaves consistent, so later holders continue with it.
-pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 pub struct ServiceTask<E> {
     name: &'static str,

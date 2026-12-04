@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
-import argparse
 import errno
 import http.client
 import json
@@ -18,15 +17,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import scratch
-from acceptance_driver import remember_execution
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, remember, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
-from test_readiness import PROGRAM
+from service_programs import PROGRAM
 
 REPO = Path(__file__).resolve().parent.parent
 PROGRAM = PROGRAM.replace(
@@ -39,15 +38,10 @@ PROGRAM = PROGRAM.replace(
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-scaling-", default_dir="/var/tmp"))
     registry = RegistryFixture(
@@ -61,25 +55,18 @@ def main():
         args.assets,
         daemon_args=("--registry-http-loopback", registry.authority),
     )
-    checks, identities, clients = [], {}, []
+    identities, clients = {}, []
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
-
-    def remember():
-        remember_execution(root, identities)
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
+    checks = report.checks
+    checked = report.checked
 
     def inspect(name="web"):
-        remember()
+        remember(root, identities)
         return session.json("workload", "inspect", name)
 
     def definition(count, value="first", name="web", volume=None, read_only=False):
@@ -264,7 +251,7 @@ def main():
 
         registry.selected = registry.other
         before = len(registry.records)
-        session.command("image", "prune", "--all", "--json")
+        session.command("--json", "image", "prune", "--all")
         session.crash_daemon()
         session.start()
         two = scale(2)
@@ -297,7 +284,7 @@ def main():
             "manual_stop_remains_a_suspended_logical_replica_across_reconcile_and_controller_recovery"
         )
 
-        session.command("volume", "create", "data", "--size", "32MiB", "--json")
+        session.command("--json", "volume", "create", "data", "--size", "32MiB")
         for read_only in (False, True):
             name = "mounted-ro" if read_only else "mounted-rw"
             mounted = deploy(
@@ -326,14 +313,13 @@ def main():
             "exclusive_writable_and_read_only_volumes_reject_multi_replica_scale_before_acquisition_or_vm_creation"
         )
 
-        remember()
+        remember(root, identities)
         old_publisher = inspect()["publication"]["process"]
         session.stop_daemon()
         os.kill(old_publisher["pid"], signal.SIGKILL)
-        deadline = time.monotonic() + 5
-        while process(old_publisher) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not process(old_publisher)
+        wait_until(
+            lambda: not process(old_publisher), 5, description="old publisher exit"
+        )
         with socket.socket() as foreign:
             foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             # Observe listener release directly. A dead process leader can be
@@ -376,7 +362,7 @@ def main():
             "scale_to_zero_completes_with_fenced_withdrawal_when_recovering_publisher_cannot_bind"
         )
 
-        remember()
+        remember(root, identities)
         session.command("workload", "rm", "web")
         session.wait(
             lambda: all(not process(record) for record in identities.values()),
@@ -397,7 +383,7 @@ def main():
         try:
             if session.daemon is None or session.daemon.poll() is not None:
                 session.start()
-            remember()
+            remember(root, identities)
             for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
@@ -410,14 +396,9 @@ def main():
             clean = False
         report["observed_processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -427,4 +408,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

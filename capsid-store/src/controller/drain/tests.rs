@@ -25,7 +25,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let node = NodeId::new();
     let first = drain::DrainRequest {
         request_id: RequestId::new(),
-        timeout_seconds: 10,
+        timeout_ms: 10_000,
     };
     let initial = store.drain_node(node, first.clone(), UnixMillis::from_ms(100))?;
     assert_eq!(initial.phase, Phase::Drained);
@@ -39,7 +39,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     );
     let second = drain::DrainRequest {
         request_id: RequestId::new(),
-        timeout_seconds: 20,
+        timeout_ms: 20_000,
     };
     store.drain_node(node, second.clone(), UnixMillis::from_ms(400))?;
     assert_eq!(
@@ -51,7 +51,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
         Some(second.request_id)
     );
     let mut changed = first.clone();
-    changed.timeout_seconds = 11;
+    changed.timeout_ms = 11_000;
     assert!(matches!(
         store.drain_node(node, changed, UnixMillis::from_ms(600)),
         Err(StoreError::Conflict(_))
@@ -108,7 +108,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         node,
         drain::DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 10,
+            timeout_ms: 10_000,
         },
         UnixMillis::from_ms(100),
     )?;
@@ -240,7 +240,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         node,
         drain::DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 1,
+            timeout_ms: 1000,
         },
         now,
     )?;
@@ -303,7 +303,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     let now = UnixMillis::now();
     let request = drain::DrainRequest {
         request_id: RequestId::new(),
-        timeout_seconds: 60,
+        timeout_ms: 60_000,
     };
     store.drain_node(node, request.clone(), now)?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
@@ -345,7 +345,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         node,
         drain::DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 60,
+            timeout_ms: 60_000,
         },
         now,
     )?;

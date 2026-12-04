@@ -3,7 +3,7 @@
 import json
 import subprocess
 
-from test_egress_proxy import end
+from proxy_fixture import end
 
 
 def run(session, root, report, instance, execution_state):

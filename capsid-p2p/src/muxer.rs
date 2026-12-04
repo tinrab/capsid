@@ -37,6 +37,7 @@ use libp2p::core::{
 };
 
 use crate::{
+    Limits,
     memory::{INTERNAL_STREAMS, STREAM_WINDOW_BYTES},
     relay::{Budget, Io},
 };
@@ -48,7 +49,7 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub(crate) fn new(limits: &crate::Limits, relay: Option<Arc<Budget>>) -> Self {
+    pub(crate) fn new(limits: &Limits, relay: Option<Arc<Budget>>) -> Self {
         Self {
             maximum: limits.streams + limits.management_streams + INTERNAL_STREAMS,
             relay,

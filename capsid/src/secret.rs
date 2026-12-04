@@ -73,7 +73,7 @@ pub(crate) async fn run(
 }
 
 fn keygen(path: &Path) -> Result<ExitCode> {
-    HostKey::create(path)?;
+    HostKey::generate(path)?;
     writeln!(
         output::stdout(),
         "host key created on this machine: {}",

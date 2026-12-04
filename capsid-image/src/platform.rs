@@ -11,7 +11,7 @@ pub fn descriptor_matches(descriptor: &Descriptor) -> bool {
     })
 }
 
-pub fn configuration_matches(config: &ImageConfiguration) -> bool {
+pub(crate) fn configuration_matches(config: &ImageConfiguration) -> bool {
     supported(
         &config.os,
         &config.architecture,

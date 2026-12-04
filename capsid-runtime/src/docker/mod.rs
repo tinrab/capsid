@@ -2,9 +2,9 @@ mod probe;
 
 use std::{
     collections::HashMap,
-    fmt,
-    fs::{self, OpenOptions},
+    fmt, fs,
     future::Future,
+    io::Write as _,
     os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -76,10 +76,7 @@ pub struct ContainerImage {
 }
 
 pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
-    state
-        .join("instances")
-        .join(instance.to_string())
-        .join("channel")
+    state.instance(instance).channel()
 }
 
 fn container_name(instance: InstanceId) -> String {
@@ -134,8 +131,14 @@ impl Engine {
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
-        let lock = state.join("docker-gpus.lock");
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
+        // Concurrent supervisors must not hand one GPU to two containers, so the
+        // lock stays held until the container that names the devices exists.
+        let _gpu_lock = if gpus > 0 {
+            Some(capsid_host::lock_file(&state.docker_gpus_lock())?)
+        } else {
+            None
+        };
         self.call(move |client| async move {
         if let Some(existing) = inspect(&client, &name).await? {
             if existing.running {
@@ -156,11 +159,9 @@ impl Engine {
             load_archive(&client, &archive, &manifest).await?;
         }
 
-        let _assignment = if gpus > 0 {
-            Some(assign_gpus(&client, &lock, &owner, available, gpus, &mut body).await?)
-        } else {
-            None
-        };
+        if gpus > 0 {
+            assign_gpus(&client, &owner, available, gpus, &mut body).await?;
+        }
         client
             .create_container(
                 Some(CreateContainerOptions {
@@ -188,22 +189,14 @@ fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
     Ok(channel)
 }
 
-// Concurrent supervisors must not hand one GPU to two containers, so the
-// returned lock stays held until the container that names the devices exists.
+// The caller holds the GPU lock.
 async fn assign_gpus(
     client: &Client,
-    lock: &Path,
     owner: &str,
     available: Vec<String>,
     gpus: usize,
     body: &mut ContainerCreateBody,
-) -> Result<fs::File> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(lock)?;
-    lock.lock()?;
+) -> Result<()> {
     let assigned = assigned_gpus(client, owner).await?;
     let free: Vec<_> = available
         .into_iter()
@@ -221,10 +214,10 @@ async fn assign_gpus(
             ..Default::default()
         }]);
     }
-    Ok(lock)
+    Ok(())
 }
 
-pub fn spec(
+pub(crate) fn spec(
     state: &Path,
     launch: &LaunchSpec<'_>,
     docker: &Docker,
@@ -523,7 +516,7 @@ impl Engine {
     }
 
     pub fn collect_images(&self, state: &Path) -> Result<()> {
-        let directory = forgotten_images(state);
+        let directory = state.docker_images();
         let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
             return Ok(());
         };
@@ -623,14 +616,14 @@ fn driver_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn forgotten_images(state: &Path) -> PathBuf {
-    state.join("docker-images")
-}
-
 pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
-    let directory = forgotten_images(state);
+    let directory = state.docker_images();
     capsid_host::private_directory(&directory)?;
-    Ok(fs::write(directory.join(id.hex()), manifest.to_string())?)
+    let manifest = manifest.to_string();
+    Ok(capsid_host::atomic_write(
+        &directory.join(id.hex()),
+        |file| file.write_all(manifest.as_bytes()),
+    )?)
 }
 
 fn volume_name(id: VolumeId) -> String {
@@ -655,8 +648,8 @@ impl Container {
             .call(move |client| async move { inspect(&client, &name).await })?;
         Ok(match state {
             Some(state) if state.running => None,
-            Some(state) => Some(Exit::code(state.exit_code)),
-            None => Some(Exit::code(None)),
+            Some(state) => Some(Exit::from_code(state.exit_code)),
+            None => Some(Exit::from_code(None)),
         })
     }
 

@@ -52,7 +52,7 @@ fn initialize(
         return Err(Error::invalid("libp2p control requires a peer profile"));
     }
 
-    let directory = root.cluster_directory();
+    let directory = root.cluster();
     capsid_host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
@@ -93,8 +93,7 @@ fn initialize(
         let mut identity = capsid_identity::bootstrap(node, endpoint, UnixMillis::now())?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
-            identity.info.libp2p =
-                Some(capsid_p2p::Identity::load(&root.peer_directory())?.peer_id());
+            identity.info.libp2p = Some(capsid_p2p::Identity::load(&root.peer())?.peer_id());
         }
 
         capsid_host::atomic_json(&pending, &identity)?;

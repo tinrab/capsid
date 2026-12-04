@@ -1,36 +1,28 @@
 #!/usr/bin/env python3
 """Qualify CLI-driven storage materialization and deletion with a real storage VM."""
 
-import argparse
 import json
 import shutil
-import sys
 import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process
+from acceptance_report import Report
 from cli_session import CliSession
 from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=WORKSPACE
     )
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-ws-control-", default_dir="/var/tmp"))
@@ -38,15 +30,13 @@ def main():
         args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     observer = NodeObserver(session)
-    report = {
-        "result": "failed",
-        "scope": "controller/CLI storage RPCs on one local worker; client mounts and remote worker routing remain separate",
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "prepared_sha256": digest(args.prepared),
-        "checks": [],
-        "cleanup_errors": [],
-    }
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        scope="controller/CLI storage RPCs on one local worker; client mounts and remote worker routing remain separate",
+        prepared_sha256=digest(args.prepared),
+        cleanup_errors=[],
+    )
 
     def workspace(target):
         return session.json("workspace", "inspect", target)["workspace"]
@@ -61,9 +51,7 @@ def main():
             timeout=20,
         )
 
-    def checked(message):
-        report["checks"].append(message)
-        print(f"PASS: {message}", flush=True)
+    checked = report.checked
 
     try:
         session.start()
@@ -167,7 +155,7 @@ def main():
         checked(
             "explicit deletion releases storage references; name reuse preserves UID lineage"
         )
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = repr(error)
         raise
@@ -189,15 +177,13 @@ def main():
         except Exception as error:
             report["cleanup_errors"].append(repr(error))
         if report["cleanup_errors"]:
-            report["result"] = "failed"
+            report.fail()
             report["state_root"] = str(root)
         else:
             shutil.rmtree(root)
             report["state_root"] = None
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
-    return 0 if report["result"] == "pass" else 1
+        report.save()
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

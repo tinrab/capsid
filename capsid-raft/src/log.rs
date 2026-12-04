@@ -2,7 +2,7 @@ use std::{
     fmt::Debug,
     ops::{Bound, RangeBounds},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 
 use openraft::{
@@ -12,7 +12,7 @@ use openraft::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{NodeId, Result, TypeConfig, error::storage};
+use crate::{MemberId, Result, TypeConfig, error::storage, lock};
 
 const PURGED: &str = "purged";
 
@@ -108,27 +108,20 @@ impl LogStore {
     }
 
     pub fn label(&self, key: &str) -> Result<Option<String>> {
-        read_meta(&self.lock(), &label_key(key))
+        read_meta(&lock(&self.connection), &label_key(key))
     }
 
     pub fn remove_label(&self, key: &str) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM raft_meta WHERE key=?1", [label_key(key)])?;
+        lock(&self.connection).execute("DELETE FROM raft_meta WHERE key=?1", [label_key(key)])?;
         Ok(())
     }
 
-    pub fn set_label(&self, key: &str, value: &str) -> Result<()> {
-        write_meta(&self.lock(), &label_key(key), &value)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.connection
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub fn put_label(&self, key: &str, value: &str) -> Result<()> {
+        write_meta(&lock(&self.connection), &label_key(key), &value)
     }
 
     fn append_entries(&self, entries: impl IntoIterator<Item = Entry<TypeConfig>>) -> Result<()> {
-        let mut connection = self.lock();
+        let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         for entry in entries {
             transaction.execute(
@@ -141,8 +134,8 @@ impl LogStore {
         Ok(())
     }
 
-    fn purge_through(&self, log_id: LogId<NodeId>) -> Result<()> {
-        let mut connection = self.lock();
+    fn purge_through(&self, log_id: LogId<MemberId>) -> Result<()> {
+        let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         write_meta(&transaction, PURGED, &log_id)?;
         transaction.execute(
@@ -154,8 +147,8 @@ impl LogStore {
     }
 
     fn state(&self) -> Result<LogState<TypeConfig>> {
-        let connection = self.lock();
-        let last_purged_log_id: Option<LogId<NodeId>> = read_meta(&connection, PURGED)?;
+        let connection = lock(&self.connection);
+        let last_purged_log_id: Option<LogId<MemberId>> = read_meta(&connection, PURGED)?;
         let last = match last_index(&connection)? {
             Some(index) => entries(&connection, index, index.saturating_add(1))?.pop(),
             None => None,
@@ -171,7 +164,7 @@ impl RaftLogReader<TypeConfig> for LogStore {
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> std::result::Result<Vec<Entry<TypeConfig>>, StorageError<NodeId>> {
+    ) -> std::result::Result<Vec<Entry<TypeConfig>>, StorageError<MemberId>> {
         let start = match range.start_bound() {
             Bound::Included(index) => *index,
             Bound::Excluded(index) => index + 1,
@@ -182,7 +175,7 @@ impl RaftLogReader<TypeConfig> for LogStore {
             Bound::Excluded(index) => *index,
             Bound::Unbounded => u64::MAX,
         };
-        entries(&self.lock(), start, end).map_err(storage)
+        entries(&lock(&self.connection), start, end).map_err(storage)
     }
 }
 
@@ -191,7 +184,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn get_log_state(
         &mut self,
-    ) -> std::result::Result<LogState<TypeConfig>, StorageError<NodeId>> {
+    ) -> std::result::Result<LogState<TypeConfig>, StorageError<MemberId>> {
         self.state().map_err(storage)
     }
 
@@ -201,22 +194,22 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn save_vote(
         &mut self,
-        vote: &Vote<NodeId>,
-    ) -> std::result::Result<(), StorageError<NodeId>> {
-        write_meta(&self.lock(), VOTE, vote).map_err(storage)
+        vote: &Vote<MemberId>,
+    ) -> std::result::Result<(), StorageError<MemberId>> {
+        write_meta(&lock(&self.connection), VOTE, vote).map_err(storage)
     }
 
     async fn read_vote(
         &mut self,
-    ) -> std::result::Result<Option<Vote<NodeId>>, StorageError<NodeId>> {
-        read_meta(&self.lock(), VOTE).map_err(storage)
+    ) -> std::result::Result<Option<Vote<MemberId>>, StorageError<MemberId>> {
+        read_meta(&lock(&self.connection), VOTE).map_err(storage)
     }
 
     async fn append<I>(
         &mut self,
         entries: I,
         callback: LogFlushed<TypeConfig>,
-    ) -> std::result::Result<(), StorageError<NodeId>>
+    ) -> std::result::Result<(), StorageError<MemberId>>
     where
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
@@ -229,9 +222,9 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn truncate(
         &mut self,
-        log_id: LogId<NodeId>,
-    ) -> std::result::Result<(), StorageError<NodeId>> {
-        self.lock()
+        log_id: LogId<MemberId>,
+    ) -> std::result::Result<(), StorageError<MemberId>> {
+        lock(&self.connection)
             .execute(
                 "DELETE FROM raft_log WHERE position>=?1",
                 [position(log_id.index)],
@@ -242,8 +235,8 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn purge(
         &mut self,
-        log_id: LogId<NodeId>,
-    ) -> std::result::Result<(), StorageError<NodeId>> {
+        log_id: LogId<MemberId>,
+    ) -> std::result::Result<(), StorageError<MemberId>> {
         self.purge_through(log_id).map_err(storage)
     }
 }

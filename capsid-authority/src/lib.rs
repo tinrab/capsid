@@ -1,8 +1,9 @@
-pub mod commits;
-
+mod commits;
 mod connection;
 mod group;
 mod status;
+#[cfg(test)]
+mod testing;
 
 use std::{
     collections::BTreeMap,
@@ -12,25 +13,28 @@ use std::{
 };
 
 use capsid_database::{
-    AuthorityEpoch, StoreError,
+    AuthorityEpoch, Result, StoreError,
     clock::Clock,
     schema::{self, Database},
     sql::Transactions,
 };
 use capsid_host::{FileKind, StateLayout, file_kind};
 use capsid_raft::{
-    BasicNode, LogStore, NodeId, Request, Response, Transport, applied_index, caught_up,
+    BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index, caught_up,
 };
-use connection::history;
-pub use connection::{ReplicatedConnection, Transaction};
-use group::{Group, Mode};
 use rusqlite::Connection as Sqlite;
-pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
-use crate::commits::Commits;
+pub use commits::{Commits, MAX_READ_WAIT};
+pub use connection::{ReplicatedConnection, Transaction};
+pub use status::{ControllerRole, ControllerStatus};
 
-pub const FIRST_MEMBER: NodeId = 1;
+use crate::{
+    connection::history,
+    group::{Group, Mode},
+};
+
+pub const FIRST_MEMBER: MemberId = 1;
 
 const EPOCH_LABEL: &str = "controller_epoch";
 
@@ -47,10 +51,11 @@ const CONFIRM: Duration = Duration::from_secs(10);
 const PROPOSE: Duration = Duration::from_secs(30);
 
 #[cfg(not(any(test, feature = "testing")))]
-pub const SNAPSHOT_ENTRIES: u64 = 1024;
+const SNAPSHOT_ENTRIES: u64 = 1024;
 
+// Small enough that a test reaches a snapshot within a few hundred writes.
 #[cfg(any(test, feature = "testing"))]
-pub const SNAPSHOT_ENTRIES: u64 = 128;
+const SNAPSHOT_ENTRIES: u64 = 128;
 
 pub fn log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -64,7 +69,7 @@ fn lock_path(log: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn regular(path: &Path) -> Result<bool, StoreError> {
+fn regular(path: &Path) -> Result<bool> {
     match file_kind(path)? {
         FileKind::Missing => Ok(false),
         FileKind::Regular => Ok(true),
@@ -74,14 +79,14 @@ fn regular(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
+fn label(path: &Path) -> Result<AuthorityEpoch> {
     let value = LogStore::open(path)?
         .label(EPOCH_LABEL)?
         .ok_or_else(|| StoreError::authority("controller log has no history identity"))?;
     AuthorityEpoch::from_record(&value)
 }
 
-pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result<(), StoreError> {
+pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result<()> {
     let path = log_path(controller);
     if !regular(&path)? {
         return Err(StoreError::authority(
@@ -97,7 +102,7 @@ pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result
     Ok(())
 }
 
-pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(), StoreError> {
+pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<()> {
     let path = log_path(controller);
     if !regular(&path)? {
         return Err(StoreError::authority(
@@ -114,11 +119,7 @@ pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(
     Ok(())
 }
 
-pub fn prepare_join(
-    controller: &Path,
-    member: NodeId,
-    epoch: &AuthorityEpoch,
-) -> Result<(), StoreError> {
+pub fn prepare_join(controller: &Path, member: MemberId, epoch: &AuthorityEpoch) -> Result<()> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
         return Err(StoreError::authority(
@@ -127,9 +128,9 @@ pub fn prepare_join(
     }
 
     let store = LogStore::open(&log)?;
-    store.set_label(EPOCH_LABEL, &epoch.to_string())?;
-    store.set_label(MEMBER_LABEL, &member.to_string())?;
-    store.set_label(JOINING_LABEL, "true")?;
+    store.put_label(EPOCH_LABEL, &epoch.to_string())?;
+    store.put_label(MEMBER_LABEL, &member.to_string())?;
+    store.put_label(JOINING_LABEL, "true")?;
     Ok(())
 }
 
@@ -143,8 +144,8 @@ pub fn registry_path(controller: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub struct Replica {
-    member: NodeId,
+pub(crate) struct Replica {
+    member: MemberId,
     group: Group,
     epoch: AuthorityEpoch,
     paths: BTreeMap<&'static str, PathBuf>,
@@ -164,7 +165,7 @@ struct Isolated;
 impl Transport for Isolated {
     async fn call(
         &self,
-        _target: NodeId,
+        _target: MemberId,
         _node: &BasicNode,
         _request: Request,
     ) -> std::io::Result<Response> {
@@ -178,15 +179,15 @@ impl Transport for Isolated {
 pub struct Authority(Arc<Replica>);
 
 impl Authority {
-    pub fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
+    pub fn start(path: &Path, transport: impl Transport) -> Result<Self> {
         Ok(Self(Arc::new(start(path, None, transport)?)))
     }
 
-    pub fn isolated(path: &Path) -> Result<Self, StoreError> {
+    pub fn isolated(path: &Path) -> Result<Self> {
         Self::start(path, Isolated)
     }
 
-    pub fn ephemeral() -> Result<Self, StoreError> {
+    pub fn ephemeral() -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().controller_db();
         Ok(Self(Arc::new(start(&path, Some(directory), Isolated)?)))
@@ -202,8 +203,8 @@ impl Authority {
 }
 
 impl Replica {
-    #[cfg(any(test, feature = "testing"))]
-    pub fn purged_index(&self) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn purged_index(&self) -> Option<u64> {
         self.group
             .raft
             .metrics()
@@ -218,14 +219,14 @@ impl Replica {
             .is_some_and(|term| self.group.confirm(term))
     }
 
-    fn settle(&self) -> Result<(), StoreError> {
+    fn settle(&self) -> Result<()> {
         match self.group.claimed_term(self.member) {
             Some(term) if !self.group.confirm(term) => Err(StoreError::NotLeader),
             _ => Ok(()),
         }
     }
 
-    fn leader_member(&self) -> Option<NodeId> {
+    fn leader_member(&self) -> Option<MemberId> {
         let leader = self.group.raft.metrics().borrow().current_leader?;
         (leader != self.member).then_some(leader)
     }
@@ -257,7 +258,7 @@ impl Leadership {
         self.0.leader_address()
     }
 
-    pub fn leader_member(&self) -> Option<NodeId> {
+    pub fn leader_member(&self) -> Option<MemberId> {
         self.0.leader_member()
     }
 
@@ -271,7 +272,7 @@ impl Leadership {
 
     // A follower waits until it has applied every change the leader committed
     // before this call; the leader's own replica is already current.
-    pub async fn read_index(&self) -> Result<(), StoreError> {
+    pub async fn read_index(&self) -> Result<()> {
         if !self.follows() {
             return Ok(());
         }
@@ -280,7 +281,7 @@ impl Leadership {
     }
 }
 
-fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {
+fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite> {
     let mut projection = schema::connect(path)?;
     if fresh && applied_index(&projection)?.is_some() {
         return Err(StoreError::authority(
@@ -299,7 +300,7 @@ fn start(
     path: &Path,
     ephemeral: Option<tempfile::TempDir>,
     transport: impl Transport,
-) -> Result<Replica, StoreError> {
+) -> Result<Replica> {
     let log = log_path(path);
     let fresh = !regular(&log)?;
     let (member, joining) = if fresh {
@@ -308,7 +309,7 @@ fn start(
         let labels = LogStore::open(&log)?;
         let member = labels
             .label(MEMBER_LABEL)?
-            .map(|value| value.parse::<NodeId>())
+            .map(|value| value.parse::<MemberId>())
             .transpose()
             .map_err(|_| StoreError::authority("invalid controller member label"))?
             .unwrap_or(FIRST_MEMBER);
@@ -324,7 +325,7 @@ fn start(
     drop(prepare(&registry, fresh, Database::Registry)?);
     let epoch = if fresh {
         let epoch = uuid::Uuid::new_v4().to_string();
-        LogStore::open(&log)?.set_label(EPOCH_LABEL, &epoch)?;
+        LogStore::open(&log)?.put_label(EPOCH_LABEL, &epoch)?;
         AuthorityEpoch::from_record(&epoch)?
     } else {
         label(&log)?
@@ -358,3 +359,6 @@ fn start(
         _ephemeral: ephemeral,
     })
 }
+
+#[cfg(test)]
+mod tests;

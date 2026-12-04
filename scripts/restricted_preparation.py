@@ -5,8 +5,6 @@ import subprocess
 import time
 import uuid
 
-from cli_session import UnixHTTP
-
 
 def run(
     session,
@@ -42,12 +40,12 @@ def run(
     try:
         print(f"PREPARATION: holding {flag.name}", flush=True)
         session.command(
+            "--json",
             "deploy",
             definition,
             "--egress-policy",
             policy,
             "--detach",
-            "--json",
             "--request-id",
             str(uuid.uuid4()),
         )
@@ -77,12 +75,12 @@ def run(
                         str(session.capsid),
                         "--socket",
                         str(session.socket_path),
+                        "--json",
                         "workload",
                         "wait",
                         "preparation-job",
                         "--run",
                         pending["job"]["id"],
-                        "--json",
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
@@ -223,7 +221,7 @@ def run(
                 waiter.stdout.close()
         flag.unlink(missing_ok=True)
         flag.with_suffix(".hold").unlink(missing_ok=True)
-        for workload in command("workload", "ls", "--json"):
+        for workload in command("workload", "ls"):
             if workload["name"] == "preparation-job":
                 session.command("workload", "rm", workload["id"])
 
@@ -240,18 +238,19 @@ def rejected(session, execution_state, report, definition, policy, code):
     try:
         print(f"PREPARATION: rejecting committed grant with {code}", flush=True)
         session.command(
+            "--json",
             "deploy",
             definition,
             "--egress-policy",
             policy,
             "--detach",
-            "--json",
             "--request-id",
             str(uuid.uuid4()),
         )
         session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=120)
+        # The error output is checked for the canary below, so keep both streams.
         result = session.execute(
-            "workload", "wait", "preparation-job", "--json", expected=125
+            "--json", "workload", "wait", "preparation-job", expected=125
         )
         completed = json.loads(result.stdout)
         assert completed["attempts"] == 1 and completed["state"]["kind"] == "finished"
@@ -270,14 +269,7 @@ def rejected(session, execution_state, report, definition, policy, code):
             assert not (
                 execution_state / "attempts" / instance["attempt"] / name
             ).exists()
-        connection = UnixHTTP(session.socket_path)
-        try:
-            connection.request("GET", f"/v1/operations/{instance['operation']}")
-            response = connection.getresponse()
-            assert response.status == 200
-            operation = json.loads(response.read())
-        finally:
-            connection.close()
+        operation = session.request("GET", f"/v1/operations/{instance['operation']}")
         assert (
             operation["state"]["kind"] == "failed"
             and operation["state"]["code"] == code
@@ -315,6 +307,6 @@ def rejected(session, execution_state, report, definition, policy, code):
         return grant["id"]
     finally:
         flag.unlink(missing_ok=True)
-        for workload in command("workload", "ls", "--json"):
+        for workload in command("workload", "ls"):
             if workload["name"] == "preparation-job":
                 session.command("workload", "rm", workload["id"])

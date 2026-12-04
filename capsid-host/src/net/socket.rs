@@ -3,7 +3,7 @@ use std::{
     io,
     os::{
         fd::AsFd,
-        unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
+        unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
     },
     path::Path,
     time::Duration,
@@ -11,7 +11,7 @@ use std::{
 
 use tokio::{
     io::{Interest, unix::AsyncFd},
-    net::{TcpStream, UnixListener},
+    net::{TcpStream, UnixListener, UnixStream},
 };
 
 use crate::{
@@ -66,12 +66,16 @@ pub async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
 
 // Binds a private socket, replacing a stale socket this user owns.
 pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
+    bind_socket_for(path, rustix::process::geteuid().as_raw())
+}
+
+// Binds a private socket for `uid`, replacing a stale socket that user owns.
+// A socket for another user is handed to it after the bind.
+pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
     if let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? {
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
+        if !metadata.file_type().is_socket() || metadata.uid() != uid {
             return Err(Error::denied(format!(
-                "{} is not a socket owned by this user",
+                "{} is not a socket owned by its user",
                 path.display()
             )));
         }
@@ -81,5 +85,22 @@ pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
 
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    if uid != rustix::process::geteuid().as_raw() {
+        chown(path, Some(uid), Some(uid))?;
+    }
     Ok(listener)
+}
+
+// Binds a private socket like `bind_owned_socket`, but refuses to replace one
+// that a running server still accepts on.
+pub async fn bind_unserved_socket(path: &Path) -> Result<UnixListener> {
+    if fs::symlink_metadata(path).ignore_not_found()?.is_some()
+        && UnixStream::connect(path).await.is_ok()
+    {
+        return Err(Error::conflict(format!(
+            "{} is already served",
+            path.display()
+        )));
+    }
+    bind_owned_socket(path)
 }

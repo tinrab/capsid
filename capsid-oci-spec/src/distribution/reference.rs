@@ -5,8 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::{Digest, Validate, ValidationError, validation::invalid};
 
 macro_rules! checked_string {
-    ($name:ident, $validate:ident, $doc:literal) => {
-        #[doc=$doc]
+    ($name:ident, $validate:ident) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $name(String);
         impl $name {
@@ -51,23 +50,14 @@ macro_rules! checked_string {
     };
 }
 
-checked_string!(
-    RepositoryName,
-    repository_valid,
-    "A lowercase repository path, without a registry or selector."
-);
+// A lowercase repository path, without a registry or selector.
+checked_string!(RepositoryName, repository_valid);
 
-checked_string!(
-    Tag,
-    tag_valid,
-    "An ASCII distribution tag of at most 128 bytes."
-);
+// An ASCII distribution tag of at most 128 bytes.
+checked_string!(Tag, tag_valid);
 
-checked_string!(
-    Registry,
-    registry_valid,
-    "An explicit registry domain, address with port, or localhost."
-);
+// An explicit registry domain, address with port, or localhost.
+checked_string!(Registry, registry_valid);
 
 fn tag_valid(value: &str) -> Result<(), ValidationError> {
     let first = value.as_bytes().first().copied();

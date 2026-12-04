@@ -80,7 +80,7 @@ async fn fixture_transport(
         past,
     )?;
     if peer {
-        let peer = capsid_p2p::Identity::load(&worker.peer_directory())?;
+        let peer = capsid_p2p::Identity::load(&worker.peer())?;
         let request = capsid_membership::peers::BindRequest::sign(
             &peer,
             &certificate.member,
@@ -103,8 +103,8 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
     use std::collections::BTreeSet;
 
     use capsid_p2p::{Config, Identity, Limits, Peer};
-    let controller_id = Identity::create(&controller.peer_directory())?.peer_id();
-    let worker_id = Identity::create(&worker.peer_directory())?.peer_id();
+    let controller_id = Identity::create(&controller.peer())?.peer_id();
+    let worker_id = Identity::create(&worker.peer())?.peer_id();
     let port = free_address()?.port();
     let protocols = BTreeSet::from([
         capsid_cluster_protocol::CONTROL_PROTOCOL.into(),
@@ -156,7 +156,7 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
         let (_root, service, worker) = fixture_transport(2 * CERT_TTL, role, true).await?;
         let original = fs::read(worker.membership())?;
         let journal = fs::read(worker.worker_db())?;
-        let peer = capsid_p2p::Identity::load(&worker.peer_directory())?.peer_id();
+        let peer = capsid_p2p::Identity::load(&worker.peer())?.peer_id();
         let request = recovery_request(&worker, PendingRequest::Resume, role)?;
         let response = service.recover_credentials(request).await?;
         let mut wrong = response.clone();

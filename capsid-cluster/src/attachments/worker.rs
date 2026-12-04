@@ -277,7 +277,7 @@ fn prepare_managed(
         || intent.request != request_id
         || intent.action_digest != remote::action_digest(action)?
         || intent.desired != Desired::Open
-        || UnixMillis::now().reached(intent.expires_ms)
+        || UnixMillis::now() >= intent.expires_at
     {
         return Err(Error::denied(
             "management attachment differs from its accepted action",
@@ -576,7 +576,7 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
                 Error::not_found("management grant was retired before image installation")
             })?;
         if intent.desired != Desired::Open
-            || UnixMillis::now().reached(intent.expires_ms)
+            || UnixMillis::now() >= intent.expires_at
             || journal
                 .list_management_observations(intent.instance)?
                 .iter()

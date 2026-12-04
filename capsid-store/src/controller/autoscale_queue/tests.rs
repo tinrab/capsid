@@ -1,6 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
+    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
+    RequestId, Valid,
     autoscale::{Action, Demand, queue::Activity},
     workload::{Spec, State as ReplicaState},
 };
@@ -25,7 +26,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
     }))?;
     let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
-    control.observer = Some(uuid::Uuid::new_v4());
+    control.observer = Some(ObserverId::new());
     control.observer_started = Some(time(0));
     store.observe_autoscale(workload.generation, control, None, &time(0))?;
     let registered = store.put_autoscale_queue(
@@ -33,7 +34,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
         &Mutation {
             request_id: RequestId::new(),
             operation: Operation::Register {
-                reporter: uuid::Uuid::new_v4(),
+                reporter: ReporterId::new(),
             },
         },
         &time(0),
@@ -116,7 +117,7 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
         request_id: RequestId::new(),
         operation: Operation::Replace {
             expected: authority.clone(),
-            reporter: uuid::Uuid::new_v4(),
+            reporter: ReporterId::new(),
         },
     };
     let replaced = store.put_autoscale_queue("workers", &replacement, &time(6002))?;
@@ -267,7 +268,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
         request_id: RequestId::new(),
         operation: Operation::Replace {
             expected: authority.clone(),
-            reporter: uuid::Uuid::new_v4(),
+            reporter: ReporterId::new(),
         },
     };
     assert!(
@@ -343,7 +344,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
         request_id: RequestId::new(),
         operation: Operation::Replace {
             expected: authority,
-            reporter: uuid::Uuid::new_v4(),
+            reporter: ReporterId::new(),
         },
     };
     let accepted = store.put_autoscale_queue("workers", &replacement, &time(1))?;
@@ -371,7 +372,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
     assert!(store.autoscale_queue(next.id)?.authority.is_none());
     let conflicting = Mutation {
         operation: Operation::Register {
-            reporter: uuid::Uuid::new_v4(),
+            reporter: ReporterId::new(),
         },
         ..replacement
     };

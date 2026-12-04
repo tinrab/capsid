@@ -26,7 +26,6 @@ capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
-capsid-store.workspace = true
 capsid-worker-journal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -46,7 +45,6 @@ tokio = { workspace = true, features = [
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
-capsid-store = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

@@ -2,7 +2,6 @@ mod api;
 mod config;
 
 use std::{
-    env,
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
@@ -13,9 +12,27 @@ use capsid_host::{StateLayout, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
 pub use config::{Drive, VmConfig};
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
+
+// File names inside a VM root, which a jailed VMM sees at its chroot root.
+pub const KERNEL: &str = "vmlinux";
+
+pub const RUNTIME_DISK: &str = "runtime.ext4";
+
+pub const APPLICATION_DISK: &str = "application.ext4";
+
+pub const PRIVATE_DISK: &str = "private.ext4";
+
+pub const CONFIG: &str = "config.json";
+
+pub const API_SOCKET: &str = "api.sock";
+
+pub const VSOCK_SOCKET: &str = "vsock.sock";
+
+const JAIL_ROOT: &str = "root";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,25 +53,15 @@ impl Firecracker {
 }
 
 fn executable(name: &str) -> Result<PathBuf> {
-    let search = env::var_os("PATH").unwrap_or_default();
-    for directory in env::split_paths(&search) {
-        let path = directory.join(name);
-        if path.is_file() {
-            return Ok(fs::canonicalize(path)?);
-        }
-    }
-    Err(Error::not_found(format!(
-        "missing {name}; enter the host environment"
-    )))
+    let path = capsid_host::find_executable(name)
+        .ok_or_else(|| Error::not_found(format!("missing {name}; enter the host environment")))?;
+    Ok(fs::canonicalize(path)?)
 }
 
 pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.mode {
-        RuntimeMode::Jailed => state
-            .join("jails/firecracker")
-            .join(launch.attempt.to_string())
-            .join("root"),
-        RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).join("vm"),
+        RuntimeMode::Jailed => state.jail(launch.attempt).join(JAIL_ROOT),
+        RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).vm(),
     }
 }
 
@@ -63,9 +70,9 @@ pub fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result
     let root = directory(state, launch);
     capsid_host::private_directory(&root)?;
     for (artifact, name) in [
-        (&files.kernel, "vmlinux"),
-        (&files.runtime, "runtime.ext4"),
-        (&files.application, "application.ext4"),
+        (&files.kernel, KERNEL),
+        (&files.runtime, RUNTIME_DISK),
+        (&files.application, APPLICATION_DISK),
     ] {
         let target = root.join(name);
         if !target.exists() {
@@ -82,10 +89,11 @@ pub fn configure(
     root: &Path,
     disk: &Path,
 ) -> Result<()> {
-    if !root.join("private.ext4").exists() {
-        fs::hard_link(disk, root.join("private.ext4"))?;
+    let private = root.join(PRIVATE_DISK);
+    if !private.exists() {
+        fs::hard_link(disk, private)?;
     }
-    vm_config(launch, files, root)?.write(&root.join("config.json"))
+    vm_config(launch, files, root)?.write(&root.join(CONFIG))
 }
 
 fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<VmConfig> {
@@ -100,16 +108,16 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
     };
     let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
-    let mut vm = VmConfig::create(
-        path("vmlinux"),
+    let mut vm = VmConfig::new(
+        path(KERNEL),
         &boot,
         u64::from(resources.vcpus),
         u64::from(resources.memory_mib),
-        path("vsock.sock"),
+        path(VSOCK_SOCKET),
     )
-    .drive(Drive::root("runtime", path("runtime.ext4")))
-    .drive(Drive::read_only("application", path("application.ext4")))
-    .drive(Drive::writable("private", path("private.ext4")));
+    .drive(Drive::root("runtime", path(RUNTIME_DISK)))
+    .drive(Drive::read_only("application", path(APPLICATION_DISK)))
+    .drive(Drive::writable("private", path(PRIVATE_DISK)));
     if launch.network != Network::Isolated {
         vm = vm.with_network();
     }
@@ -170,19 +178,19 @@ impl Firecracker {
                     .args(["--cgroup-version", "2", "--parent-cgroup"])
                     .arg(systemd::slice_cgroup(attempt))
                     .arg("--chroot-base-dir")
-                    .arg(state.join("jails"))
+                    .arg(state.jails())
                     .arg("--");
                 command
             }
         };
         if files.api_socket {
-            command.arg("--api-sock").arg(file("api.sock"));
+            command.arg("--api-sock").arg(file(API_SOCKET));
         } else {
             command.arg("--no-api");
         }
 
         if files.config_file {
-            command.arg("--config-file").arg(file("config.json"));
+            command.arg("--config-file").arg(file(CONFIG));
         }
 
         if mode == RuntimeMode::DiagnosticUnjailed {
@@ -196,29 +204,23 @@ pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {
     // Flush the owned backing file after the VMM has ceased writing. This
     // also makes a completed receipt durable when a new management boot
     // retrieves it without publishing another file.
-    let backing = File::from(rustix::fs::open(
-        private,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )?);
-    if !backing.metadata()?.is_file() {
-        return Err(Error::internal(
-            "private disk backing is not a regular file",
-        ));
-    }
-
-    backing.sync_all()?;
+    sync_backing(private, "private disk backing is not a regular file")?;
     for volume in volumes {
-        let file = File::from(rustix::fs::open(
-            volume,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )?);
-        if !file.metadata()?.is_file() {
-            return Err(Error::internal("volume backing is not a regular file"));
-        }
-
-        file.sync_all()?;
+        sync_backing(volume, "volume backing is not a regular file")?;
     }
+    Ok(())
+}
+
+fn sync_backing(path: &Path, not_regular: &'static str) -> Result<()> {
+    let file = File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(Error::internal(not_regular));
+    }
+
+    file.sync_all()?;
     Ok(())
 }

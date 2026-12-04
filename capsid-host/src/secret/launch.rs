@@ -1,17 +1,27 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, mem,
+    fmt,
+    io::Read as _,
+    mem,
     os::unix::net::UnixStream,
     time::Duration,
 };
 
 use capsid_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment, versions};
-use capsid_protocol::network;
+use capsid_protocol::{
+    GuestAction, GuestRequest, MAX_FRAME_BYTES, ProcessSettings, VERSION, network, read_frame,
+    validate_process_input, workspace::RequiredMount, write_frame,
+};
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
+
+const MAX_SECRET_VALUE_BYTES: usize = 4096;
+
+const BROKER_URL: &str = "CAPSID_BROKER_URL";
 
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,
@@ -25,7 +35,7 @@ impl LaunchEnvironment {
     }
 
     pub fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > 4096 || bytes.contains(&0) {
+        if bytes.len() > MAX_SECRET_VALUE_BYTES || bytes.contains(&0) {
             return Err(Error::invalid(
                 "secret environment value exceeds 4096 bytes or contains NUL",
             ));
@@ -51,7 +61,6 @@ impl LaunchEnvironment {
             "no_proxy",
             "ALL_PROXY",
             "all_proxy",
-            "CAPSID_BROKER_URL",
         ] {
             if let Some(mut old) = self.values.remove(key) {
                 old.zeroize();
@@ -76,33 +85,31 @@ impl LaunchEnvironment {
     }
 
     pub fn configure_broker(&mut self, endpoint: &str) {
-        if let Some(mut old) = self.values.remove("CAPSID_BROKER_URL") {
+        if let Some(mut old) = self.values.remove(BROKER_URL) {
             old.zeroize();
         }
 
-        self.values.insert(
-            "CAPSID_BROKER_URL".into(),
-            format!("http://{endpoint}/broker"),
-        );
+        self.values
+            .insert(BROKER_URL.into(), format!("http://{endpoint}/broker"));
     }
 
     pub fn validate_launch(
         &self,
         argv: &[String],
-        settings: &capsid_protocol::ProcessSettings,
-        workspaces: &[capsid_protocol::workspace::RequiredMount],
+        settings: &ProcessSettings,
+        workspaces: &[RequiredMount],
     ) -> Result<()> {
-        capsid_model::validate_process_input(argv, &self.values)?;
+        validate_process_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
             return Err(Error::invalid("invalid application command"));
         }
 
         settings.validate()?;
-        let mut request = capsid_protocol::GuestRequest {
-            version: capsid_protocol::VERSION,
+        let mut request = GuestRequest {
+            version: VERSION,
             attempt_id: AttemptId::new(),
             request_id: "main-launch".to_owned(),
-            action: capsid_protocol::GuestAction::Launch {
+            action: GuestAction::Launch {
                 workspaces: workspaces.to_vec(),
                 argv: argv.to_vec(),
                 env: self.values.clone(),
@@ -110,8 +117,8 @@ impl LaunchEnvironment {
             },
         };
         let mut frame = Zeroizing::new(Vec::new());
-        let result = capsid_protocol::write_frame(&mut *frame, &request);
-        if let capsid_protocol::GuestAction::Launch { env, .. } = &mut request.action {
+        let result = write_frame(&mut *frame, &request);
+        if let GuestAction::Launch { env, .. } = &mut request.action {
             for value in env.values_mut() {
                 value.zeroize();
             }
@@ -136,7 +143,7 @@ impl Drop for LaunchEnvironment {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(Serialize)]
 struct Outgoing<'a> {
     version: u32,
     instance: InstanceId,
@@ -144,7 +151,7 @@ struct Outgoing<'a> {
     env: &'a BTreeMap<String, String>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Incoming {
     version: u32,
@@ -168,7 +175,7 @@ pub fn send_launch_environment(
     environment: &LaunchEnvironment,
 ) -> Result<()> {
     writer.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
-    capsid_protocol::write_frame(
+    write_frame(
         writer,
         &Outgoing {
             version: versions::CLUSTER_PROTOCOL,
@@ -186,10 +193,9 @@ pub fn receive_launch_environment(
     attempt: AttemptId,
     spec: &InstanceSpec,
 ) -> Result<LaunchEnvironment> {
-    use std::io::Read;
     reader.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
-    let incoming: Incoming = capsid_protocol::read_frame(reader)
-        .map_err(|_| Error::invalid("invalid private secret handoff"))?;
+    let incoming: Incoming =
+        read_frame(reader).map_err(|_| Error::invalid("invalid private secret handoff"))?;
     let mut extra = [0];
     if reader
         .read(&mut extra)
@@ -213,7 +219,7 @@ pub fn encode_launch_environment(
         env: environment.expose(),
     })
     .map_err(|_| Error::internal("secret delivery encoding failed"))?;
-    if bytes.len() > capsid_protocol::MAX_FRAME_BYTES {
+    if bytes.len() > MAX_FRAME_BYTES {
         return Err(Error::invalid("secret delivery exceeds the frame limit"));
     }
     Ok(bytes)
@@ -225,7 +231,7 @@ pub fn decode_launch_environment(
     attempt: AttemptId,
     spec: &InstanceSpec,
 ) -> Result<LaunchEnvironment> {
-    if bytes.len() > capsid_protocol::MAX_FRAME_BYTES {
+    if bytes.len() > MAX_FRAME_BYTES {
         return Err(Error::invalid("secret delivery exceeds the frame limit"));
     }
 

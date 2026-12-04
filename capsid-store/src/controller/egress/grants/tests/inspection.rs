@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_egress::{
     access::Destination,
-    grants::{Allowance, Authorization, OperationFilter},
+    grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
 };
 use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
@@ -11,12 +11,14 @@ use crate::{
     controller::egress::grants::{
         inspection::operation_query,
         tests::{
-            ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits,
-            OperationState, Outcome, RequestId, Result, Scope, Usage, fixture,
-            fixture_with_requests, params, target,
+            ControllerStore, Definition, EgressGrantId, Handle, Limits, RequestId, Scope, Usage,
+            params, target,
         },
     },
-    testing,
+    testing::{
+        self, Result,
+        egress::{Fixture, fixture, fixture_with_requests},
+    },
 };
 
 #[test]
@@ -237,7 +239,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key_path = root.path().join("host.key");
-    HostKey::create(&key_path)?;
+    HostKey::generate(&key_path)?;
     let key = HostKey::load(&key_path)?;
     let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"provider-token")?;
     let route = store.put_egress(

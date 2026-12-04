@@ -1,39 +1,7 @@
-use std::num::NonZeroU64;
-
 use capsid_host::StateLayout;
-use capsid_model::cluster::Role;
-use capsid_worker_journal::WorkerJournal;
+use capsid_worker_journal::{WorkerJournal, check_controller_binding};
 
-use crate::{check_controller_binding, testing::Result};
-
-#[test]
-fn test_generation_and_controller_fence_survive_reopen() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = root.path().worker_db();
-    let mut journal = WorkerJournal::open(&path)?;
-    journal.join_cluster(
-        capsid_model::ClusterId::new(),
-        &"a".repeat(64),
-        Role::Worker,
-    )?;
-    let first = journal.begin_agent()?;
-    assert_eq!((first.tag.generation.get(), first.controller_epoch), (1, 0));
-    journal.accept_controller_epoch(NonZeroU64::new(4).ok_or("zero")?)?;
-    assert!(
-        journal
-            .accept_controller_epoch(NonZeroU64::new(3).ok_or("zero")?)
-            .is_err()
-    );
-    drop(journal);
-    let mut journal = WorkerJournal::open(&path)?;
-    let second = journal.begin_agent()?;
-    assert_eq!(
-        (second.tag.generation.get(), second.controller_epoch),
-        (2, 4)
-    );
-    assert_ne!(second.tag.id, first.tag.id);
-    Ok(())
-}
+use crate::testing::Result;
 
 #[test]
 fn test_damaged_modern_agent_history_is_not_reinitialized() -> Result {

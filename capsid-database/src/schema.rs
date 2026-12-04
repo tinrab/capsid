@@ -1,9 +1,10 @@
 use std::{path::Path, time::Duration};
 
+use capsid_host::{FileKind, file_kind};
 use capsid_model::versions;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
-use crate::{StoreError, sql::Transactions};
+use crate::{Result, StoreError, sql::Transactions};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -586,7 +587,7 @@ impl Database {
     }
 }
 
-pub fn connect(path: &Path) -> Result<Connection, StoreError> {
+pub fn connect(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -601,20 +602,45 @@ pub fn connect(path: &Path) -> Result<Connection, StoreError> {
     Ok(connection)
 }
 
-pub fn version(connection: &Connection) -> Result<u32, StoreError> {
+pub fn version(connection: &Connection) -> Result<u32> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-pub fn create(connection: &Connection, database: Database) -> Result<(), StoreError> {
+pub fn create(connection: &Connection, database: Database) -> Result<()> {
     connection.execute_batch(database.schema())?;
     connection.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     Ok(())
 }
 
-pub fn open(path: &Path, database: Database) -> Result<Connection, StoreError> {
+pub fn open(path: &Path, database: Database) -> Result<Connection> {
     let mut connection = connect(path)?;
     let tx = connection.write()?;
     create(&tx, database)?;
     tx.commit()?;
     Ok(connection)
+}
+
+// Opens a database read-only for inspection while its owner is stopped. A
+// missing file, or one that was never initialized, holds no records.
+pub fn open_read_only(path: &Path) -> Result<Option<Connection>> {
+    match file_kind(path)? {
+        FileKind::Missing => return Ok(None),
+        FileKind::Regular => {}
+        FileKind::Other => {
+            return Err(StoreError::corrupt(format!(
+                "database is not a regular file: {}",
+                path.display()
+            )));
+        }
+    }
+
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    match version(&connection)? {
+        0 => Ok(None),
+        versions::STORE_SCHEMA => Ok(Some(connection)),
+        version => Err(StoreError::conflict(format!(
+            "unsupported database schema {version}: {}",
+            path.display()
+        ))),
+    }
 }

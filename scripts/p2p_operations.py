@@ -2,9 +2,22 @@
 
 import base64
 import json
+import subprocess
 import uuid
 
-from test_p2p import sha256, wait
+from acceptance_process import wait_until
+from guest_images import digest
+
+
+def wait(predicate, description, timeout=45):
+    """Wait for a peer observation; transport errors count as not yet observed."""
+    return wait_until(
+        predicate,
+        timeout,
+        0.1,
+        description=description,
+        ignored=(OSError, RuntimeError, subprocess.SubprocessError),
+    )
 
 
 class PeerCopy:
@@ -45,6 +58,7 @@ class PeerCopy:
         )
         self.verify()
         self.session.execute(
+            "--json",
             "cp",
             self.source,
             self.destination,
@@ -52,14 +66,13 @@ class PeerCopy:
             str(uuid.uuid4()),
             "--request-id",
             self.request,
-            "--json",
             expected=1,
         )
         self.verify()
         return {
             "request": self.request,
             "attempt": self.instance["attempt"],
-            "source_sha256": sha256(self.source),
+            "source_sha256": digest(self.source),
             "source_bytes": self.source.stat().st_size,
             "receipt": self.receipt,
         }
@@ -70,12 +83,12 @@ class PeerCopy:
         self.downloads += 1
         output = self.root / f"peer-download-{self.downloads}.bin"
         self.session.command(
+            "--json",
             "cp",
             self.destination,
             output,
             "--attempt",
             self.instance["attempt"],
-            "--json",
             timeout=120,
         )
         assert output.read_bytes() == self.source.read_bytes() + b"receipt-marker"
@@ -297,7 +310,7 @@ def stopped_copy(session, root, instance):
     replayed = session.json("cp", source, target, "--request-id", request, timeout=120)
     assert replayed == receipt
     output = root / "peer-stopped-download.bin"
-    session.command("cp", target, output, "--json", timeout=120)
+    session.command("--json", "cp", target, output, timeout=120)
     assert source.read_bytes() == output.read_bytes()
     after = session.json("inspect", instance["id"])
     assert (
@@ -307,8 +320,8 @@ def stopped_copy(session, root, instance):
         "request": request,
         "instance": instance["id"],
         "attempt": after["attempt"],
-        "source_sha256": sha256(source),
-        "download_sha256": sha256(output),
+        "source_sha256": digest(source),
+        "download_sha256": digest(output),
         "source_bytes": source.stat().st_size,
         "receipt": receipt,
     }

@@ -1,11 +1,14 @@
 use std::{
     fs,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsRawFd as _, OwnedFd},
     path::{Path, PathBuf},
 };
 
-use capsid_guest::{Error, Result};
-use capsid_protocol::workspace;
+use capsid_guest::{
+    Error, Result,
+    files::{ensure_directory_at, fd_path},
+};
+use capsid_protocol::{read_bounded, workspace};
 use nix::mount::MsFlags;
 use rustix::{
     fs::{Mode, OFlags, ResolveFlags},
@@ -46,15 +49,8 @@ fn directory_at(root: &OwnedFd, path: &str) -> Result<OwnedFd> {
 }
 
 fn ensure_directory(root: &OwnedFd, name: &str) -> Result<OwnedFd> {
-    match rustix::fs::mkdirat(root, name, Mode::from_raw_mode(0o755)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(error) => return Err(error.into()),
-    }
+    ensure_directory_at(root, name, 0o755)?;
     directory_at(root, name)
-}
-
-fn pinned(fd: &OwnedFd) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
 }
 
 impl Tree {
@@ -74,7 +70,7 @@ impl Tree {
         let app = rustix::fs::open(platform::application_root(), OPEN_DIRECTORY, Mode::empty())?;
         let name = workspace::GUEST_ROOT.trim_start_matches('/');
         let destination = ensure_directory(&app, name)?;
-        let destination_path = pinned(&destination);
+        let destination_path = fd_path(&destination);
         if fs::read_dir(&destination_path)?.next().is_some() {
             return Err(Error::Conflict(
                 "reserved workspace root contains application files",
@@ -99,7 +95,7 @@ impl Tree {
         )?;
         nix::mount::mount(
             None::<&str>,
-            &pinned(&visible),
+            &fd_path(&visible),
             None::<&str>,
             MsFlags::MS_BIND
                 | MsFlags::MS_REMOUNT
@@ -183,7 +179,7 @@ pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
 }
 
 fn read_text(path: &Path, limit: u64) -> Result<String> {
-    String::from_utf8(capsid_guest::read_bounded(fs::File::open(path)?, limit)?)
+    String::from_utf8(read_bounded(fs::File::open(path)?, limit)?)
         .map_err(|_| Error::Corrupt("kernel mount metadata is not UTF-8"))
 }
 
@@ -207,7 +203,10 @@ mod tests {
             rustix::fs::fstat(&original)?.st_ino,
             rustix::fs::fstat(&replacement)?.st_ino
         );
-        assert_eq!(fs::read_link(pinned(&original))?, root.path().join("moved"));
+        assert_eq!(
+            fs::read_link(fd_path(&original))?,
+            root.path().join("moved")
+        );
         Ok(())
     }
 }

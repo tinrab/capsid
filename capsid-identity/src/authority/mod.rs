@@ -19,14 +19,20 @@ use crate::{
     tls::Credentials,
 };
 
+// Certificates start a little in the past, so a peer whose clock runs behind
+// still accepts a certificate issued now.
+pub(crate) const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
+
+const AUTHORITY_TTL: time::Duration = time::Duration::days(365 * 5);
+
 pub fn bootstrap(node: NodeId, endpoint: Endpoint, current: UnixMillis) -> Result<Identity> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let current = certificate_time(current)?;
-    params.not_before = current - time::Duration::minutes(5);
-    params.not_after = current + time::Duration::days(365 * 5);
+    params.not_before = current - CLOCK_SKEW;
+    params.not_after = current + AUTHORITY_TTL;
     let certificate = params.self_signed(&key)?;
     Ok(Identity {
         info: Info {
@@ -96,7 +102,7 @@ pub fn sign(
         .push(SanType::DnsName(server_name(role, node).try_into()?));
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let current = certificate_time(current)?;
-    params.not_before = current - time::Duration::minutes(5);
+    params.not_before = current - CLOCK_SKEW;
     params.not_after = current + CERT_TTL;
     let expires_at = unix_millis(params.not_after);
     request.params = params;

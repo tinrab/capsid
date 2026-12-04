@@ -8,10 +8,8 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    error_support::{conditional, derived, is_source_field},
-};
+use super::error_support::{conditional, derived, is_source_field};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 enum Placeholder {
     Next,

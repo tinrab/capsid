@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_host::with_deadline;
 use capsid_model::api::route;
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -7,11 +8,10 @@ use hyper::{
     body::Bytes,
     header::{CONNECTION, CONTENT_ENCODING, CONTENT_TYPE},
 };
+use serde::Serialize;
 use zeroize::Zeroizing;
 
-use serde::Serialize;
-
-use crate::{Client, Error, Result, exchange, with_deadline};
+use crate::{Client, Error, Result, exchange};
 
 const CREDENTIAL_VERSION_HEADER: &str = "x-capsid-credential-version";
 
@@ -52,7 +52,7 @@ impl Client {
 
             read_credential(reply, limit).await
         })
-        .await
+        .await?
     }
 }
 

@@ -1,22 +1,18 @@
 # Run inside `nix develop` (or direnv); Rust and uv come from the host.
 
 python := "uv run --no-project --no-managed-python"
-ruff := "uv tool run ruff==0.17.0"
 
 # List available development commands.
 default:
     @just --list
 
-# Format workspace Rust and project Python sources.
+# Format Rust with rustfmt, Markdown and JSON with oxfmt, and Python with Ruff.
 format:
-    cargo fmt --all
-    oxfmt .
-    {{ ruff }} format --no-cache scripts examples sdk capsid-oci-spec/tools
+    {{ python }} scripts/dev.py format
 
 # Check formatting without changing files.
 format-check:
-    cargo fmt --all -- --check
-    {{ ruff }} format --no-cache --check scripts examples sdk capsid-oci-spec/tools
+    {{ python }} scripts/dev.py format-check
 
 # Check style and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
@@ -46,19 +42,14 @@ lint fix="false" package="" features="all":
         features=(--features "$3")
     fi
 
+    # `warnings` covers every warn-by-default lint, including clippy::all; the
+    # rest are allow-by-default.
     disallow=(
         warnings
-        deprecated
         unused_extern_crates
         unused_import_braces
         unused_qualifications
         clippy::clone_on_ref_ptr
-        clippy::all
-        clippy::correctness
-        clippy::suspicious
-        clippy::complexity
-        clippy::perf
-        clippy::style
     )
     lint_flags=()
     for lint in "${disallow[@]}"; do
@@ -77,7 +68,7 @@ check:
 build *args:
     cargo build --workspace --locked "$@"
 
-# The single source check: workspace tests and doctests, then host-only Python tests.
+# Run workspace tests and doctests, then the Python tests that need no VM.
 # A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
 test *args:
@@ -101,8 +92,9 @@ fixtures *args:
     {{ python }} scripts/build_fixtures.py "$@"
 
 # Build, refresh fixtures, then run every acceptance suite; --root runs the root suites (in the test VM).
+[positional-arguments]
 test-all report_dir *args:
-    {{ python }} scripts/test_all.py --report-dir {{ quote(report_dir) }} {{ args }}
+    {{ python }} scripts/test_all.py --report-dir "$@"
 
 # Deploy an enrolled worker service over direct or relayed peer connections.
 [positional-arguments]
@@ -113,11 +105,6 @@ test-p2p-capsid *args:
 [positional-arguments]
 run *args:
     cargo run --package capsid --locked -- "$@"
-
-# Time cold, template, and pool starts of a prepared image.
-[positional-arguments]
-bench-start *args:
-    {{ python }} scripts/bench_start.py "$@"
 
 # Push code bundles into runs and read the results they post.
 [positional-arguments]
@@ -243,7 +230,7 @@ test-registry-login *args:
 
 # Inspect shared-filesystem support inside the pinned real-KVM guest.
 [positional-arguments]
-probe-workspace-kernel *args:
+probe-workspace-backend *args:
     {{ python }} scripts/probe_workspace_backend.py "$@"
 
 # Exercise live sharing and server grants using three local diagnostic VMs.
@@ -277,8 +264,9 @@ test-workspace-workflow *args:
     {{ python }} scripts/test_workspace_workflow.py "$@"
 
 # Run the networking suites: private networks, faults, workers, egress, SSH, and ingress.
+[positional-arguments]
 test-network report_dir *args:
-    {{ python }} scripts/test_all.py --report-dir {{ quote(report_dir) }} --only network {{ args }}
+    {{ python }} scripts/test_all.py --only network --report-dir "$@"
 
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]
@@ -324,7 +312,7 @@ test-volumes *args:
 # Drain a worker and move services, sandboxes, and volumes to another.
 [positional-arguments]
 test-node-drain *args:
-    {{ python }} scripts/test_node_drain.py --capsid target/debug/capsid --assets fixtures/builder/builder.json --layout fixtures/oci/hello --diagnostic-unjailed "$@"
+    {{ python }} scripts/test_node_drain.py "$@"
 
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]
@@ -336,3 +324,52 @@ test-worker-loss *args:
 test-job-groups *args:
     {{ python }} scripts/test_job_groups.py "$@"
 
+# Drive single guests over the guest protocol without the daemon: exec, logs, stops, and launch failures.
+[positional-arguments]
+test-guest *args:
+    {{ python }} scripts/test_guest.py "$@"
+
+# Exercise guest readiness, publication gating, management, and controller recovery.
+[positional-arguments]
+test-readiness *args:
+    {{ python }} scripts/test_readiness.py "$@"
+
+# Exercise declared replica counts, routing, draining, and recovery.
+[positional-arguments]
+test-scaling *args:
+    {{ python }} scripts/test_scaling.py "$@"
+
+# Exercise SSH contexts against real daemons, OpenSSH, and HTTP upgrades.
+[positional-arguments]
+test-remote *args:
+    {{ python }} scripts/test_remote.py "$@"
+
+# Exercise direct mTLS service ingress across enrolled workers.
+[positional-arguments]
+test-remote-ingress *args:
+    {{ python }} scripts/test_remote_ingress.py "$@"
+
+# Exercise real CLI egress, publications, DNS, and recovery in a disposable network.
+[positional-arguments]
+test-egress *args:
+    {{ python }} scripts/test_egress.py "$@"
+
+# Kill supervisors at network setup and cleanup boundaries and check cleanup through the CLI.
+[positional-arguments]
+test-egress-faults *args:
+    {{ python }} scripts/test_egress_faults.py "$@"
+
+# Exercise private DNS, TCP authorization, PostgreSQL, and cleanup; --fault-injection needs a fault-injection build.
+[positional-arguments]
+test-private-network *args:
+    {{ python }} scripts/test_private_network.py "$@"
+
+# Qualify private TCP services across two disposable worker network namespaces.
+[positional-arguments]
+test-private-workers *args:
+    {{ python }} scripts/test_private_workers.py "$@"
+
+# Reject private networking on a node without network privileges.
+[positional-arguments]
+test-private-network-capabilities *args:
+    {{ python }} scripts/test_private_network_capabilities.py "$@"

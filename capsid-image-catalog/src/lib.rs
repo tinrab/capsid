@@ -1,18 +1,23 @@
-pub mod prunes;
-pub mod pulls;
+mod prunes;
+mod pulls;
+#[cfg(test)]
+mod testing;
 
 use std::path::Path;
 
-use capsid_host::StateLayout;
-use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Serialize, de::DeserializeOwned};
-
 use capsid_database::{
-    StoreError, records,
+    Result, StoreError, records,
     schema::{self, Database},
     sql::Transactions,
 };
+use capsid_host::StateLayout;
+use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+pub use prunes::PruneJournal;
+pub use pulls::PullJournal;
 
 const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
 
@@ -41,9 +46,6 @@ const NAME_OWNER: &str = "SELECT preparation FROM image_names
 const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
 
 // A project sees its own names and the names `default` shares.
-const VISIBLE: &str = "(image_names.project=?1
-    OR (image_names.project=?2 AND image_names.shared=1))";
-
 const CATALOG: &str = "SELECT image_names.name,image_names.project!=?1,preparations.record
     FROM image_names JOIN preparations ON preparations.id=image_names.preparation
     WHERE ?1 IS NULL OR (image_names.project=?1
@@ -53,21 +55,15 @@ const CATALOG: &str = "SELECT image_names.name,image_names.project!=?1,preparati
 const SHARE: &str = "UPDATE image_names SET shared=?3 WHERE project=?1 AND name=?2";
 
 // The project's own name comes before a shared one.
-fn resolve_query() -> String {
-    format!(
-        "SELECT image_names.project!=?1,preparations.record FROM image_names JOIN preparations ON
-        preparations.id=image_names.preparation WHERE {VISIBLE} AND image_names.name=?3 AND
-        (?4 IS NULL OR image_names.runtime=?4) ORDER BY image_names.project!=?1,
-        image_names.runtime!='firecracker' LIMIT 1"
-    )
-}
+const RESOLVE: &str = "SELECT image_names.project!=?1,preparations.record
+    FROM image_names JOIN preparations ON preparations.id=image_names.preparation
+    WHERE (image_names.project=?1 OR (image_names.project=?2 AND image_names.shared=1))
+    AND image_names.name=?3 AND (?4 IS NULL OR image_names.runtime=?4)
+    ORDER BY image_names.project!=?1, image_names.runtime!='firecracker' LIMIT 1";
 
-fn holds_query() -> String {
-    format!(
-        "SELECT EXISTS(SELECT 1 FROM image_names WHERE {VISIBLE}
-        AND image_names.preparation=?3)"
-    )
-}
+const HOLDS: &str = "SELECT EXISTS(SELECT 1 FROM image_names
+    WHERE (image_names.project=?1 OR (image_names.project=?2 AND image_names.shared=1))
+    AND image_names.preparation=?3)";
 
 pub struct CatalogName<T> {
     pub name: String,
@@ -83,43 +79,36 @@ pub struct ImageCatalog {
 }
 
 impl ImageCatalog {
-    pub fn open(root: &Path) -> Result<Self, StoreError> {
+    pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             connection: schema::open(&root.images_db(), Database::Images)?,
         })
     }
 
-    pub fn transaction(&mut self) -> Result<ImageTransaction<'_>, StoreError> {
+    pub fn transaction(&mut self) -> Result<ImageTransaction<'_>> {
         Ok(ImageTransaction(self.connection.write()?))
     }
 
-    pub fn preparation<T: DeserializeOwned>(
-        &self,
-        id: PreparationId,
-    ) -> Result<Option<T>, StoreError> {
+    pub fn preparation<T: DeserializeOwned>(&self, id: PreparationId) -> Result<Option<T>> {
         records::get(&self.connection, PREPARATION, [id])
     }
 
-    pub fn preparations<T: DeserializeOwned>(&self) -> Result<Vec<T>, StoreError> {
+    pub fn preparations<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         records::list(&self.connection, PREPARATIONS, [])
     }
 
-    pub fn reusable<T: DeserializeOwned>(&self, cache_key: &str) -> Result<Option<T>, StoreError> {
-        records::get(&self.connection, REUSABLE, [cache_key])
+    pub fn reusable<T: DeserializeOwned>(&self, cache_key: &ContentDigest) -> Result<Option<T>> {
+        records::get(&self.connection, REUSABLE, [cache_key.hex()])
     }
 
-    pub fn put_preparation<T: Serialize>(
-        &self,
-        id: PreparationId,
-        record: &T,
-    ) -> Result<(), StoreError> {
-        put_preparation(&self.connection, id, record)
+    pub fn update_preparation<T: Serialize>(&self, id: PreparationId, record: &T) -> Result<()> {
+        update_preparation(&self.connection, id, record)
     }
 
     pub fn import<T: DeserializeOwned>(
         &self,
         request: RequestId,
-    ) -> Result<Option<(T, PreparationId)>, StoreError> {
+    ) -> Result<Option<(T, PreparationId)>> {
         let row: Option<(String, PreparationId)> = self
             .connection
             .prepare_cached(IMPORT)?
@@ -135,7 +124,7 @@ impl ImageCatalog {
         name: &str,
         runtime: Runtime,
         preparation: PreparationId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         put_name(&self.connection, project, name, runtime, preparation)
     }
 
@@ -143,7 +132,7 @@ impl ImageCatalog {
     pub fn catalog<T: DeserializeOwned>(
         &self,
         project: Option<ProjectId>,
-    ) -> Result<Vec<CatalogName<T>>, StoreError> {
+    ) -> Result<Vec<CatalogName<T>>> {
         let rows = self
             .connection
             .prepare_cached(CATALOG)?
@@ -171,10 +160,10 @@ impl ImageCatalog {
         project: ProjectId,
         name: &str,
         runtime: Option<Runtime>,
-    ) -> Result<Option<CatalogName<T>>, StoreError> {
+    ) -> Result<Option<CatalogName<T>>> {
         let row: Option<(bool, String)> = self
             .connection
-            .prepare(&resolve_query())?
+            .prepare_cached(RESOLVE)?
             .query_row(
                 params![
                     project,
@@ -196,20 +185,16 @@ impl ImageCatalog {
     }
 
     // Whether the project, or a shared name, names this preparation.
-    pub fn holds(
-        &self,
-        project: ProjectId,
-        preparation: PreparationId,
-    ) -> Result<bool, StoreError> {
+    pub fn holds(&self, project: ProjectId, preparation: PreparationId) -> Result<bool> {
         records::exists(
             &self.connection,
-            &holds_query(),
+            HOLDS,
             params![project, ProjectId::DEFAULT, preparation],
         )
     }
 
     // Shares a name of `default` with every project, or stops sharing it.
-    pub fn share(&self, name: &str, shared: bool) -> Result<bool, StoreError> {
+    pub fn share(&self, name: &str, shared: bool) -> Result<bool> {
         let changed = self
             .connection
             .execute(SHARE, params![ProjectId::DEFAULT, name, shared])?;
@@ -225,7 +210,7 @@ impl ImageTransaction<'_> {
         project: ProjectId,
         name: &str,
         runtime: Runtime,
-    ) -> Result<Option<(PreparationId, T)>, StoreError> {
+    ) -> Result<Option<(PreparationId, T)>> {
         let owner: Option<PreparationId> = self
             .0
             .prepare_cached(NAME_OWNER)?
@@ -245,22 +230,18 @@ impl ImageTransaction<'_> {
     pub fn insert_preparation<T: Serialize>(
         &self,
         id: PreparationId,
-        cache_key: &str,
+        cache_key: &ContentDigest,
         record: &T,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         self.0.execute(
             INSERT_PREPARATION,
-            params![id, cache_key, records::encode(record)?],
+            params![id, cache_key.hex(), records::encode(record)?],
         )?;
         Ok(())
     }
 
-    pub fn put_preparation<T: Serialize>(
-        &self,
-        id: PreparationId,
-        record: &T,
-    ) -> Result<(), StoreError> {
-        put_preparation(&self.0, id, record)
+    pub fn update_preparation<T: Serialize>(&self, id: PreparationId, record: &T) -> Result<()> {
+        update_preparation(&self.0, id, record)
     }
 
     pub fn insert_import<T: Serialize>(
@@ -268,7 +249,7 @@ impl ImageTransaction<'_> {
         request: RequestId,
         spec: &T,
         preparation: PreparationId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         self.0.execute(
             INSERT_IMPORT,
             params![request, records::encode(spec)?, preparation],
@@ -282,25 +263,25 @@ impl ImageTransaction<'_> {
         name: &str,
         runtime: Runtime,
         preparation: PreparationId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         put_name(&self.0, project, name, runtime, preparation)
     }
 
-    pub fn remove_names(&self, preparation: PreparationId) -> Result<(), StoreError> {
+    pub fn remove_names(&self, preparation: PreparationId) -> Result<()> {
         self.0.execute(REMOVE_NAMES, [preparation])?;
         Ok(())
     }
 
-    pub fn commit(self) -> Result<(), StoreError> {
+    pub fn commit(self) -> Result<()> {
         Ok(self.0.commit()?)
     }
 }
 
-fn put_preparation<T: Serialize>(
+fn update_preparation<T: Serialize>(
     connection: &Connection,
     id: PreparationId,
     record: &T,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     connection
         .prepare_cached(UPDATE_PREPARATION)?
         .execute(params![records::encode(record)?, id])?;
@@ -313,7 +294,7 @@ fn put_name(
     name: &str,
     runtime: Runtime,
     preparation: PreparationId,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     connection.prepare_cached(PUT_NAME)?.execute(params![
         project,
         name,

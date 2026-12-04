@@ -1,24 +1,39 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
-    io,
     os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
-use capsid_guest::{Error, Result, canonical_id, files::write_atomic, read_bounded};
+use capsid_guest::{
+    Error, Result, canonical_id,
+    files::{IgnoreNotFound, write_atomic},
+};
 use capsid_protocol::{
-    AttemptId, WorkspaceGrantId, WorkspaceId,
+    AttemptId, WorkspaceGrantId, WorkspaceId, read_bounded,
     workspace::{
         Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
         Quota, StorageGrantState, StorageState, is_storage_uid,
     },
 };
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
 const VERSION: u32 = 1;
+
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+
+const METADATA_INODES: u64 = 16;
+
+pub(crate) const BYTES_PER_INODE: u64 = 16384;
+
+// Reservations may claim seven tenths of the filesystem, leaving the rest for
+// ext4 metadata and the service's own files.
+fn reservable(total: u64) -> u64 {
+    total / 10 * 7
+}
 
 const JOURNAL_FILE: &str = "journal.json";
 
@@ -66,19 +81,17 @@ impl Journal {
     }
 
     pub(crate) fn load(directory: &Path, boot: &str) -> Result<Self> {
-        let file = match OpenOptions::new()
+        let Some(file) = OpenOptions::new()
             .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(directory.join(JOURNAL_FILE))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::empty(boot.to_owned()));
-            }
-            Err(error) => return Err(error.into()),
+            .ignore_not_found()?
+        else {
+            return Ok(Self::empty(boot.to_owned()));
         };
-        if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_BYTES {
-            return Err(Error::Conflict("storage journal exceeds retention limit"));
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() > MAX_BYTES {
+            return Err(Error::Corrupt("storage journal exceeds retention limit"));
         }
 
         let journal: Self = serde_json::from_slice(&read_bounded(file, MAX_BYTES)?)?;
@@ -100,7 +113,7 @@ impl Journal {
         for workspace in self.workspaces.values() {
             workspace.quota.validate()?;
             if !is_storage_uid(workspace.uid) || !uids.insert(workspace.uid) {
-                return Err(Error::Conflict("invalid or reused storage UID"));
+                return Err(Error::Corrupt("invalid or reused storage UID"));
             }
         }
 
@@ -144,7 +157,7 @@ impl Journal {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(Error::Conflict("storage journal exceeds retention limit"));
+            return Err(Error::Invalid("storage journal exceeds retention limit"));
         }
 
         write_atomic(File::open(directory)?, JOURNAL_FILE, &bytes, 0o600)
@@ -174,7 +187,7 @@ impl Journal {
         Ok(false)
     }
 
-    pub(crate) fn create(
+    pub(crate) fn allocate(
         &mut self,
         id: WorkspaceId,
         uid: u32,
@@ -186,7 +199,7 @@ impl Journal {
         }
 
         let mut bytes = quota.bytes + METADATA_BYTES;
-        let mut inodes = quota.inodes + 16;
+        let mut inodes = quota.inodes + METADATA_INODES;
         for item in self
             .workspaces
             .values()
@@ -196,11 +209,11 @@ impl Journal {
                 .checked_add(item.quota.bytes + METADATA_BYTES)
                 .ok_or(Error::Conflict("workspace byte reservation overflow"))?;
             inodes = inodes
-                .checked_add(item.quota.inodes + 16)
+                .checked_add(item.quota.inodes + METADATA_INODES)
                 .ok_or(Error::Conflict("workspace inode reservation overflow"))?;
         }
 
-        if bytes > capacity / 10 * 7 || inodes > capacity / 16384 / 10 * 7 {
+        if bytes > reservable(capacity) || inodes > reservable(capacity / BYTES_PER_INODE) {
             return Err(Error::Conflict(
                 "workspace reservations exceed storage capacity",
             ));

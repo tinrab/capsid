@@ -75,7 +75,7 @@ def _failure(error):
     }
     try:
         envelope["exception"] = base64.b64encode(pickle.dumps(error)).decode()
-    except Exception:  # noqa: BLE001 - an unpicklable exception still reports its text
+    except Exception:
         pass
     return envelope
 
@@ -128,7 +128,7 @@ def main():
             "ok": True,
             "value": base64.b64encode(pickle.dumps(value)).decode(),
         }
-    except BaseException as error:  # noqa: BLE001 - every failure goes back to the caller
+    except BaseException as error:
         _post(_failure(error))
         return 1
     try:

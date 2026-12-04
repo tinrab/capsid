@@ -31,7 +31,7 @@ fn config(peers: Vec<Peer>) -> Config {
         limits: Limits {
             connections: 8,
             streams: 4,
-            operation_timeout: Duration::from_secs(15),
+            operation_timeout_ms: 15_000,
             bulk_bytes_per_second: 1024 * 1024 * 1024,
             ..Limits::default()
         },
@@ -137,7 +137,7 @@ async fn test_relay_transit_bandwidth_is_shared_across_independent_circuits() ->
         2,
         RelayLimits {
             bytes_per_second: 32 * 1024,
-            idle_timeout: Duration::from_secs(10),
+            idle_timeout_ms: 10_000,
             ..RelayLimits::default()
         },
     )
@@ -222,7 +222,7 @@ async fn test_idle_relay_circuit_fails_pending_response_and_recovers_new_operati
     let mut fixture = Fixture::start(
         1,
         RelayLimits {
-            idle_timeout: Duration::from_secs(1),
+            idle_timeout_ms: 1_000,
             ..RelayLimits::default()
         },
     )
@@ -294,7 +294,7 @@ async fn test_bidirectional_progress_extends_relay_idle_deadline() -> Result {
     let mut fixture = Fixture::start(
         1,
         RelayLimits {
-            idle_timeout: Duration::from_secs(1),
+            idle_timeout_ms: 1_000,
             ..RelayLimits::default()
         },
     )
@@ -349,14 +349,14 @@ fn test_relay_rejects_zero_or_unbounded_rate_and_idle_limits() -> Result {
     ] {
         settings.relay_server = Some(RelayLimits {
             bytes_per_second,
-            idle_timeout: Duration::from_secs(idle_seconds),
+            idle_timeout_ms: idle_seconds * 1000,
             ..RelayLimits::default()
         });
         assert!(settings.validate().is_err());
     }
     settings.relay_server = Some(RelayLimits {
         bytes_per_second: 50,
-        idle_timeout: Duration::from_secs(1),
+        idle_timeout_ms: 1_000,
         ..RelayLimits::default()
     });
     settings.validate()?;
@@ -369,7 +369,7 @@ async fn test_new_relay_circuit_communicates_while_another_circuit_fills_its_bud
         2,
         RelayLimits {
             bytes_per_second: 32 * 1024,
-            idle_timeout: Duration::from_secs(10),
+            idle_timeout_ms: 10_000,
             ..RelayLimits::default()
         },
     )

@@ -545,7 +545,7 @@ mod tests {
 
         let root = tempfile::tempdir()?;
         let source = root.path().join("team.json");
-        let credentials = Credentials::create(
+        let credentials = Credentials::new(
             "certificate".into(),
             vec![capsid_client::Server {
                 node: capsid_model::NodeId::new(),
@@ -567,7 +567,7 @@ mod tests {
         // The same file again is accepted; different credentials are not.
         keep_credentials(&directory, "team", &source)?;
         let other = root.path().join("other.json");
-        Credentials::create(
+        Credentials::new(
             "certificate".into(),
             credentials.servers.clone(),
             "capsid_other".into(),

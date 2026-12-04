@@ -1,6 +1,6 @@
 use std::fmt;
 
-use capsid_raft::ServerState;
+use capsid_raft::{MemberId, ServerState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,17 +50,17 @@ impl fmt::Display for ControllerRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControllerStatus {
-    pub member: u64,
+    pub member: MemberId,
 
     pub role: ControllerRole,
 
     pub term: u64,
 
-    pub leader: Option<u64>,
+    pub leader: Option<MemberId>,
 
-    pub voters: Vec<u64>,
+    pub voters: Vec<MemberId>,
 
-    pub learners: Vec<u64>,
+    pub learners: Vec<MemberId>,
 
     pub last_log: Option<u64>,
 

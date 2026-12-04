@@ -68,7 +68,7 @@ impl Listener {
         attachments: Arc<Broker>,
     ) -> Result<Self> {
         if let Some(expected) = identity.info.libp2p
-            && capsid_p2p::Identity::load(&root.peer_directory())?.peer_id() != expected
+            && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected
         {
             return Err(Error::conflict(
                 "controller peer key differs from its retained cluster identity",

@@ -1,8 +1,13 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{Attempt, AttemptId, Instance, InstanceId, Operation};
 use capsid_worker_journal::{COLLECTION_BATCH, HISTORY_CAPACITY};
 use rusqlite::params;
 
-use crate::controller::{ControllerStore, StoreError, put_instance, records};
+use crate::controller::{
+    ControllerStore,
+    instances::{find_instance, update_instance},
+    workspaces,
+};
 
 const REMOTE_CANDIDATES: &str = "
     SELECT h.id FROM attempt_history h
@@ -55,10 +60,7 @@ const PRUNABLE_OPERATIONS: &str = "
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
-pub(crate) fn history_count(
-    connection: &rusqlite::Connection,
-    id: InstanceId,
-) -> Result<usize, StoreError> {
+pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<usize> {
     let count = records::count(
         connection,
         "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
@@ -70,7 +72,7 @@ pub(crate) fn history_count(
 pub(crate) fn remote_candidates(
     connection: &rusqlite::Connection,
     instance: &Instance,
-) -> Result<Vec<AttemptId>, StoreError> {
+) -> Result<Vec<AttemptId>> {
     records::values(
         connection,
         REMOTE_CANDIDATES,
@@ -86,18 +88,15 @@ pub(crate) fn remote_candidates(
 
 impl ControllerStore {
     #[cfg(any(test, feature = "testing"))]
-    pub fn history_count(&self, id: InstanceId) -> Result<usize, StoreError> {
+    pub fn history_count(&self, id: InstanceId) -> Result<usize> {
         history_count(&self.connection, id)
     }
 
-    pub fn history_has_capacity(&self, id: InstanceId) -> Result<bool, StoreError> {
+    pub fn history_has_capacity(&self, id: InstanceId) -> Result<bool> {
         Ok(history_count(&self.connection, id)? < HISTORY_CAPACITY)
     }
 
-    pub fn list_history_candidates(
-        &self,
-        after: Option<InstanceId>,
-    ) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_history_candidates(&self, after: Option<InstanceId>) -> Result<Vec<Attempt>> {
         records::list(
             &self.connection,
             HISTORY_CANDIDATES,
@@ -109,21 +108,21 @@ impl ControllerStore {
         )
     }
 
-    pub fn retains_attempt(&self, id: AttemptId) -> Result<bool, StoreError> {
-        Ok(super::workspaces::references_attempt(&self.connection, id)?
+    pub fn retains_attempt(&self, id: AttemptId) -> Result<bool> {
+        Ok(workspaces::references_attempt(&self.connection, id)?
             || records::exists(&self.connection, RETAINS_ATTEMPT, [id])?)
     }
 
-    pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<(), StoreError> {
+    pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut instance = super::find_instance(&tx, attempt.instance)?;
+        let mut instance = find_instance(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
             return Err(StoreError::conflict(
                 "attempt is still a current predecessor",
             ));
         }
 
-        if super::workspaces::references_attempt(&tx, attempt.id)? {
+        if workspaces::references_attempt(&tx, attempt.id)? {
             return Err(StoreError::busy(
                 "workspace endpoint cleanup still requires this attempt",
             ));
@@ -148,7 +147,7 @@ impl ControllerStore {
             }
 
             instance.pruned_attempts = instance.pruned_attempts.saturating_add(1);
-            put_instance(&tx, &instance)?;
+            update_instance(&tx, &instance)?;
         }
 
         tx.commit()?;

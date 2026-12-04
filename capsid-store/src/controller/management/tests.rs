@@ -5,11 +5,10 @@ use capsid_host::StateLayout;
 use capsid_model::{
     OperationKind, RequestId,
     execution::Command,
-    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::{Candidate, node::Capability};
-use capsid_worker_journal::{WorkerJournal, execution};
+use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{management::*, placement},
@@ -162,10 +161,13 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
     let original = f.delivery.clone();
     for mutation in 0..4 {
         let mut next = original.clone();
-        next.command.sequence = execution::next(original.command.sequence)?;
+        next.command.sequence = original.command.sequence.checked_add(1).ok_or("sequence")?;
         match mutation {
             0 => next.command.management.clear(),
-            1 => next.command.management[0].expires_ms += 1,
+            1 => {
+                next.command.management[0].expires_at =
+                    original.command.management[0].expires_at.after(1);
+            }
             2 => next.command.instance.desired = DesiredState::Running,
             _ => next.command.management[0].id = original.command.instance.attempt,
         }
@@ -182,7 +184,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
     let mut reopen = f.delivery.clone();
-    reopen.command.sequence = execution::next(reopen.command.sequence)?;
+    reopen.command.sequence = reopen.command.sequence.checked_add(1).ok_or("sequence")?;
     reopen.command.management[0].desired = Desired::Open;
     assert!(f.worker.accept_execution(&reopen).is_err());
     Ok(())
@@ -288,7 +290,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
     assert!(dropped.management.is_empty());
     assert!(f.worker.list_management_intents()?.is_empty());
     let mut resurrect = f.delivery.clone();
-    resurrect.command.sequence = execution::next(dropped.sequence)?;
+    resurrect.command.sequence = dropped.sequence.checked_add(1).ok_or("sequence")?;
     resurrect.command.management = vec![lease.intent.clone()];
     assert!(f.worker.accept_execution(&resurrect).is_err());
     f.source.request_operation(
@@ -317,13 +319,12 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
 -> Result {
     let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
+    f.source.expire_management(lease.intent.expires_at)?;
     f.source
-        .expire_management(UnixMillis::from_ms(lease.intent.expires_ms))?;
-    f.source
-        .expire_management(UnixMillis::from_ms(lease.intent.expires_ms + 1))?;
+        .expire_management(lease.intent.expires_at.after(1))?;
     let closed = f.source.find_management_lease(lease.intent.id)?;
     assert_eq!(closed.intent.desired, Desired::Closed);
-    assert_eq!(closed.intent.expires_ms, lease.intent.expires_ms);
+    assert_eq!(closed.intent.expires_at, lease.intent.expires_at);
     assert!(matches!(
         f.source.request_operation(
             lease.intent.instance,

@@ -16,6 +16,8 @@ const STALE_MARGIN: Duration = Duration::from_millis(200);
 
 const MAX_HEADERS: usize = 8192;
 
+const PROBE_STACK_BYTES: usize = 128 * 1024;
+
 #[derive(Default)]
 struct Observation {
     status: Status,
@@ -47,11 +49,11 @@ impl Monitor {
         let interval = Duration::from_millis(*interval_ms);
         let timeout = Duration::from_millis(*timeout_ms);
         let state = Arc::new(Mutex::new(Observation::default()));
-        let stop = StopFlag::new();
+        let stop = StopFlag::default();
         let (output, stopped) = (Arc::clone(&state), stop.clone());
         let worker = thread::Builder::new()
             .name("http-readiness".into())
-            .stack_size(128 * 1024)
+            .stack_size(PROBE_STACK_BYTES)
             .spawn(move || {
                 while !stopped.is_stopped() {
                     let started = Instant::now();
@@ -277,7 +279,7 @@ mod tests {
                 status: Status::file(true),
                 checked_at: Some(Instant::now() - Duration::from_secs(1)),
             })),
-            stop: StopFlag::new(),
+            stop: StopFlag::default(),
             worker: None,
             stale_after: Duration::from_millis(100),
         };

@@ -328,7 +328,7 @@ impl Request for ManagementAccepted {
         let lease = store.find_management_lease(self.attempt)?;
         if lease.intent.desired != Desired::Open
             || lease.state.terminated()
-            || wall.reached(lease.intent.expires_ms)
+            || wall >= lease.intent.expires_at
         {
             return Err(Error::conflict(
                 "management request closed before copy; retry the original copy identity to inspect its outcome",

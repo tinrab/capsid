@@ -5,7 +5,6 @@ With `--isolation gvisor`, every instance runs under the daemon's gVisor
 runtime, which must pass its startup probe.
 """
 
-import argparse
 import fcntl
 import json
 import os
@@ -13,16 +12,16 @@ import pty
 import signal
 import struct
 import subprocess
-import sys
 import termios
 import urllib.request
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
+from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
 
-REPO = Path(__file__).resolve().parent.parent
 IMAGE = "docker.io/library/alpine:3.22"
 # CDI injects the host's glibc nvidia-smi, so GPU checks need a glibc image.
 GPU_IMAGE = "docker.io/library/debian:13-slim"
@@ -171,11 +170,7 @@ def fetch(endpoint):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument(
         "--isolation", choices=["standard", "gvisor"], default="standard"
@@ -191,7 +186,6 @@ def main():
         action="store_true",
         help="also check GPU assignment; needs a GPU and a CDI spec",
     )
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     gvisor = args.isolation == "gvisor"
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -226,11 +220,9 @@ def main():
         check=True,
         timeout=10,
     )
-    checks = []
-
-    def check(name):
-        checks.append(name)
-        print(f"PASS: {name}", flush=True)
+    report = Report(args.report_dir, capsid=session.capsid)
+    check = report.checked
+    completed = False
 
     def run(session, *argv, **options):
         return launch(session, *argv, isolation=args.isolation, **options)
@@ -344,22 +336,9 @@ def main():
         assert "hello" in result.stdout, result
         check("run_reports_output_and_exit_code")
 
-        stored = subprocess.run(
-            [
-                session.capsid,
-                "--socket",
-                session.socket_path,
-                "secret",
-                "put",
-                "token",
-                "--json",
-            ],
-            input=b"secret-value",
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
-        reference = json.loads(stored.stdout)["reference"]
+        reference = session.json(
+            "secret", "put", "token", input="secret-value", timeout=30
+        )["reference"]
         reference = f"{reference['id']}:{reference['revision']}"
         result = run(
             session,
@@ -519,19 +498,18 @@ def main():
         session.start()
         session.wait(lambda: not image_loaded(manifest), timeout=60)
         check("pruned_images_leave_docker")
+        completed = True
     finally:
         session.stop_daemon()
         leaked = containers() - before
         if leaked:
             subprocess.run(["docker", "rm", "-f", *leaked], check=False)
-        (args.report_dir / "report.json").write_text(
-            json.dumps(
-                {"checks": checks, "leaked_containers": sorted(leaked)}, indent=2
-            )
-            + "\n"
-        )
-    return 0 if not leaked else 1
+        report["leaked_containers"] = sorted(leaked)
+        if completed and not leaked:
+            report.succeed()
+        report.save()
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

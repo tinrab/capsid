@@ -33,23 +33,12 @@ pub enum Purpose {
     Files,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Network {
-    Isolated,
-
-    Egress,
-
-    Private,
-}
-
-impl Network {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Isolated => "isolated",
-            Self::Egress => "egress",
-            Self::Private => "private",
-        }
+crate::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Network {
+        Isolated = "isolated",
+        Egress = "egress",
+        Private = "private",
     }
 }
 

@@ -5,7 +5,6 @@ The image comes from `just build-ledger-image`. The swarm coordinator starts its
 workers as children, which measure each item, so the scenario needs no egress.
 """
 
-import argparse
 import json
 import re
 import shutil
@@ -14,21 +13,20 @@ import traceback
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_arguments import REPO, suite_parser
+from acceptance_process import process, remember
+from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import enroll
 from guest_images import digest
-from smoke import prerequisites
+from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO / "examples/ledgers"
 ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--enrolled", action="store_true")
     parser.add_argument(
@@ -39,12 +37,9 @@ def main():
         "--isolation", choices=["standard", "gvisor"], default="standard"
     )
     parser.add_argument("--gvisor-runtime", default="runsc")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     docker_args = (
@@ -73,35 +68,18 @@ def main():
     # Jailed VM sockets live below the state directory; keep it short.
     execution = root / "w" if args.enrolled else root
     worker = None
-    checks, identities = [], {}
+    identities = {}
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "execution": "enrolled_tcp" if args.enrolled else "local",
-        "runtime": args.runtime,
-        "isolation": args.isolation,
-        "capsid_sha256": digest(session.capsid),
-        "image_sha256": digest(args.image),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
-
-    def checked(name):
-        checks.append(name)
-        print(f"PASS: {name}", flush=True)
-
-    def remember():
-        for path in (execution / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = [value["supervisor"]]
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        execution="enrolled_tcp" if args.enrolled else "local",
+        runtime=args.runtime,
+        isolation=args.isolation,
+        image_sha256=digest(args.image),
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
+    checked = report.checked
 
     def definition(source, name, *, events=False):
         text = header + (EXAMPLES / source).read_text()
@@ -155,7 +133,7 @@ def main():
         session.command(
             "deploy", definition("session.toml", "session.toml"), timeout=300
         )
-        remember()
+        remember(execution, identities, ("attempts",))
         first = entries("session")
         assert [entry["data"]["step"] for entry in first] == [1, 2, 3, 4, 5], first
         session.command("workload", "retry", "session", "-d")
@@ -164,7 +142,7 @@ def main():
             run,
             logs("session"),
         )
-        remember()
+        remember(execution, identities, ("attempts",))
         resumed = entries("session")
         assert [entry["data"]["step"] for entry in resumed] == list(range(1, 11)), (
             resumed
@@ -242,7 +220,7 @@ def main():
         )
         coordinator.write_text(text)
         run = session.json("deploy", coordinator, timeout=300)
-        remember()
+        remember(execution, identities, ("attempts",))
         tasks = {entry["index"]: entry["data"]["item"] for entry in entries("tasks")}
         assert sorted(tasks.values()) == sorted(ITEMS), (tasks, run)
         winners = {}
@@ -295,7 +273,7 @@ def main():
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                remember()
+                remember(execution, identities, ("attempts",))
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])
         except Exception:
@@ -310,14 +288,9 @@ def main():
             clean = False
         report["observed_processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -326,4 +299,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

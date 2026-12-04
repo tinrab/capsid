@@ -81,7 +81,7 @@ fn select_logs(
         });
     }
 
-    store.find_attempt(&instance.id.to_string(), attempt)?;
+    store.find_attempt(instance.id, attempt)?;
     if instance
         .completion
         .as_ref()
@@ -117,7 +117,7 @@ fn select_result(
     attempt: Option<AttemptId>,
 ) -> Result<Selection> {
     let attempt = attempt.unwrap_or(instance.attempt);
-    store.find_attempt(&instance.id.to_string(), attempt)?;
+    store.find_attempt(instance.id, attempt)?;
     if let Some(node) = instance.worker {
         require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {

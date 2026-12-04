@@ -1,9 +1,7 @@
 use syn::File;
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    error_support,
-};
+use super::error_support;
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn vague(message: &str) -> bool {
     let normalized = message

@@ -1,15 +1,16 @@
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, ObservedState, RequestId,
+    DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
 };
-use rusqlite::{Connection, OptionalExtension, params};
-use uuid::Uuid;
+use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
+        ControllerStore, checkpoints, failure,
+        instances::{find_instance, update_instance},
         workloads::{self, moves},
     },
     named,
@@ -49,7 +50,7 @@ const ON_WORKER: &str = "
 
 const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
 
-fn find(connection: &Connection, id: Uuid) -> Result<Relocation, StoreError> {
+fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(
         connection,
         BY_ID,
@@ -59,30 +60,26 @@ fn find(connection: &Connection, id: Uuid) -> Result<Relocation, StoreError> {
     )
 }
 
-fn save(connection: &Connection, record: &Relocation) -> Result<(), StoreError> {
-    connection.execute(
+fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
+    records::update(
+        connection,
         UPDATE,
         params![record.id.to_string(), records::encode(record)?],
-    )?;
-    Ok(())
+        Resource::Relocation,
+        record.id,
+    )
 }
 
 // The relocation that is moving an instance now, if any.
-pub(crate) fn moving(
-    connection: &Connection,
-    instance: &Instance,
-) -> Result<Option<Relocation>, StoreError> {
-    let value: Option<String> = connection
-        .query_row(MOVING, [instance.id], |row| row.get(0))
-        .optional()?;
-    value.as_deref().map(records::decode).transpose()
+pub(crate) fn moving(connection: &Connection, instance: &Instance) -> Result<Option<Relocation>> {
+    records::get(connection, MOVING, [instance.id])
 }
 
 // A running standalone sandbox on a worker, or the replica of a
 // single-replica service with volumes: a checkpoint captures a sandbox
 // without volumes, and the rest move cold. On a lost worker nothing runs, so
 // only the shape is checked.
-fn movable(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
+fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {
     let Some(worker) = instance.worker else {
         return Ok(false);
     };
@@ -90,7 +87,7 @@ fn movable(connection: &Connection, instance: &Instance) -> Result<bool, StoreEr
         return Ok(false);
     }
 
-    let lost = super::failure::lost(connection, worker)?;
+    let lost = failure::lost(connection, worker)?;
     let checked = match workloads::owner(connection, instance.id)? {
         Some(workload) => moves::check_movable(connection, &workload, instance, lost),
         None if lost => checkpoints::check_standalone_shape(connection, instance),
@@ -105,7 +102,7 @@ pub(crate) fn drain_pending(
     connection: &Connection,
     instance: &Instance,
     drain: RequestId,
-) -> Result<bool, StoreError> {
+) -> Result<bool> {
     if moving(connection, instance)?.is_some() {
         return Ok(true);
     }
@@ -117,7 +114,7 @@ pub(crate) fn drain_pending(
 impl ControllerStore {
     // The standalone sandboxes that draining workers still have to move,
     // with the drain that moves each.
-    pub fn drain_moves(&self) -> Result<Vec<(RequestId, Instance)>, StoreError> {
+    pub fn drain_moves(&self) -> Result<Vec<(RequestId, Instance)>> {
         let mut moves = Vec::new();
         for policy in self.list_node_policies()? {
             if !matches!(policy.mode, Mode::Draining { .. }) {
@@ -141,10 +138,11 @@ impl ControllerStore {
     // the checkpoint that pauses it, in one transaction.
     pub fn create_relocation(
         &mut self,
-        target: &str,
+        target: impl Into<Target<InstanceId>>,
         request: &MoveRequest,
         drain: Option<RequestId>,
-    ) -> Result<Relocation, StoreError> {
+    ) -> Result<Relocation> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(record) = records::get::<Relocation>(&tx, BY_REQUEST, [request.request_id])? {
             return Ok(record);
@@ -156,7 +154,7 @@ impl ControllerStore {
             ));
         }
 
-        let instance: Instance = named::find_named(&tx, self.scope, target)?;
+        let instance: Instance = named::find_named(&tx, self.scope, &target)?;
         let Some(worker) = instance.worker else {
             return Err(StoreError::conflict(
                 "only a sandbox on a cluster worker can move",
@@ -181,7 +179,7 @@ impl ControllerStore {
         // restored from their newest backups. A sandbox that mounts volumes
         // cannot be checkpointed; it stops, its volumes move, and it starts
         // again on the target.
-        let lost = super::failure::lost(&tx, worker)?;
+        let lost = failure::lost(&tx, worker)?;
         let workload = workloads::owner(&tx, instance.id)?;
         if let Some(workload) = &workload {
             moves::check_movable(&tx, workload, &instance, lost)?;
@@ -222,7 +220,7 @@ impl ControllerStore {
             (None, volumes, State::Stopping)
         };
         let record = Relocation {
-            id: Uuid::new_v4(),
+            id: RelocationId::new(),
             request_id: request.request_id,
             instance: instance.id,
             name: workload
@@ -254,7 +252,7 @@ impl ControllerStore {
     // Standalone sandboxes with volumes and a restart policy, and service
     // replicas with volumes, whose worker was lost and that no move has tried
     // to bring back.
-    pub fn recovery_moves(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn recovery_moves(&self) -> Result<Vec<Instance>> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
             let instances: Vec<Instance> =
@@ -277,31 +275,24 @@ impl ControllerStore {
         Ok(found)
     }
 
-    pub fn list_relocations(&self) -> Result<Vec<Relocation>, StoreError> {
+    pub fn list_relocations(&self) -> Result<Vec<Relocation>> {
         records::list(&self.connection, ALL, [])
     }
 
-    pub fn list_active_relocations(&self) -> Result<Vec<Relocation>, StoreError> {
+    pub fn list_active_relocations(&self) -> Result<Vec<Relocation>> {
         records::list(&self.connection, ACTIVE, [])
     }
 
-    pub fn find_relocation_request(
-        &self,
-        request: RequestId,
-    ) -> Result<Option<Relocation>, StoreError> {
+    pub fn find_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {
         records::get(&self.connection, BY_REQUEST, [request])
     }
 
-    pub fn find_relocation(&self, id: Uuid) -> Result<Relocation, StoreError> {
+    pub fn find_relocation(&self, id: RelocationId) -> Result<Relocation> {
         find(&self.connection, id)
     }
 
     // Saves the next step of a relocation if nothing else changed it first.
-    pub fn advance_relocation(
-        &mut self,
-        expected: &Relocation,
-        next: &Relocation,
-    ) -> Result<bool, StoreError> {
+    pub fn advance_relocation(&mut self, expected: &Relocation, next: &Relocation) -> Result<bool> {
         let tx = self.connection.write()?;
         if find(&tx, expected.id)? != *expected {
             return Ok(false);
@@ -323,14 +314,14 @@ impl ControllerStore {
             ));
         }
 
-        save(&tx, next)?;
+        update_relocation(&tx, next)?;
         tx.commit()?;
         Ok(true)
     }
 
     // Gives a reverted move's source its name back once the replacement
     // stopped holding it.
-    pub fn reclaim_relocated_name(&mut self, record: &Relocation) -> Result<Instance, StoreError> {
+    pub fn reclaim_relocated_name(&mut self, record: &Relocation) -> Result<Instance> {
         let tx = self.connection.write()?;
         let mut source = find_instance(&tx, record.instance)?;
         if source.replaced_by.is_some() {
@@ -344,7 +335,7 @@ impl ControllerStore {
             }
 
             source.replaced_by = None;
-            put_instance(&tx, &source)?;
+            update_instance(&tx, &source)?;
         }
 
         tx.commit()?;

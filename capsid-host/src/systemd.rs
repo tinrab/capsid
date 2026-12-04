@@ -1,7 +1,6 @@
 use std::{
     env,
     ffi::OsString,
-    io,
     path::{Path, PathBuf},
     process::{self, Command},
 };
@@ -11,7 +10,36 @@ use capsid_model::AttemptId;
 use crate::error::{Error, Result};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
 const SLICE: &str = "system.slice";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveState {
+    Active,
+
+    Activating,
+
+    Deactivating,
+
+    Inactive,
+
+    Failed,
+
+    Other,
+}
+
+impl ActiveState {
+    fn parse(value: &str) -> Self {
+        match value {
+            "active" => Self::Active,
+            "activating" => Self::Activating,
+            "deactivating" => Self::Deactivating,
+            "inactive" => Self::Inactive,
+            "failed" => Self::Failed,
+            _ => Self::Other,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unit {
@@ -19,16 +47,22 @@ pub struct Unit {
 
     pub control_group: Option<String>,
 
-    pub active_state: Option<String>,
+    pub active_state: Option<ActiveState>,
 }
 
 impl Unit {
     pub fn is_running(&self) -> bool {
-        matches!(self.active_state.as_deref(), Some("active" | "activating"))
+        matches!(
+            self.active_state,
+            Some(ActiveState::Active | ActiveState::Activating)
+        )
     }
 
     pub fn is_inactive(&self) -> bool {
-        matches!(self.active_state.as_deref(), Some("inactive" | "failed"))
+        matches!(
+            self.active_state,
+            Some(ActiveState::Inactive | ActiveState::Failed)
+        )
     }
 
     fn parse(text: &str) -> Self {
@@ -39,7 +73,7 @@ impl Unit {
             } else if let Some(group) = line.strip_prefix("ControlGroup=") {
                 unit.control_group = Some(group.to_owned());
             } else if let Some(state) = line.strip_prefix("ActiveState=") {
-                unit.active_state = Some(state.to_owned());
+                unit.active_state = Some(ActiveState::parse(state));
             }
         }
         unit
@@ -84,7 +118,7 @@ pub fn cgroup_directory(attempt: AttemptId) -> PathBuf {
     Path::new(CGROUP_ROOT).join(slice_cgroup(attempt))
 }
 
-pub fn show(attempt: AttemptId) -> io::Result<Option<Unit>> {
+pub fn show(attempt: AttemptId) -> Result<Option<Unit>> {
     let output = Command::new("systemctl")
         .args([
             "show",
@@ -100,11 +134,11 @@ pub fn show(attempt: AttemptId) -> io::Result<Option<Unit>> {
         .then(|| Unit::parse(&String::from_utf8_lossy(&output.stdout))))
 }
 
-pub fn is_inactive(attempt: AttemptId) -> io::Result<bool> {
+pub fn is_inactive(attempt: AttemptId) -> Result<bool> {
     Ok(show(attempt)?.is_some_and(|unit| unit.is_inactive()))
 }
 
-pub fn is_stopped(attempt: AttemptId) -> io::Result<bool> {
+pub fn is_stopped(attempt: AttemptId) -> Result<bool> {
     Ok(is_inactive(attempt)? && !cgroup_directory(attempt).try_exists()?)
 }
 

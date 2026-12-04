@@ -3,6 +3,7 @@ use std::fmt;
 // Every background failure the library reports goes through here, so a switch to
 // a structured logger changes one place.
 pub fn emit(level: &str, message: fmt::Arguments<'_>) {
+    // no-slop-allow: no-library-printing -- the one place library diagnostics reach stderr
     eprintln!("{level}: {message}");
 }
 

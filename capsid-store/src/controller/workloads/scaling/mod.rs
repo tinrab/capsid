@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 
 use capsid_authority::Transaction;
+use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
     restart::Phase,
@@ -12,9 +13,10 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::controller::{
-    failure, find_instance, find_intent, put_instance, save_intent,
+    failure,
+    instances::{find_instance, get_intent, update_instance, update_intent},
     workloads::{
-        StoreError, created, manual_stop, revision,
+        cleanup_request, created, manual_stop, revision,
         rollout::{begin_rollout, insert_launch},
     },
 };
@@ -28,13 +30,13 @@ pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
     }
 }
 
-pub(crate) fn increment(value: u64) -> Result<u64, StoreError> {
+pub(crate) fn increment(value: u64) -> Result<u64> {
     value
         .checked_add(1)
         .ok_or_else(|| StoreError::conflict("workload generation exhausted"))
 }
 
-pub(crate) fn validate_count(count: u16, exclusive: bool) -> Result<(), StoreError> {
+pub(crate) fn validate_count(count: u16, exclusive: bool) -> Result<()> {
     if count > MAX_REPLICAS {
         return Err(StoreError::invalid("service replicas must be 0..16"));
     }
@@ -53,7 +55,7 @@ pub(crate) fn validate_template_change(
     current: &Template,
     next: &Template,
     count: u16,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if workload.state != Lifecycle::Active
         || workload.job.is_some()
         || next.kind != Kind::Service
@@ -126,10 +128,7 @@ pub(crate) fn validate_template_change(
     Ok(())
 }
 
-pub(crate) fn retire_unavailable(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-) -> Result<(), StoreError> {
+pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
     let definition = revision(tx, workload.revision)?;
     let mut room = MAX_OWNED_REPLICAS.saturating_sub(workload.replicas.len());
     for replica in &mut workload.replicas {
@@ -203,7 +202,7 @@ pub(crate) fn retire(
     tx: &Transaction<'_>,
     replica: &mut Replica,
     drain_timeout_ms: u64,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     replica.state = State::Retiring {
         stop: RequestId::new(),
         remove: RequestId::new(),
@@ -214,19 +213,19 @@ pub(crate) fn retire(
         if let Some(mut instance) = created(tx, request)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                put_instance(tx, &instance)?;
+                update_instance(tx, &instance)?;
             }
             if instance.desired != DesiredState::Absent
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                super::cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
+                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
             }
         }
-        if let Some(mut intent) = find_intent(tx, request)?
+        if let Some(mut intent) = get_intent(tx, request)?
             && matches!(intent.state, capsid_model::run::State::Pending { .. })
         {
             intent.state = capsid_model::run::State::Cancelled;
-            save_intent(tx, &intent)?;
+            update_intent(tx, &intent)?;
         }
     }
     Ok(())
@@ -239,7 +238,7 @@ fn active(replica: &Replica) -> bool {
     )
 }
 
-fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), StoreError> {
+fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -270,7 +269,7 @@ fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), St
     Ok(())
 }
 
-fn free_ordinal(workload: &Workload) -> Result<u16, StoreError> {
+fn free_ordinal(workload: &Workload) -> Result<u16> {
     (0..=MAX_OWNED_REPLICAS as u16)
         .find(|ordinal| {
             // A replacement takes over the ordinal of a retiring replica,
@@ -293,7 +292,7 @@ pub(crate) fn add_replica(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     run_request: RequestId,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let replica = Replica {
         failure: None,
         id: ReplicaId::new(),
@@ -317,10 +316,7 @@ pub(crate) fn add_replica(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-) -> Result<(), StoreError> {
+pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
     if workload.job.is_none() {
         workload
             .replicas
@@ -354,10 +350,7 @@ pub(crate) fn reconcile_slots(
     Ok(())
 }
 
-pub(crate) fn start_rollout(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-) -> Result<(), StoreError> {
+pub(crate) fn start_rollout(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
     if workload.job.is_some()
         || workload.state != Lifecycle::Active
         || workload.replicas.iter().any(|replica| {

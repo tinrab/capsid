@@ -1,5 +1,5 @@
 mod agent;
-mod checkpoint;
+mod barrier;
 mod control;
 mod copy;
 mod forwarding;
@@ -13,23 +13,19 @@ mod sessions;
 mod volumes;
 mod workspaces;
 
-use std::{fs, io, process::ExitCode};
+use std::{fs, process::ExitCode};
 
-use agent::Agent;
-use capsid_guest::{Error, Result, transport::Transport};
-use capsid_protocol::{
-    ErrorReport,
-    boot::{Network, Platform},
-};
+use capsid_guest::{Error, Result, files::IgnoreNotFound, transport::Transport};
+use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
-use control::Control;
-use identity::ApplicationRoot;
 use nix::{
     sys::signal::{Signal, kill},
     unistd::{Pid, sync},
 };
 
-const CLONE_STATE: [&str; 2] = [".capsid-copy", ".capsid-identity"];
+use crate::{agent::Agent, control::Control, identity::ApplicationRoot};
+
+const CLONE_STATE: [&str; 2] = [platform::COPY_STATE, platform::IDENTITY_STATE];
 
 #[derive(Parser)]
 #[command(name = "capsid-agent", about = "Guest init and application supervisor")]
@@ -68,11 +64,7 @@ fn run() -> Result<()> {
     let root = ApplicationRoot::open(platform::application_root())?;
     if boot.fresh_template {
         for name in CLONE_STATE {
-            match fs::remove_dir_all(platform::data_root().join(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            fs::remove_dir_all(platform::data_root().join(name)).ignore_not_found()?;
         }
 
         root.initialize_clone(boot.attempt)?;
@@ -100,7 +92,7 @@ fn report(context: &str, result: Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{context}: {}", error.report());
+            eprintln!("{context}: {}", capsid_guest::diagnostic(&error));
             ExitCode::FAILURE
         }
     }
@@ -112,7 +104,7 @@ fn main() -> ExitCode {
         None => report("CAPSID_AGENT_FAILED", run()),
         Some(Mode::BootNetwork) => report(
             "boot network failed",
-            capsid_guest::boot::load().map(|boot| println!("{}", boot.network.name())),
+            capsid_guest::boot::load().map(|boot| println!("{}", boot.network)),
         ),
         Some(Mode::ContainerProbe { gpu }) => report("container probe failed", probe::run(gpu)),
         Some(Mode::WorkspaceClient(arguments)) => report(

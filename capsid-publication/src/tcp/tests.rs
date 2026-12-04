@@ -129,7 +129,7 @@ impl Guest {
         let listener = UnixListener::bind(&socket)?;
         listener.set_nonblocking(true)?;
         let (sender, received) = mpsc::channel();
-        let stop = StopFlag::new();
+        let stop = StopFlag::default();
         let release = Arc::new(AtomicBool::new(!paused));
         let (stopped, gate) = (stop.clone(), Arc::clone(&release));
         let worker = thread::spawn(move || {

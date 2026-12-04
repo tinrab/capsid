@@ -12,6 +12,8 @@ import posixpath
 import sys
 import time
 import uuid
+from collections.abc import Iterable, Mapping
+from typing import Any, Self
 
 from capsid.host import Cli, CliError
 
@@ -43,7 +45,7 @@ class SandboxError(Exception):
 class ExecError(Exception):
     """A command that exited with a failure status when `check=True`."""
 
-    def __init__(self, process):
+    def __init__(self, process: "Process") -> None:
         super().__init__(
             f"{' '.join(process.argv)} exited with {process.returncode}: "
             f"{process.stderr.decode(errors='replace')[-2000:]}"
@@ -54,22 +56,22 @@ class ExecError(Exception):
 class Process:
     """A command in a sandbox: finished when `exec` returns, running after `spawn`."""
 
-    def __init__(self, sandbox, argv, request):
+    def __init__(self, sandbox: "Sandbox", argv: Iterable[str], request: str) -> None:
         self.sandbox = sandbox
         self.argv = list(argv)
         self.request = request
         self.stdout = b""
         self.stderr = b""
-        self.returncode = None
-        self.signal = None
+        self.returncode: int | None = None
+        self.signal: int | None = None
         self.gaps = 0
 
     @property
-    def text(self):
+    def text(self) -> str:
         """Standard output as text."""
         return self.stdout.decode(errors="replace")
 
-    def wait(self, timeout=None, stream=False):
+    def wait(self, timeout: float | None = None, stream: bool = False) -> int | None:
         """Wait for a spawned command, collect its output, and return its status."""
         if self.returncode is None and self.signal is None:
             self.sandbox._run_exec(
@@ -77,7 +79,7 @@ class Process:
             )
         return self.returncode
 
-    def kill(self):
+    def kill(self) -> int | None:
         """Send SIGTERM to the command and wait for it to exit."""
         self.sandbox._run_exec(
             self, ["--attach", self.request], None, 0, False, terminate=True
@@ -110,15 +112,22 @@ class Process:
 class Checkpoint:
     """A captured sandbox that new sandboxes can start from."""
 
-    def __init__(self, cli, id, source):
+    def __init__(self, cli: Cli, id: str, source: "Sandbox") -> None:
         self.cli = cli
         self.id = id
         self.source = source
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Checkpoint({self.id!r})"
 
-    def fork(self, n=1, *, names=None, node=None, spread=None):
+    def fork(
+        self,
+        n: int = 1,
+        *,
+        names: Iterable[str] | None = None,
+        node: str | None = None,
+        spread: bool | None = None,
+    ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
         When the source runs on a cluster worker, the forks spread over every
@@ -154,16 +163,16 @@ class Checkpoint:
         with ThreadPoolExecutor(min(len(names), MAX_PARALLEL_FORKS)) as pool:
             return list(pool.map(start, names))
 
-    def export(self):
+    def export(self) -> None:
         """Copy the checkpoint to the controllers, so it outlives its worker."""
         self.cli.json("checkpoint", "export", self.id, timeout=EXPORT_TIMEOUT)
 
-    def restore(self):
+    def restore(self) -> None:
         """Roll the source sandbox back to this checkpoint and run it from there."""
         self.cli.json("restore", self.id, timeout=CHECKPOINT_TIMEOUT)
         self.source._wait_running()
 
-    def remove(self):
+    def remove(self) -> None:
         """Delete the checkpoint's files; sandboxes started from it keep running."""
         self.cli.json("checkpoint", "rm", self.id, timeout=CHECKPOINT_TIMEOUT)
 
@@ -171,7 +180,7 @@ class Checkpoint:
 class Sandbox:
     """One long-lived sandbox; use `Sandbox.create` or `Sandbox.attach`."""
 
-    def __init__(self, cli, name, workdir=None):
+    def __init__(self, cli: Cli, name: str, workdir: str | None = None) -> None:
         self.cli = cli
         self.name = name
         self.workdir = workdir
@@ -179,21 +188,21 @@ class Sandbox:
     @classmethod
     def create(
         cls,
-        image=None,
+        image: str | None = None,
         *,
-        template=None,
-        name=None,
-        cpus=1,
-        memory_mib=512,
-        writable_mib=1024,
-        egress="none",
-        env=None,
-        secrets=None,
-        workdir=None,
-        node=None,
-        lifetime=None,
-        cli=None,
-    ):
+        template: str | None = None,
+        name: str | None = None,
+        cpus: int = 1,
+        memory_mib: int = 512,
+        writable_mib: int = 1024,
+        egress: str = "none",
+        env: Mapping[str, str] | None = None,
+        secrets: Mapping[str, str] | None = None,
+        workdir: str | None = None,
+        node: str | None = None,
+        lifetime: float | None = None,
+        cli: Cli | None = None,
+    ) -> Self:
         """Start a sandbox from an image or a filesystem template and wait until it runs.
 
         `lifetime` (seconds) stops the sandbox even if this process dies;
@@ -203,7 +212,7 @@ class Sandbox:
             raise ValueError("pass exactly one of image= or template=")
         cli = cli or Cli()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
-        command = ["run", "-d", "--name", name]
+        command: list[object] = ["run", "-d", "--name", name]
         if image is not None:
             command += [
                 "--entrypoint",
@@ -237,36 +246,38 @@ class Sandbox:
         return sandbox
 
     @classmethod
-    def attach(cls, name, *, workdir=None, cli=None):
+    def attach(
+        cls, name: str, *, workdir: str | None = None, cli: Cli | None = None
+    ) -> Self:
         """Reopen a running sandbox by name, from this or another process."""
         sandbox = cls(cli or Cli(), name, workdir)
         sandbox._wait_running(timeout=0)
         return sandbox
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.remove()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Sandbox({self.name!r})"
 
-    def inspect(self):
+    def inspect(self) -> dict[str, Any]:
         """The instance record: `id`, `attempt`, `worker`, `observed`, and the spec."""
         return self.cli.json("inspect", self.name)
 
     def exec(
         self,
-        *argv,
-        env=None,
-        workdir=None,
-        user=None,
-        input=None,
-        timeout=None,
-        stream=False,
-        check=False,
-    ):
+        *argv: str,
+        env: Mapping[str, str] | None = None,
+        workdir: str | None = None,
+        user: str | None = None,
+        input: bytes | str | None = None,
+        timeout: float | None = None,
+        stream: bool = False,
+        check: bool = False,
+    ) -> Process:
         """Run a command to completion and return its `Process`.
 
         `input` (bytes or str) is the command's standard input; `stream=True`
@@ -288,7 +299,13 @@ class Sandbox:
             raise ExecError(process)
         return process
 
-    def spawn(self, *argv, env=None, workdir=None, user=None):
+    def spawn(
+        self,
+        *argv: str,
+        env: Mapping[str, str] | None = None,
+        workdir: str | None = None,
+        user: str | None = None,
+    ) -> Process:
         """Start a command in the background and return its `Process` at once."""
         if not argv:
             raise ValueError("spawn needs a command")
@@ -299,7 +316,7 @@ class Sandbox:
         )
         return process
 
-    def write(self, path, data):
+    def write(self, path: str, data: bytes | str) -> None:
         """Write bytes or text to a file in the sandbox, creating it or replacing it."""
         import tempfile
 
@@ -311,7 +328,7 @@ class Sandbox:
                 file.write(data)
             self.upload(local, path)
 
-    def read(self, path):
+    def read(self, path: str) -> bytes:
         """Read a file from the sandbox and return its bytes."""
         import tempfile
 
@@ -321,15 +338,15 @@ class Sandbox:
             with open(local, "rb") as file:
                 return file.read()
 
-    def upload(self, local, remote):
+    def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""
         self.cli.output("cp", local, f"{self.name}:{self._path(remote)}")
 
-    def download(self, remote, local):
+    def download(self, remote: str, local: str | os.PathLike[str]) -> None:
         """Copy a file or directory out of the sandbox to a local path that does not exist yet."""
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
 
-    def checkpoint(self, name=None, *, resume=True):
+    def checkpoint(self, name: str | None = None, *, resume: bool = True) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
 
         Capturing stops the sandbox; with `resume=True` it then continues from
@@ -344,7 +361,14 @@ class Sandbox:
             checkpoint.restore()
         return checkpoint
 
-    def fork(self, n=1, *, names=None, node=None, spread=None):
+    def fork(
+        self,
+        n: int = 1,
+        *,
+        names: Iterable[str] | None = None,
+        node: str | None = None,
+        spread: bool | None = None,
+    ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
         Each fork has the processes, memory, and files this sandbox had, and
@@ -359,7 +383,7 @@ class Sandbox:
         checkpoint.remove()
         return forks
 
-    def move(self, node=None):
+    def move(self, node: str | None = None) -> None:
         """Move this sandbox to another cluster worker, or to `node`.
 
         It keeps its name, processes, memory, and files, and pauses while
@@ -374,7 +398,7 @@ class Sandbox:
     def _worker(self):
         return self.cli.json("inspect", self.name).get("worker")
 
-    def stop(self):
+    def stop(self) -> None:
         """Stop the sandbox; its files stay until `remove`."""
         try:
             self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
@@ -382,7 +406,7 @@ class Sandbox:
             if self._observed() not in ("stopped", "failed", "removed"):
                 raise
 
-    def remove(self):
+    def remove(self) -> None:
         """Stop the sandbox and remove it with its files."""
         try:
             self.stop()

@@ -1,59 +1,51 @@
 use std::path::Path;
 
-use capsid_host::{FileKind, StateLayout, file_kind};
+use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
+use capsid_host::StateLayout;
 use capsid_model::{ClusterId, NodeId, cluster::Role};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{StoreError, Transactions, WorkerJournal, records};
+use crate::{WorkerJournal, authority};
 
-pub fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
-    connection
-        .query_row("SELECT node FROM node_identity WHERE id = 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .optional()?
-        .ok_or_else(|| {
-            StoreError::conflict("worker node identity is missing; restore its worker journal")
-        })?
-        .parse()
-        .map_err(|_| StoreError::corrupt("worker node identity"))
+const IDENTITY: &str = "SELECT node FROM node_identity WHERE id = 1";
+
+const CREATE_IDENTITY: &str = "INSERT INTO node_identity (id, node) VALUES (1, ?1)";
+
+const ROLE: &str = "SELECT role FROM node_role WHERE id = 1";
+
+const CLUSTER: &str = "SELECT cluster, ca FROM node_cluster WHERE id = 1";
+
+const JOIN_CLUSTER: &str = "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1";
+
+const SET_ROLE: &str = "UPDATE node_role SET role = ?1 WHERE id = 1";
+
+const HAS_ATTEMPTS: &str = "SELECT EXISTS(SELECT 1 FROM attempts)";
+
+pub(crate) fn find_identity(connection: &Connection) -> Result<NodeId> {
+    records::value(connection, IDENTITY, [])?.ok_or_else(|| {
+        StoreError::conflict("worker node identity is missing; restore its worker journal")
+    })
 }
 
-pub fn create_identity(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO node_identity (id, node) VALUES (1, ?1)",
-        [NodeId::new()],
-    )?;
+pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
+    connection.execute(CREATE_IDENTITY, [NodeId::new()])?;
     Ok(())
 }
 
-pub fn read_role(connection: &Connection) -> Result<Role, StoreError> {
-    Ok(
-        connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
-            row.get(0)
-        })?,
-    )
+pub(crate) fn find_role(connection: &Connection) -> Result<Role> {
+    Ok(connection.query_row(ROLE, [], |row| row.get(0))?)
 }
 
-pub fn read_cluster(connection: &Connection) -> Result<Option<(ClusterId, String)>, StoreError> {
-    let record: Option<(Option<String>, Option<String>)> = connection
-        .query_row(
-            "SELECT cluster, ca FROM node_cluster WHERE id = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, String)>> {
+    let record: Option<(Option<ClusterId>, Option<String>)> = connection
+        .query_row(CLUSTER, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     match record {
         Some((None, None)) => Ok(None),
         Some((Some(cluster), Some(ca)))
-            if ca.len() == 64 && ca.bytes().all(|v| v.is_ascii_hexdigit()) =>
+            if ca.len() == 64 && ca.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
-            Ok(Some((
-                cluster
-                    .parse()
-                    .map_err(|_| StoreError::corrupt("worker cluster identity"))?,
-                ca,
-            )))
+            Ok(Some((cluster, ca)))
         }
         _ => Err(StoreError::conflict(
             "worker cluster ownership is missing or invalid",
@@ -61,37 +53,25 @@ pub fn read_cluster(connection: &Connection) -> Result<Option<(ClusterId, String
     }
 }
 
-pub fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
-    let path = root.worker_db();
-    match file_kind(&path)? {
-        FileKind::Missing => return Ok(false),
-        FileKind::Other => {
-            return Err(StoreError::conflict("worker journal is not a regular file"));
-        }
-        FileKind::Regular => {}
-    }
-
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    Ok(read_cluster(&connection)?.is_some())
+pub fn cluster_worker(root: &Path) -> Result<bool> {
+    let Some(connection) = schema::open_read_only(&root.worker_db())? else {
+        return Ok(false);
+    };
+    Ok(get_cluster(&connection)?.is_some())
 }
 
 impl WorkerJournal {
-    pub fn join_cluster(
-        &mut self,
-        cluster: ClusterId,
-        ca: &str,
-        role: Role,
-    ) -> Result<(), StoreError> {
+    pub fn join_cluster(&mut self, cluster: ClusterId, ca: &str, role: Role) -> Result<()> {
         let tx = self.connection.write()?;
-        if super::authority(&tx)?.is_some() {
+        if authority(&tx)?.is_some() {
             return Err(StoreError::conflict(
                 "standalone controller ownership cannot be merged into a worker",
             ));
         }
 
-        match read_cluster(&tx)? {
+        match get_cluster(&tx)? {
             Some((existing, expected))
-                if existing != cluster || expected != ca || read_role(&tx)? != role =>
+                if existing != cluster || expected != ca || find_role(&tx)? != role =>
             {
                 return Err(StoreError::conflict(
                     "worker already belongs to a different cluster authority",
@@ -99,11 +79,8 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                tx.execute(
-                    "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1",
-                    rusqlite::params![cluster, ca],
-                )?;
-                tx.execute("UPDATE node_role SET role = ?1 WHERE id = 1", [role])?;
+                tx.execute(JOIN_CLUSTER, params![cluster, ca])?;
+                tx.execute(SET_ROLE, [role])?;
             }
         }
 
@@ -111,8 +88,8 @@ impl WorkerJournal {
         Ok(())
     }
 
-    pub fn node_id(&self) -> Result<NodeId, StoreError> {
-        read_identity(&self.connection)
+    pub fn node_id(&self) -> Result<NodeId> {
+        find_identity(&self.connection)
     }
 }
 
@@ -122,18 +99,12 @@ pub fn check_worker_cluster(
     cluster: ClusterId,
     ca: &str,
     role: Role,
-) -> Result<(), StoreError> {
-    let path = root.worker_db();
-    if !matches!(file_kind(&path)?, FileKind::Regular) {
-        return Err(StoreError::conflict(
-            "worker journal must be a regular file",
-        ));
-    }
-
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if read_identity(&connection)? != node
-        || read_cluster(&connection)? != Some((cluster, ca.to_owned()))
-        || read_role(&connection)? != role
+) -> Result<()> {
+    let connection = schema::open_read_only(&root.worker_db())?
+        .ok_or_else(|| StoreError::conflict("worker journal is missing or uninitialized"))?;
+    if find_identity(&connection)? != node
+        || get_cluster(&connection)? != Some((cluster, ca.to_owned()))
+        || find_role(&connection)? != role
     {
         return Err(StoreError::conflict(
             "worker credentials differ from its journal identity or cluster authority",
@@ -142,33 +113,19 @@ pub fn check_worker_cluster(
     Ok(())
 }
 
-pub fn check_enrollment_state(
-    root: &Path,
-    cluster: ClusterId,
-    ca: &str,
-    role: Role,
-) -> Result<(), StoreError> {
-    let path = root.worker_db();
-    match file_kind(&path)? {
-        FileKind::Missing => return Ok(()),
-        FileKind::Other => {
-            return Err(StoreError::conflict(
-                "worker journal must be a regular file",
-            ));
-        }
-        FileKind::Regular => {}
-    }
-
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if let Some((retained, retained_ca)) = read_cluster(&connection)?
-        && (retained != cluster || retained_ca != ca || read_role(&connection)? != role)
+pub fn check_enrollment_state(root: &Path, cluster: ClusterId, ca: &str, role: Role) -> Result<()> {
+    let Some(connection) = schema::open_read_only(&root.worker_db())? else {
+        return Ok(());
+    };
+    if let Some((retained, retained_ca)) = get_cluster(&connection)?
+        && (retained != cluster || retained_ca != ca || find_role(&connection)? != role)
     {
         return Err(StoreError::conflict(
             "worker journal belongs to a different cluster authority or role",
         ));
     }
 
-    if records::exists(&connection, "SELECT EXISTS(SELECT 1 FROM attempts)", [])? {
+    if records::exists(&connection, HAS_ATTEMPTS, [])? {
         return Err(StoreError::conflict(
             "worker execution journal is not empty",
         ));

@@ -3,7 +3,7 @@ use capsid_model::{
     job::group::State,
     workload::{Lifecycle, Workload},
 };
-use capsid_store::controller::job_groups::Observation;
+use capsid_store::Observation;
 
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
@@ -17,11 +17,11 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         {
             workload = context
                 .store
-                .remove_workload(&member.workload.to_string(), member.remove)?;
+                .remove_workload(member.workload, member.remove)?;
         }
 
         let run = context.store.find_job_run(
-            &workload.id.to_string(),
+            workload.id,
             workload
                 .job
                 .ok_or_else(|| Error::conflict("group member is not a finite job"))?,

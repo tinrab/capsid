@@ -1,7 +1,8 @@
 use capsid_authority::Transaction;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-    OperationKind, ProjectId, RequestId, WorkloadId,
+    DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, ProjectId,
+    RequestId, WorkloadId,
     job::{
         Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},
@@ -14,13 +15,21 @@ use capsid_placement::Candidate;
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, Resource, StoreError, find_instance, placement,
+use crate::{
+    controller::{
+        ControllerStore,
+        instances::{find_instance, find_operation, request_in_transaction},
+        job_groups, placement,
+        restarts::start_again,
+        workloads,
+    },
     receipts::{self, RequestKind},
-    records, workloads,
 };
 
-pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
+const UPDATE_RUN: &str =
+    "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2";
+
+pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
     records::find(
         connection,
         "SELECT record FROM job_runs WHERE id = ?1",
@@ -30,15 +39,17 @@ pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreEr
     )
 }
 
-pub(crate) fn save(connection: &Connection, run: &Run) -> Result<(), StoreError> {
-    connection.execute(
-        "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2",
+pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_RUN,
         params![records::encode(run)?, run.id],
-    )?;
-    Ok(())
+        Resource::JobRun,
+        run.id,
+    )
 }
 
-fn insert(connection: &Connection, run: &Run) -> Result<(), StoreError> {
+fn insert(connection: &Connection, run: &Run) -> Result<()> {
     connection.execute(
         "INSERT INTO job_runs (id, workload, state, record)
         VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)",
@@ -47,18 +58,7 @@ fn insert(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn operation(connection: &Connection, id: OperationId) -> Result<Operation, StoreError> {
-    records::decode(&connection.query_row(
-        "SELECT record FROM operations WHERE id = ?1",
-        [id],
-        |row| row.get::<_, String>(0),
-    )?)
-}
-
-pub(crate) fn insert_initial(
-    connection: &Connection,
-    workload: &Workload,
-) -> Result<(), StoreError> {
+pub(crate) fn insert_initial(connection: &Connection, workload: &Workload) -> Result<()> {
     if let Some(id) = workload.job {
         insert(
             connection,
@@ -76,7 +76,7 @@ pub(crate) fn insert_initial(
     Ok(())
 }
 
-pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
+pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()> {
     if let Some(id) = workload.job {
         let mut run = find(connection, id)?;
         if !matches!(run.state, State::Finished { .. } | State::Unknown { .. }) {
@@ -90,16 +90,13 @@ pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()
             run.state = State::Finished {
                 result: Outcome::Cancelled { attempt },
             };
-            save(connection, &run)?;
+            update_run(connection, &run)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn deleting(
-    connection: &Transaction<'_>,
-    workload: &Workload,
-) -> Result<(), StoreError> {
+pub(crate) fn deleting(connection: &Transaction<'_>, workload: &Workload) -> Result<()> {
     let Some(id) = workload.job else {
         return Ok(());
     };
@@ -147,20 +144,17 @@ pub(crate) fn deleting(
             result: Outcome::Cancelled { attempt: None },
         };
     }
-    save(connection, &run)
+    update_run(connection, &run)
 }
 
-pub(crate) fn instance_removing(
-    connection: &Transaction<'_>,
-    instance: &Instance,
-) -> Result<(), StoreError> {
+pub(crate) fn instance_removing(connection: &Transaction<'_>, instance: &Instance) -> Result<()> {
     if let Some(workload) = workloads::owner(connection, instance.id)? {
         deleting(connection, &workload)?;
     }
     Ok(())
 }
 
-fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>, StoreError> {
+fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>> {
     let workload = workloads::find_by_id(tx, expected.workload)?;
     if workload.job != Some(expected.id)
         || matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
@@ -171,12 +165,11 @@ fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>, St
     Ok(Some(workload))
 }
 
-pub(crate) fn needs_operator_stop(
-    connection: &Connection,
-    instance: &Instance,
-) -> Result<bool, StoreError> {
-    let operation = operation(connection, instance.operation)?;
-    if !operation.source.is_operator() {
+pub(crate) fn needs_operator_stop(connection: &Connection, instance: &Instance) -> Result<bool> {
+    if !find_operation(connection, instance.operation)?
+        .source
+        .is_operator()
+    {
         return Ok(true);
     }
 
@@ -194,9 +187,9 @@ pub(crate) fn needs_operator_stop(
 fn replayed_retry(
     connection: &Connection,
     project: Option<ProjectId>,
-    target: &str,
+    target: &Target<WorkloadId>,
     request: &RetryRequest,
-) -> Result<Option<Workload>, StoreError> {
+) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
         project,
@@ -208,9 +201,7 @@ fn replayed_retry(
                 workload,
                 allow_unknown,
                 ..
-            } if allow_unknown == request.allow_unknown
-                && (target == original || target == workload.to_string()) =>
-            {
+            } if allow_unknown == request.allow_unknown && target.matches(&workload, &original) => {
                 Some(workload)
             }
             _ => None,
@@ -220,11 +211,7 @@ fn replayed_retry(
     .transpose()
 }
 
-fn retry_instance(
-    connection: &Connection,
-    workload: &Workload,
-    current: &Run,
-) -> Result<Instance, StoreError> {
+fn retry_instance(connection: &Connection, workload: &Workload, current: &Run) -> Result<Instance> {
     let replica = workload
         .job_replica()
         .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
@@ -255,8 +242,7 @@ fn retry_instance(
     }
 
     if let Some(node) = instance.worker {
-        super::drain::admit(connection, node)?;
-        super::failure::admit(connection, node)?;
+        placement::admit_node(connection, node)?;
     }
     Ok(instance)
 }
@@ -267,10 +253,10 @@ fn start_next(
     current: &Run,
     instance: &Instance,
     now: &BootTime,
-) -> Result<JobRunId, StoreError> {
+) -> Result<JobRunId> {
     let next = retry_run(workload, current, instance, now);
     insert(connection, &next)?;
-    super::job_groups::retry_member(connection, workload.id, next.id)?;
+    job_groups::retry_member(connection, workload.id, next.id)?;
     workload.job = Some(next.id);
     Ok(next.id)
 }
@@ -305,7 +291,7 @@ fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: &Boot
 }
 
 impl ControllerStore {
-    pub fn find_job_run(&self, target: &str, id: JobRunId) -> Result<Run, StoreError> {
+    pub fn find_job_run(&self, target: impl Into<Target<WorkloadId>>, id: JobRunId) -> Result<Run> {
         let workload = workloads::find(&self.connection, self.scope, target)?;
         let run = find(&self.connection, id)?;
         if run.workload != workload.id {
@@ -314,7 +300,7 @@ impl ControllerStore {
         Ok(run)
     }
 
-    pub fn list_job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
+    pub fn list_job_runs(&self, target: impl Into<Target<WorkloadId>>) -> Result<Vec<Run>> {
         let workload = workloads::find(&self.connection, self.scope, target)?;
         if workload.job.is_none() {
             return Err(StoreError::conflict(
@@ -329,7 +315,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>, StoreError> {
+    pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>> {
         Ok(
             match receipts::get::<workloads::Request>(
                 &self.connection,
@@ -344,7 +330,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn observe_job(&mut self, expected: &Run, next: &Run) -> Result<bool, StoreError> {
+    pub fn observe_job(&mut self, expected: &Run, next: &Run) -> Result<bool> {
         if expected == next {
             return Ok(true);
         }
@@ -354,23 +340,24 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        save(&tx, next)?;
+        update_run(&tx, next)?;
         tx.commit()?;
         Ok(true)
     }
 
     pub fn retry_job(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         request: &RetryRequest,
         now: &BootTime,
-    ) -> Result<Workload, StoreError> {
+    ) -> Result<Workload> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(workload) = replayed_retry(&tx, self.scope, target, request)? {
+        if let Some(workload) = replayed_retry(&tx, self.scope, &target, request)? {
             return Ok(workload);
         }
 
-        let mut workload = workloads::find(&tx, self.scope, target)?;
+        let mut workload = workloads::find(&tx, self.scope, &target)?;
         let current = find(
             &tx,
             workload
@@ -387,14 +374,14 @@ impl ControllerStore {
         }
 
         let next = start_next(&tx, &mut workload, &current, &instance, now)?;
-        workloads::save(&tx, &workload)?;
+        workloads::update_workload(&tx, &workload)?;
         receipts::insert(
             &tx,
             self.scope,
             RequestKind::Workload,
             request.request_id,
             &workloads::Request::RetryJob {
-                target: target.into(),
+                target: target.to_string(),
                 workload: workload.id,
                 job: next,
                 allow_unknown: request.allow_unknown,
@@ -411,7 +398,7 @@ impl ControllerStore {
         workload: WorkloadId,
         now: UnixMillis,
         boot: &BootTime,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = workloads::find_by_id(&tx, workload)?;
         let settings = workloads::revision(&tx, workload.revision)?.spec.job;
@@ -422,7 +409,7 @@ impl ControllerStore {
         };
         let Some(schedule) = settings.scheduled()? else {
             if workload.schedule.take().is_some() {
-                workloads::save(&tx, &workload)?;
+                workloads::update_workload(&tx, &workload)?;
                 tx.commit()?;
             }
             return Ok(());
@@ -459,24 +446,19 @@ impl ControllerStore {
         state.next_slot = schedule.next_after(state.last_slot.max(now));
         if before.as_ref() != Some(&state) {
             workload.schedule = Some(state);
-            workloads::save(&tx, &workload)?;
+            workloads::update_workload(&tx, &workload)?;
             tx.commit()?;
         }
         Ok(())
     }
 
-    pub fn stop_job(
-        &mut self,
-        run: &Run,
-        instance: InstanceId,
-        request: RequestId,
-    ) -> Result<(), StoreError> {
+    pub fn stop_job(&mut self, run: &Run, instance: InstanceId, request: RequestId) -> Result<()> {
         let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() {
             return Ok(());
         }
 
-        super::request_in_transaction(
+        request_in_transaction(
             &tx,
             instance,
             request,
@@ -494,13 +476,13 @@ impl ControllerStore {
         plan: &RetryPlan,
         now: &BootTime,
         candidates: &[Candidate],
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() || !plan.not_before.reached_by(now) {
             return Ok(false);
         }
 
-        if !super::job_groups::admitted(&tx, run.workload)? {
+        if !job_groups::admitted(&tx, run.workload)? {
             return Ok(false);
         }
 
@@ -509,44 +491,27 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if previous.operation != plan.accepted_operation && {
-            let operation = operation(&tx, previous.operation)?;
-            operation.source.is_operator()
-                && matches!(
-                    operation.action,
-                    OperationKind::Stop | OperationKind::Remove
-                )
-        } {
+        if previous.operation != plan.accepted_operation && workloads::manual_stop(&tx, &previous)?
+        {
             return Ok(false);
         }
 
-        let mut moved = None;
-        if let Some(node) = previous.worker {
-            let target = placement::admit_restart(&tx, &previous, candidates)?;
-            super::drain::admit(&tx, target)?;
-            super::failure::admit(&tx, target)?;
-            moved = (target != node).then_some(target);
-        }
-
-        super::request_in_transaction(
+        start_again(
             &tx,
-            instance,
+            &previous,
+            candidates,
             plan.start,
-            OperationKind::Start,
             Origin::Job {
                 previous: Some(&plan.previous),
             },
         )?;
-        if let Some(target) = moved {
-            super::dispatch::rehome(&tx, instance, target)?;
-        }
 
         let current = find_instance(&tx, instance)?;
         let mut next = run.clone();
         next.state = State::Preparing {
             attempt: current.attempt,
         };
-        save(&tx, &next)?;
+        update_run(&tx, &next)?;
         tx.commit()?;
         Ok(true)
     }

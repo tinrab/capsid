@@ -304,7 +304,7 @@ impl Coordinator {
                         || request.request_id != intent.request
                         || protocol::action_digest(&request.action)? != intent.action_digest
                         || intent.desired != Desired::Open
-                        || UnixMillis::now().reached(intent.expires_ms)
+                        || UnixMillis::now() >= intent.expires_at
                         || Self::fact(journal, &intent)?.terminated()
                     {
                         return Err(Error::denied(
@@ -396,7 +396,7 @@ impl Coordinator {
 
             let owner = self.owners.get(&intent.id);
             let closing = intent.desired == Desired::Closed
-                || UnixMillis::now().reached(intent.expires_ms)
+                || UnixMillis::now() >= intent.expires_at
                 || owner.is_none_or(Owner::closing)
                 || self.recovered.contains(&intent.id);
             if closing {
@@ -415,15 +415,12 @@ impl Coordinator {
             }
             if self.recovered.contains(&intent.id)
                 || intent.desired == Desired::Closed
-                || UnixMillis::now().reached(intent.expires_ms)
+                || UnixMillis::now() >= intent.expires_at
             {
                 // The durable launch marker is false. Refuse contradictory disk evidence.
                 for path in [
-                    worker.root.attempt(intent.id).into_path_buf(),
-                    worker
-                        .root
-                        .join("jails/firecracker")
-                        .join(intent.id.to_string()),
+                    worker.root.attempt(intent.id).to_path_buf(),
+                    worker.root.jail(intent.id),
                 ] {
                     if fs::symlink_metadata(path).ignore_not_found()?.is_some() {
                         return Err(Error::internal(

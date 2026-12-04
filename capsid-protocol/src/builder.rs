@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ContentDigest,
+    AttemptId, ContentDigest,
     image::{ImageDefaults, ImageFailure},
 };
 
@@ -26,7 +26,7 @@ pub const MAX_OUTPUT_BYTES: u64 = MAX_OUTPUT_MIB * 1024 * 1024;
 pub struct Resolution {
     pub version: u32,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub manifest: ContentDigest,
 
@@ -38,7 +38,7 @@ pub struct Resolution {
 pub struct Decision {
     pub version: u32,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub action: Action,
 }
@@ -74,7 +74,7 @@ pub struct Report {
 pub struct FailureReport {
     pub version: u32,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub failure: ImageFailure,
 }

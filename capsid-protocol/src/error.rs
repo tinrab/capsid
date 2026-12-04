@@ -33,4 +33,12 @@ pub enum Error {
     Receipt,
 }
 
+impl Error {
+    // Every failure but a refused handshake describes bad input from a peer or
+    // a caller; a guest that refuses a forward is an internal fault.
+    pub fn is_invalid_input(&self) -> bool {
+        !matches!(self, Self::Rejected)
+    }
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;

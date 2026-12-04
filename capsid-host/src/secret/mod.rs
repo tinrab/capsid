@@ -65,7 +65,7 @@ impl fmt::Debug for HostKey {
 }
 
 impl HostKey {
-    pub fn create(path: &Path) -> Result<()> {
+    pub fn generate(path: &Path) -> Result<()> {
         let (directory, name) = key_parent(path)?;
         let temporary = format!(".capsid-secret-key-{}.tmp", Uuid::new_v4());
         let mut file = File::from(openat(

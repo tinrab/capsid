@@ -1,11 +1,10 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{ProjectId, RequestId};
 use rusqlite::{
     Connection, OptionalExtension, ToSql, params,
     types::{ToSqlOutput, ValueRef},
 };
 use serde::{Serialize, de::DeserializeOwned};
-
-use capsid_database::{StoreError, records};
 
 const SELECT: &str = "SELECT project, record FROM requests WHERE kind=?1 AND request=?2";
 
@@ -99,7 +98,7 @@ pub(crate) fn get<T: DeserializeOwned>(
     project: Option<ProjectId>,
     kind: RequestKind,
     request: RequestId,
-) -> Result<Option<T>, StoreError> {
+) -> Result<Option<T>> {
     let row = connection
         .prepare_cached(SELECT)?
         .query_row(params![kind, request], |row| {
@@ -126,7 +125,7 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
     kind: RequestKind,
     request: RequestId,
     select: impl FnOnce(R) -> Option<T>,
-) -> Result<Option<T>, StoreError> {
+) -> Result<Option<T>> {
     match get(connection, project, kind, request)? {
         None => Ok(None),
         Some(receipt) => select(receipt).map(Some).ok_or_else(|| kind.reused()),
@@ -139,7 +138,7 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     kind: RequestKind,
     request: RequestId,
     receipt: &T,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     connection.prepare_cached(INSERT)?.execute(params![
         kind,
         request,
@@ -149,6 +148,6 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     Ok(())
 }
 
-pub(crate) fn count(connection: &Connection, kind: RequestKind) -> Result<u64, StoreError> {
+pub(crate) fn count(connection: &Connection, kind: RequestKind) -> Result<u64> {
     records::count(connection, COUNT, [kind])
 }

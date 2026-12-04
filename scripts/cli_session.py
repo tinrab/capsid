@@ -1,5 +1,6 @@
 """Reusable driver for real Capsid CLI and daemon acceptance tests."""
 
+import copy
 import http.client
 import json
 import os
@@ -10,13 +11,13 @@ import time
 
 
 class UnixHTTP(http.client.HTTPConnection):
-    def __init__(self, path):
-        super().__init__("capsid", timeout=5)
+    def __init__(self, path, timeout=5):
+        super().__init__("capsid", timeout=timeout)
         self.path = path
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(5)
+        self.sock.settimeout(self.timeout)
         self.sock.connect(str(self.path))
 
 
@@ -52,23 +53,38 @@ class CliSession:
         self.guest_assets = guest_assets
         self.cache_limit_mib = cache_limit_mib
         self.daemon_args = tuple(daemon_args)
+        self.credentials = None
         self.daemon = None
         self.daemon_logs = []
         self.daemon_startups = []
 
-    def command(self, *argv, expected=0, timeout=60):
-        return self.execute(*argv, expected=expected, timeout=timeout).stdout
+    def with_credentials(self, credentials):
+        """A view of this session whose commands authenticate with a credentials
+        file over the network API instead of the daemon socket."""
+        view = copy.copy(self)
+        view.credentials = credentials
+        view.environment = {**self.environment, "CAPSID_CREDENTIALS": str(credentials)}
+        return view
 
-    def json(self, *argv, expected=0, timeout=60):
+    def command(self, *argv, expected=0, timeout=60, input=None):
+        return self.execute(
+            *argv, expected=expected, timeout=timeout, input=input
+        ).stdout
+
+    def json(self, *argv, expected=0, timeout=60, input=None):
         """Runs a command with --json and parses its output."""
         return json.loads(
-            self.command("--json", *argv, expected=expected, timeout=timeout)
+            self.command(
+                "--json", *argv, expected=expected, timeout=timeout, input=input
+            )
         )
 
-    def execute(self, *argv, expected=0, timeout=60):
+    def execute(self, *argv, expected=0, timeout=60, input=None):
         """Retain both output streams when the diagnostic itself is under test."""
+        socket_argv = [] if self.credentials else ["--socket", str(self.socket_path)]
         result = subprocess.run(
-            [str(self.capsid), "--socket", str(self.socket_path), *map(str, argv)],
+            [str(self.capsid), *socket_argv, *map(str, argv)],
+            input=input,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -80,6 +96,35 @@ class CliSession:
                 f"capsid {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
             )
         return result
+
+    def refused(self, *argv, contains):
+        """Run a command that must fail with `contains` in its error output."""
+        result = self.execute(*argv, expected=None)
+        assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
+        assert contains in result.stderr, result.stderr
+        return result.stderr
+
+    def request(self, method, path, body=None, expected=200, timeout=5):
+        """Call the daemon API directly and return the decoded JSON reply.
+
+        `expected` is one status or a tuple of accepted statuses.
+        """
+        connection = UnixHTTP(self.socket_path, timeout)
+        try:
+            connection.request(
+                method,
+                path,
+                json.dumps(body) if body is not None else None,
+                {"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            data = response.read()
+            value = json.loads(data) if data else None
+            statuses = expected if isinstance(expected, tuple) else (expected,)
+            assert response.status in statuses, (response.status, value)
+            return value
+        finally:
+            connection.close()
 
     def initialize_cluster(self, endpoint):
         return self.json("cluster", "init", "--endpoint", endpoint)

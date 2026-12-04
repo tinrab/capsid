@@ -29,9 +29,9 @@ def restore(ledger):
             return state, start
 
 
-def run(ledger, step, steps, ttl_ms=30_000):
+def run(ledger, step, steps, ttl=30):
     """Hold the lease, resume, and perform `steps` more steps."""
-    ledger.acquire(ttl_ms)
+    ledger.acquire(ttl)
     state, next_index = restore(ledger)
     for _ in range(steps):
         result = step(state)
@@ -39,7 +39,7 @@ def run(ledger, step, steps, ttl_ms=30_000):
         state["steps"].append(result)
         if len(state["steps"]) % SNAPSHOT_EVERY == 0:
             ledger.snapshot(next_index - 1, state)
-        ledger.acquire(ttl_ms)
+        ledger.acquire(ttl)
     return state
 
 

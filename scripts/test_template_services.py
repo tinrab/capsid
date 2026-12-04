@@ -1,131 +1,41 @@
+#!/usr/bin/env python3
 """Run prepared Python services through local queue scaling, updates, and rollback."""
 
-import argparse
 import http.client
 import json
 import shutil
-import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import terminate_owned
+from acceptance_process import terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-from test_queue_autoscale import Coordinator
-from test_template_jobs import write_definition
-from test_templates import WHEEL_SHA256, Fixture, ResourceLimits, digest, terminal
+from prepared_queue import SERVER, TASK, PreparedQueue, definition
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
-SERVER = """import http.server, json, os, pathlib, sys
-sys.path.insert(0, '/work/deps')
-import six
-assert six.__version__ == '1.17.0'
-assert os.environ.get('SOURCE_TOKEN') is None
-assert os.environ['RUNTIME_SETTING'] == 'fresh'
-version = pathlib.Path('/work/project/version').read_text().strip()
-identity = pathlib.Path('/etc/machine-id').read_text().strip()
-boot = pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = json.dumps({'version': version, 'machine_id': identity, 'boot_id': boot,
-                           'dependency': six.__version__}).encode()
-        self.send_response(200)
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-server = http.server.HTTPServer(('0.0.0.0', 8080), Handler)
-if os.environ.get('FAIL_READY') != 'yes':
-    pathlib.Path('/tmp/ready').touch()
-server.serve_forever()
-"""
-TASK = """import json, os, pathlib, sys, time
-sys.path.insert(0, '/work/deps')
-import six
-identity = sys.argv[1]
-while not pathlib.Path('/tmp/release-' + identity).exists():
-    time.sleep(0.1)
-counter = pathlib.Path('/work/task-counter')
-count = int(counter.read_text()) + 1 if counter.exists() else 1
-counter.write_text(str(count))
-result = {'task': identity, 'count': count, 'dependency': six.__version__,
-          'machine_id': pathlib.Path('/etc/machine-id').read_text().strip(),
-          'version': pathlib.Path('/work/project/version').read_text().strip()}
-with pathlib.Path('/work/result-' + identity + '.json').open('w') as f:
-    json.dump(result, f); f.flush(); os.fsync(f.fileno())
-print(identity, flush=True)
-"""
-
-
-def definition(port, template="python-v1", *, fail_ready=False):
-    return {
-        "name": "workers",
-        "kind": "service",
-        "template": template,
-        "replicas": 1,
-        "egress": "none",
-        "restart": "never",
-        "argv": ["/usr/local/bin/python3", "/work/project/server.py"],
-        "published_ports": [f"{port}:8080"],
-        "environment": {
-            "RUNTIME_SETTING": "fresh",
-            "FAIL_READY": "yes" if fail_ready else "no",
-        },
-        "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
-        "readiness": {"kind": "file", "path": "/tmp/ready"},
-        "update": {
-            "ready_timeout_ms": 4000 if fail_ready else 60000,
-            "drain_timeout_ms": 1000,
-        },
-        "autoscale": {
-            "min_replicas": 1,
-            "max_replicas": 2,
-            "scale_up_window_ms": 1000,
-            "scale_down_window_ms": 4000,
-            "cooldown_ms": 1000,
-            "source": {
-                "kind": "queue",
-                "capacity_per_replica": 1,
-                "report_ttl_ms": 3000,
-                "idle_timeout_ms": 30000,
-            },
-        },
-    }
-
-
-class PreparedQueue(Coordinator):
-    def __init__(self, session, root):
-        super().__init__(session, root)
-        self.dispatched = []
-
-    def task_argv(self, identity):
-        self.dispatched.append(identity)
-        return ["/usr/local/bin/python3", "/work/project/task.py", identity]
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="ts", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="ts", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -138,34 +48,32 @@ def main():
     lab = Fixture(session)
     queue = PreparedQueue(session, root)
     checks, templates, results = [], [], []
-    report = {
-        "ok": False,
-        "root": str(root),
-        "checks": checks,
-        "templates": templates,
-        "task_results": results,
-        "driver_sha256": digest(Path(__file__)),
-        "assets_sha256": digest(args.assets),
-        "dependency_sha256": digest(args.wheel),
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        "helper_sha256": {
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        checks=checks,
+        templates=templates,
+        task_results=results,
+        assets_sha256=digest(args.assets),
+        dependency_sha256=digest(args.wheel),
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "test_templates.py",
-                "test_queue_autoscale.py",
-                "test_template_jobs.py",
+                "template_fixture.py",
+                "prepared_queue.py",
                 "cli_session.py",
                 "node_observer.py",
             )
         },
-    }
+    )
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
     port = unused_port()
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def wait(predicate, *, reports=False, timeout=60):
         def poll():
@@ -219,7 +127,7 @@ def main():
     def remove_service():
         value = queue.inspect()
         target = value["workload"]["id"]
-        session.command("workload", "rm", target, "--json")
+        session.command("--json", "workload", "rm", target)
         session.wait(
             lambda: (
                 lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
@@ -237,7 +145,7 @@ def main():
         if args.prepared:
             selection = ["--prepared", args.prepared.resolve()]
         else:
-            session.command("pull", args.image, "--json", timeout=300)
+            session.command("--json", "pull", args.image, timeout=300)
             session.wait(lambda: terminal(root, ["preparations"]), timeout=30)
             selection = [args.image, "--pull", "never"]
         session.command(
@@ -447,7 +355,7 @@ def main():
         check(
             "queue reports from the previous worker attempt are rejected after retained restart"
         )
-        session.command("template", "rm", templates[0]["id"], "--json")
+        session.command("--json", "template", "rm", templates[0]["id"])
         lab.request(
             "POST",
             "/v1/workloads",
@@ -460,13 +368,13 @@ def main():
             replay["workload"]["id"] == initial["workload"]["id"]
             and replay["source"] == initial["source"],
         )
-        session.command("scale", "workers", "--replicas", "2", "--json", timeout=90)
+        session.command("--json", "scale", "workers", "--replicas", "2", timeout=90)
         wait(lambda value: settled(value, 2, revision))
         check(
             "manual scale pauses automatic decisions",
             queue.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "image", "prune", "--all", timeout=120)
         check(
             "accepted service scales from a deleting template and retains dependencies through pruning"
         )
@@ -485,7 +393,7 @@ def main():
             ),
         )
         session.command(
-            "workload", "rollback", "workers", revision, "--json", timeout=120
+            "--json", "workload", "rollback", "workers", revision, timeout=120
         )
         restored = wait(lambda value: settled(value, 2, revision), timeout=120)
         report["rollback"] = restored
@@ -607,12 +515,12 @@ def main():
             and response()["version"] == "v2",
         )
         remove_service()
-        session.command("template", "rm", replacement["id"], "--json")
+        session.command("--json", "template", "rm", replacement["id"])
         session.wait(
             lambda: lab.template(replacement["id"])["state"]["kind"] == "deleted",
             timeout=40,
         )
-        session.command("template", "rm", templates[1]["id"], "--json")
+        session.command("--json", "template", "rm", templates[1]["id"])
         session.wait(
             lambda: lab.template(templates[1]["id"])["state"]["kind"] == "deleted",
             timeout=40,
@@ -620,13 +528,13 @@ def main():
         check(
             "workload removal and confirmed replica cleanup release retained template revisions"
         )
-        report["ok"] = True
+        report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
                 for value in lab.request("GET", "/v1/workloads"):
                     if value["state"]["kind"] != "removed":
-                        session.command("workload", "rm", value["id"], "--json")
+                        session.command("--json", "workload", "rm", value["id"])
                 session.wait(
                     lambda: not lab.request("GET", "/v1/workloads"), timeout=60
                 )
@@ -642,7 +550,6 @@ def main():
         forced, remaining = terminate_owned(identities)
         limits.stop()
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             all_processes_terminal=not remaining,
             forced_cleanup=forced,
@@ -650,11 +557,12 @@ def main():
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
             disk_free_bytes=shutil.disk_usage(REPO).free,
         )
-        report["ok"] = report["ok"] and not forced and not remaining and limits.valid()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if forced or remaining or not limits.valid():
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

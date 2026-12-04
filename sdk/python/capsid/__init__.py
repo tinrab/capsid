@@ -1,7 +1,8 @@
 """Capsid from Python: remote functions on the host, and the sandbox API inside a guest."""
 
-from capsid.app import App, Call, ClusterCall, Function, RemoteError
+from capsid.app import App
 from capsid.bundle import BundleError
+from capsid.function import Call, ClusterCall, Function
 from capsid.guest import (
     CapsidError,
     Child,
@@ -15,6 +16,7 @@ from capsid.guest import (
     spawn,
 )
 from capsid.host import Cli, CliError
+from capsid.remote import RemoteError
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 
 __all__ = [

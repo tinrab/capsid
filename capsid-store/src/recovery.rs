@@ -1,9 +1,8 @@
 use std::{fmt::Display, path::Path};
 
-use capsid_database::{StoreError, records, schema};
-use capsid_host::{FileKind, file_kind};
-use capsid_model::{Attempt, Instance, versions, volume::Volume, worker::WorkerRecord};
-use rusqlite::{Connection, OpenFlags};
+use capsid_database::{Result, StoreError, records, schema};
+use capsid_model::{Attempt, Instance, volume::Volume, worker::WorkerRecord};
+use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 
 use crate::ManagementLease;
@@ -29,22 +28,13 @@ pub struct OfflineDatabase {
 }
 
 impl OfflineDatabase {
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if file_kind(path)? != FileKind::Regular {
-            return Err(StoreError::authority(format!(
-                "recovery database is missing or not a regular file: {}",
+    pub fn open(path: &Path) -> Result<Self> {
+        let connection = schema::open_read_only(path)?.ok_or_else(|| {
+            StoreError::conflict(format!(
+                "recovery database is missing or uninitialized: {}",
                 path.display()
-            )));
-        }
-
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let version = schema::version(&connection)?;
-        if version != versions::STORE_SCHEMA {
-            return Err(StoreError::conflict(format!(
-                "unsupported recovery database schema {version}: {}",
-                path.display()
-            )));
-        }
+            ))
+        })?;
         Ok(Self { connection })
     }
 
@@ -52,34 +42,34 @@ impl OfflineDatabase {
         &self.connection
     }
 
-    pub fn attempt_history(&self) -> Result<Vec<Attempt>, StoreError> {
+    pub fn attempt_history(&self) -> Result<Vec<Attempt>> {
         self.keyed(ATTEMPT_HISTORY, |attempt: &Attempt| attempt.id)
     }
 
-    pub fn instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn instances(&self) -> Result<Vec<Instance>> {
         self.keyed(INSTANCES, |instance: &Instance| instance.id)
     }
 
-    pub fn remote_instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn remote_instances(&self) -> Result<Vec<Instance>> {
         self.keyed(REMOTE_INSTANCES, |instance: &Instance| instance.id)
     }
 
-    pub fn volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn volumes(&self) -> Result<Vec<Volume>> {
         self.keyed(VOLUMES, |volume: &Volume| volume.id)
     }
 
-    pub fn remote_management(&self) -> Result<Vec<ManagementLease>, StoreError> {
+    pub fn remote_management(&self) -> Result<Vec<ManagementLease>> {
         self.keyed(REMOTE_MANAGEMENT, |lease: &ManagementLease| lease.intent.id)
     }
 
-    pub fn worker_attempts(&self) -> Result<Vec<WorkerRecord>, StoreError> {
+    pub fn worker_attempts(&self) -> Result<Vec<WorkerRecord>> {
         self.keyed(WORKER_ATTEMPTS, |record: &WorkerRecord| record.attempt)
     }
 
     pub fn preparations<T: DeserializeOwned, K: Display>(
         &self,
         key: impl Fn(&T) -> K,
-    ) -> Result<Vec<T>, StoreError> {
+    ) -> Result<Vec<T>> {
         self.keyed(PREPARATIONS, key)
     }
 
@@ -87,7 +77,7 @@ impl OfflineDatabase {
         &self,
         sql: &str,
         key: impl Fn(&T) -> K,
-    ) -> Result<Vec<T>, StoreError> {
+    ) -> Result<Vec<T>> {
         let rows = self
             .connection
             .prepare(sql)?

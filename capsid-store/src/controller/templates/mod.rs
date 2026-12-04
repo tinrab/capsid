@@ -1,3 +1,4 @@
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
     TemplateId, WorkloadId,
@@ -10,17 +11,19 @@ use capsid_model::{
     },
     workload::AcquisitionState,
 };
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, Resource, StoreError, Target, find_instance,
+        ControllerStore, checkpoints,
+        instances::{find_instance, get_intent},
+        management, pools,
         projects::quota,
-        receipts::{self, RequestKind},
-        records, workloads,
+        workloads, workspaces,
     },
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
 
 const OPERATION_BUSY: &str = "
@@ -78,6 +81,8 @@ const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1
 const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
+const LAUNCH_REVISION: &str = "SELECT revision FROM workload_launches WHERE request = ?1";
+
 const LIVE_TEMPLATES: &str = "SELECT COUNT(*) FROM templates WHERE state <> 'deleted'";
 
 impl Named for Template {
@@ -106,11 +111,11 @@ enum Receipt {
     },
 }
 
-fn find_template(connection: &Connection, id: TemplateId) -> Result<Template, StoreError> {
+fn find_template(connection: &Connection, id: TemplateId) -> Result<Template> {
     named::find_id::<Template>(connection, &id)
 }
 
-fn save(connection: &Connection, record: &Template) -> Result<(), StoreError> {
+fn update_template(connection: &Connection, record: &Template) -> Result<()> {
     connection.execute(
         "UPDATE templates SET name = ?1, record = ?2, state = json_extract(?2, '$.state.kind')
         WHERE id = ?3",
@@ -127,14 +132,11 @@ fn save(connection: &Connection, record: &Template) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn operation_busy(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<bool, StoreError> {
+pub(crate) fn operation_busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, OPERATION_BUSY, [instance])
 }
 
-pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Result<(), StoreError> {
+pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Result<()> {
     if let RunSource::Template { template, spec, .. } = source {
         let record = find_template(connection, *template)?;
         if record.state != State::Ready || spec.image != record.image {
@@ -146,18 +148,18 @@ pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Resul
     Ok(())
 }
 
-fn reserved(connection: &Connection) -> Result<u64, StoreError> {
-    Ok(connection.query_row(RESERVED_BYTES, [], |row| row.get::<_, i64>(0))? as u64)
+fn reserved(connection: &Connection) -> Result<u64> {
+    records::unsigned(connection.query_row(RESERVED_BYTES, [], |row| row.get(0))?)
 }
 
-fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<RequestId>, StoreError> {
+fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<RequestId>> {
     records::values(connection, CONSUMERS, [template])
 }
 
 fn revision_consumers(
     connection: &Connection,
     template: TemplateId,
-) -> Result<Vec<RevisionConsumer>, StoreError> {
+) -> Result<Vec<RevisionConsumer>> {
     connection
         .prepare(REVISION_CONSUMERS)?
         .query_map([template], |row| {
@@ -175,7 +177,7 @@ fn revision_consumers(
         .collect()
 }
 
-fn validate_create_request(request: &CreateRequest) -> Result<(), StoreError> {
+fn validate_create_request(request: &CreateRequest) -> Result<()> {
     capsid_model::SELECTOR.validate(&request.instance)?;
     if let Some(name) = &request.name {
         capsid_model::NAME.validate(name)?;
@@ -195,21 +197,18 @@ fn validate_create_request(request: &CreateRequest) -> Result<(), StoreError> {
 }
 
 // The captures a worker runs for a stopped instance it ran.
-pub(crate) fn worker_work(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<Vec<Template>, StoreError> {
+pub(crate) fn worker_work(connection: &Connection, instance: InstanceId) -> Result<Vec<Template>> {
     records::list(connection, WORKER_CAPTURES, [instance])
 }
 
-fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+fn check_source(connection: &Connection, instance: &Instance) -> Result<()> {
     validate_source(&instance.spec)?;
     if instance.desired != DesiredState::Stopped
         || !matches!(instance.observed, ObservedState::Stopped { .. })
         || instance.job_group.is_some()
         || instance.publisher.is_some()
         || !instance.startup_workspaces.is_empty()
-        || super::workspaces::protects_instance(connection, instance.id)?
+        || workspaces::protects_instance(connection, instance.id)?
         || workloads::owner(connection, instance.id)?.is_some()
     {
         return Err(StoreError::conflict(
@@ -218,8 +217,8 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<(), Stor
     }
 
     if operation_busy(connection, instance.id)?
-        || super::checkpoints::operation_busy(connection, instance.id)?
-        || super::management::busy(connection, instance.id)?
+        || checkpoints::operation_busy(connection, instance.id)?
+        || management::busy(connection, instance.id)?
     {
         return Err(StoreError::conflict(
             "template source is owned by another lifecycle or file-management operation",
@@ -228,7 +227,7 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<(), Stor
     Ok(())
 }
 
-fn check_capacity(connection: &Connection, reservation: u64) -> Result<(), StoreError> {
+fn check_capacity(connection: &Connection, reservation: u64) -> Result<()> {
     let count = records::count(connection, LIVE_TEMPLATES, [])?;
     let requests = receipts::count(connection, RequestKind::Template)?;
     if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
@@ -278,7 +277,7 @@ fn new_template(
 }
 
 impl ControllerStore {
-    pub fn list_templates(&self) -> Result<Vec<Template>, StoreError> {
+    pub fn list_templates(&self) -> Result<Vec<Template>> {
         records::list(
             &self.connection,
             "SELECT record FROM templates WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
@@ -286,15 +285,12 @@ impl ControllerStore {
         )
     }
 
-    pub fn list_template_operations(&self) -> Result<Vec<Template>, StoreError> {
+    pub fn list_template_operations(&self) -> Result<Vec<Template>> {
         records::list(&self.connection, OPERATIONS, [])
     }
 
     // A template of the project, or one `default` shares with every project.
-    pub fn find_template(
-        &self,
-        target: impl Into<Target<TemplateId>>,
-    ) -> Result<Template, StoreError> {
+    pub fn find_template(&self, target: impl Into<Target<TemplateId>>) -> Result<Template> {
         let target = target.into();
         match named::find_named(&self.connection, self.scope, target.clone()) {
             Err(StoreError::NotFound { .. }) if self.scope.is_some() => {
@@ -314,22 +310,24 @@ impl ControllerStore {
     }
 
     // Shares a template of `default` with every project, or stops sharing it.
-    pub fn share_template(&mut self, target: &str, shared: bool) -> Result<Template, StoreError> {
+    pub fn share_template(
+        &mut self,
+        target: impl Into<Target<TemplateId>>,
+        shared: bool,
+    ) -> Result<Template> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut record: Template = named::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
+        let mut record: Template = named::find_named(&tx, Some(ProjectId::DEFAULT), &target)?;
         if record.shared != shared {
             record.shared = shared;
-            save(&tx, &record)?;
+            update_template(&tx, &record)?;
         }
 
         tx.commit()?;
         Ok(record)
     }
 
-    pub fn inspect_template(
-        &self,
-        target: impl Into<Target<TemplateId>>,
-    ) -> Result<Inspection, StoreError> {
+    pub fn inspect_template(&self, target: impl Into<Target<TemplateId>>) -> Result<Inspection> {
         let record = self.find_template(target)?;
         let tx = self.connection.snapshot()?;
         let revision_consumers = revision_consumers(&tx, record.id)?;
@@ -340,7 +338,7 @@ impl ControllerStore {
         workload_consumers.sort_unstable();
         workload_consumers.dedup();
         Ok(Inspection {
-            pool_consumers: super::pools::template_consumers(&tx, record.id)?,
+            pool_consumers: pools::template_consumers(&tx, record.id)?,
             consumers: consumers(&tx, record.id)?,
             workload_consumers,
             revision_consumers,
@@ -350,14 +348,11 @@ impl ControllerStore {
         })
     }
 
-    pub fn template_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
+    pub fn template_busy(&self, instance: InstanceId) -> Result<bool> {
         operation_busy(&self.connection, instance)
     }
 
-    pub fn replay_create_template(
-        &self,
-        request: &CreateRequest,
-    ) -> Result<Option<Template>, StoreError> {
+    pub fn replay_create_template(&self, request: &CreateRequest) -> Result<Option<Template>> {
         receipts::replay(
             &self.connection,
             self.scope,
@@ -380,7 +375,8 @@ impl ControllerStore {
         &mut self,
         request: &CreateRequest,
         reservation: u64,
-    ) -> Result<Template, StoreError> {
+    ) -> Result<Template> {
+        let project = self.project();
         if let Some(record) = self.replay_create_template(request)? {
             return Ok(record);
         }
@@ -388,11 +384,7 @@ impl ControllerStore {
         validate_create_request(request)?;
         let tx = self.connection.write()?;
         if let Some(name) = &request.name
-            && records::exists(
-                &tx,
-                NAME_IN_USE,
-                params![name, self.scope.unwrap_or(ProjectId::DEFAULT)],
-            )?
+            && records::exists(&tx, NAME_IN_USE, params![name, project])?
         {
             return Err(StoreError::conflict("template name is already in use"));
         }
@@ -435,9 +427,10 @@ impl ControllerStore {
 
     pub fn remove_template(
         &mut self,
-        target: &str,
+        target: impl Into<Target<TemplateId>>,
         request: RequestId,
-    ) -> Result<Template, StoreError> {
+    ) -> Result<Template> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -445,9 +438,7 @@ impl ControllerStore {
             RequestKind::Template,
             request,
             |old: Receipt| match old {
-                Receipt::Remove { selector, template }
-                    if target == selector || target == template.to_string() =>
-                {
+                Receipt::Remove { selector, template } if target.matches(&template, &selector) => {
                     Some(template)
                 }
                 _ => None,
@@ -457,7 +448,7 @@ impl ControllerStore {
             return find_template(&tx, template);
         }
 
-        let mut record: Template = named::find_named(&tx, self.scope, target)?;
+        let mut record: Template = named::find_named(&tx, self.scope, &target)?;
         if record.deletion_request.is_some() {
             return Err(StoreError::conflict(
                 "template deletion already accepted; retry its retained deletion request ID",
@@ -466,14 +457,14 @@ impl ControllerStore {
 
         record.state = State::Deleting;
         record.deletion_request = Some(request);
-        save(&tx, &record)?;
+        update_template(&tx, &record)?;
         receipts::insert(
             &tx,
             self.scope,
             RequestKind::Template,
             request,
             &Receipt::Remove {
-                selector: target.into(),
+                selector: target.to_string(),
                 template: record.id,
             },
         )?;
@@ -481,11 +472,7 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn observe_template(
-        &mut self,
-        expected: &Template,
-        next: &Template,
-    ) -> Result<bool, StoreError> {
+    pub fn observe_template(&mut self, expected: &Template, next: &Template) -> Result<bool> {
         let tx = self.connection.write()?;
         if find_template(&tx, expected.id)? != *expected {
             return Ok(false);
@@ -501,37 +488,28 @@ impl ControllerStore {
             ));
         }
 
-        save(&tx, next)?;
+        update_template(&tx, next)?;
         tx.commit()?;
         Ok(true)
     }
 
-    pub fn get_template_launch_source(
-        &self,
-        instance: InstanceId,
-    ) -> Result<Option<TemplateId>, StoreError> {
+    pub fn get_template_launch_source(&self, instance: InstanceId) -> Result<Option<TemplateId>> {
         let instance = find_instance(&self.connection, instance)?;
         let request: RequestId = self.connection.query_row(
             "SELECT creation_request FROM instances WHERE id = ?1",
             [instance.id],
             |row| row.get(0),
         )?;
-        if let Some(intent) = super::find_intent(&self.connection, request)? {
+        if let Some(intent) = get_intent(&self.connection, request)? {
             return Ok(match intent.source {
                 RunSource::Template { template, .. } => Some(template),
                 _ => None,
             });
         }
 
-        let revision: Option<RevisionId> = self
-            .connection
-            .query_row(
-                "SELECT revision FROM workload_launches WHERE request = ?1",
-                [request],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(revision) = revision else {
+        let Some(revision) =
+            records::value::<RevisionId>(&self.connection, LAUNCH_REVISION, [request])?
+        else {
             return Ok(None);
         };
         let source = self.find_revision_source(revision)?;

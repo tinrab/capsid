@@ -87,10 +87,7 @@ impl Delegations {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use capsid_model::{
-        NodeId,
-        access::{Principal, TokenId},
-    };
+    use capsid_model::{NodeId, TokenId, access::Principal};
     use capsid_p2p::PeerId;
 
     use super::{Delegations, LIFETIME};

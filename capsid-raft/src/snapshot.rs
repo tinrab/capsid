@@ -10,9 +10,9 @@ use std::{
 use openraft::SnapshotMeta;
 use tokio::io::AsyncWriteExt;
 
-use crate::{BasicNode, Error, NodeId, Result};
+use crate::{BasicNode, Error, MemberId, Result, lock};
 
-type Meta = SnapshotMeta<NodeId, BasicNode>;
+type Meta = SnapshotMeta<MemberId, BasicNode>;
 
 const MAX_META_BYTES: u32 = 16 * 1024 * 1024;
 
@@ -81,11 +81,7 @@ impl Files {
             .write(true)
             .create_new(true)
             .open(&partial)?;
-        let previous = self
-            .receiving
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(partial);
+        let previous = lock(&self.receiving).replace(partial);
         if let Some(previous) = previous {
             let _ = fs::remove_file(previous);
         }
@@ -96,10 +92,7 @@ impl Files {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
         let file = file.into_std().await;
-        let partial = self
-            .receiving
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let partial = lock(&self.receiving)
             .take()
             .ok_or(Error::InvalidSnapshot("no snapshot is being received"))?;
         let result = (|| {

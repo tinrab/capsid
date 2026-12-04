@@ -1,6 +1,6 @@
+#!/usr/bin/env python3
 """Run a prepared HTTP API through bounded activation, scaling, draining and recovery."""
 
-import argparse
 import concurrent.futures
 import copy
 import http.client
@@ -9,20 +9,21 @@ import os
 import shutil
 import signal
 import socket
-import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process, terminate_owned
+from acceptance_process import process, terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
-from test_template_jobs import write_definition
-from test_templates import WHEEL_SHA256, Fixture, ResourceLimits, digest, terminal
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -78,24 +79,19 @@ server.serve_forever()
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-    root = Path(tempfile.mkdtemp(prefix="ha", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="ha", default_dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     session = CliSession(
         args.capsid.resolve(),
@@ -113,38 +109,36 @@ def main():
     capacity = root / "faults/service_capacity_busy"
     draining = root / "faults/scale_draining"
     checks, results, transitions, wake_timings = [], [], [], []
-    report = {
-        "ok": False,
-        "root": str(root),
-        "checks": checks,
-        "results": results,
-        "transitions": transitions,
-        "wake_timings": wake_timings,
-        "timing_note": "Readiness is observed through the control API at 50 ms intervals; API observations can lag a completed small response. Response completion uses the client body-read timestamp.",
-        "faults": args.faults,
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        "driver_sha256": digest(Path(__file__)),
-        "assets_sha256": digest(args.assets),
-        "dependency_sha256": digest(args.wheel),
-        "helper_sha256": {
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        checks=checks,
+        results=results,
+        transitions=transitions,
+        wake_timings=wake_timings,
+        timing_note="Readiness is observed through the control API at 50 ms intervals; API observations can lag a completed small response. Response completion uses the client body-read timestamp.",
+        faults=args.faults,
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        assets_sha256=digest(args.assets),
+        dependency_sha256=digest(args.wheel),
+        helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "test_templates.py",
-                "test_template_jobs.py",
+                "template_fixture.py",
                 "cli_session.py",
                 "node_observer.py",
                 "acceptance_process.py",
                 "acceptance_http.py",
                 "registry_fixture.py",
-                "smoke.py",
+                "host_prerequisites.py",
             )
         },
-    }
+    )
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def inspect():
         value = lab.request("GET", "/v1/workloads/api")
@@ -322,7 +316,7 @@ def main():
         return session.json("deploy", path, "--detach")
 
     def remove(target):
-        session.command("workload", "rm", target, "--json", timeout=90)
+        session.command("--json", "workload", "rm", target, timeout=90)
         session.wait(
             lambda: (
                 lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
@@ -612,8 +606,8 @@ def main():
         updated_spec["environment"]["APP_REVISION"] = "v2"
         updated = deploy(updated_spec)
         assert updated["workload"]["desired_replicas"] == 0 and no_vms()
-        session.command("template", "rm", template["id"], "--json")
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "template", "rm", template["id"])
+        session.command("--json", "image", "prune", "--all", timeout=120)
         report["sleeping_owners"] = lab.template(template["id"])
         second = completed(pool.submit(request, "/second"))
         report["second_response_seconds"] = next(
@@ -635,16 +629,16 @@ def main():
         )
         assert [entry["replicas"] for entry in transitions][:6] == [0, 1, 2, 1, 0, 1]
         wait(asleep)
-        session.command("scale", "api", "--replicas", 0, "--json")
+        session.command("--json", "scale", "api", "--replicas", 0)
         wait(lambda value: not metrics(value)["accepting"])
         status, _ = request("/paused")
         check(
             "manual zero returns unavailable and cannot be resumed by traffic",
             status == 503 and no_vms(),
         )
-        session.command("workload", "rollback", "api", original_revision, "--json")
+        session.command("--json", "workload", "rollback", "api", original_revision)
         assert inspect()["workload"]["desired_replicas"] == 0
-        session.command("workload", "autoscale", "resume", "api", "--json")
+        session.command("--json", "workload", "autoscale", "resume", "api")
         wait(lambda value: metrics(value)["accepting"])
         resumed = completed(pool.submit(request, "/resumed"))
         check(
@@ -769,7 +763,7 @@ def main():
         assert status == 200 and body == b"image-http"
         image_first = inspect()
         wait(asleep)
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "image", "prune", "--all", timeout=120)
         status, body = request("/")
         assert status == 200 and body == b"image-http"
         image_second = inspect()
@@ -789,7 +783,7 @@ def main():
             "all HTTP source types finish without retaining application VMMs",
             terminal(root),
         )
-        report["ok"] = True
+        report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
@@ -797,11 +791,11 @@ def main():
                 draining.unlink(missing_ok=True)
                 for workload in lab.request("GET", "/v1/workloads"):
                     session.command(
-                        "workload", "rm", workload["id"], "--json", timeout=90
+                        "--json", "workload", "rm", workload["id"], timeout=90
                     )
                 for template in session.json("template", "ls"):
                     if template["deletion_request"] is None:
-                        session.command("template", "rm", template["id"], "--json")
+                        session.command("--json", "template", "rm", template["id"])
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=45)
@@ -816,7 +810,6 @@ def main():
         pool.shutdown(wait=True, cancel_futures=True)
         limits.stop()
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             forced_cleanup=forced,
             all_processes_terminal=not remaining,
@@ -824,17 +817,12 @@ def main():
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
             disk_free_bytes=shutil.disk_usage(REPO).free,
         )
-        report["ok"] = (
-            report["ok"]
-            and not forced
-            and not remaining
-            and limits.valid()
-            and "cleanup_error" not in report
-        )
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if forced or remaining or not limits.valid() or "cleanup_error" in report:
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

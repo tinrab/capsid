@@ -168,7 +168,7 @@ fn check(
         ));
     }
 
-    let remaining = now.until(dial.expires_ms);
+    let remaining = dial.expires_ms.saturating_sub(now.as_ms());
     if remaining == 0 || remaining > PLAN_MS {
         return Err(Error::denied("private connection authorization expired"));
     }

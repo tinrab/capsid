@@ -6,10 +6,10 @@ use syn::{
 };
 
 use super::{
-    super::{context::Context, diagnostic::Diagnostic},
     error_support::{format_macro, unwrapped},
     path_name,
 };
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn lazy_method(eager: &str) -> Option<&'static str> {
     match eager {

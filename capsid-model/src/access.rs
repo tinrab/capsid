@@ -1,10 +1,10 @@
 use std::{fmt, str::FromStr};
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    InstanceId, NAME, ProjectId, RequestId,
+    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -19,27 +19,12 @@ pub const MAX_TOKENS: u64 = 4096;
 
 pub const TOKEN_SECRET_BYTES: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Viewer,
-    Member,
-    Admin,
-}
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Viewer => "viewer",
-            Self::Member => "member",
-            Self::Admin => "admin",
-        }
-    }
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Role {
+        Viewer = "viewer",
+        Member = "member",
+        Admin = "admin",
     }
 }
 
@@ -47,12 +32,7 @@ impl FromStr for Role {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "viewer" => Ok(Self::Viewer),
-            "member" => Ok(Self::Member),
-            "admin" => Ok(Self::Admin),
-            _ => Err(Error::invalid("a role is viewer, member, or admin")),
-        }
+        Self::from_name(value).ok_or_else(|| Error::invalid("a role is viewer, member, or admin"))
     }
 }
 
@@ -119,57 +99,6 @@ impl Grant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct TokenId(Uuid);
-
-impl TokenId {
-    #[expect(
-        clippy::new_without_default,
-        reason = "a default would be a fresh random ID, which reads like a neutral value"
-    )]
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    pub fn simple(&self) -> String {
-        self.0.simple().to_string()
-    }
-}
-
-impl fmt::Display for TokenId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for TokenId {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Uuid::parse_str(value)
-            .map(Self)
-            .map_err(|_| Error::invalid("invalid token ID"))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::ToSql for TokenId {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::from(self.to_string()))
-    }
-}
-
-#[cfg(feature = "sql")]
-impl rusqlite::types::FromSql for TokenId {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        value
-            .as_str()?
-            .parse()
-            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-    }
-}
-
 // The bearer form `capsid_<id>_<secret>` split into its parts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Bearer {
@@ -192,7 +121,7 @@ impl Bearer {
         let invalid = || Error::denied("invalid or expired token");
         let rest = value.strip_prefix(TOKEN_PREFIX).ok_or_else(invalid)?;
         let (id, secret) = rest.split_once('_').ok_or_else(invalid)?;
-        let id = Uuid::try_parse(id).map(TokenId).map_err(|_| invalid())?;
+        let id = id.parse::<TokenId>().map_err(|_| invalid())?;
         if secret.is_empty()
             || secret.len() > 128
             || !secret
@@ -320,7 +249,7 @@ pub struct Whoami {
     pub expires_at: Option<UnixMillis>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub controller: Option<crate::NodeId>,
+    pub controller: Option<NodeId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api_endpoints: Vec<ApiEndpoint>,
@@ -329,7 +258,7 @@ pub struct Whoami {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiEndpoint {
-    pub node: crate::NodeId,
+    pub node: NodeId,
 
     pub address: String,
 }

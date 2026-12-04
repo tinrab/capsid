@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-const MAX_REFERENCE_BYTES: usize = 512;
+pub(crate) const MAX_REFERENCE_BYTES: usize = 512;
 
 const DOCKER_HUB: &str = "docker.io";
 

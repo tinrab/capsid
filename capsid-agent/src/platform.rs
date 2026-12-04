@@ -1,8 +1,24 @@
-use std::{ffi::CStr, fs, path::Path, sync::OnceLock};
+use std::{
+    ffi::{CStr, OsStr},
+    fs,
+    os::unix::ffi::OsStrExt as _,
+    path::Path,
+    sync::OnceLock,
+};
 
 use capsid_guest::{Error, Result};
 use capsid_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
 use nix::sys::reboot::{RebootMode, reboot};
+
+// Agent state on the private disk, outside the application's view. A fresh
+// template clone discards both.
+pub(crate) const COPY_STATE: &str = ".capsid-copy";
+
+pub(crate) const IDENTITY_STATE: &str = ".capsid-identity";
+
+const VM_APPLICATION_ROOT: &CStr = c"/run/app";
+
+const CONTAINER_APPLICATION_ROOT: &CStr = c"/";
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
@@ -34,7 +50,7 @@ pub(crate) fn current() -> Platform {
 }
 
 pub(crate) fn application_root() -> &'static Path {
-    Path::new(application_root_c().to_str().unwrap_or("/"))
+    Path::new(OsStr::from_bytes(application_root_c().to_bytes()))
 }
 
 pub(crate) fn data_root() -> &'static Path {
@@ -46,8 +62,8 @@ pub(crate) fn data_root() -> &'static Path {
 
 pub(crate) fn application_root_c() -> &'static CStr {
     match current() {
-        Platform::Vm => c"/run/app",
-        Platform::Container => c"/",
+        Platform::Vm => VM_APPLICATION_ROOT,
+        Platform::Container => CONTAINER_APPLICATION_ROOT,
     }
 }
 

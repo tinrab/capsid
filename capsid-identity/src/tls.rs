@@ -8,12 +8,14 @@ use rcgen::{
 use rustls::{ClientConfig, ServerConfig, crypto::aws_lc_rs, server::WebPkiClientVerifier};
 
 use crate::{
-    authority::{certificate_time, issuer},
+    authority::{CLOCK_SKEW, certificate_time, issuer},
     cluster::{Identity, Info},
     error::Result,
     names::controller_name,
     pem::{certificates, key, roots},
 };
+
+const SERVER_TTL: time::Duration = time::Duration::days(90);
 
 #[derive(Clone, Copy)]
 pub struct Credentials<'a> {
@@ -54,8 +56,8 @@ pub fn server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> 
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let current = certificate_time(current)?;
-    params.not_before = current - time::Duration::minutes(5);
-    params.not_after = current + time::Duration::days(90);
+    params.not_before = current - CLOCK_SKEW;
+    params.not_after = current + SERVER_TTL;
     let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
     let verifier = WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots(&identity.info.ca_certificate)?),
@@ -90,8 +92,8 @@ pub fn api_server(identity: &Identity, current: UnixMillis) -> Result<ServerConf
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let current = certificate_time(current)?;
-    params.not_before = current - time::Duration::minutes(5);
-    params.not_after = current + time::Duration::days(90);
+    params.not_before = current - CLOCK_SKEW;
+    params.not_after = current + SERVER_TTL;
     let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
     let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()?

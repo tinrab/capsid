@@ -9,7 +9,7 @@ use std::{
             net::{UnixListener, UnixStream},
         },
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -18,6 +18,8 @@ use capsid_relay::Handshake;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
+
+use crate::files::IgnoreNotFound;
 
 #[derive(Debug, Clone)]
 pub enum Transport {
@@ -41,7 +43,7 @@ impl Transport {
             }
             Self::Unix(directory) => {
                 let path = guest_socket(directory, port);
-                remove_stale(&path)?;
+                fs::remove_file(&path).ignore_not_found()?;
                 let listener = UnixListener::bind(&path)?;
                 // The host connects as its own user; its private channel
                 // directory, not the socket mode, keeps other host users out.
@@ -65,13 +67,6 @@ impl Transport {
                 directory, port,
             ))?)),
         }
-    }
-}
-
-fn remove_stale(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
     }
 }
 

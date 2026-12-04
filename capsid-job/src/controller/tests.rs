@@ -10,7 +10,7 @@ use capsid_model::{
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
-use capsid_store::{NewInstance, Placement, controller::failure::WorkerPresence};
+use capsid_store::{NewInstance, Placement, WorkerPresence};
 
 use super::*;
 

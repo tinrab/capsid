@@ -1,15 +1,12 @@
 use capsid_authority::Transaction;
+use capsid_database::{Result, records};
 use capsid_model::{
     InstanceId, ReplicaId, RevisionId,
     workload::{Replica, State, UpdatePhase, Workload},
 };
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use crate::controller::{
-    ledgers::{events_name, record_event},
-    workloads::StoreError,
-};
+use crate::controller::ledgers::{events_name, record_event};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";
@@ -97,15 +94,8 @@ fn rollout_phase(replica: &Replica) -> Option<(RevisionId, Phase)> {
         .map(|rollout| (rollout.selection.revision, Phase::from(&rollout.phase)))
 }
 
-pub(crate) fn record_changes(
-    tx: &Transaction<'_>,
-    old: &Workload,
-    new: &Workload,
-) -> Result<(), StoreError> {
-    let enabled: Option<bool> = tx
-        .query_row(EVENTS_ENABLED, [new.revision], |row| row.get(0))
-        .optional()?
-        .flatten();
+pub(crate) fn record_changes(tx: &Transaction<'_>, old: &Workload, new: &Workload) -> Result<()> {
+    let enabled = records::value::<Option<bool>>(tx, EVENTS_ENABLED, [new.revision])?.flatten();
     if enabled != Some(true) {
         return Ok(());
     }

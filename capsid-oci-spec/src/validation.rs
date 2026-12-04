@@ -1,7 +1,7 @@
-#[cfg(any(feature = "image", feature = "distribution"))]
-use crate::{Extensions, ValidationKind};
 use std::collections::BTreeMap;
 
+#[cfg(any(feature = "image", feature = "distribution"))]
+use crate::{Extensions, ValidationKind};
 use crate::{Validate, ValidationError};
 
 #[cfg(any(feature = "image", feature = "distribution"))]

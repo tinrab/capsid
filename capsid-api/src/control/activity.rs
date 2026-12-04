@@ -4,7 +4,7 @@ use capsid_model::{
     access::{Grant, Role},
     activity::{DEFAULT_LIMIT, Entry, MAX_LIMIT, Query},
 };
-use capsid_store::controller::activity::Filter;
+use capsid_store::Filter;
 
 use crate::tokens::Caller;
 
@@ -55,8 +55,8 @@ impl Request for List {
 #[cfg(test)]
 mod tests {
     use capsid_model::{
-        ProjectId, RequestId,
-        access::{Grant, Principal, Role, TokenId},
+        ProjectId, RequestId, TokenId,
+        access::{Grant, Principal, Role},
         activity::{Entry, Query},
         project::{CreateRequest, Quota},
         time::UnixMillis,

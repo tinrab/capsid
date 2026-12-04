@@ -13,7 +13,7 @@ use std::{
 
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    AttemptId, ErrorReport, ExitOutcome, WorkspaceGrantId, path,
+    AttemptId, ExitOutcome, WorkspaceGrantId, path,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -26,7 +26,7 @@ use nix::{
 
 pub(crate) use client::{ClientArguments, run as run_client};
 
-use crate::identity::Identity;
+use crate::{identity::Identity, process::child_pid};
 
 const AGENT: &str = "/sbin/capsid-agent";
 
@@ -102,7 +102,10 @@ pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
     match cleanup(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("workspace cleanup failed: {}", error.report());
+            eprintln!(
+                "workspace cleanup failed: {}",
+                capsid_guest::diagnostic(&error)
+            );
             match error {
                 Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
                     ExitCode::from(CLEANUP_BUSY)
@@ -232,7 +235,10 @@ impl Mounts {
         let target = self.tree.target(&binding.target)?;
         let staging = Path::new(SESSIONS).join(binding.grant.to_string());
         fs::create_dir(&staging)?;
-        let spawned = spawn_client(&binding, attempt, identity);
+        // The agent's one waitpid(-1) loop owns all guest child exits.
+        let spawned = spawn_client(&binding, attempt, identity)
+            .map_err(Error::from)
+            .and_then(|child| child_pid(&child));
         let mut entry = Entry {
             status: MountStatus {
                 binding,
@@ -250,11 +256,9 @@ impl Mounts {
             cleaned: false,
         };
         match spawned {
-            Ok(child) => {
-                entry.pid = Some(Pid::from_raw(child.id() as i32));
+            Ok(pid) => {
+                entry.pid = Some(pid);
                 entry.group = entry.pid;
-                // The agent's one waitpid(-1) loop owns all guest child exits.
-                drop(child);
             }
             Err(error) => entry.fail(error),
         }
@@ -489,7 +493,7 @@ impl Entry {
                 .process_group(0)
                 .spawn()?;
             self.cleanup = Some(Cleanup {
-                pid: Pid::from_raw(child.id() as i32),
+                pid: child_pid(&child)?,
                 deadline: Instant::now() + CLEANUP_TIMEOUT,
             });
             drop(child);

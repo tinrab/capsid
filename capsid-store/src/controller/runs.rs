@@ -1,6 +1,7 @@
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
-    ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation,
+    NodeId, ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
     ProjectId, RequestId, RunSpec, StartupStage,
     api::Creation,
     execution::ACTIVE_CAPACITY,
@@ -8,16 +9,19 @@ use capsid_model::{
     run::{RunIntent, RunSource, RunStage},
 };
 use capsid_placement::Candidate;
-use rusqlite::{Connection, OptionalExtension, params};
-use uuid::Uuid;
+use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
-    StoreError, bundles, checkpoints, drain, egress, failure, find_creation, find_instance,
-    find_intent, insert_instance, insert_operation, job_groups, ledgers, placement, pools,
-    private_network,
+    ControllerStore, bundles, checkpoints, egress,
+    instances::{
+        CreationLookup, INSTANCE_BY_CREATION, find_instance, find_operation_for_request,
+        get_creation, get_intent, insert_instance, insert_operation, update_instance,
+        update_intent,
+    },
+    job_groups, ledgers, placement, pools, private_network,
     projects::{policy, quota},
-    put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
+    templates,
+    volumes::{resolve_mounts, validate_placed_mounts},
     workloads, workspaces,
 };
 
@@ -32,7 +36,7 @@ pub struct NewInstance<'a> {
 
     pub placement: Placement<'a>,
 
-    pub fork: Option<Uuid>,
+    pub fork: Option<CheckpointId>,
 
     // The instance a relocation replaces; the new instance takes its name.
     pub replaces: Option<InstanceId>,
@@ -63,7 +67,7 @@ impl<'a> NewInstance<'a> {
         self
     }
 
-    pub fn fork(mut self, checkpoint: Uuid) -> Self {
+    pub fn fork(mut self, checkpoint: CheckpointId) -> Self {
         self.fork = Some(checkpoint);
         self
     }
@@ -124,6 +128,16 @@ impl Placement<'_> {
     }
 }
 
+const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
+
+const LAUNCH_PROJECT: &str = "SELECT w.project FROM workload_launches l
+    JOIN workloads w ON w.id = l.workload WHERE l.request = ?1";
+
+const POOL_PROJECT: &str = "SELECT p.project FROM pool_members m
+    JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
+
+const RUN_NAME_OWNER: &str = "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2";
+
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
 const NAME_IN_USE: &str = "
@@ -141,21 +155,24 @@ const LOCAL_INSTANCES: &str = "
     )";
 
 impl ControllerStore {
-    pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
-        Ok(find_intent(&self.connection, request)?.filter(|intent| self.sees(intent.project)))
+    pub fn has_local_instances(&self) -> Result<bool> {
+        records::exists(&self.connection, LOCAL_INSTANCES, [])
     }
 
-    pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
+    pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>> {
+        Ok(get_intent(&self.connection, request)?.filter(|intent| self.sees(intent.project)))
+    }
+
+    pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>> {
         let tx = self.connection.snapshot()?;
         let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])?
             .filter(|instance| self.sees(instance.project))
         else {
             return Ok(None);
         };
-        let operation: String = tx.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
         Ok(Some(Creation {
             instance,
-            operation: records::decode(&operation)?,
+            operation: find_operation_for_request(&tx, request)?,
         }))
     }
 
@@ -164,7 +181,7 @@ impl ControllerStore {
         request: RequestId,
         run: RunSpec,
         source: RunSource,
-    ) -> Result<RunIntent, StoreError> {
+    ) -> Result<RunIntent> {
         self.begin_run_on(request, run, source, None)
     }
 
@@ -174,10 +191,10 @@ impl ControllerStore {
         run: RunSpec,
         source: RunSource,
         worker: Option<NodeId>,
-    ) -> Result<RunIntent, StoreError> {
+    ) -> Result<RunIntent> {
         let project = self.project();
         let tx = self.connection.write()?;
-        if let Some(old) = find_intent(&tx, request)? {
+        if let Some(old) = get_intent(&tx, request)? {
             if old.project != project {
                 return Err(StoreError::conflict(
                     "request ID was already used with different creation input",
@@ -207,8 +224,7 @@ impl ControllerStore {
         }
 
         if let Some(node) = worker {
-            drain::admit(&tx, node)?;
-            failure::admit(&tx, node)?;
+            placement::admit_node(&tx, node)?;
         }
 
         if records::exists(&tx, OPERATION_EXISTS, [request])? {
@@ -253,7 +269,7 @@ impl ControllerStore {
         Ok(intent)
     }
 
-    pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
+    pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>> {
         records::list(
             &self.connection,
             "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
@@ -266,9 +282,9 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         state: capsid_model::run::State,
-    ) -> Result<RunIntent, StoreError> {
+    ) -> Result<RunIntent> {
         let tx = self.connection.write()?;
-        let mut intent = find_intent(&tx, request)?
+        let mut intent = get_intent(&tx, request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         if !matches!(intent.state, capsid_model::run::State::Pending { .. }) {
             return Ok(intent);
@@ -276,14 +292,14 @@ impl ControllerStore {
 
         if intent.state != state {
             intent.state = state;
-            save_intent(&tx, &intent)?;
+            update_intent(&tx, &intent)?;
         }
 
         tx.commit()?;
         Ok(intent)
     }
 
-    pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
+    pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent> {
         let intent = self
             .get_run_intent(request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
@@ -305,19 +321,19 @@ impl ControllerStore {
         &self,
         request: RequestId,
         spec: &InstanceSpec,
-    ) -> Result<Option<Creation>, StoreError> {
-        find_creation(&self.connection, request, CreationLookup::Resolved(spec))
+    ) -> Result<Option<Creation>> {
+        get_creation(&self.connection, request, CreationLookup::Resolved(spec))
     }
 
     pub fn replay_create_run(
         &self,
         request: RequestId,
         input: &RunSpec,
-    ) -> Result<Option<Creation>, StoreError> {
-        find_creation(&self.connection, request, CreationLookup::Named(input))
+    ) -> Result<Option<Creation>> {
+        get_creation(&self.connection, request, CreationLookup::Named(input))
     }
 
-    pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation, StoreError> {
+    pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation> {
         let NewInstance {
             request,
             mut spec,
@@ -337,7 +353,7 @@ impl ControllerStore {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),
         };
-        if let Some(creation) = find_creation(&tx, request, lookup)? {
+        if let Some(creation) = get_creation(&tx, request, lookup)? {
             let target = placement.target();
             if (placement.candidates().is_none() || target.is_some())
                 && creation.instance.worker != target
@@ -381,7 +397,7 @@ impl ControllerStore {
             }
 
             source.replaced_by = Some(id);
-            put_instance(&tx, &source)?;
+            update_instance(&tx, &source)?;
         }
 
         let worker = place(&tx, project, request, &spec, placement, several)?;
@@ -421,7 +437,7 @@ impl ControllerStore {
         insert_instance(&tx, request, &instance)?;
         insert_operation(&tx, &operation)?;
         workspaces::declarations::create(&tx, &mut instance)?;
-        put_instance(&tx, &instance)?;
+        update_instance(&tx, &instance)?;
         if let Some(checkpoint) = fork {
             checkpoints::admit_fork(&tx, checkpoint, &instance)?;
         }
@@ -430,7 +446,7 @@ impl ControllerStore {
             intent.state = capsid_model::run::State::Created {
                 instance: instance.id,
             };
-            save_intent(&tx, &intent)?;
+            update_intent(&tx, &intent)?;
         }
 
         tx.commit()?;
@@ -448,7 +464,7 @@ fn place(
     spec: &InstanceSpec,
     placement: Placement<'_>,
     several: bool,
-) -> Result<Option<NodeId>, StoreError> {
+) -> Result<Option<NodeId>> {
     let target = placement.target();
     if target.is_some() {
         validate_placed_mounts(tx, project, &spec.mounts, target)?;
@@ -478,8 +494,7 @@ fn place(
     }
 
     if let Some(node) = worker {
-        drain::admit(tx, node)?;
-        failure::admit(tx, node)?;
+        placement::admit_node(tx, node)?;
         records::ensure_capacity(
             tx,
             ACTIVE_ON_WORKER,
@@ -500,7 +515,7 @@ fn admit_creation(
     spec: &InstanceSpec,
     target: Option<NodeId>,
     worker: Option<NodeId>,
-) -> Result<Option<RunIntent>, StoreError> {
+) -> Result<Option<RunIntent>> {
     if !workloads::launch_allowed(tx, request)? {
         return Err(StoreError::conflict(
             "replica launch was cancelled or superseded",
@@ -513,7 +528,7 @@ fn admit_creation(
     }
 
     workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
-    let intent = find_intent(tx, request)?;
+    let intent = get_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {
         intent.run.launch.egress != spec.egress
             || intent.mounts != spec.mounts
@@ -532,13 +547,8 @@ fn admit_creation(
         return Err(StoreError::conflict("run request is already terminal"));
     }
 
-    let name_owner: Option<RequestId> = tx
-        .query_row(
-            "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2",
-            params![&spec.name, project],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let name_owner: Option<RequestId> =
+        records::value(tx, RUN_NAME_OWNER, params![&spec.name, project])?;
     if name_owner.is_some_and(|owner| owner != request)
         || records::exists(
             tx,
@@ -560,18 +570,6 @@ fn admit_creation(
     Ok(intent)
 }
 
-pub fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {
-    records::exists(connection, LOCAL_INSTANCES, [])
-}
-
-const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
-
-const LAUNCH_PROJECT: &str = "SELECT w.project FROM workload_launches l
-    JOIN workloads w ON w.id = l.workload WHERE l.request = ?1";
-
-const POOL_PROJECT: &str = "SELECT p.project FROM pool_members m
-    JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
-
 // A new instance belongs to the project of what launched it: a run, a
 // workload, a pool, or the instance it replaces. Only an operator's direct
 // creation takes the request's project.
@@ -581,7 +579,7 @@ fn launch_project(
     replaces: Option<InstanceId>,
     explicit: Option<ProjectId>,
     scope: Option<ProjectId>,
-) -> Result<ProjectId, StoreError> {
+) -> Result<ProjectId> {
     let mut derived = explicit;
     for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT] {
         if derived.is_some() {

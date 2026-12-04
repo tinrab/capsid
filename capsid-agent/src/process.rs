@@ -3,7 +3,7 @@ use std::{
     ffi::CString,
     io::{self, Read},
     os::unix::process::CommandExt,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
 };
@@ -16,6 +16,12 @@ use capsid_protocol::{
 use nix::unistd::{Pid, chdir, chroot, setgid, setgroups, setuid};
 
 use crate::{identity::Identity, platform};
+
+pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
+    i32::try_from(child.id())
+        .map(Pid::from_raw)
+        .map_err(|_| Error::Corrupt("child PID out of range"))
+}
 
 const MAX_ARGUMENTS: usize = 128;
 
@@ -173,9 +179,7 @@ pub(crate) fn spawn(
     }
 
     let mut child = command.spawn()?;
-    let pid = Pid::from_raw(
-        i32::try_from(child.id()).map_err(|_| Error::Corrupt("child PID out of range"))?,
-    );
+    let pid = child_pid(&child)?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::Internal("missing child output pipes"));
     };

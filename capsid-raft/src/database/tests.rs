@@ -4,7 +4,7 @@ use openraft::{StorageError, testing::StoreBuilder};
 
 use super::DatabaseStore;
 use crate::{
-    LogStore, NodeId, Outcome, Timing, TypeConfig,
+    LogStore, MemberId, Outcome, Timing, TypeConfig,
     error::storage,
     propose,
     testing::{Cluster, EXTRA, MAIN, Result, TIMING, items, wait},
@@ -140,7 +140,7 @@ struct Builder;
 impl StoreBuilder<TypeConfig, LogStore, DatabaseStore, tempfile::TempDir> for Builder {
     async fn build(
         &self,
-    ) -> std::result::Result<(tempfile::TempDir, LogStore, DatabaseStore), StorageError<NodeId>>
+    ) -> std::result::Result<(tempfile::TempDir, LogStore, DatabaseStore), StorageError<MemberId>>
     {
         let root = tempfile::tempdir().map_err(storage)?;
         let log = root.path().join("log.db");

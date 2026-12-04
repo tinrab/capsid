@@ -1,24 +1,19 @@
 #!/usr/bin/env python3
 """Reject private networking before acquisition on a node without network privileges."""
 
-import argparse
-import json
 import shutil
 import sqlite3
 import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid")
     args = parser.parse_args()
     caps = next(
         line.split()[1]
@@ -30,12 +25,7 @@ def main():
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-pnc-", default_dir="/var/tmp"))
     session = CliSession(args.capsid, root, args.report_dir, True)
-    report = {
-        "result": "failed",
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "checks": [],
-    }
+    report = Report(args.report_dir, capsid=session.capsid)
     clean = False
     try:
         session.start()
@@ -72,8 +62,8 @@ def main():
                 ), (response.status, body)
             finally:
                 connection.close()
-        assert session.command("ps", "--json").strip() == "[]"
-        assert session.command("image", "ls", "--json").strip() == "[]"
+        assert session.command("--json", "ps").strip() == "[]"
+        assert session.command("--json", "image", "ls").strip() == "[]"
         with sqlite3.connect(root / "controller.db") as database:
             for table in (
                 "run_intents",
@@ -85,21 +75,21 @@ def main():
                     database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
                 )
         assert not list((root / "attempts").iterdir())
-        report["checks"].append(
+        report.checked(
             "run_and_deploy_reject_unavailable_host_capability_before_acquisition_or_allocation"
         )
         clean = True
     finally:
         session.stop_daemon()
-        report["result"] = "pass" if clean else "failed"
+        if clean:
+            report.succeed()
         report["state_root"] = None if clean else str(root)
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
         if clean:
             shutil.rmtree(root)
     print("PASS: private network host-capability rejection")
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

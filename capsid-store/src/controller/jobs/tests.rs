@@ -364,7 +364,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
         node,
         capsid_model::drain::DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 60,
+            timeout_ms: 60_000,
         },
         UnixMillis::from_ms(0),
     )?;

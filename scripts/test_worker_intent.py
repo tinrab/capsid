@@ -5,37 +5,30 @@ The local Rust probe injects fixture commands and supplies image files. This
 qualifies the runtime, not remote command dispatch or authenticated image transfer.
 """
 
-import argparse
 import base64
 import copy
 import json
 import os
 import shutil
 import subprocess
-import time
 import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import PROBE, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
+from cluster_fixture import start_worker
 from guest_images import digest
 from node_observer import NodeObserver
 
-REPO = Path(__file__).resolve().parent.parent
-
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
-    parser.add_argument("--probe", type=Path, required=True)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", probe=PROBE)
     args = parser.parse_args()
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -52,30 +45,22 @@ def main():
     observers = [NodeObserver(session), NodeObserver(worker_session)]
     agents, commands = [], []
     sequence = 0
-    report = {
-        "result": "failed",
-        "checks": [],
-        "guest_assets": json.loads(assets.read_bytes()),
-        "capsid_sha256": digest(capsid),
-        "probe_sha256": digest(probe),
-        "driver_sha256": digest(Path(__file__)),
-        "state_root": str(root),
-        "actual_separate_machine": False,
-        "scope": "real CLI agent and microVM runtime on one kernel; local fixture command injection and image copy; no remote command dispatch",
-    }
+    report = Report(
+        report_dir,
+        capsid=capsid,
+        guest_assets=json.loads(assets.read_bytes()),
+        probe_sha256=digest(probe),
+        state_root=str(root),
+        actual_separate_machine=False,
+        scope="real CLI agent and microVM runtime on one kernel; local fixture command injection and image copy; no remote command dispatch",
+    )
+    checked = report.checked
 
-    def checked(label):
-        report["checks"].append(label)
-        print(f"PASS: {label}", flush=True)
-
+    # The worker runs without a controller here, so session.wait does not apply.
     def wait(predicate, timeout=35):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            value = predicate()
-            if value:
-                return value
-            time.sleep(0.1)
-        raise TimeoutError("expected accepted worker state did not arrive")
+        return wait_until(
+            predicate, timeout, 0.1, description="expected accepted worker state"
+        )
 
     def run(*arguments, expected=0):
         result = subprocess.run(
@@ -106,19 +91,13 @@ def main():
         return run("node", "status", "--state-dir", worker)
 
     def start_agent(label):
-        with (report_dir / f"{label}.log").open("wb") as output:
-            child = subprocess.Popen(
-                [
-                    str(capsid),
-                    "worker",
-                    "--state-dir",
-                    str(worker),
-                    "--diagnostic-unjailed",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=output,
-            )
+        child = start_worker(
+            session,
+            worker,
+            report_dir / f"{label}.log",
+            ingress=False,
+            expect_online=False,
+        )
         agents.append(child)
         worker_session.daemon = child
 
@@ -397,8 +376,8 @@ def main():
             not (worker / "controller.db").exists()
             and not (worker / "controller.db.raft").exists()
         )
-        report["result"] = "pass"
-    except Exception:  # noqa: BLE001 - preserve failures and terminate owned execution
+        report.succeed()
+    except Exception:
         report["error"] = traceback.format_exc()
     finally:
         try:
@@ -423,20 +402,20 @@ def main():
                 if child.poll() is None:
                     child.terminate()
                     child.wait(timeout=15)
-        except Exception:  # noqa: BLE001 - retain unsafe-to-remove state
+        except Exception:
             report["cleanup_error"] = traceback.format_exc()
-            report["result"] = "failed"
+            report.fail()
         session.stop_daemon()
         report["processes"] = [
             identity for observer in observers for identity in observer.stop()
         ]
         if any(process(identity) for identity in report["processes"]):
-            report["result"] = "failed"
+            report.fail()
         elif "cleanup_error" not in report:
             shutil.rmtree(root)
             report["state_removed"] = True
-        (report_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["result"] != "pass":
+        report.save()
+    if not report.passed:
         print(report.get("error", report.get("cleanup_error", "owned process remains")))
         return 1
     return 0

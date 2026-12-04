@@ -7,17 +7,24 @@ use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use capsid_host::secret::Value;
 use capsid_model::{EgressPolicy, RequestId, Runtime};
-use capsid_protocol::network::PROXY_ADDRESS;
+use capsid_protocol::{boot::CONTAINER_PROXY, network::PROXY_ADDRESS};
 pub(crate) use credit::Metered;
+use serde::{Deserialize, Serialize};
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
 
-use super::grants::{Action, Handle, Response};
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    grants::{Action, Handle, Response},
+};
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub const CONTAINER_PROXY_ADDRESS: &str = capsid_protocol::boot::CONTAINER_PROXY;
+pub const CONTAINER_PROXY_ADDRESS: &str = CONTAINER_PROXY;
+
+pub const MEMORY_MIB: u64 = 256;
+
+const MAX_AUTHORITY_WINDOW: Duration = Duration::from_secs(60 * 60);
 
 pub fn proxy_address(runtime: Runtime) -> &'static str {
     match runtime {
@@ -63,17 +70,13 @@ pub fn authority_error(error: Error) -> Error {
     error
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
     pub api_socket: PathBuf,
 
     pub handle: Handle,
 }
-
-pub const MEMORY_MIB: u64 = 256;
-
-const MAX_AUTHORITY_WINDOW: Duration = Duration::from_secs(60 * 60);
 
 pub struct Authorized {
     pub sent_at: Instant,

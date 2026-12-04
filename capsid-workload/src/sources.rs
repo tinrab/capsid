@@ -336,7 +336,7 @@ mod tests {
         let store = &core.store;
         assert!(store.get_creation(run_request)?.is_none());
         if let Some(run) = job.job {
-            assert_eq!(store.find_job_run(&job.id.to_string(), run)?.attempts, 0);
+            assert_eq!(store.find_job_run(job.id, run)?.attempts, 0);
         }
         assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
         assert_eq!(

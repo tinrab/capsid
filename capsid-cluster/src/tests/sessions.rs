@@ -128,7 +128,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
-    let identity = capsid_p2p::Identity::create(&fixture.cluster.path().peer_directory())?;
+    let identity = capsid_p2p::Identity::create(&fixture.cluster.path().peer())?;
     let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
     report.report.peer_network = Some(capsid_p2p::MemoryReservation {
         version: capsid_p2p::MEMORY_RESERVATION_VERSION,

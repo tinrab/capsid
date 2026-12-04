@@ -38,7 +38,7 @@ fn captured(store: &mut ControllerStore, record: &Relocation) -> Result<Checkpoi
     let id = record
         .checkpoint
         .ok_or("a checkpoint move has a checkpoint")?;
-    let mut checkpoint = store.find_checkpoint(capsid_model::CheckpointId::from_uuid(id))?;
+    let mut checkpoint = store.find_checkpoint(id)?;
     checkpoint.state = checkpoint::State::Captured;
     store.observe_checkpoint(&checkpoint)?;
     store.observe_instance(
@@ -167,7 +167,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
         node,
         DrainRequest {
             request_id: drain,
-            timeout_seconds: 60,
+            timeout_ms: 60_000,
         },
         capsid_model::time::UnixMillis::now(),
     )?;

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_guest::{Error, Result, Server, transport::Transport};
+use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
 use capsid_protocol::{
     AttemptId, ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
@@ -22,17 +22,31 @@ use nix::{
     unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
 };
 use rustix::{
-    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl},
+    fs::{Mode, OFlags},
     io::Errno,
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
 
-use crate::{platform, process::LaunchContext};
+use crate::{
+    platform,
+    process::{LaunchContext, child_pid},
+};
 
 const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
 
 const ATTACHMENT_POLL: Duration = Duration::from_millis(10);
+
+const MAX_OUTPUT_CHUNKS: usize = 64;
+
+const MAX_READS_PER_TICK: usize = 16;
+
+const FORWARDED_SIGNALS: [Signal; 4] = [
+    Signal::SIGHUP,
+    Signal::SIGINT,
+    Signal::SIGQUIT,
+    Signal::SIGTERM,
+];
 
 type SharedState = Arc<Mutex<State>>;
 
@@ -87,7 +101,7 @@ pub(crate) struct State {
 
 impl State {
     fn capture_available(&mut self) -> bool {
-        while self.retained > BUFFER_BYTES - CHUNK || self.output.len() >= 64 {
+        while self.retained > BUFFER_BYTES - CHUNK || self.output.len() >= MAX_OUTPUT_CHUNKS {
             let Some(first) = self.output.front() else {
                 break;
             };
@@ -182,7 +196,7 @@ impl Session {
         true
     }
 
-    pub(crate) fn tick(&mut self) -> Result<()> {
+    pub(crate) fn tick(&mut self) {
         let mut state = capsid_guest::lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
@@ -204,7 +218,6 @@ impl Session {
         if let Some(error) = failed {
             state.failure = Some(format!("command I/O failed: {}", error.report()));
         }
-        Ok(())
     }
 }
 
@@ -250,7 +263,8 @@ fn write_input(state: &mut State, input: &mut Option<File>) {
                 error.kind(),
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
             ) => {}
-        Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+        // The command closed its input or its terminal hung up.
+        Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::IO | Errno::PIPE)) => {
             state.input.clear();
             state.eof = true;
         }
@@ -268,7 +282,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
     let mut failed = None;
     outputs.retain_mut(|(output, stderr)| {
         // Bounded work per command keeps management and other sessions responsive.
-        for _ in 0..16 {
+        for _ in 0..MAX_READS_PER_TICK {
             if !state.capture_available() {
                 break;
             }
@@ -282,7 +296,9 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if state.options.tty && error.raw_os_error() == Some(5) => {
+                Err(error)
+                    if state.options.tty && Errno::from_io_error(&error) == Some(Errno::IO) =>
+                {
                     return false;
                 }
                 Err(error) => {
@@ -296,9 +312,8 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
     failed
 }
 
-fn nonblocking(file: &File) -> Result<()> {
-    fcntl_setfl(file, fcntl_getfl(file)? | OFlags::NONBLOCK)?;
-    Ok(())
+fn forwarded(signal: i32) -> bool {
+    Signal::try_from(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
 }
 
 fn winsize(size: Size) -> Winsize {
@@ -369,8 +384,7 @@ pub(crate) fn spawn(
     }
 
     let child = command.spawn()?;
-    // Linux PIDs are positive pid_t values, including std::process::Child IDs.
-    let pid = Pid::from_raw(child.id() as i32);
+    let pid = child_pid(&child)?;
     // PID 1 records the leader before its next reap, independently of attachments.
     drop(child);
     Ok(Session {
@@ -611,7 +625,7 @@ impl State {
                 self.resize = Some(size);
             }
             Input::Eof if !self.options.tty => self.eof = true,
-            Input::Signal { signal } if matches!(signal, 1 | 2 | 3 | 15) => {
+            Input::Signal { signal } if forwarded(signal) => {
                 if self.outcome.is_none() {
                     self.signals.push_back(Signal::try_from(signal)?);
                 }

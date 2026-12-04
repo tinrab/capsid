@@ -29,13 +29,13 @@ Run Python through `uv`; the justfile does this for every script.
 | Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)           |
 | Build the binaries                                        | `just build`                                                   |
 | Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`                   |
-| An acceptance suite                                       | `just test-<suite>`, such as `just test-cli`                   |
+| An acceptance suite                                       | `just test-cli --report-dir <dir>`                             |
 | Every acceptance suite, after building fixtures           | `just test-all <report-dir>` (`--only <suite or group>`)       |
 | Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
 | Repository syntax rules                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, local Markdown links (`scripts/check_docs.py`), and Ruff.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -173,7 +173,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid-cluster/src/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
   `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
-- Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.
+- Every acceptance suite runs with only `--report-dir`; the other options default to the debug binary and the fixtures in `fixtures/`.
+  Suites write reports and the state of failed runs outside the repository, and exit 77 when a host prerequisite is missing, which the runner reports as `BLOCKED`.
+  Shared helpers live in modules such as `acceptance_arguments.py`, `cli_session.py`, `cluster_fixture.py`, and `host_prerequisites.py`; a suite never imports another suite.
 - A test that needs root runs in the test VM, never on the development machine.
 
 ## The no-slop checker
@@ -235,5 +237,5 @@ Keep these out of commits:
 - **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
   The few exceptions, such as the `pre_exec` hooks in `capsid-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
 - **One sentence per line:** write new Markdown prose with each sentence on its own line.
-- **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo and uv manage lock files.
+- **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo manage it.
 - **Work files:** temporary work files, notes, and todo lists go in `wip/`.

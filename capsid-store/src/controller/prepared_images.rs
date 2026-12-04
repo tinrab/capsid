@@ -1,13 +1,13 @@
-use capsid_database::records;
+use capsid_database::{Result, records};
 use capsid_model::ProjectId;
 use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
-use crate::controller::{ControllerStore, StoreError};
+use crate::controller::ControllerStore;
 
 impl ControllerStore {
     // A project may name a prepared image by digest once it published it.
-    pub fn record_prepared_image(&mut self, image: &ContentDigest) -> Result<(), StoreError> {
+    pub fn record_prepared_image(&mut self, image: &ContentDigest) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
         tx.execute(
@@ -19,11 +19,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn holds_prepared_image(
-        &self,
-        project: ProjectId,
-        image: &ContentDigest,
-    ) -> Result<bool, StoreError> {
+    pub fn holds_prepared_image(&self, project: ProjectId, image: &ContentDigest) -> Result<bool> {
         records::exists(
             &self.connection,
             "SELECT EXISTS(SELECT 1 FROM prepared_images WHERE project = ?1 AND image = ?2)",

@@ -45,7 +45,7 @@ use axum::{
 };
 use capsid_artifact::ArtifactCache;
 use capsid_attachment::AttachmentUsage;
-use capsid_authority::commits::Commits;
+use capsid_authority::Commits;
 use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};

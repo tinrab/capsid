@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run an enrolled Capsid service over explicit direct or relayed peer routes."""
 
-import argparse
 import json
 import os
 import shutil
@@ -9,7 +8,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import traceback
@@ -17,24 +15,24 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
-from acceptance_network import command
-from acceptance_process import process, resources, terminate_owned
+from acceptance_network import command, host_namespace, namespaced
+from acceptance_process import process, resources, terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession, UnixHTTP
+from guest_images import digest
 from node_observer import NodeObserver
-from p2p_operations import PeerCopy, PrivateService, stopped_copy
-from test_p2p import sha256, wait
-from test_readiness import PROGRAM
-from test_templates import ResourceLimits, terminal
+from p2p_operations import PeerCopy, PrivateService, stopped_copy, wait
+from service_programs import PROGRAM
+from template_fixture import ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--report", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--relay", action="store_true")
     parser.add_argument(
         "--tcp-control",
@@ -81,7 +79,6 @@ def main():
         action="store_true",
         help="exercise explicit TCP attachment ingress with peer control and worker data",
     )
-    parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
     if args.replace_peer and not args.private_services:
         parser.error("--replace-peer requires --private-services")
@@ -93,33 +90,19 @@ def main():
         parser.error(
             "--tcp-proxy requires --proxy and cannot combine with blocked direct peer listeners"
         )
-    original = os.environ.get("CAPSID_P2P_CAPSID_HOST_NETNS")
+    original = host_namespace()
     if not original:
-        os.execvpe(
-            "unshare",
-            [
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
-                *sys.argv[1:],
-            ],
-            {
-                **os.environ,
-                "CAPSID_P2P_CAPSID_HOST_NETNS": os.readlink("/proc/self/ns/net"),
-            },
-        )
+        argv, env = namespaced(__file__, sys.argv[1:])
+        os.execvpe(argv[0], argv, env)
     assert original != os.readlink("/proc/self/ns/net")
     command("ip", "link", "set", "lo", "up")
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    output = args.report.resolve()
+    output = args.report_dir.resolve()
     output.mkdir(parents=True, mode=0o700, exist_ok=False)
     binary = output / "capsid"
-    shutil.copy2(args.binary.resolve(strict=True), binary)
+    shutil.copy2(args.capsid.resolve(strict=True), binary)
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-    root = Path(tempfile.mkdtemp(prefix="pc", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="pc", default_dir="/var/tmp"))
     controller, worker, relay = (root / name for name in ("c", "w", "r"))
     proxy, service_proxy = root / "p", root / "s"
     roles = {"controller": controller, "worker": worker}
@@ -155,26 +138,24 @@ def main():
     limits = ResourceLimits()
     children = []
     expected_child_exits = {}
-    report = {
-        "status": "failed",
-        "checks": [],
-        "state_root": str(root),
-        "binary_sha256": sha256(binary),
-        "assets_sha256": sha256(args.assets),
-        "driver_sha256": sha256(Path(__file__)),
-        "relay_selected": args.relay,
-        "control_transport": "tcp" if args.tcp_control else "libp2p",
-        "data_transport": "tcp" if args.tcp_data else "libp2p",
-        "proxy_selected": args.proxy,
-        "tcp_proxy_selected": args.tcp_proxy or args.tcp_data,
-        "controller_restart_selected": args.restart_controller,
-        "peer_restarts_selected": args.restart_peers,
-        "files_selected": args.files,
-        "private_services_selected": args.private_services,
-        "peer_replacement_selected": args.replace_peer,
-        "scope": "One kernel, disposable user and network namespace, unjailed application evidence. No physical-host containment or internet NAT qualification.",
-        "source": {
-            str(path.relative_to(REPO)): sha256(path)
+    report = Report(
+        output,
+        capsid=binary,
+        state_root=str(root),
+        assets_sha256=digest(args.assets),
+        relay_selected=args.relay,
+        control_transport="tcp" if args.tcp_control else "libp2p",
+        data_transport="tcp" if args.tcp_data else "libp2p",
+        proxy_selected=args.proxy,
+        tcp_proxy_selected=args.tcp_proxy or args.tcp_data,
+        controller_restart_selected=args.restart_controller,
+        peer_restarts_selected=args.restart_peers,
+        files_selected=args.files,
+        private_services_selected=args.private_services,
+        peer_replacement_selected=args.replace_peer,
+        scope="One kernel, disposable user and network namespace, unjailed application evidence. No physical-host containment or internet NAT qualification.",
+        source={
+            str(path.relative_to(REPO)): digest(path)
             for path in [
                 REPO / "Cargo.toml",
                 REPO / "Cargo.lock",
@@ -185,14 +166,14 @@ def main():
                 *sorted(REPO.glob("scripts/*.py")),
             ]
         },
-        "dependencies": {
+        dependencies={
             package["name"]: package["version"]
             for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
             if package["name"].startswith("libp2p")
             or package["name"] in ("yamux", "multiaddr", "tokio")
         },
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
     started = time.monotonic()
     allocated_ports = set()
 
@@ -220,8 +201,7 @@ def main():
 
     def checked(label):
         assert limits.valid(), "native resource budget exceeded"
-        report["checks"].append(label)
-        print(f"PASS: {label}", flush=True)
+        report.checked(label)
 
     def start(label, argv):
         with (output / f"{label}.log").open("wb") as log:
@@ -969,7 +949,7 @@ def main():
             role = role_sessions["client_worker"]
             old_peer = identities["client_worker"]
             new_peer = identities["replacement"]
-            membership_sha256 = sha256(role.root / "membership.json")
+            membership_sha256 = digest(role.root / "membership.json")
             prior_agent = online(client_node, "client_worker")["agent"]
             private.arm_stream()
             proof = root / "replacement-proof.json"
@@ -1068,7 +1048,7 @@ def main():
                 bound["peer"] == new_peer
                 and bound["generation"] == binding["generation"]
             )
-            assert sha256(role.root / "membership.json") == membership_sha256
+            assert digest(role.root / "membership.json") == membership_sha256
             renewed = run("node", "renew", "--state-dir", role.root)
             assert (
                 renewed["node"] == client_node
@@ -1295,10 +1275,11 @@ def main():
                 else "attachment proxy cancellation collects a pending control request and private sockets after relay loss"
             )
         assert all(
-            sha256(REPO / name) == digest for name, digest in report["source"].items()
+            digest(REPO / name) == expected
+            for name, expected in report["source"].items()
         ), "source changed during the workflow"
-        report["status"] = "passed"
-    except Exception:  # noqa: BLE001 - preserve all native failure evidence
+        report.succeed(diagnostic=True)
+    except Exception:
         report["error"] = traceback.format_exc()
         report["failure_peers"] = {}
         for name, directory in directories.items():
@@ -1307,7 +1288,7 @@ def main():
                     report["failure_peers"][name] = run(
                         "peer", "inspect", "--state-dir", directory / "peer", timeout=3
                     )
-                except Exception as error:  # noqa: BLE001 - diagnostics cannot skip cleanup
+                except Exception as error:
                     report["failure_peers"][name] = {"error": str(error)}
     finally:
         for child in reversed(children):
@@ -1318,21 +1299,21 @@ def main():
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=10)
-                    report["status"] = "failed"
+                    report.fail()
         try:
             session.stop_daemon()
-        except Exception:  # noqa: BLE001 - still collect and terminate recorded owners
+        except Exception:
             report["daemon_cleanup_error"] = traceback.format_exc()
-            report["status"] = "failed"
+            report.fail()
         try:
             identities = []
             for observer in observers:
                 try:
                     identities.extend(observer.stop())
-                except Exception:  # noqa: BLE001 - retain partial ownership evidence
+                except Exception:
                     identities.extend(list(observer.identities.values()))
                     report["observer_error"] = traceback.format_exc()
-                    report["status"] = "failed"
+                    report.fail()
             forced, live = terminate_owned(identities)
             sockets = [
                 str(path)
@@ -1365,23 +1346,23 @@ def main():
             )
             shutil.rmtree(root)
             report["state_removed"] = True
-        except Exception:  # noqa: BLE001 - report cleanup separately from application failure
+        except Exception:
             report["cleanup_error"] = traceback.format_exc()
-            report["status"] = "failed"
+            report.fail()
         try:
             limits.stop()
-        except Exception:  # noqa: BLE001 - preserve accounting failures in the report
+        except Exception:
             report["resource_error"] = traceback.format_exc()
-            report["status"] = "failed"
+            report.fail()
         report["resources"] = {
             "peak_vmm_count": limits.peak_vmm_count,
             "minimum_disk_free_bytes": limits.minimum_disk_free_bytes,
         }
         if not limits.valid():
-            report["status"] = "failed"
+            report.fail()
         report["seconds"] = time.monotonic() - started
-        (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["status"] != "passed":
+        report.save()
+    if not report.passed:
         print(
             report.get("error", report.get("cleanup_error", "native workflow failed"))
         )

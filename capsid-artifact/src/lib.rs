@@ -4,7 +4,7 @@ mod upload;
 
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
-use capsid_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
+use capsid_host::{FileLock, IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
     api::CacheUsage,
@@ -109,9 +109,9 @@ impl CacheLease {
             } => {
                 host_boot_id == boot
                     && capsid_host::process_is_live(owner)?
-                    && (matches!(writer, WriterKind::Preparation) || !now.reached(*deadline_ms))
+                    && (matches!(writer, WriterKind::Preparation) || now.as_ms() < *deadline_ms)
             }
-            LeaseState::Ready { expires_ms } => !now.reached(*expires_ms),
+            LeaseState::Ready { expires_ms } => now.as_ms() < *expires_ms,
         })
     }
 }
@@ -136,7 +136,7 @@ pub struct ArtifactCache {
 
 pub struct CacheLock {
     cache: ArtifactCache,
-    _file: File,
+    _file: FileLock,
 }
 
 impl ArtifactCache {
@@ -187,8 +187,7 @@ impl ArtifactCache {
     }
 
     pub fn lock(&self) -> Result<CacheLock> {
-        let file = self.lock_file()?;
-        file.lock()?;
+        let file = capsid_host::lock_file(&self.root.cache_lock())?;
         Ok(CacheLock {
             cache: self.clone(),
             _file: file,
@@ -196,21 +195,12 @@ impl ArtifactCache {
     }
 
     pub fn try_lock(&self) -> Result<CacheLock> {
-        let file = capsid_host::try_lock_file(&self.directory().join("budget.lock"))?
+        let file = capsid_host::try_lock_file(&self.root.cache_lock())?
             .ok_or_else(|| Error::busy("cache accounting is busy; retry the request"))?;
         Ok(CacheLock {
             cache: self.clone(),
             _file: file,
         })
-    }
-
-    fn lock_file(&self) -> Result<File> {
-        Ok(OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.directory().join("budget.lock"))?)
     }
 
     pub fn reserve(

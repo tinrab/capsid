@@ -103,10 +103,8 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
         Category::QuotaExceeded,
     ] {
         let fixture = Fixture::new();
-        let error = Error::response(
-            code.status(),
-            &serde_json::to_vec(&Error::new(code, "sensitive upstream diagnostic"))?,
-        );
+        let sent = Error::new(code, "sensitive upstream diagnostic");
+        let error = Error::response(sent.status(), &serde_json::to_vec(&sent)?);
         fixture.inject(true, Err(error))?;
         let rejected = fixture
             .source

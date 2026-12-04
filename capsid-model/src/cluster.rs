@@ -6,6 +6,7 @@ use std::{
     str::FromStr,
 };
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,29 +20,12 @@ pub const MAX_LABEL_KEY_BYTES: usize = 63;
 
 pub const MAX_LABEL_VALUE_BYTES: usize = 127;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Worker,
-
-    Proxy,
-
-    Controller,
-}
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Worker => "worker",
-            Self::Proxy => "proxy",
-            Self::Controller => "controller",
-        }
-    }
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub enum Role {
+        Worker = "worker",
+        Proxy = "proxy",
+        Controller = "controller",
     }
 }
 
@@ -49,12 +33,8 @@ impl FromStr for Role {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "worker" => Ok(Self::Worker),
-            "proxy" => Ok(Self::Proxy),
-            "controller" => Ok(Self::Controller),
-            _ => Err(Error::invalid("role must be worker, proxy, or controller")),
-        }
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid("role must be worker, proxy, or controller"))
     }
 }
 

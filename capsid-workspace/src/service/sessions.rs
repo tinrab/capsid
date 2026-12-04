@@ -1,13 +1,12 @@
 use std::{
-    env, fs, io,
+    env,
     io::Write as _,
     os::fd::OwnedFd,
     process::{self, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, poll_until, process::stat};
 use capsid_protocol::{
     VERSION, WorkspaceGrantId,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
@@ -27,25 +26,9 @@ const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 const TERMINATION_POLL: Duration = Duration::from_millis(10);
 
 fn start_ticks(pid: u32) -> Result<Option<u64>> {
-    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let (_, fields) = stat
-        .rsplit_once(") ")
-        .ok_or(Error::Corrupt("invalid process identity"))?;
-    let mut fields = fields.split_whitespace();
-    if matches!(fields.next(), Some("Z" | "X")) {
-        return Ok(None);
-    }
-
-    let ticks = fields
-        .nth(18)
-        .ok_or(Error::Corrupt("missing process start identity"))?
-        .parse()
-        .map_err(|_| Error::Corrupt("invalid process start identity"))?;
-    Ok(Some(ticks))
+    Ok(stat(pid)?
+        .filter(|stat| !stat.exited())
+        .map(|stat| stat.start_ticks))
 }
 
 pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
@@ -73,25 +56,17 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
         }
     }
 
-    let deadline = Instant::now() + TERMINATION_TIMEOUT;
-    loop {
-        let mut live = false;
+    poll_until(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
         for session in journal.sessions.values() {
-            live |= start_ticks(session.pid)? == Some(session.start_ticks);
+            if start_ticks(session.pid)? == Some(session.start_ticks) {
+                return Ok(None);
+            }
         }
-
-        if !live {
-            return Ok(());
-        }
-
-        if Instant::now() >= deadline {
-            return Err(Error::Conflict(
-                "old storage sessions have not confirmed termination",
-            ));
-        }
-
-        thread::sleep(TERMINATION_POLL);
-    }
+        Ok(Some(()))
+    })?
+    .ok_or(Error::Conflict(
+        "old storage sessions have not confirmed termination",
+    ))
 }
 
 impl Service {
@@ -125,10 +100,7 @@ impl Service {
             .workspaces
             .get(&grant.spec.workspace)
             .ok_or(Error::NotFound("data grant lacks workspace"))?;
-        let root = self
-            .root
-            .join("workspaces")
-            .join(grant.spec.workspace.to_string());
+        let root = self.workspace_root(grant.spec.workspace);
         let output = OwnedFd::from(stream.socket().try_clone()?);
         let role = match grant.spec.access {
             Access::ReadOnly => Role::Reader,
@@ -223,8 +195,7 @@ impl Service {
             }
         }
 
-        let deadline = Instant::now() + TERMINATION_TIMEOUT;
-        loop {
+        poll_until(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
             let mut pending = false;
             for id in &ids {
                 if let Some(child) = self.children.get_mut(id) {
@@ -236,16 +207,8 @@ impl Service {
                     }
                 }
             }
-
-            if !pending {
-                return Ok(());
-            }
-
-            if Instant::now() >= deadline {
-                return Err(Error::TimedOut("storage session termination"));
-            }
-
-            thread::sleep(TERMINATION_POLL);
-        }
+            Ok((!pending).then_some(()))
+        })?
+        .ok_or(Error::TimedOut("storage session termination"))
     }
 }

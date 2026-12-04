@@ -1,26 +1,25 @@
-mod dispatch;
-mod manage;
-mod submit;
-
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
     job::group::{self, Group, State},
     workload::{Spec, Workload},
 };
-pub use dispatch::Observation;
 use rusqlite::{
     Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{
-        ControllerStore, Resource, StoreError, Target,
-        receipts::{self, RequestKind},
-        records, workloads,
-    },
+    controller::{ControllerStore, dispatch::terminated, jobs, workloads},
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
+
+mod dispatch;
+mod manage;
+mod submit;
+
+pub use dispatch::Observation;
 
 #[derive(Debug, Clone)]
 pub struct Membership {
@@ -135,7 +134,7 @@ fn insert_receipt(
     project: Option<ProjectId>,
     id: RequestId,
     receipt: &Request,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let count = receipts::count(connection, RequestKind::JobGroup)?;
     // Preserve room for each group's first cancellation and removal. The
     // caller changes group intent in this same transaction before writing its
@@ -149,28 +148,32 @@ fn insert_receipt(
     receipts::insert(connection, project, RequestKind::JobGroup, id, receipt)
 }
 
-pub fn find(
+pub(crate) fn find(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<JobGroupId>>,
-) -> Result<Group, StoreError> {
+) -> Result<Group> {
     named::find_named(connection, scope, target)
 }
 
-fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group, StoreError> {
+fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group> {
     named::find_id::<Group>(connection, &id)
 }
 
-pub fn save(connection: &Connection, group: &Group) -> Result<(), StoreError> {
-    connection.execute(
-        "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3",
+const UPDATE_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
+
+pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_GROUP,
         params![
             (group.state != State::Removed).then_some(&group.spec.name),
             records::encode(group)?,
             group.id
         ],
-    )?;
-    Ok(())
+        Resource::JobGroup,
+        group.id,
+    )
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
@@ -198,17 +201,17 @@ fn read_members(
     connection: &Connection,
     filter: &str,
     parameter: Option<String>,
-) -> Result<Vec<Membership>, StoreError> {
+) -> Result<Vec<Membership>> {
     Ok(connection
         .prepare_cached(&format!("{MEMBERS} {filter} ORDER BY queue_order"))?
         .query_map([parameter], member)?
         .collect::<Result<_, _>>()?)
 }
 
-pub fn members(
+pub(crate) fn members(
     connection: &Connection,
     group: Option<JobGroupId>,
-) -> Result<Vec<Membership>, StoreError> {
+) -> Result<Vec<Membership>> {
     match group {
         Some(group) => read_members(connection, "WHERE group_id = ?1", Some(group.to_string())),
         None => read_members(
@@ -221,10 +224,10 @@ pub fn members(
     }
 }
 
-pub fn membership(
+pub(crate) fn membership(
     connection: &Connection,
     workload: WorkloadId,
-) -> Result<Option<Membership>, StoreError> {
+) -> Result<Option<Membership>> {
     Ok(read_members(
         connection,
         "WHERE workload = ?1",
@@ -233,7 +236,7 @@ pub fn membership(
     .pop())
 }
 
-pub fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool, StoreError> {
+pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
     let row: Option<(JobGroupId, Option<JobRunId>)> = connection
         .query_row(
             "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1",
@@ -249,7 +252,7 @@ pub fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool, S
         && slot.is_some_and(|slot| workload.job == Some(slot))
         && workload
             .job
-            .map(|run| super::jobs::find(connection, run))
+            .map(|run| jobs::find(connection, run))
             .transpose()?
             .is_some_and(|run| {
                 matches!(
@@ -259,16 +262,14 @@ pub fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool, S
             }))
 }
 
-pub fn group_for_launch(
+pub(crate) fn group_for_launch(
     connection: &Connection,
     request: RequestId,
-) -> Result<Option<JobGroupId>, StoreError> {
-    Ok(connection
-        .query_row(LAUNCH_GROUP, [request], |row| row.get(0))
-        .optional()?)
+) -> Result<Option<JobGroupId>> {
+    records::value(connection, LAUNCH_GROUP, [request])
 }
 
-pub fn dormant(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
+pub(crate) fn dormant(connection: &Connection, instance: &Instance) -> Result<bool> {
     let Some(group) = instance.job_group else {
         return Ok(false);
     };
@@ -286,14 +287,14 @@ pub fn dormant(connection: &Connection, instance: &Instance) -> Result<bool, Sto
     // A group slot is not a worker reservation. A queued retry must reacquire
     // compute atomically at start, without charging its terminated predecessor.
     let retrying = records::exists(connection, RETRYING, params![instance.id, group])?;
-    Ok(retrying && super::dispatch::terminated(connection, instance)?)
+    Ok(retrying && terminated(connection, instance)?)
 }
 
-pub fn retry_member(
+pub(crate) fn retry_member(
     connection: &Connection,
     workload: WorkloadId,
     run: JobRunId,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let Some(member) = membership(connection, workload)? else {
         return Ok(());
     };
@@ -331,10 +332,7 @@ pub fn retry_member(
     Ok(())
 }
 
-pub fn admit_member_removal(
-    connection: &Connection,
-    workload: WorkloadId,
-) -> Result<(), StoreError> {
+pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId) -> Result<()> {
     if membership(connection, workload)?.is_none() {
         return Ok(());
     }
@@ -350,41 +348,34 @@ pub fn admit_member_removal(
     )
 }
 
-fn ordinal(value: i64) -> Result<u64, StoreError> {
-    u64::try_from(value).map_err(|_| StoreError::corrupt("group queue ordinal"))
-}
-
-fn next_order(connection: &Connection) -> Result<i64, StoreError> {
+fn next_order(connection: &Connection) -> Result<i64> {
     let last: i64 = connection.query_row(
         "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members",
         [],
         |row| row.get(0),
     )?;
-    last.checked_add(1)
-        .ok_or_else(|| StoreError::conflict("job-group queue order exhausted"))
+    let next = records::next_sequence(records::unsigned(last)?, "job-group queue order")?;
+    records::signed(next)
 }
 
 impl ControllerStore {
-    pub fn dispatch_workloads(&self) -> Result<Vec<Workload>, StoreError> {
+    pub fn dispatch_workloads(&self) -> Result<Vec<Workload>> {
         records::list(&self.connection, DISPATCH_ORDER, [])
     }
 
-    pub fn list_group_memberships(&self) -> Result<Vec<Membership>, StoreError> {
+    pub fn list_group_memberships(&self) -> Result<Vec<Membership>> {
         members(&self.connection, None)
     }
 
-    pub fn group_launch_admitted(&self, workload: WorkloadId) -> Result<bool, StoreError> {
+    pub fn group_launch_admitted(&self, workload: WorkloadId) -> Result<bool> {
         admitted(&self.connection, workload)
     }
 
-    pub fn find_job_group(
-        &self,
-        target: impl Into<Target<JobGroupId>>,
-    ) -> Result<Group, StoreError> {
+    pub fn find_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Group> {
         find(&self.connection, self.scope, target)
     }
 
-    pub fn list_job_groups(&self) -> Result<Vec<Group>, StoreError> {
+    pub fn list_job_groups(&self) -> Result<Vec<Group>> {
         records::list(
             &self.connection,
             "SELECT record FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",

@@ -1,4 +1,4 @@
-use capsid_model::RequestId;
+use capsid_model::{CheckpointId, RequestId};
 
 use crate::execution::*;
 
@@ -8,7 +8,7 @@ fn test_a_workers_checkpoint_copy_gives_way_to_a_record_that_asks_for_the_next_s
         created_by: None,
         project: capsid_model::ProjectId::DEFAULT,
         last_error: None,
-        id: uuid::Uuid::nil(),
+        id: CheckpointId::from_uuid(uuid::Uuid::nil()),
         name: None,
         instance: InstanceId::new(),
         source_attempt: AttemptId::new(),

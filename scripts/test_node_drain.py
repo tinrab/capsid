@@ -1,39 +1,32 @@
 #!/usr/bin/env python3
 """Exercise durable node drain, service migration, and retained data with real VMs."""
 
-import argparse
 import http.client
 import json
 import os
 import shutil
 import signal
-import subprocess
-import sys
-import time
 import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from cluster_fixture import join, start_worker
 from node_observer import NodeObserver
-from test_updates import SERVER
+from service_programs import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--layout", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -57,68 +50,38 @@ def main():
     cpus = sorted(os.sched_getaffinity(0))[:2]
     assert len(cpus) == 2, "qualification requires two available CPUs"
     agents, streams, nodes = [], [], []
-    report = {
-        "result": "failed",
-        "checks": [],
-        "state_root": str(root),
-        "guest_assets": json.loads(session.guest_assets.read_bytes()),
-        "capsid_sha256": digest(capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "actual_separate_machine": False,
-        "scope": "one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
-    }
+    report = Report(
+        output,
+        capsid=capsid,
+        state_root=str(root),
+        guest_assets=json.loads(session.guest_assets.read_bytes()),
+        actual_separate_machine=False,
+        scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
+    )
+    checked = report.checked
 
-    def checked(label):
-        report["checks"].append(label)
-        print(f"PASS: {label}", flush=True)
-
+    # Unlike session.wait, this keeps waiting after the daemon stops, for cleanup.
     def wait(predicate, timeout=90):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                value = predicate()
-                if value:
-                    return value
-            except (OSError, http.client.HTTPException):
-                pass
-            time.sleep(0.1)
-        raise TimeoutError("expected drain state did not arrive")
+        return wait_until(
+            predicate,
+            timeout,
+            0.1,
+            description="expected drain state",
+            ignored=(OSError, http.client.HTTPException),
+        )
 
     def start_agent(index):
         worker = workers[index]
-        with (output / f"agent-{index}.log").open("wb") as log:
-            child = subprocess.Popen(
-                [
-                    "taskset",
-                    "-c",
-                    ",".join(map(str, cpus)),
-                    str(capsid),
-                    "worker",
-                    "--state-dir",
-                    str(worker.root),
-                    "--diagnostic-unjailed",
-                    "--label",
-                    "pool=compute",
-                    "--label",
-                    f"host={'source' if index == 0 else 'target'}",
-                    "--ingress-endpoint",
-                    f"127.0.0.1:{unused_port()}",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-            )
+        child = start_worker(
+            session,
+            worker.root,
+            output / f"agent-{index}.log",
+            node=nodes[index],
+            labels=["pool=compute", f"host={'source' if index == 0 else 'target'}"],
+            cpus=cpus,
+        )
         agents.append(child)
         worker.daemon = child
-
-        def online():
-            assert child.poll() is None, "worker exited"
-            return any(
-                node["id"] == nodes[index] and node["availability"] == "online"
-                for node in session.json("cluster", "nodes")
-            )
-
-        wait(online)
 
     def workload(name="web"):
         return session.json("workload", "inspect", name)
@@ -188,23 +151,7 @@ def main():
         for index, worker in enumerate(workers):
             grant = root / f"grant-{index}.json"
             session.command("cluster", "token", "--output", grant)
-            joined = subprocess.run(
-                [
-                    str(capsid),
-                    "--json",
-                    "node",
-                    "join",
-                    "--state-dir",
-                    str(worker.root),
-                    "--enrollment-file",
-                    str(grant),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-            )
-            nodes.append(json.loads(joined.stdout)["node"])
+            nodes.append(join(session, worker.root, grant, timeout=30))
         start_agent(0)
         session.command(
             "image",
@@ -256,7 +203,6 @@ def main():
             "--timeout-seconds",
             "300",
             "-d",
-            "--json",
         )
         initial = session.json(*drain)
         assert initial["phase"] == "blocked"
@@ -362,14 +308,14 @@ def main():
 
         resume = str(uuid.uuid4())
         session.command("cluster", "resume", nodes[0], "--request-id", resume)
-        replay = session.execute(*drain, expected=1)
+        replay = session.execute("--json", *drain, expected=1)
         assert json.loads(replay.stdout)["phase"] == "enabled"
         assert status()["phase"] == "enabled"
         session.command("deploy", definition("job", kind="job", host="source"), "-d")
         wait(lambda: serving_on(nodes[0], "job"))
         job = workload("job")["instance"]
         session.command(
-            "cluster", "drain", nodes[0], "--timeout-seconds", "1", "-d", "--json"
+            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "1", "-d"
         )
         wait(lambda: status()["phase"] == "deadline_exceeded")
         assert any(b["kind"] == "job" for b in status()["blockers"])
@@ -427,7 +373,7 @@ def main():
             "echo service-data > /data/marker; /bin/busybox sync",
         )
         session.command(
-            "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d", "--json"
+            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d"
         )
         second = wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
         assert second["revision"]["id"] != first["revision"]["id"]
@@ -447,8 +393,8 @@ def main():
         session.command("workload", "rm", "stateful")
         session.command("volume", "rm", "state")
         checked("drain_and_workload_move_take_a_service_with_its_volume_and_data")
-        report["result"] = "pass"
-    except Exception:  # noqa: BLE001 - retain feature and cleanup evidence
+        report.succeed()
+    except Exception:
         report["error"] = traceback.format_exc()
     finally:
         try:
@@ -479,15 +425,15 @@ def main():
             )
             shutil.rmtree(root)
             report["state_removed"] = True
-        except Exception:  # noqa: BLE001 - keep uncertain owned state for inspection
+        except Exception:
             report["cleanup_error"] = traceback.format_exc()
-            report["result"] = "failed"
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if report["result"] != "pass":
+            report.fail()
+        report.save()
+    if not report.passed:
         print(report.get("error", report.get("cleanup_error", "test failed")))
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

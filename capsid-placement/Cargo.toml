@@ -14,7 +14,7 @@ include.workspace = true
 
 [dependencies]
 capsid-egress.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-p2p.workspace = true
 serde.workspace = true
 

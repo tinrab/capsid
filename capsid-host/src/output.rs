@@ -47,15 +47,15 @@ pub fn capture(
 
         stdout
             .join()
-            .map_err(|_| Error::internal("serial stdout reader panicked"))??;
+            .map_err(|_| Error::internal("output capture stdout reader panicked"))??;
         stderr
             .join()
-            .map_err(|_| Error::internal("serial stderr reader panicked"))??;
+            .map_err(|_| Error::internal("output capture stderr reader panicked"))??;
         Ok(atomic_json(&path, &log)?)
     })
 }
 
-pub fn pipe(
+fn pipe(
     mut reader: impl Read + Send + 'static,
     sender: SyncSender<Vec<u8>>,
 ) -> thread::JoinHandle<io::Result<()>> {

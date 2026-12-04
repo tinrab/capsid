@@ -3,7 +3,7 @@ use std::path::Path;
 use capsid_artifact::Roots;
 use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
-use capsid_image_catalog::pulls::PullJournal;
+use capsid_image_catalog::PullJournal;
 use capsid_model::{
     Category, PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
     run::{RunSource, RunStage},

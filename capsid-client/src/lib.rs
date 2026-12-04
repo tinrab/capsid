@@ -16,16 +16,14 @@ use std::{
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
+use capsid_host::{lock, with_deadline};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    Category, InstanceId, NodeId, RequestId, TransferId,
+    Category, InstanceId, NodeId, RequestId, SecretReference, TransferId,
     api::{self, CopyRequest, SecretMetadata, route},
 };
 use capsid_protocol::{ContentDigest, copy::Receipt};
@@ -61,6 +59,7 @@ pub type Handoff<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 pub enum DelegatedCopy {
     Stream(Attachment),
+
     Complete(Receipt),
 }
 
@@ -88,13 +87,17 @@ pub trait Delegate: Send + Sync {
 }
 
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
+
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
+
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy)]
 enum Upgrade {
     Exec,
+
     Tcp {
         instance: InstanceId,
         port: NonZeroU16,
@@ -115,7 +118,9 @@ enum Endpoint {
         socket: PathBuf,
         expected_pid: Option<NonZeroU32>,
     },
+
     Ssh(ssh::Transport),
+
     Https(Box<https::Https>),
 }
 
@@ -125,8 +130,19 @@ pub struct Client {
     leader: LeaderNotice,
     delegate: Option<Arc<dyn Delegate>>,
     project: Option<String>,
-    // Set when a follower refused the last request, so it can go to the next controller.
-    refused_by_follower: AtomicBool,
+}
+
+struct Sent {
+    result: Result<Vec<u8>>,
+
+    // A follower refused the request, so it can go to the next controller.
+    refused_by_follower: bool,
+}
+
+enum Answer {
+    Reply(Bytes),
+
+    Delegated(Bytes),
 }
 
 #[derive(Clone, Default)]
@@ -142,43 +158,51 @@ impl LeaderNotice {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub(crate) async fn with_deadline<T>(
-    timeout: Duration,
-    what: &str,
-    future: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    tokio::time::timeout(timeout, future)
-        .await
-        .map_err(|_| Error::timed_out(format!("{what} timed out")))?
-}
-
 impl Client {
-    pub fn ssh(endpoint: ssh::Endpoint) -> Result<Self> {
-        Ok(Self {
-            endpoint: Endpoint::Ssh(ssh::Transport::create(endpoint)?),
+    fn from_endpoint(endpoint: Endpoint, project: Option<String>) -> Self {
+        Self {
+            endpoint,
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
             delegate: None,
-            project: None,
-            refused_by_follower: AtomicBool::new(false),
-        })
+            project,
+        }
+    }
+
+    pub fn new(socket: PathBuf) -> Self {
+        Self::from_endpoint(
+            Endpoint::Local {
+                socket,
+                expected_pid: None,
+            },
+            None,
+        )
+    }
+
+    pub fn for_local_process(socket: PathBuf, pid: NonZeroU32) -> Self {
+        Self::from_endpoint(
+            Endpoint::Local {
+                socket,
+                expected_pid: Some(pid),
+            },
+            None,
+        )
+    }
+
+    pub fn ssh(endpoint: ssh::Endpoint) -> Result<Self> {
+        Ok(Self::from_endpoint(
+            Endpoint::Ssh(ssh::Transport::create(endpoint)?),
+            None,
+        ))
     }
 
     // A client of a cluster's network API, which sends the credentials' token
     // and acts in its project.
     pub fn https(credentials: &Credentials) -> Result<Self> {
-        Ok(Self {
-            endpoint: Endpoint::Https(Box::new(https::Https::create(credentials)?)),
-            transfer: TransferId::new(),
-            leader: LeaderNotice::default(),
-            delegate: None,
-            project: credentials.project.clone(),
-            refused_by_follower: AtomicBool::new(false),
-        })
+        Ok(Self::from_endpoint(
+            Endpoint::Https(Box::new(https::Https::create(credentials)?)),
+            credentials.project.clone(),
+        ))
     }
 
     pub fn delegating(mut self, delegate: Arc<dyn Delegate>) -> Self {
@@ -267,7 +291,7 @@ impl Client {
                 }
             },
         )
-        .await
+        .await?
     }
 
     async fn attach_once(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
@@ -311,11 +335,13 @@ impl Client {
                     rustix::fs::Mode::empty(),
                 )?)
             };
-            let length = file.metadata()?.len();
-            if !file.metadata()?.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
-                return Err(Error::invalid(
-                    "select an OCI layout directory or archive between 1 byte and 4 GiB",
-                ));
+            let metadata = file.metadata()?;
+            let length = metadata.len();
+            if !metadata.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
+                return Err(Error::invalid(format!(
+                    "select an OCI layout directory or archive between 1 byte and {} MiB",
+                    MAX_SOURCE_BYTES / (1024 * 1024)
+                )));
             }
 
             let digest = ContentDigest::read(&mut file)?;
@@ -335,37 +361,10 @@ impl Client {
         self.leader.clone()
     }
 
-    pub fn new(socket: PathBuf) -> Self {
-        Self {
-            endpoint: Endpoint::Local {
-                socket,
-                expected_pid: None,
-            },
-            transfer: TransferId::new(),
-            leader: LeaderNotice::default(),
-            delegate: None,
-            project: None,
-            refused_by_follower: AtomicBool::new(false),
-        }
-    }
-
-    pub fn for_local_process(socket: PathBuf, pid: NonZeroU32) -> Self {
-        Self {
-            endpoint: Endpoint::Local {
-                socket,
-                expected_pid: Some(pid),
-            },
-            transfer: TransferId::new(),
-            leader: LeaderNotice::default(),
-            delegate: None,
-            project: None,
-            refused_by_follower: AtomicBool::new(false),
-        }
-    }
-
     async fn send(&self, method: Method, path: &str, body: Body, length: u64) -> Result<Vec<u8>> {
         self.send_with_headers(method, path, body, length, HeaderMap::new())
             .await
+            .result
     }
 
     // Sends a buffered request, and again to the next controller each time a
@@ -383,19 +382,15 @@ impl Client {
         };
         let mut attempt = 1;
         loop {
-            self.refused_by_follower.store(false, Ordering::Relaxed);
             let length = bytes.len() as u64;
             let body = Full::new(bytes.clone())
                 .map_err(|never| match never {})
                 .boxed_unsync();
-            let result = self
+            let sent = self
                 .send_with_headers(method.clone(), path, body, length, headers.clone())
                 .await;
-            if result.is_ok()
-                || attempt >= attempts
-                || !self.refused_by_follower.load(Ordering::Relaxed)
-            {
-                return result;
+            if sent.result.is_ok() || attempt >= attempts || !sent.refused_by_follower {
+                return sent.result;
             }
 
             attempt += 1;
@@ -409,6 +404,32 @@ impl Client {
         body: Body,
         length: u64,
         headers: HeaderMap,
+    ) -> Sent {
+        let mut refused_by_follower = false;
+        let result = self
+            .exchange_with_headers(
+                method,
+                path,
+                body,
+                length,
+                headers,
+                &mut refused_by_follower,
+            )
+            .await;
+        Sent {
+            result,
+            refused_by_follower,
+        }
+    }
+
+    async fn exchange_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Body,
+        length: u64,
+        headers: HeaderMap,
+        refused_by_follower: &mut bool,
     ) -> Result<Vec<u8>> {
         // Artifact upload and manifest publication verify bounded image data.
         // Give them the upload protocol's deadline rather than the short control
@@ -422,13 +443,13 @@ impl Client {
         };
         let mut request = exchange::build(
             self.request(method, path)
-                .header("X-Capsid-Transfer", self.transfer.to_string())
+                .header(api::TRANSFER_HEADER, self.transfer.to_string())
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, length),
             body,
         )?;
         request.headers_mut().extend(headers);
-        let delegation = with_deadline(
+        let answer = with_deadline(
             deadline,
             "daemon response (the mutation outcome may be uncertain)",
             async {
@@ -454,21 +475,21 @@ impl Client {
                             .and_then(|value| value.to_str().ok())
                             .and_then(|value| value.parse::<NodeId>().ok());
                         https.follow(leader);
-                        self.refused_by_follower.store(true, Ordering::Relaxed);
+                        *refused_by_follower = true;
                     }
                     return Err(reply.rejection().await);
                 }
 
                 if reply.delegated() {
-                    return Ok(Err(reply.delegation().await?));
+                    return Ok(Answer::Delegated(reply.delegation().await?));
                 }
-                Ok(Ok(reply.body(exchange::MAX_REPLY_BYTES).await?))
+                Ok(Answer::Reply(reply.body(exchange::MAX_REPLY_BYTES).await?))
             },
         )
-        .await?;
-        match delegation {
-            Ok(bytes) => Ok(bytes.to_vec()),
-            Err(delegation) => self.delegate()?.control(self, &delegation).await,
+        .await??;
+        match answer {
+            Answer::Reply(bytes) => Ok(bytes.to_vec()),
+            Answer::Delegated(delegation) => self.delegate()?.control(self, &delegation).await,
         }
     }
 
@@ -495,13 +516,13 @@ impl Client {
         &self,
         name: &str,
         request: RequestId,
-        expected: Option<capsid_model::SecretReference>,
+        expected: Option<SecretReference>,
         value: &[u8],
     ) -> Result<SecretMetadata> {
         let path = route::secret(route::secret_name(name)?);
         let mut headers = HeaderMap::new();
         headers.insert(
-            "content-type",
+            CONTENT_TYPE,
             HeaderValue::from_static("application/octet-stream"),
         );
         headers.insert(

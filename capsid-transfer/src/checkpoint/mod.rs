@@ -11,10 +11,10 @@ use capsid_checkpoint::{directory, open_file};
 use capsid_error::{Error, Result};
 use capsid_host::IgnoreNotFound;
 use capsid_model::{
+    CheckpointId,
     checkpoint::{Artifact, Manifest},
     versions,
 };
-use uuid::Uuid;
 
 use super::{
     Part, Staging, Step, pull, read_extent, receive as receive_upload, upload as send_upload,
@@ -47,16 +47,16 @@ fn files(manifest: &Manifest) -> Vec<(String, Artifact)> {
         .collect()
 }
 
-fn staging(root: &Path, id: Uuid, purpose: &str) -> PathBuf {
+fn staging(root: &Path, id: CheckpointId, purpose: &str) -> PathBuf {
     root.join("checkpoints").join(format!(".{id}.{purpose}"))
 }
 
-pub fn present(root: &Path, id: Uuid) -> bool {
+pub fn present(root: &Path, id: CheckpointId) -> bool {
     directory(root, id).join(MANIFEST).is_file()
 }
 
 // Answers one transfer request for a checkpoint held under root.
-pub fn read(root: &Path, id: Uuid, part: &Part, offset: u64) -> Result<Vec<u8>> {
+pub fn read(root: &Path, id: CheckpointId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     let folder = directory(root, id);
     match part {
         Part::Manifest => {
@@ -78,7 +78,7 @@ pub fn read(root: &Path, id: Uuid, part: &Part, offset: u64) -> Result<Vec<u8>> 
 
 // Checks a manifest that arrives for checkpoint id against the one its
 // record holds, when the receiver has the record.
-fn accept(id: Uuid, bytes: &[u8], expected: Option<&Manifest>) -> Result<Manifest> {
+fn accept(id: CheckpointId, bytes: &[u8], expected: Option<&Manifest>) -> Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.id != id
         || manifest.version != versions::STATE_RECORD
@@ -95,7 +95,7 @@ fn accept(id: Uuid, bytes: &[u8], expected: Option<&Manifest>) -> Result<Manifes
 // fetched so that its sweep removes it once no restore names it.
 pub async fn fetch<F, Fut>(
     root: &Path,
-    id: Uuid,
+    id: CheckpointId,
     expected: Option<&Manifest>,
     fetched: bool,
     mut request: F,
@@ -118,7 +118,7 @@ where
 }
 
 // Sends a checkpoint this worker captured to its controller.
-pub async fn upload<F, Fut>(root: &Path, id: Uuid, send: F) -> Result<()>
+pub async fn upload<F, Fut>(root: &Path, id: CheckpointId, send: F) -> Result<()>
 where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
@@ -145,7 +145,7 @@ pub fn receive(root: &Path, manifest: &Manifest, step: Step) -> Result<bool> {
 }
 
 // Removes a controller's copy of a checkpoint that was removed.
-pub fn discard(root: &Path, id: Uuid) -> Result<()> {
+pub fn discard(root: &Path, id: CheckpointId) -> Result<()> {
     for path in [
         directory(root, id),
         staging(root, id, "receive"),
@@ -158,7 +158,7 @@ pub fn discard(root: &Path, id: Uuid) -> Result<()> {
 
 // Removes fetched checkpoints that no restore names once SWEEP_GRACE has
 // passed since the fetch, and staging that a failed transfer left.
-pub fn sweep(root: &Path, referenced: &BTreeSet<Uuid>) -> Result<usize> {
+pub fn sweep(root: &Path, referenced: &BTreeSet<CheckpointId>) -> Result<usize> {
     let entries = match fs::read_dir(root.join("checkpoints")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -184,7 +184,7 @@ pub fn sweep(root: &Path, referenced: &BTreeSet<Uuid>) -> Result<usize> {
             continue;
         }
 
-        let Ok(id) = name.parse::<Uuid>() else {
+        let Ok(id) = name.parse::<CheckpointId>() else {
             continue;
         };
         let marker = entry.path().join(FETCHED);

@@ -108,8 +108,8 @@ impl Error {
             Self::Pending(_) => Category::Busy,
             Self::Io(error) => Category::from_io_kind(error.kind()),
             Self::Model(error) => error.category(),
-            Self::Protocol(capsid_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
+            Self::Protocol(error) => Category::from_protocol(error),
+            Self::Digest(_) => Category::InvalidInput,
             Self::Host(error) => error.category(),
             Self::Artifact(error) => error.category(),
             Self::Docker(bollard::errors::Error::DockerResponseServerError {

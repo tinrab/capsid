@@ -223,7 +223,7 @@ impl Limits {
 pub struct Policy {
     pub permissions: Vec<Permission>,
 
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub brokers: BTreeMap<String, PolicyReference>,
 
     pub limits: Limits,
@@ -241,10 +241,7 @@ impl Policy {
         let mut references = BTreeSet::new();
         for (name, reference) in &self.brokers {
             NAME.validate(name)?;
-            if reference.id.is_nil()
-                || reference.revision.get() > i64::MAX as u64
-                || !references.insert((reference.id, reference.revision))
-            {
+            if !reference.is_valid() || !references.insert((reference.id, reference.revision)) {
                 return Err(Error::invalid("invalid or aliased broker revision"));
             }
         }
@@ -345,7 +342,7 @@ fn validate_headers(names: &[String], credential: &str) -> Result<()> {
 impl BrokerRoute {
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
-        if self.secret.id.is_nil() || self.secret.revision.get() > i64::MAX as u64 {
+        if !self.secret.is_valid() {
             return Err(Error::invalid("invalid broker secret reference"));
         }
 

@@ -10,7 +10,7 @@ use libp2p::{
     gossipsub::{DataTransform, Message, RawMessage, TopicHash},
 };
 
-use crate::Error;
+use crate::{Config, Error};
 
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 
@@ -28,7 +28,7 @@ struct Rate {
 }
 
 impl Admission {
-    pub(crate) fn new(config: &crate::Config) -> Self {
+    pub(crate) fn new(config: &Config) -> Self {
         Self {
             peers: config
                 .peers

@@ -21,5 +21,5 @@ pub use grants::{CertificateGrant, ScopedGrant, field};
 pub use inspection::{Inspection, SubjectName, inspect, member_node, serves_worker_name};
 pub use membership::{Connectivity, Membership};
 pub use names::{controller_name, grant_uri, member_uri, proxy_name, server_name, worker_name};
-pub use pem::{certificates, key, roots};
+pub use pem::certificates;
 pub use tls::{Credentials, api_client, api_server, client, node_server, server};

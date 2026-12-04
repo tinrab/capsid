@@ -1,14 +1,39 @@
 #!/usr/bin/env python3
 """Check local Markdown destinations and heading fragments in project documents."""
 
-import argparse
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
+# Directories that hold build output, private notes, or third-party specifications.
+SKIPPED = {
+    ".artifacts",
+    ".direnv",
+    ".git",
+    ".ruff_cache",
+    ".venv",
+    "fixtures",
+    "target",
+    "wip",
+    "capsid-oci-spec/tests/spec",
+}
 # Inline links, angle-bracket inline links (`](<...>)`), and reference definitions.
 LINK = re.compile(r"\]\(<([^>\n]+)>\)|\]\(([^\s)<]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)", re.M)
+
+
+def documents():
+    for directory, children, names in os.walk(REPO):
+        relative = Path(directory).relative_to(REPO)
+        children[:] = [
+            child
+            for child in children
+            if (relative / child).as_posix() not in SKIPPED and child != "node_modules"
+        ]
+        for name in names:
+            if name.endswith(".md"):
+                yield Path(directory) / name
 
 
 def headings(path):
@@ -22,16 +47,8 @@ def headings(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--include-artifacts", action="store_true")
-    args = parser.parse_args()
-    files = [*REPO.glob("*.md")]
-    files.extend((REPO / "capsid-oci-spec").glob("*.md"))
-    files.extend((REPO / "docs").glob("*.md"))
-    for name in ("capsid-network/rules",):
-        files.extend((REPO / name).rglob("*.md"))
     errors = []
-    for source in sorted(set(files)):
+    for source in sorted(documents()):
         # Code examples describe commands rather than navigable documentation.
         text = re.sub(
             r"^```[^\n]*\n.*?^```\s*$", "", source.read_text(), flags=re.M | re.S
@@ -46,7 +63,7 @@ def main():
                 if parts.path
                 else source
             )
-            if not args.include_artifacts and ".artifacts" in path.parts:
+            if ".artifacts" in path.parts:
                 continue
             if not path.exists():
                 errors.append(f"{source.relative_to(REPO)}: missing {target}")

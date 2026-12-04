@@ -136,11 +136,11 @@ def main():
             destination = output / artifact["path"]
             try:
                 os.link(staging / artifact["path"], destination)
-            except FileExistsError:
+            except FileExistsError as error:
                 if f"sha256:{digest(destination)}" != artifact["digest"]:
                     raise RuntimeError(
                         f"existing immutable artifact is corrupt: {destination}"
-                    )
+                    ) from error
         # Replacing only the manifest keeps already published artifact files intact.
         os.replace(staging / "prepared.json", output / "prepared.json")
         os.replace(staging / "build.json", output / "build.json")

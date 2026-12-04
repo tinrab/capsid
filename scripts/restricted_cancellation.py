@@ -4,8 +4,6 @@ import json
 import time
 import uuid
 
-from cli_session import UnixHTTP
-
 
 def run(session, execution_state, report, definition, policy, mode, worker):
     flags = session.root / "faults"
@@ -21,25 +19,10 @@ def run(session, execution_state, report, definition, policy, mode, worker):
     def command(*args):
         return session.json(*args)
 
-    def request(method, path, value=None):
-        connection = UnixHTTP(session.socket_path)
-        try:
-            connection.request(
-                method,
-                path,
-                body=json.dumps(value) if value is not None else None,
-                headers={"Content-Type": "application/json"},
-            )
-            response = connection.getresponse()
-            result = response.read()
-            assert response.status == 200, (response.status, result)
-            return json.loads(result)
-        finally:
-            connection.close()
-
     try:
         print(f"CANCELLATION: holding a grant reply before {mode}", flush=True)
         session.command(
+            "--json",
             "deploy",
             definition,
             "--egress-policy",
@@ -47,7 +30,6 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             "--request-id",
             request_id,
             "--detach",
-            "--json",
         )
         session.wait(lambda: launch.with_suffix(".reached").exists(), timeout=120)
         pending = session.wait(
@@ -79,7 +61,7 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             assert not (directory / "supervisor.json").exists()
 
         def job():
-            return request("GET", f"/v1/workloads/{workload}/runs/{run_id}")
+            return session.request("GET", f"/v1/workloads/{workload}/runs/{run_id}")
 
         def retained_grant():
             return command("egress", "grant", grant["id"])
@@ -92,7 +74,7 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             if mode == "stop"
             else f"/v1/workloads/{workload}/remove"
         )
-        accepted = request("POST", path, {"request_id": cancellation_id})
+        accepted = session.request("POST", path, {"request_id": cancellation_id})
         session.wait(lambda: cleanup.with_suffix(".reached").exists())
         session.wait(lambda: retained_grant()["state"]["kind"] == "revoked")
         stopping = session.wait(
@@ -161,7 +143,9 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             assert not directory.exists()
         else:
             assert (
-                request("GET", f"/v1/operations/{accepted['id']}")["state"]["kind"]
+                session.request("GET", f"/v1/operations/{accepted['id']}")["state"][
+                    "kind"
+                ]
                 == "complete"
             )
         replay = command(
@@ -172,7 +156,6 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             "--request-id",
             request_id,
             "--detach",
-            "--json",
         )
         assert replay["workload"]["id"] == workload
         assert replay["job_submission"]["id"] == run_id
@@ -212,6 +195,6 @@ def run(session, execution_state, report, definition, policy, mode, worker):
             flag.with_suffix(".hold").unlink(missing_ok=True)
         if session.daemon.poll() is not None:
             session.start()
-        for workload in command("workload", "ls", "--json"):
+        for workload in command("workload", "ls"):
             if workload["name"] == "preparation-job":
                 session.command("workload", "rm", workload["id"])

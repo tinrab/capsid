@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise guest readiness, publication gating, management, and controller recovery."""
 
-import argparse
 import http.client
 import json
 import shutil
@@ -13,84 +12,43 @@ import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import HELLO, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
-from cli_session import CliSession, UnixHTTP
-from guest_images import digest
-from smoke import prerequisites
+from acceptance_process import process, remember, wait_until
+from acceptance_report import Report
+from cli_session import CliSession
+from host_prerequisites import block, prerequisites
+from service_programs import PROGRAM
 
 REPO = Path(__file__).resolve().parent.parent
-PROGRAM = """mkdir -p /tmp/www/cgi-bin
-echo served > /tmp/www/data
-printf '#!/bin/sh\nsleep 3\necho Content-Type: text/plain\necho\necho slow\n' > /tmp/www/cgi-bin/slow
-printf '#!/bin/sh\necho Content-Type: text/plain\necho\nwhile :; do echo tick; sleep 1; done\n' > /tmp/www/cgi-bin/stream
-/bin/busybox chmod +x /tmp/www/cgi-bin/slow /tmp/www/cgi-bin/stream
-exec /bin/busybox httpd -f -p 8080 -h /tmp/www
-"""
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=HELLO
+    )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-health-", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
-    checks, identities, children = [], {}, []
+    identities, children = {}, []
     clean, held = False, None
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "prepared": json.loads(args.prepared.read_bytes()),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
-
-    def api(method, path, body=None, expected=200):
-        connection = UnixHTTP(session.socket_path)
-        try:
-            connection.request(
-                method,
-                path,
-                None if body is None else json.dumps(body),
-                {} if body is None else {"Content-Type": "application/json"},
-            )
-            response = connection.getresponse()
-            value = json.loads(response.read())
-            assert response.status == expected, (response.status, value)
-            return value
-        finally:
-            connection.close()
-
-    def remember():
-        for path in (root / "attempts").glob("*/status.json"):
-            try:
-                snapshot = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = [snapshot["supervisor"]]
-            if snapshot["runtime"]["kind"] == "running":
-                records.append(snapshot["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        prepared=json.loads(args.prepared.read_bytes()),
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
+    checks = report.checks
+    checked = report.checked
 
     def state(name):
-        remember()
+        remember(root, identities, ("attempts",))
         return session.inspect(name)
 
     def ready(name, expected):
@@ -203,7 +161,7 @@ def main():
             "readiness_loss_withdraws_new_connections_preserves_existing_streams_and_recovers_in_the_same_vm"
         )
 
-        response = api(
+        response = session.request(
             "POST",
             f"/v1/instances/{initial['id']}/exec",
             {
@@ -217,17 +175,18 @@ def main():
         )
         assert response["kind"] == "exec"
         session.crash_daemon()
+        # Both phases share one bound: the daemon is down, so session.wait cannot run.
         deadline = time.monotonic() + 10
-        while fetch(port) is not None:
-            assert time.monotonic() < deadline, (
-                "publication did not withdraw during controller outage"
-            )
-            time.sleep(0.05)
-        while fetch(port) != b"served\n":
-            assert time.monotonic() < deadline, (
-                "publication did not recover during controller outage"
-            )
-            time.sleep(0.05)
+        wait_until(
+            lambda: fetch(port) is None,
+            deadline - time.monotonic(),
+            description="publication withdrawal during controller outage",
+        )
+        wait_until(
+            lambda: fetch(port) == b"served\n",
+            deadline - time.monotonic(),
+            description="publication recovery during controller outage",
+        )
         session.start()
         assert state("web")["attempt"] == initial["attempt"]
         session.wait(lambda: ready("web", True))
@@ -367,7 +326,7 @@ def main():
 
         assert session.json("ps") == []
         clean = True
-    except Exception:  # noqa: BLE001 - retain failed runtime evidence.
+    except Exception:
         report["error"] = traceback.format_exc()
         traceback.print_exc()
     finally:
@@ -379,12 +338,12 @@ def main():
             child.communicate(timeout=10)
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                remember()
+                remember(root, identities, ("attempts",))
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])
                 for instance in session.json("ps"):
                     remove(instance["id"])
-        except Exception:  # noqa: BLE001 - preserve state when cleanup is unproven.
+        except Exception:
             clean = False
             traceback.print_exc()
         finally:
@@ -393,14 +352,9 @@ def main():
             clean = False
         report["processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -412,4 +366,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

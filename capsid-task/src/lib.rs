@@ -18,13 +18,38 @@ pub const SUBCOMMAND: &str = "internal";
 const SELF_EXECUTABLE: &str = "/proc/self/exe";
 
 const STATE_DIR: &str = "state-dir";
+
 const ID: &str = "id";
+
 const ATTEMPT: &str = "attempt";
+
 const INSTANCE: &str = "instance";
+
 const STAGING: &str = "staging";
+
 const WORKLOAD: &str = "workload";
+
 const OWNER_PID: &str = "owner-pid";
+
 const OWNER_START_TICKS: &str = "owner-start-ticks";
+
+const PREPARE_IMAGE: &str = "prepare-image";
+
+const PREPARE_IMAGE_WORKER: &str = "prepare-image-worker";
+
+const FORMAT_PRIVATE_DISK: &str = "format-private-disk";
+
+const PREPARE_VOLUME: &str = "prepare-volume";
+
+const PUBLISH_SERVICE: &str = "publish-service";
+
+const SUPERVISE: &str = "supervise";
+
+const NETWORK_GATEWAY: &str = "network-gateway";
+
+const NETWORK_PROXY: &str = "network-proxy";
+
+const NETWORK_DNS: &str = "network-dns";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
@@ -77,7 +102,7 @@ pub enum Task {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum ParseError {
+pub enum Error {
     #[error("missing internal command name")]
     MissingName,
 
@@ -94,18 +119,20 @@ pub enum ParseError {
     Invalid(&'static str),
 }
 
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
 impl Task {
     fn name(&self) -> &'static str {
         match self {
-            Self::PrepareImage { .. } => "prepare-image",
-            Self::PrepareImageWorker { .. } => "prepare-image-worker",
-            Self::FormatPrivateDisk { .. } => "format-private-disk",
-            Self::PrepareVolume { .. } => "prepare-volume",
-            Self::PublishService { .. } => "publish-service",
-            Self::Supervise { .. } => "supervise",
-            Self::NetworkGateway { .. } => "network-gateway",
-            Self::NetworkProxy { .. } => "network-proxy",
-            Self::NetworkDns { .. } => "network-dns",
+            Self::PrepareImage { .. } => PREPARE_IMAGE,
+            Self::PrepareImageWorker { .. } => PREPARE_IMAGE_WORKER,
+            Self::FormatPrivateDisk { .. } => FORMAT_PRIVATE_DISK,
+            Self::PrepareVolume { .. } => PREPARE_VOLUME,
+            Self::PublishService { .. } => PUBLISH_SERVICE,
+            Self::Supervise { .. } => SUPERVISE,
+            Self::NetworkGateway { .. } => NETWORK_GATEWAY,
+            Self::NetworkProxy { .. } => NETWORK_PROXY,
+            Self::NetworkDns { .. } => NETWORK_DNS,
         }
     }
 
@@ -146,40 +173,40 @@ impl Task {
         }
     }
 
-    fn parse(name: &OsStr, flags: &mut Flags) -> Result<Self, ParseError> {
+    fn parse(name: &OsStr, flags: &mut Flags) -> Result<Self> {
         Ok(match name.to_str() {
-            Some("prepare-image") => Self::PrepareImage {
+            Some(PREPARE_IMAGE) => Self::PrepareImage {
                 id: flags.take(ID)?,
             },
-            Some("prepare-image-worker") => Self::PrepareImageWorker {
+            Some(PREPARE_IMAGE_WORKER) => Self::PrepareImageWorker {
                 id: flags.take(ID)?,
                 owner: flags.owner()?,
             },
-            Some("format-private-disk") => Self::FormatPrivateDisk {
+            Some(FORMAT_PRIVATE_DISK) => Self::FormatPrivateDisk {
                 instance: flags.take(INSTANCE)?,
                 attempt: flags.take(ATTEMPT)?,
                 staging: flags.take(STAGING)?,
                 owner: flags.owner()?,
             },
-            Some("prepare-volume") => Self::PrepareVolume {
+            Some(PREPARE_VOLUME) => Self::PrepareVolume {
                 id: flags.take(ID)?,
             },
-            Some("publish-service") => Self::PublishService {
+            Some(PUBLISH_SERVICE) => Self::PublishService {
                 workload: flags.take(WORKLOAD)?,
             },
-            Some("supervise") => Self::Supervise {
+            Some(SUPERVISE) => Self::Supervise {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some("network-gateway") => Self::NetworkGateway {
+            Some(NETWORK_GATEWAY) => Self::NetworkGateway {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some("network-proxy") => Self::NetworkProxy {
+            Some(NETWORK_PROXY) => Self::NetworkProxy {
                 attempt: flags.take(ATTEMPT)?,
             },
-            Some("network-dns") => Self::NetworkDns {
+            Some(NETWORK_DNS) => Self::NetworkDns {
                 attempt: flags.take(ATTEMPT)?,
             },
-            _ => return Err(ParseError::UnknownName(name.to_owned())),
+            _ => return Err(Error::UnknownName(name.to_owned())),
         })
     }
 }
@@ -216,14 +243,14 @@ impl Invocation {
         self.command(SELF_EXECUTABLE)
     }
 
-    pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, ParseError> {
+    pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self> {
         let mut args = args.into_iter();
-        let name = args.next().ok_or(ParseError::MissingName)?;
+        let name = args.next().ok_or(Error::MissingName)?;
         let mut flags = Flags::parse(args)?;
         let state_dir = PathBuf::from(flags.take_raw(STATE_DIR)?);
         let task = Task::parse(&name, &mut flags)?;
         if let Some(flag) = flags.values.into_keys().next() {
-            return Err(ParseError::Unexpected(OsString::from(format!("--{flag}"))));
+            return Err(Error::Unexpected(OsString::from(format!("--{flag}"))));
         }
         Ok(Self { state_dir, task })
     }
@@ -238,35 +265,33 @@ struct Flags {
 }
 
 impl Flags {
-    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, ParseError> {
+    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut values = BTreeMap::new();
         let mut args = args.peekable();
         while let Some(arg) = args.next() {
             let Some(flag) = arg.to_str().and_then(|arg| arg.strip_prefix("--")) else {
-                return Err(ParseError::Unexpected(arg));
+                return Err(Error::Unexpected(arg));
             };
-            let value = args
-                .next()
-                .ok_or_else(|| ParseError::Unexpected(arg.clone()))?;
+            let value = args.next().ok_or_else(|| Error::Unexpected(arg.clone()))?;
             if values.insert(flag.to_owned(), value).is_some() {
-                return Err(ParseError::Unexpected(arg));
+                return Err(Error::Unexpected(arg));
             }
         }
         Ok(Self { values })
     }
 
-    fn take_raw(&mut self, flag: &'static str) -> Result<OsString, ParseError> {
-        self.values.remove(flag).ok_or(ParseError::Missing(flag))
+    fn take_raw(&mut self, flag: &'static str) -> Result<OsString> {
+        self.values.remove(flag).ok_or(Error::Missing(flag))
     }
 
-    fn take<T: FromStr>(&mut self, flag: &'static str) -> Result<T, ParseError> {
+    fn take<T: FromStr>(&mut self, flag: &'static str) -> Result<T> {
         self.take_raw(flag)?
             .to_str()
             .and_then(|value| value.parse().ok())
-            .ok_or(ParseError::Invalid(flag))
+            .ok_or(Error::Invalid(flag))
     }
 
-    fn owner(&mut self) -> Result<ProcessIdentity, ParseError> {
+    fn owner(&mut self) -> Result<ProcessIdentity> {
         Ok(ProcessIdentity {
             pid: self.take(OWNER_PID)?,
             start_ticks: self.take(OWNER_START_TICKS)?,
@@ -275,10 +300,14 @@ impl Flags {
 }
 
 #[cfg(test)]
+mod testing {
+    pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
     fn test_every_task_round_trips_through_its_arguments() -> Result {
@@ -325,15 +354,15 @@ mod tests {
         let parse = |args: &[&str]| Invocation::parse(args.iter().map(OsString::from));
         assert!(matches!(
             parse(&["supervise", "--state-dir", "/state"]),
-            Err(ParseError::Missing(ATTEMPT))
+            Err(Error::Missing(ATTEMPT))
         ));
         assert!(matches!(
             parse(&["supervise", "--state-dir", "/state", "--attempt", "x"]),
-            Err(ParseError::Invalid(ATTEMPT))
+            Err(Error::Invalid(ATTEMPT))
         ));
         assert!(matches!(
             parse(&["mystery", "--state-dir", "/state"]),
-            Err(ParseError::UnknownName(_))
+            Err(Error::UnknownName(_))
         ));
         assert!(matches!(
             parse(&[
@@ -345,7 +374,7 @@ mod tests {
                 "--extra",
                 "1",
             ]),
-            Err(ParseError::Unexpected(_))
+            Err(Error::Unexpected(_))
         ));
     }
 }

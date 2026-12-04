@@ -1,14 +1,13 @@
 use std::path::Path;
 
+use capsid_database::{
+    Result, records,
+    schema::{self, Database},
+};
 use capsid_host::StateLayout;
 use capsid_model::RequestId;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
-
-use capsid_database::{
-    StoreError, records,
-    schema::{self, Database},
-};
 
 const SELECT: &str = "SELECT record FROM prunes WHERE request=?1";
 
@@ -24,13 +23,13 @@ pub struct PruneJournal {
 }
 
 impl PruneJournal {
-    pub fn open(root: &Path) -> Result<Self, StoreError> {
+    pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             connection: schema::open(&root.prunes_db(), Database::Prunes)?,
         })
     }
 
-    pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>, StoreError> {
+    pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>> {
         records::get(&self.connection, SELECT, [request])
     }
 
@@ -39,7 +38,7 @@ impl PruneJournal {
         request: RequestId,
         record: &T,
         plan: Option<&P>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         self.connection.prepare_cached(PUT)?.execute(params![
             request,
             records::encode(record)?,
@@ -48,9 +47,7 @@ impl PruneJournal {
         Ok(())
     }
 
-    pub fn running<T: DeserializeOwned, P: DeserializeOwned>(
-        &self,
-    ) -> Result<Vec<(T, Option<P>)>, StoreError> {
+    pub fn running<T: DeserializeOwned, P: DeserializeOwned>(&self) -> Result<Vec<(T, Option<P>)>> {
         let rows = self
             .connection
             .prepare_cached(RUNNING)?

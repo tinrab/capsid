@@ -135,7 +135,7 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
         ready!(Pin::new(&mut this.inner).poll_read(cx, &mut limited))?;
         let length = limited.filled().len();
         buffer.advance(length);
-        this.used += u64::try_from(length).map_err(io::Error::other)?;
+        this.used += length as u64;
         if length != 0 {
             this.activity.touch();
         }
@@ -157,7 +157,7 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
         let credit = ready!(this.credit(cx)).map_err(Error::into_io)?;
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
-        this.used += u64::try_from(length).map_err(io::Error::other)?;
+        this.used += length as u64;
         if length != 0 {
             this.activity.touch();
         }

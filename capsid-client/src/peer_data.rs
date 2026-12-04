@@ -1,5 +1,6 @@
 use std::{fmt::Display, time::Duration};
 
+use capsid_host::with_deadline;
 use capsid_model::{
     NodeId,
     api::{PEER_DATA_PROTOCOL, route},
@@ -7,7 +8,7 @@ use capsid_model::{
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 
-use crate::{Attachment, Client, Result, exchange, with_deadline};
+use crate::{Attachment, Client, Result, exchange};
 
 const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -34,6 +35,6 @@ impl Client {
             }
             reply.upgraded(PEER_DATA_PROTOCOL).await
         })
-        .await
+        .await?
     }
 }

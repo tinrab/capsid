@@ -170,7 +170,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
 
     let root = tempfile::tempdir()?;
     let key_path = root.path().join("host.key");
-    HostKey::create(&key_path)?;
+    HostKey::generate(&key_path)?;
     let key = HostKey::load(&key_path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {

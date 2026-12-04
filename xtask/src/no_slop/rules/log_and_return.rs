@@ -4,11 +4,8 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    error_support::unwrapped,
-    path_name,
-};
+use super::{error_support::unwrapped, path_name};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn logging_macro(stmt: &Stmt) -> Option<&Macro> {
     let mac = match stmt {
@@ -26,6 +23,10 @@ fn logging_macro(stmt: &Stmt) -> Option<&Macro> {
             | "tracing::warn"
             | "eprintln"
             | "std::eprintln"
+            | "diagnostic::error"
+            | "diagnostic::warning"
+            | "capsid_host::diagnostic::error"
+            | "capsid_host::diagnostic::warning"
     )
     .then_some(mac)
 }

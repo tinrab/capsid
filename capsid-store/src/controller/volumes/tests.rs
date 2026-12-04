@@ -9,13 +9,13 @@ use capsid_model::{
     volume::{
         Source, Spec, State,
         backup::{self, Policy},
-        remote as protocol,
-        remote::Snapshot,
+        remote::{self as protocol, Snapshot},
     },
 };
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
+    ControllerStore,
     controller::volumes::*,
     testing::{Result, enrolled_journal, valid_name},
 };

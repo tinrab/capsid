@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise immutable service updates, pinned rollback, drain, and exclusive volumes."""
 
-import argparse
 import http.client
 import json
 import shutil
@@ -13,32 +12,25 @@ import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, remember
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
-from test_readiness import PROGRAM
+from service_programs import SERVER
 
 REPO = Path(__file__).resolve().parent.parent
-SERVER = 'echo "release=$VALUE"; echo once >> /tmp/starts; ' + PROGRAM.replace(
-    "echo served > /tmp/www/data", 'printf "%s\\n" "$VALUE" > /tmp/www/data'
-)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--faults", action="store_true")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-updates-", default_dir="/var/tmp"))
     registry = RegistryFixture(
@@ -57,40 +49,19 @@ def main():
     current.chmod(0o700)
     faults = root / "faults"
     faults.mkdir(mode=0o700)
-    checks, identities, clients = [], {}, []
+    identities, clients = {}, []
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "capsid_sha256": digest(current),
-        "driver_sha256": digest(Path(__file__)),
-        "faults_injected": args.faults,
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=current,
+        faults_injected=args.faults,
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
+    checks = report.checks
+    checked = report.checked
 
     def inspect(name):
         return session.json("workload", "inspect", name)
-
-    def remember():
-        for path in [
-            *(root / "attempts").glob("*/status.json"),
-            *(root / "publishers").glob("*/status.json"),
-        ]:
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = (
-                [value["process"]] if "process" in value else [value["supervisor"]]
-            )
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
 
     def definition(
         name,
@@ -155,16 +126,6 @@ def main():
             return value
         return None
 
-    def api(path, body):
-        connection = session.send(path, body)
-        try:
-            response = connection.getresponse()
-            value = json.loads(response.read())
-            assert response.status == 200, value
-            return value
-        finally:
-            connection.close()
-
     def stream(port):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         connection.request("GET", "/cgi-bin/stream")
@@ -187,7 +148,7 @@ def main():
         port = unused_port()
         initial_request = str(uuid.uuid4())
         first = deploy(definition("web", "v1", port), "--request-id", initial_request)
-        remember()
+        remember(root, identities)
         session.wait(lambda: fetch(port) == b"v1\n")
         original = first["instance"]
         old_snapshot = json.loads(
@@ -208,7 +169,7 @@ def main():
         assert process(old_snapshot["runtime"]["process"])
         assert len(session.json("ps")) == 2
         assert held[0].read(5) == b"tick\n"
-        remember()
+        remember(root, identities)
         session.crash_daemon()
         assert fetch(port) == b"v2\n" and held[0].read(5) == b"tick\n"
         session.start()
@@ -240,7 +201,7 @@ def main():
         failed_path = definition("web", "broken", port, missing=True)
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("web"), timeout=15)
-        remember()
+        remember(root, identities)
         assert fetch(port) == b"v2\n"
         assert (
             "rollout failed"
@@ -260,14 +221,14 @@ def main():
         assert failed["instance"]["attempt"] == changed["instance"]["attempt"]
         assert "release=broken" in session.command("logs", failed["candidate"]["id"])
         assert fetch(port) == b"v2\n"
-        remember()
+        remember(root, identities)
         checked(
             "failed_candidate_readiness_removes_only_candidate_and_preserves_healthy_serving_attempt"
         )
 
         registry.selected = registry.other
         session.command("pull", registry.authority + "/test/app:latest")
-        session.command("image", "prune", "--all", "--json")
+        session.command("--json", "image", "prune", "--all")
         requests_before = len(registry.records)
         rollback_request = str(uuid.uuid4())
         rolled = session.json(
@@ -278,7 +239,7 @@ def main():
             "--request-id",
             rollback_request,
         )
-        remember()
+        remember(root, identities)
         session.wait(lambda: fetch(port) == b"v1\n")
         assert rolled["workload"]["revision"] == first["revision"]["id"]
         assert (
@@ -334,7 +295,7 @@ def main():
             flag.unlink()
             session.wait(lambda: phase("web", "succeeded"), timeout=40)
             assert fetch(port) == b"capacity\n"
-            remember()
+            remember(root, identities)
             checked(
                 "replacement_capacity_wait_is_visible_persists_across_recovery_and_allocates_one_candidate_after_release"
             )
@@ -377,7 +338,7 @@ def main():
             assert prepared.get("candidate") is None
             pinned = prepared["source"]
             assert fetch(port) == b"capacity\n"
-            session.command("image", "prune", "--all", "--json")
+            session.command("--json", "image", "prune", "--all")
             session.crash_daemon()
             session.start()
             assert inspect("web").get("candidate") is None
@@ -388,7 +349,7 @@ def main():
             assert (
                 inspect("web")["instance"]["spec"]["image"] != original["spec"]["image"]
             )
-            remember()
+            remember(root, identities)
             registry.manifest_gate = None
             checked(
                 "completed_acquisition_cannot_bypass_parent_creation_gate_and_prepared_selection_survives_prune_and_controller_loss"
@@ -423,7 +384,7 @@ def main():
             session.wait(lambda: fetch(port) is not None)
             registry.selected = registry.other
             session.command("pull", registry.authority + "/test/app:latest")
-            session.command("image", "prune", "--all", "--json")
+            session.command("--json", "image", "prune", "--all")
             session.crash_daemon()
             session.start()
             assert inspect("web")["source"] == pinned_source
@@ -468,7 +429,7 @@ def main():
                 accepted = deploy(definition("web", value, port, drain=0), "-d")
                 session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
                 before = inspect("web")
-                remember()
+                remember(root, identities)
                 session.crash_daemon()
                 session.start()
                 after = inspect("web")
@@ -484,7 +445,7 @@ def main():
                 session.wait(lambda: phase("web", "succeeded"), timeout=40)
                 session.wait(lambda: fetch(port) == (value + "\n").encode())
                 assert len(session.json("ps")) == 1
-                remember()
+                remember(root, identities)
                 flag.with_suffix(".reached").unlink()
             checked(
                 "all_five_rollout_boundaries_recover_without_duplicate_candidate_or_lost_serving_selection"
@@ -494,7 +455,7 @@ def main():
             accepted = deploy(definition("web", "cancelled", port), "-d")
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
             before = inspect("web")
-            remember()
+            remember(root, identities)
             session.command("stop", before["instance"]["id"])
             session.wait(lambda: phase("web", "failed"), timeout=30)
             flag.unlink()
@@ -504,7 +465,7 @@ def main():
             assert inspect("web")["instance"]["observed"]["kind"] == "stopped"
             session.command("start", before["instance"]["id"])
             session.wait(lambda: fetch(port) is not None)
-            remember()
+            remember(root, identities)
             checked(
                 "manual_stop_during_candidate_readiness_cancels_update_and_remains_stopped_across_recovery"
             )
@@ -515,7 +476,7 @@ def main():
         held[0].read()
         close_stream(held)
         assert fetch(port) == b"forced-drain\n"
-        remember()
+        remember(root, identities)
         checked(
             "bounded_drain_deadline_terminates_old_execution_and_streams_without_rebinding_service_port"
         )
@@ -524,8 +485,9 @@ def main():
             deploy(definition("web", "removed-candidate", port), "-d")
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
             before = inspect("web")
-            remember()
-            removed = api(
+            remember(root, identities)
+            removed = session.request(
+                "POST",
                 f"/v1/workloads/{first['workload']['id']}/remove",
                 {"request_id": str(uuid.uuid4())},
             )
@@ -546,7 +508,7 @@ def main():
         session.command("volume", "create", "data", "--size", "32MiB")
         port = unused_port()
         stateful = deploy(definition("writer", "one", port, volume="data"))
-        remember()
+        remember(root, identities)
         initial_snapshot = json.loads(
             (
                 root / "attempts" / stateful["instance"]["attempt"] / "status.json"
@@ -580,7 +542,7 @@ def main():
         stateful_changed = session.wait(
             lambda: phase("writer", "succeeded"), timeout=40
         )
-        remember()
+        remember(root, identities)
         assert not process(initial_snapshot["supervisor"]) and not process(
             initial_snapshot["runtime"]["process"]
         )
@@ -608,7 +570,7 @@ def main():
         )
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("writer"), timeout=15)
-        remember()
+        remember(root, identities)
         assert (
             "rollout failed"
             in session.execute("deploy", failed_path, expected=1).stderr
@@ -623,7 +585,7 @@ def main():
         rolled = session.json(
             "workload", "rollback", "writer", stateful["revision"]["id"]
         )
-        remember()
+        remember(root, identities)
         assert (
             session.command(
                 "exec", rolled["instance"]["id"], "--", "/bin/cat", "/data/history"
@@ -633,7 +595,7 @@ def main():
         stateless = deploy(
             definition("writer", "stateless", port, strategy="stop_before_start")
         )
-        session.command("scale", "writer", "--replicas", "2", "--json")
+        session.command("--json", "scale", "writer", "--replicas", "2")
         session.wait(lambda: len(inspect("writer")["publication"]["targets"]) == 2)
         before = inspect("writer")
         assert before["workload"]["revision"] == stateless["revision"]["id"]
@@ -668,7 +630,7 @@ def main():
                 ).fetchone()[0]
                 == 0
             )
-        session.command("scale", "writer", "--replicas", "1", "--json")
+        session.command("--json", "scale", "writer", "--replicas", "1")
         single = session.json(
             "workload",
             "rollback",
@@ -688,7 +650,7 @@ def main():
             )
             == "one\ntwo\nbroken\none\none\n"
         )
-        remember()
+        remember(root, identities)
         checked(
             "rollback_to_exclusive_volume_rejects_count_two_without_mutation_then_same_request_succeeds_after_scale_down_and_retains_data"
         )
@@ -700,7 +662,7 @@ def main():
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
-        remember()
+        remember(root, identities)
         session.wait(lambda: all(not process(record) for record in identities.values()))
         checked("all_workload_instances_publishers_and_observed_processes_are_removed")
         clean = True
@@ -717,7 +679,7 @@ def main():
             if session.daemon is None or session.daemon.poll() is not None:
                 session.capsid = current
                 session.start()
-            remember()
+            remember(root, identities)
             for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
@@ -730,14 +692,9 @@ def main():
             clean = False
         report["observed_processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -749,4 +706,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

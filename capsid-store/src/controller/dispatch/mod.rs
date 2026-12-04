@@ -4,6 +4,8 @@ use std::{
     num::NonZeroU64,
 };
 
+use capsid_authority::Transaction;
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, RestoreSource},
@@ -19,8 +21,13 @@ use capsid_worker_journal::COLLECTION_BATCH;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{
-    ControllerStore, StoreError, authority::Transaction, find_instance, put_instance, records,
+use crate::{
+    OfflineDatabase,
+    controller::{
+        ControllerStore, checkpoints, failure,
+        instances::{find_instance, update_instance},
+        management, retention, templates,
+    },
 };
 
 const REFERENCED_IMAGES: &str = "
@@ -134,7 +141,7 @@ fn fingerprint(
     }
 }
 
-fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignment>, StoreError> {
+fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignment>> {
     records::get(
         connection,
         "SELECT record FROM execution_assignments WHERE instance = ?1",
@@ -142,7 +149,7 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
     )
 }
 
-fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>, StoreError> {
+fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
     records::get(
         connection,
         "SELECT record FROM execution_channels WHERE node = ?1",
@@ -150,19 +157,10 @@ fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>, Sto
     )
 }
 
-pub fn referenced_images(connection: &Connection) -> Result<BTreeSet<ContentDigest>, StoreError> {
-    let images: Vec<Option<String>> = records::values(connection, REFERENCED_IMAGES, [])?;
-    Ok(images
-        .into_iter()
-        .flatten()
-        .filter_map(|image| image.parse().ok())
-        .collect())
-}
-
-pub fn recovery_ownership(
+pub(crate) fn recovery_ownership(
     connection: &Connection,
     instance: &Instance,
-) -> Result<RecoveryOwnership, StoreError> {
+) -> Result<RecoveryOwnership> {
     let Some(assignment) = assignment(connection, instance.id)? else {
         return Ok(RecoveryOwnership {
             ownership: None,
@@ -191,13 +189,22 @@ pub fn recovery_ownership(
 }
 
 impl ControllerStore {
+    pub fn referenced_images(&self) -> Result<BTreeSet<ContentDigest>> {
+        let images: Vec<Option<String>> = records::values(&self.connection, REFERENCED_IMAGES, [])?;
+        Ok(images
+            .into_iter()
+            .flatten()
+            .filter_map(|image| image.parse().ok())
+            .collect())
+    }
+
     pub fn secret_execution_instance(
         &self,
         node: NodeId,
         id: InstanceId,
         attempt: AttemptId,
         command: NonZeroU64,
-    ) -> Result<Instance, StoreError> {
+    ) -> Result<Instance> {
         let instance = self.accepted_execution_instance(node, id, attempt, command)?;
         if instance.spec.secret_environment.is_empty() {
             return Err(StoreError::conflict(
@@ -213,7 +220,7 @@ impl ControllerStore {
         id: InstanceId,
         attempt: AttemptId,
         command: NonZeroU64,
-    ) -> Result<Instance, StoreError> {
+    ) -> Result<Instance> {
         let instance = self.find_instance(id)?;
         if instance.worker != Some(node)
             || instance.attempt != attempt
@@ -244,7 +251,7 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         received: Option<&Receipt>,
-    ) -> Result<Option<Command>, StoreError> {
+    ) -> Result<Option<Command>> {
         let tx = self.connection.write()?;
         let mut channel = channel(&tx, node)?.unwrap_or_default();
         if let Some(pending) = &channel.pending {
@@ -278,11 +285,7 @@ impl ControllerStore {
         Ok(channel.pending)
     }
 
-    pub fn worker_observation(
-        &mut self,
-        node: NodeId,
-        observation: &Observation,
-    ) -> Result<(), StoreError> {
+    pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
         let id = observation.instance.id;
         check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
@@ -310,7 +313,7 @@ impl ControllerStore {
 
         let proof = check_ownership(observation, &current)?;
         let collected = collected_attempts(&self.connection, observation, &current, &assigned)?;
-        let management = super::management::observed_leases(
+        let management = management::observed_leases(
             &self.connection,
             node,
             id,
@@ -351,8 +354,8 @@ impl ControllerStore {
             observation: without_log_tails(observation),
         });
         let tx = self.connection.write()?;
-        super::management::apply_observations(&tx, &management)?;
-        super::checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
+        management::apply_observations(&tx, &management)?;
+        checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
         tx.execute(
             "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
             params![records::encode(&assigned)?, id],
@@ -366,7 +369,7 @@ impl ControllerStore {
         observation: &Observation,
         current: &Instance,
         proof: bool,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let id = current.id;
         let terminal = matches!(
             observation.instance.observed,
@@ -406,14 +409,11 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn remote_restart_ready(&self, instance: &Instance) -> Result<bool, StoreError> {
+    pub fn remote_restart_ready(&self, instance: &Instance) -> Result<bool> {
         terminated(&self.connection, instance)
     }
 
-    pub fn capture_remote_service_completion(
-        &mut self,
-        instance: &Instance,
-    ) -> Result<bool, StoreError> {
+    pub fn capture_remote_service_completion(&mut self, instance: &Instance) -> Result<bool> {
         if !self.remote_restart_ready(instance)? {
             return Ok(false);
         }
@@ -427,7 +427,7 @@ impl ControllerStore {
             Some(completion) => completion,
             None if instance
                 .worker
-                .map(|node| super::failure::lost(&self.connection, node))
+                .map(|node| failure::lost(&self.connection, node))
                 .transpose()?
                 == Some(true) =>
             {
@@ -448,10 +448,10 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn remote_completion_ready(&self, instance: &Instance) -> Result<bool, StoreError> {
+    pub fn remote_completion_ready(&self, instance: &Instance) -> Result<bool> {
         // A lost worker never reports the completion logs.
         if let Some(node) = instance.worker
-            && super::failure::lost(&self.connection, node)?
+            && failure::lost(&self.connection, node)?
         {
             return Ok(true);
         }
@@ -468,11 +468,7 @@ impl ControllerStore {
 // with it.
 // Places a restarted instance on another worker. Its earlier attempts and
 // their disks stayed on the lost worker, so the new attempt starts fresh.
-pub(crate) fn rehome(
-    connection: &Connection,
-    id: InstanceId,
-    node: NodeId,
-) -> Result<(), StoreError> {
+pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
     let mut instance = find_instance(connection, id)?;
     connection.execute(
         "DELETE FROM execution_assignments WHERE instance = ?1",
@@ -481,13 +477,13 @@ pub(crate) fn rehome(
     connection.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
     instance.worker = Some(node);
     instance.previous_attempt = None;
-    put_instance(connection, &instance)?;
+    update_instance(connection, &instance)?;
     Ok(())
 }
 
-pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
+pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool> {
     if let Some(node) = instance.worker
-        && super::failure::lost(connection, node)?
+        && failure::lost(connection, node)?
     {
         return Ok(true);
     }
@@ -508,7 +504,7 @@ fn next_command(
     tx: &Transaction<'_>,
     channel: &Channel,
     instance: Instance,
-) -> Result<Option<Command>, StoreError> {
+) -> Result<Option<Command>> {
     let old = assignment(tx, instance.id)?;
     let mut attempts: Vec<Attempt> = records::list(
         tx,
@@ -523,15 +519,15 @@ fn next_command(
     let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
         Some(collection) => collection.attempts.clone(),
         None if instance.desired != DesiredState::Absent => {
-            super::retention::remote_candidates(tx, &instance)?
+            retention::remote_candidates(tx, &instance)?
         }
         None => Vec::new(),
     };
-    let management = super::management::intents(tx, instance.id)?;
-    let checkpoints = super::checkpoints::worker_work(tx, instance.id)?;
-    let restore = super::checkpoints::restore_source(tx, instance.id, instance.attempt)?;
+    let management = management::intents(tx, instance.id)?;
+    let checkpoints = checkpoints::worker_work(tx, instance.id)?;
+    let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
     let templates = if instance.worker.is_some() {
-        super::templates::worker_work(tx, instance.id)?
+        templates::worker_work(tx, instance.id)?
     } else {
         Vec::new()
     };
@@ -550,14 +546,9 @@ fn next_command(
         return Ok(None);
     }
 
-    let sequence = channel
-        .accepted
-        .as_ref()
-        .map_or(0, |v| v.sequence.get())
-        .checked_add(1)
-        .filter(|v| *v <= i64::MAX as u64)
-        .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::conflict("worker command sequence exhausted"))?;
+    let accepted = channel.accepted.as_ref().map_or(0, |v| v.sequence.get());
+    let sequence = NonZeroU64::new(records::next_sequence(accepted, "worker command sequence")?)
+        .ok_or_else(|| StoreError::corrupt("worker command sequence"))?;
     let collection = old
         .as_ref()
         .and_then(|a| a.collection.as_ref())
@@ -576,7 +567,7 @@ fn next_command(
         SAVE_ASSIGNMENT,
         params![instance.id, records::encode(&entry)?],
     )?;
-    super::management::publish(tx, instance.id, sequence)?;
+    management::publish(tx, instance.id, sequence)?;
     let command = Command {
         management,
         checkpoints,
@@ -596,7 +587,7 @@ fn next_command(
     Ok(Some(command))
 }
 
-fn check_sequences(observation: &Observation) -> Result<(), StoreError> {
+fn check_sequences(observation: &Observation) -> Result<()> {
     if observation.sequence.get() > i64::MAX as u64
         || observation.command_sequence.get() > i64::MAX as u64
     {
@@ -607,11 +598,7 @@ fn check_sequences(observation: &Observation) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn replayed(
-    assigned: &Assignment,
-    observation: &Observation,
-    digest: &str,
-) -> Result<bool, StoreError> {
+fn replayed(assigned: &Assignment, observation: &Observation, digest: &str) -> Result<bool> {
     let Some(previous) = &assigned.observation else {
         return Ok(false);
     };
@@ -628,7 +615,7 @@ fn replayed(
     Ok(false)
 }
 
-fn check_ownership(observation: &Observation, current: &Instance) -> Result<bool, StoreError> {
+fn check_ownership(observation: &Observation, current: &Instance) -> Result<bool> {
     let id = current.id;
     let proof = observation.ownership.as_ref().is_some_and(|r| {
         r.instance == id && r.attempt == current.attempt && r.cleanup != CleanupState::Pending
@@ -652,7 +639,7 @@ fn collected_attempts(
     observation: &Observation,
     current: &Instance,
     assigned: &Assignment,
-) -> Result<Vec<CollectedAttempt>, StoreError> {
+) -> Result<Vec<CollectedAttempt>> {
     let id = current.id;
     let mut seen = HashSet::new();
     let mut collected = Vec::new();
@@ -714,11 +701,7 @@ fn without_log_tails(observation: &Observation) -> Observation {
     retained
 }
 
-fn check_accepted(
-    connection: &Connection,
-    node: NodeId,
-    observation: &Observation,
-) -> Result<(), StoreError> {
+fn check_accepted(connection: &Connection, node: NodeId, observation: &Observation) -> Result<()> {
     let channel = channel(connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     if channel
         .accepted
@@ -730,6 +713,12 @@ fn check_accepted(
         ));
     }
     Ok(())
+}
+
+impl OfflineDatabase {
+    pub fn recovery_ownership(&self, instance: &Instance) -> Result<RecoveryOwnership> {
+        recovery_ownership(self.connection(), instance)
+    }
 }
 
 #[cfg(test)]

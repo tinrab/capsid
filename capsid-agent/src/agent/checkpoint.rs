@@ -5,7 +5,7 @@ use capsid_protocol::{
 };
 
 use super::{Agent, MainProcess};
-use crate::checkpoint::Barrier;
+use crate::barrier::Barrier;
 
 impl Agent {
     pub(crate) fn checkpoint_action(
@@ -93,7 +93,9 @@ impl Agent {
 
                 if barrier.status().phase == Phase::Preparing {
                     let main = match &self.main {
-                        MainProcess::Started { process, .. } => Some(process.pid.as_raw()),
+                        MainProcess::Started { process, .. } => {
+                            Some(process.pid.as_raw().unsigned_abs())
+                        }
                         MainProcess::Ready if barrier.before_launch() => None,
                         _ => return Err(Error::NotFound("checkpoint has no application process")),
                     };

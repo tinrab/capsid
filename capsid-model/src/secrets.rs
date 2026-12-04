@@ -1,9 +1,13 @@
 use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
 
+use capsid_protocol::{MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    revision,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,18 +27,14 @@ impl FromStr for SecretReference {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (id, revision) = value
-            .split_once(':')
-            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
-        let id =
-            Uuid::parse_str(id).map_err(|_| Error::invalid("invalid secret reference identity"))?;
-        let revision = revision
-            .parse::<NonZeroU64>()
-            .map_err(|_| Error::invalid("invalid secret reference revision"))?;
-        if id.is_nil() || revision.get() > i64::MAX as u64 {
-            return Err(Error::invalid("invalid secret reference"));
-        }
+        let (id, revision) = revision::parse(value, "secret")?;
         Ok(Self { id, revision })
+    }
+}
+
+impl SecretReference {
+    pub fn is_valid(&self) -> bool {
+        revision::is_valid(self.id, self.revision)
     }
 }
 
@@ -44,14 +44,15 @@ pub fn validate_secret_bindings(
     bindings: &SecretBindings,
     ordinary: &BTreeMap<String, String>,
 ) -> Result<()> {
-    if bindings.len().saturating_add(ordinary.len()) > 128 {
-        return Err(Error::invalid(
-            "combined application environment exceeds 128 entries",
-        ));
+    if bindings.len().saturating_add(ordinary.len()) > MAX_ENVIRONMENT {
+        return Err(Error::invalid(format!(
+            "combined application environment exceeds {MAX_ENVIRONMENT} entries"
+        )));
     }
 
     for (name, reference) in bindings {
-        if name.is_empty() || name.len() > 128 || name.contains(['=', '\0']) {
+        if name.is_empty() || name.len() > MAX_ENVIRONMENT_NAME_BYTES || name.contains(['=', '\0'])
+        {
             return Err(Error::invalid("invalid secret environment name"));
         }
 
@@ -60,7 +61,7 @@ pub fn validate_secret_bindings(
                 "secret and ordinary environment names overlap",
             ));
         }
-        if reference.id.is_nil() || reference.revision.get() > i64::MAX as u64 {
+        if !reference.is_valid() {
             return Err(Error::invalid("invalid secret environment reference"));
         }
     }

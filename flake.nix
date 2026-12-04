@@ -1,5 +1,5 @@
 {
-  description = "Development environment.";
+  description = "Capsid development shell, pinned guest inputs, and the root-capable test VM.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -133,7 +133,6 @@
             '')
           ];
         });
-        releaseCompiler = pkgs.pkgsCross.musl64.stdenv.cc;
         # The jailer needs a static VMM inside its chroot; nixpkgs builds a dynamic one.
         firecracker = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
           pname = "firecracker";
@@ -185,24 +184,16 @@
           hardeningDisable = [ "fortify" ];
 
           packages = with pkgs; [
-            llvmPkgs.clang-tools # clangd, clang-format, clang-tidy, etc.
             llvmPkgs.clang
             llvmPkgs.lld
 
-            # Build tools.
+            # Native build tools; aws-lc-sys builds with cmake.
             cmake
             ninja
             gnumake
             pkg-config
-            patchelf # Portable dynamically linked compatibility fixtures.
-            ccache
-            bear
 
             # Debugging and analysis.
-            gdb
-            llvmPkgs.lldb
-            valgrind
-            cppcheck
             strace
 
             # Firecracker binaries, including jailer, and API/socket tools.
@@ -218,36 +209,26 @@
             conntrack-tools
             dnsmasq
             slirp4netns # Internet uplink for disposable rootless acceptance nodes.
-            tcpdump
 
             # Guest filesystem/image utilities.
             e2fsprogs
-            squashfsTools
-            cpio
             util-linux
 
             # General development tools.
             git
             python3
             openssh
-            nixfmt
           ];
 
           buildInputs = with pkgs; [
-            libseccomp
             openssl
-            zlib
           ];
 
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
-          CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
           CAPSID_GUEST_KERNEL = "${guestKernel}";
           CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
-          # C dependencies for the portable CLI; Rust still comes from the host.
-          CAPSID_RELEASE_CC = "${releaseCompiler}/bin/${releaseCompiler.targetPrefix}cc";
-          CAPSID_RELEASE_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
 
           shellHook = ''
             # Keep GCC as the default despite also including Clang.
@@ -267,17 +248,10 @@
 
         # Supports: nix fmt
         formatter = pkgs.nixfmt-tree;
-
-        # Also supports: nix run .#format
-        apps.format = {
-          type = "app";
-          program = lib.getExe pkgs.nixfmt-tree;
-          meta.description = "Format Nix files";
-        };
       }
     )
     // {
-      # Root-capable test VM: `just vm-build`, then `just vm-up`.
+      # Root-capable test VM: `just vm-build`, then `just vm up`.
       nixosConfigurations.capsid-test = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         specialArgs = {

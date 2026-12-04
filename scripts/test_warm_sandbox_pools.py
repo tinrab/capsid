@@ -1,22 +1,25 @@
+#!/usr/bin/env python3
 """Claim disposable prepared Python sandboxes with bounded local warm capacity."""
 
-import argparse
 import concurrent.futures
 import json
 import os
 import shutil
 import signal
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
-from acceptance_process import process, terminate_owned
-from cli_session import CliSession, UnixHTTP
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
+from acceptance_process import process, terminal, terminate_owned, wait_until
+from acceptance_report import Report
+from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-from test_templates import WHEEL_SHA256, Fixture, ResourceLimits, digest, terminal
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
 IDLE = """import os, pathlib, sys, time
@@ -48,23 +51,18 @@ print(json.dumps(result))
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="wp", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="wp", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -77,28 +75,28 @@ def main():
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     checks, results, timings = [], [], []
     command_completion = {}
-    report = {
-        "ok": False,
-        "root": str(root),
-        "checks": checks,
-        "results": results,
-        "timings": timings,
-        "faults": args.faults,
-        "driver_sha256": digest(Path(__file__)),
-        "assets_sha256": digest(args.assets),
-        "prepared_sha256": digest(args.prepared),
-        "dependency_sha256": digest(args.wheel),
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        "helper_sha256": {
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        checks=checks,
+        results=results,
+        timings=timings,
+        faults=args.faults,
+        assets_sha256=digest(args.assets),
+        prepared_sha256=digest(args.prepared),
+        dependency_sha256=digest(args.wheel),
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "test_templates.py",
+                "template_fixture.py",
                 "cli_session.py",
                 "node_observer.py",
                 "acceptance_process.py",
             )
         },
-    }
+    )
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
     capacity = root / "faults/run_capacity"
     cleanup = root / "faults/pool_cleanup"
@@ -106,19 +104,10 @@ def main():
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def inspect():
         return lab.request("GET", "/v1/pools/agents")
-
-    def wait_offline(predicate, timeout):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if value := predicate():
-                return value
-            time.sleep(0.05)
-        raise TimeoutError("offline process state did not settle")
 
     def settled(ready, leased=0, total=None):
         def selected():
@@ -146,22 +135,8 @@ def main():
         }
 
     def claim_http(request):
-        connection = UnixHTTP(session.socket_path)
-        try:
-            connection.connect()
-            connection.sock.settimeout(30)
-            connection.request(
-                "POST",
-                "/v1/pools/agents/claim",
-                json.dumps(request),
-                {"Content-Type": "application/json"},
-            )
-            reply = connection.getresponse()
-            value = json.loads(reply.read())
-            assert reply.status == 200, (reply.status, value)
-            return value
-        finally:
-            connection.close()
+        # A claim long-polls for a pool member, longer than the default timeout.
+        return session.request("POST", "/v1/pools/agents/claim", request, timeout=30)
 
     def task(claim, label):
         selection = claim["state"]["selection"]
@@ -472,10 +447,10 @@ path = "/tmp/pool-ready"
         settled(0, total=0)
         check("pause preserves leased execution and blocks claims and replenishment")
 
-        session.command("template", "rm", "python", "--json")
+        session.command("--json", "template", "rm", "python")
         owner = lab.template(templates[0]["id"])
         assert owner["pool_consumers"] == [pool_id]
-        session.command("image", "prune", "--all", "--json", timeout=90)
+        session.command("--json", "image", "prune", "--all", timeout=90)
         session.command("pool", "resume", "agents")
         report["retained_source_ready"] = settled(1, total=1)
         check(
@@ -498,7 +473,7 @@ path = "/tmp/pool-ready"
         )
         assert not terminal(root)
         session.crash_daemon()
-        wait_offline(lambda: terminal(root), timeout=20)
+        wait_until(lambda: terminal(root), 20, description="offline process state")
         session.start()
         settled(0, total=0)
         expired = lab.request("GET", f"/v1/pool-claims/{expiring['id']}")
@@ -747,7 +722,7 @@ path = "/tmp/pool-ready"
                 ),
                 timeout=40,
             )
-        session.command("template", "rm", "python-next", "--json")
+        session.command("--json", "template", "rm", "python-next")
         session.wait(
             lambda: lab.template(templates[1]["id"])["state"]["kind"] == "deleted",
             timeout=40,
@@ -757,7 +732,7 @@ path = "/tmp/pool-ready"
             "pool removal collects all VMMs, private disks, waiters, names, and template references"
         )
         assert limits.valid()
-        report["ok"] = True
+        report.succeed()
     except (AssertionError, RuntimeError, OSError, TimeoutError) as error:
         report["error"] = str(error)
         print("FAIL", error, file=sys.stderr, flush=True)
@@ -797,7 +772,6 @@ path = "/tmp/pool-ready"
         limits.stop()
         forced, remaining = terminate_owned(identities)
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             forced_cleanup=forced,
             all_processes_terminal=not remaining,
@@ -805,16 +779,11 @@ path = "/tmp/pool-ready"
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
             disk_free_bytes=shutil.disk_usage(REPO).free,
         )
-        report["ok"] = (
-            report["ok"]
-            and not forced
-            and not remaining
-            and "cleanup_error" not in report
-            and limits.valid()
-        )
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if forced or remaining or "cleanup_error" in report or not limits.valid():
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

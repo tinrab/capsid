@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_protocol::{ErrorReport, encoding};
+use capsid_protocol::{ErrorReport, FRAME_HEADER_BYTES, encoding, frame_length};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -20,11 +20,13 @@ use tokio::{
     time::error::Elapsed,
 };
 use tokio_util::sync::CancellationToken;
-pub use tunnel::Tunnel;
 
 use crate::{
-    Error, Event, GossipMessage, Handle, IdentityStore, PeerId, Result, Status, config::StreamClass,
+    Error, Event, GossipMessage, Handle, IdentityStore, LOCAL_API_VERSION, PeerId, Result, Status,
+    VERSION, config::StreamClass,
 };
+
+pub use tunnel::Tunnel;
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -158,7 +160,7 @@ impl LocalServer {
 
     pub async fn run(self, cancellation: CancellationToken) -> Result<()> {
         let limits = self.handle.status().limits;
-        let deadline = limits.operation_timeout.saturating_add(CLIENT_GRACE);
+        let deadline = limits.operation_timeout().saturating_add(CLIENT_GRACE);
         let mut application = Clients::new(Access::Application, limits.commands);
         let mut control = Clients::new(Access::Control, limits.management_streams);
         let result = loop {
@@ -292,7 +294,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
 async fn execute(request: LocalRequest, stream: &mut UnixStream, handle: &Handle) -> Result<()> {
     let reply = match request {
         LocalRequest::Inspect => LocalReply::Inspected(Box::new(Inspection {
-            capability_version: crate::VERSION,
+            capability_version: VERSION,
             status: handle.status(),
             active_streams: handle.active_streams(),
             waiting_control_opens: handle.waiting_control_opens(),
@@ -380,7 +382,7 @@ async fn connect_socket(path: PathBuf, request: &LocalRequest) -> Result<UnixStr
     Ok(stream)
 }
 
-fn frame_length(length: usize) -> Result<u32> {
+fn encoded_length(length: usize) -> Result<u32> {
     if length == 0 || length > MAX_LOCAL_FRAME_BYTES {
         return Err(Error::Protocol("local frame is empty or exceeds limit"));
     }
@@ -389,10 +391,10 @@ fn frame_length(length: usize) -> Result<u32> {
 
 async fn send<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(&Envelope {
-        version: crate::LOCAL_API_VERSION,
+        version: LOCAL_API_VERSION,
         body: value,
     })?;
-    stream.write_u32(frame_length(bytes.len())?).await?;
+    stream.write_u32(encoded_length(bytes.len())?).await?;
     stream.write_all(&bytes).await?;
     stream.flush().await?;
     Ok(())
@@ -401,11 +403,12 @@ async fn send<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -
 pub async fn receive_local<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T> {
-    let length = frame_length(stream.read_u32().await? as usize)?;
-    let mut bytes = vec![0; length as usize];
+    let mut header = [0; FRAME_HEADER_BYTES];
+    stream.read_exact(&mut header).await?;
+    let mut bytes = vec![0; frame_length(header, MAX_LOCAL_FRAME_BYTES)?];
     stream.read_exact(&mut bytes).await?;
     let envelope: Envelope<T> = serde_json::from_slice(&bytes)?;
-    if envelope.version != crate::LOCAL_API_VERSION {
+    if envelope.version != LOCAL_API_VERSION {
         return Err(Error::Protocol("unsupported local API version"));
     }
     Ok(envelope.body)
@@ -439,7 +442,7 @@ impl Endpoint {
         let metadata = fs::symlink_metadata(directory)?;
         let user = rustix::process::getuid().as_raw();
         if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-            return Err(Error::Configuration("local peer directory must be private"));
+            return Err(Error::Invalid("local peer directory must be private"));
         }
 
         let lock = IdentityStore::open(directory)?;

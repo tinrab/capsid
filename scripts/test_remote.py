@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise SSH contexts against real daemons, OpenSSH, HTTP upgrades, and KVM."""
 
-import argparse
 import json
 import os
 import select
@@ -16,12 +15,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, remember
+from acceptance_report import Report
 from cli_session import CliSession, UnixHTTP
-from guest_images import digest
-from smoke import prerequisites
+from host_prerequisites import block, prerequisites
 from ssh_fixture import SshFixture
 
 REPO = Path(__file__).resolve().parent.parent
@@ -46,21 +46,15 @@ def transport_processes(root=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     parser.add_argument(
         "--readiness-probe",
         action="store_true",
         help="configure HTTP readiness for the forwarded instance; default tests an instance without a probe",
     )
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-remote-", default_dir="/var/tmp"))
@@ -93,22 +87,17 @@ def main():
         CAPSID_CONFIG_DIR=str(root / "config"),
         PATH=str(root / "client-bin"),
     )
-    checks, identities, clients = [], {}, []
+    identities, clients = {}, []
     preexisting_transports = transport_processes()
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "capsid_sha256": digest(client),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "topology": "real loopback SSH server and two separate daemon stores on one host",
-        "forwarding_readiness_probe": args.readiness_probe,
-    }
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=client,
+        guest_assets=json.loads(args.assets.read_bytes()),
+        topology="real loopback SSH server and two separate daemon stores on one host",
+        forwarding_readiness_probe=args.readiness_probe,
+    )
+    checked = report.checked
 
     def command(*argv, expected=0, input=None):
         result = subprocess.run(
@@ -133,24 +122,12 @@ def main():
         )
         return result
 
-    def remember():
-        for path in (node.root / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = [value["supervisor"]]
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
-
     try:
         node.start()
         decoy.start()
         fixture.start()
         assert (
-            json.loads(command("context", "ls", "--json").stdout)["active"] == "local"
+            json.loads(command("--json", "context", "ls").stdout)["active"] == "local"
         )
         command(
             "context",
@@ -167,8 +144,8 @@ def main():
         )
         command("context", "add", "decoy", "--endpoint", f"unix://{decoy.socket_path}")
         command("context", "use", "decoy")
-        assert json.loads(remote("ps", "--json").stdout) == []
-        assert json.loads(command("ps", "--json").stdout) == []
+        assert json.loads(remote("--json", "ps").stdout) == []
+        assert json.loads(command("--json", "ps").stdout) == []
         assert (root / "config/contexts.json").stat().st_mode & 0o777 == 0o600
         command("--context", "server", "--socket", decoy.socket_path, "ps", expected=2)
         command("--context", "server", "doctor", expected=1)
@@ -191,7 +168,7 @@ def main():
             "--ssh-config",
             fixture.client_config,
         )
-        assert json.loads(command("--context", "quoted", "ps", "--json").stdout) == []
+        assert json.loads(command("--context", "quoted", "--json", "ps").stdout) == []
         checked(
             "remote_helper_executes_a_literal_quoted_executable_path_through_the_actual_login_shell"
         )
@@ -210,7 +187,7 @@ def main():
                 )
             )
         assert (
-            len(json.loads(command("context", "ls", "--json").stdout)["contexts"]) == 12
+            len(json.loads(command("--json", "context", "ls").stdout)["contexts"]) == 12
         )
         checked(
             "concurrent_cli_context_updates_preserve_all_entries_and_private_file_permissions"
@@ -259,7 +236,7 @@ def main():
                 else None
             )
         )
-        remember()
+        remember(node.root, identities, ("attempts",))
         assert "remote-ready" in remote("logs", "remote").stdout
         assert (
             remote(
@@ -289,8 +266,8 @@ def main():
                 str(client),
                 "--context",
                 "server",
-                "ps",
                 "--json",
+                "ps",
             ],
             capture_output=True,
             text=True,
@@ -438,7 +415,7 @@ def main():
             program,
         )
         node.wait(lambda: fetch(node_port) == b"forwarded\n")
-        remember()
+        remember(node.root, identities, ("attempts",))
         remote("forward", "http", "0:2222", expected=1)
         forwarding_log = args.report_dir / "forward.err"
         with forwarding_log.open("wb") as error:
@@ -517,9 +494,9 @@ def main():
         )
 
         command("context", "use", "server")
-        assert json.loads(command("ps", "--json").stdout)[0]["id"] == live["id"]
+        assert json.loads(command("--json", "ps").stdout)[0]["id"] == live["id"]
         assert (
-            json.loads(command("--socket", decoy.socket_path, "ps", "--json").stdout)
+            json.loads(command("--socket", decoy.socket_path, "--json", "ps").stdout)
             == []
         )
         node.crash_daemon()
@@ -534,7 +511,7 @@ def main():
 
         # A new CLI must authenticate again and reject a changed host key.
         fixture.rotate_host_key()
-        rejected = remote("ps", "--json", expected=1)
+        rejected = remote("--json", "ps", expected=1)
         assert "HOST IDENTIFICATION HAS CHANGED" in rejected.stderr
         assert node.inspect("remote")["attempt"] == live["attempt"]
         fixture.trust_host()
@@ -547,11 +524,11 @@ def main():
         )
 
         fixture.authorized.write_text("")
-        denied = remote("ps", "--json", expected=1)
+        denied = remote("--json", "ps", expected=1)
         assert "Permission denied" in denied.stderr
         fixture.authorized.write_bytes(fixture.key.with_suffix(".pub").read_bytes())
         assert (
-            json.loads(remote("ps", "--json").stdout)[0]["attempt"] == live["attempt"]
+            json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"]
         )
         checked(
             "failed_ssh_authentication_does_not_fall_back_to_active_or_local_daemon"
@@ -559,7 +536,7 @@ def main():
 
         # The same process identity lacks permission; rootless sshd uses this account.
         node.socket_path.chmod(0)
-        denied = remote("ps", "--json", expected=1)
+        denied = remote("--json", "ps", expected=1)
         assert (
             "remote daemon socket" in denied.stderr and "socket access" in denied.stderr
         )
@@ -576,7 +553,7 @@ def main():
         remote("cp", "remote:/tmp/remote-file", root / "stopped-download")
         assert (root / "stopped-download").read_bytes() == payload
         remote("rm", "remote")
-        remember()
+        remember(node.root, identities, ("attempts",))
         node.wait(lambda: all(not process(record) for record in identities.values()))
         checked(
             "ssh_outage_preserves_workload_and_target_then_stopped_copy_and_removal_confirm_cleanup"
@@ -597,7 +574,7 @@ def main():
             node.socket_path.chmod(0o600)
             if node.daemon is None or node.daemon.poll() is not None:
                 node.start()
-            remember()
+            remember(node.root, identities, ("attempts",))
             for value in node.json("ps"):
                 node.command("stop", value["id"])
                 node.command("rm", value["id"])
@@ -630,14 +607,9 @@ def main():
         if any(process(record) for record in identities.values()):
             clean = False
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -646,4 +618,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

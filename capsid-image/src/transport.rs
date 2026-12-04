@@ -9,36 +9,33 @@ use std::{
 use capsid_protocol::ContentDigest;
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{Dir, Mode, OFlags},
+    fs::{self as rfs, Dir, Mode, OFlags},
 };
 
 use crate::{
-    Error, ImageLimits, archive,
-    error::{input_error, invalid},
+    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive,
+    error::{Limit, input_error, invalid},
 };
-
-const TRANSFER_LIMIT: &str = "the transfer byte limit";
 
 // Packs an OCI layout directory into the tar transport that `unpack_transport`
 // reads, writing at most `limit` bytes. Fixed ordering and headers give an
 // unchanged directory one transport identity.
-pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<(), Error> {
+pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
     let directory = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW;
-    let root = rustix::fs::open(path, directory, Mode::empty()).map_err(io::Error::from)?;
-    let blobs =
-        rustix::fs::openat(&root, "blobs", directory, Mode::empty()).map_err(io::Error::from)?;
-    let sha256 =
-        rustix::fs::openat(&blobs, "sha256", directory, Mode::empty()).map_err(io::Error::from)?;
+    let root = rfs::open(path, directory, Mode::empty())?;
+    // One component at a time, so `NOFOLLOW` covers every level of `BLOBS_DIR`.
+    let blobs = rfs::openat(&root, "blobs", directory, Mode::empty())?;
+    let blobs = rfs::openat(&blobs, "sha256", directory, Mode::empty())?;
     let mut names = Vec::new();
-    for entry in Dir::read_from(&sha256).map_err(io::Error::from)? {
-        let entry = entry.map_err(io::Error::from)?;
+    for entry in Dir::read_from(&blobs)? {
+        let entry = entry?;
         let name = entry.file_name().to_bytes();
         if matches!(name, b"." | b"..") {
             continue;
         }
 
         if names.len() as u64 >= ImageLimits::default().files - 2 {
-            return Err(Error::Limit("the OCI layout file count limit"));
+            return Err(Error::Limit(Limit::LayoutFiles));
         }
 
         let name =
@@ -56,14 +53,14 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<(), Err
     for name in names {
         append(
             &mut archive,
-            &sha256,
+            &blobs,
             &name,
-            &format!("blobs/sha256/{name}"),
+            &format!("{BLOBS_DIR}/{name}"),
             limit,
         )?;
     }
 
-    for name in ["index.json", "oci-layout"] {
+    for name in [INDEX_FILE, LAYOUT_FILE] {
         append(&mut archive, &root, name, name, limit)?;
     }
     archive.finish().map_err(|error| written(&archive, error))
@@ -75,14 +72,13 @@ fn append(
     name: &str,
     archive_path: &str,
     limit: u64,
-) -> Result<(), Error> {
-    let fd = rustix::fs::openat(
+) -> Result<()> {
+    let fd = rfs::openat(
         directory.as_fd(),
         name,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY,
         Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
+    )?;
     let mut file = File::from(fd);
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit {
@@ -104,7 +100,7 @@ fn append(
 
 fn written(archive: &tar::Builder<BoundedWriter<'_>>, error: io::Error) -> Error {
     if archive.get_ref().exceeded {
-        Error::Limit(TRANSFER_LIMIT)
+        Error::Limit(Limit::TransferBytes)
     } else {
         Error::Io(error)
     }
@@ -133,11 +129,7 @@ impl Write for BoundedWriter<'_> {
     }
 }
 
-pub fn unpack_transport(
-    source: impl Read,
-    destination: &Path,
-    limits: &ImageLimits,
-) -> Result<(), Error> {
+pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLimits) -> Result<()> {
     fs::create_dir(destination)?;
     let maximum = limits.source_bytes.saturating_add(1);
     let mut source = source.take(maximum);
@@ -145,7 +137,7 @@ pub fn unpack_transport(
     archive::visit(&mut source, |entry, body| {
         files += 1;
         if files > limits.files {
-            return Err(Error::Limit("the transport entry limit"));
+            return Err(Error::Limit(Limit::TransportEntries));
         }
 
         let path = normalized(Path::new(OsStr::from_bytes(&entry.path)))?;
@@ -156,7 +148,7 @@ pub fn unpack_transport(
         }
 
         if entry.header.entry_type().is_dir() {
-            if !matches!(path.to_str(), Some("" | "blobs" | "blobs/sha256")) {
+            if !matches!(path.to_str(), Some("" | "blobs" | BLOBS_DIR)) {
                 return Err(invalid("unexpected transport directory"));
             }
 
@@ -168,9 +160,9 @@ pub fn unpack_transport(
             return Err(invalid("transport links and special files are unsupported"));
         }
 
-        let valid = matches!(path.to_str(), Some("oci-layout" | "index.json"))
+        let valid = matches!(path.to_str(), Some(LAYOUT_FILE | INDEX_FILE))
             || path
-                .strip_prefix("blobs/sha256")
+                .strip_prefix(BLOBS_DIR)
                 .ok()
                 .and_then(|path| path.to_str())
                 .is_some_and(|hash| ContentDigest::from_hex(hash).is_ok());
@@ -181,7 +173,7 @@ pub fn unpack_transport(
         total = total
             .checked_add(entry.size)
             .filter(|total| *total <= limits.source_bytes)
-            .ok_or(Error::Limit("the transport byte limit"))?;
+            .ok_or(Error::Limit(Limit::TransportBytes))?;
 
         let target = destination.join(path);
         if let Some(parent) = target.parent() {
@@ -205,12 +197,12 @@ pub fn unpack_transport(
     })?;
     io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
     if maximum - source.limit() > limits.source_bytes {
-        return Err(Error::Limit("the transport byte limit"));
+        return Err(Error::Limit(Limit::TransportBytes));
     }
     Ok(())
 }
 
-fn normalized(path: &Path) -> Result<PathBuf, Error> {
+fn normalized(path: &Path) -> Result<PathBuf> {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {

@@ -1,18 +1,22 @@
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, ProjectId, WorkspaceId,
     volume::{self, Filesystem, Volume},
-    workspace,
-    workspace::{CreateRequest, Quota, State, Workspace},
+    workspace::{self, CreateRequest, Quota, State, Workspace},
 };
 use capsid_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::workspaces::{
-        ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
-        VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
+    controller::{
+        ControllerStore,
+        volumes::find_volume,
+        workspaces::{
+            INSERT_WORKSPACE, Receipt, VOLUME_RESERVATIONS, VOLUME_RETAINED, find, insert_receipt,
+        },
     },
     named,
+    receipts::{self, RequestKind},
 };
 
 const RESERVE_UIDS: &str = "
@@ -22,7 +26,8 @@ const RESERVE_UIDS: &str = "
 const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 
 impl ControllerStore {
-    pub fn create_workspace(&mut self, input: CreateRequest) -> Result<Workspace, StoreError> {
+    pub fn create_workspace(&mut self, input: CreateRequest) -> Result<Workspace> {
+        let project = self.project();
         input.quota.validate()?;
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
@@ -42,11 +47,7 @@ impl ControllerStore {
             return find(&tx, None, workspace);
         }
 
-        check_catalogue(
-            &tx,
-            self.scope.unwrap_or(ProjectId::DEFAULT),
-            input.name.as_str(),
-        )?;
+        check_catalogue(&tx, project, input.name.as_str())?;
         let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
@@ -87,11 +88,7 @@ impl ControllerStore {
     }
 }
 
-fn check_catalogue(
-    connection: &Connection,
-    project: ProjectId,
-    name: &str,
-) -> Result<(), StoreError> {
+fn check_catalogue(connection: &Connection, project: ProjectId, name: &str) -> Result<()> {
     records::ensure_capacity(
         connection,
         "SELECT COUNT(*) FROM workspaces",
@@ -109,7 +106,7 @@ fn check_catalogue(
     Ok(())
 }
 
-fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume, StoreError> {
+fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume> {
     if storage.desired == DesiredState::Absent || storage.spec.auto_remove {
         return Err(StoreError::conflict(
             "storage instance must retain its files and cannot be automatically removed",
@@ -138,7 +135,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume,
     Ok(volume)
 }
 
-fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<(), StoreError> {
+fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<()> {
     let (reserved, inodes): (i64, i64) = connection.query_row(
         VOLUME_RESERVATIONS,
         params![volume.id, workspace::METADATA_BYTES as i64],
@@ -162,11 +159,7 @@ fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Resul
     Ok(())
 }
 
-fn allocate_uid(
-    connection: &Connection,
-    volume: &Volume,
-    storage: &Instance,
-) -> Result<u32, StoreError> {
+fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) -> Result<u32> {
     connection.execute(
         RESERVE_UIDS,
         params![volume.id, storage.id, MIN_STORAGE_UID],

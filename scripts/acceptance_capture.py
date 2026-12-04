@@ -56,7 +56,7 @@ class TcpCapture:
                 self.peers.add(
                     (socket.inet_ntoa(source), socket.inet_ntoa(destination))
                 )
-        except Exception as error:  # noqa: BLE001 - propagate thread failures in close
+        except Exception as error:
             self.error = error
 
     def close(self):

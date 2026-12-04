@@ -275,7 +275,7 @@ impl Controller {
         if intent.instance != instance.id
             || intent.source_attempt != instance.attempt
             || intent.desired != Desired::Open
-            || UnixMillis::now().reached(intent.expires_ms)
+            || UnixMillis::now() >= intent.expires_at
             || staging_bytes(runtime.as_ref()) > intent.temporary_bytes
         {
             return Err(Error::denied(
@@ -287,7 +287,7 @@ impl Controller {
             Boot {
                 id: intent.id,
                 request: intent.request,
-                expires_ms: intent.expires_ms,
+                expires_ms: intent.expires_at.as_ms(),
                 runtime,
             },
             worker,
@@ -460,7 +460,7 @@ impl Controller {
     pub fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job|job.instance==intent.instance
             && job.source_attempt==intent.source_attempt && job.request==intent.request
-            && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_ms))
+            && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_at.as_ms()))
     }
 
     fn poll_one(&mut self, id: AttemptId, worker: &mut Worker) -> Result<()> {

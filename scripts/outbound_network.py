@@ -4,7 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 
-from acceptance_network import Namespace, command
+from acceptance_network import Namespace, command, host_namespace
 
 
 class OutboundNetwork:
@@ -13,7 +13,7 @@ class OutboundNetwork:
     controller = "10.46.0.1"
 
     def __init__(self, control_port):
-        original = os.environ.get("CAPSID_OUTBOUND_HOST_NETNS")
+        original = host_namespace()
         if not original or original == os.readlink("/proc/self/ns/net"):
             raise RuntimeError(
                 "outbound fixture requires a disposable router namespace"

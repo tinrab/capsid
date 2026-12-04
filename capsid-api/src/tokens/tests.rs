@@ -1,7 +1,7 @@
 use capsid_error::Error;
 use capsid_model::{
-    ProjectId, RequestId,
-    access::{Bearer, Grant, Permission, Principal, Role, Token, TokenId},
+    ProjectId, RequestId, TokenId,
+    access::{Bearer, Grant, Permission, Principal, Role, Token},
     project::{CreateRequest, Quota},
     time::UnixMillis,
 };
@@ -116,7 +116,7 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         authenticate(&store, Some(&unknown), None, NOW),
         authenticate(&store, Some(&bearer), None, UnixMillis::from_ms(5_000)),
     ];
-    store.revoke_token(&bearer.id.to_string(), None, NOW)?;
+    store.revoke_token(bearer.id, None, NOW)?;
     refusals.push(authenticate(&store, Some(&bearer), None, NOW));
     // Each failure is the same 401, whatever the reason.
     for refusal in refusals {

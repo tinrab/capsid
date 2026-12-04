@@ -108,7 +108,7 @@ impl Request for Submit {
         let mut inspection = controller::inspect(root, store, workload)?;
         inspection.job_submission = store
             .get_job_submission(request_id)?
-            .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
+            .map(|id| store.find_job_run(inspection.workload.id, id))
             .transpose()?;
         Ok(inspection)
     }

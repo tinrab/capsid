@@ -43,16 +43,7 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument(
         "--mode",
-        choices=(
-            "hello",
-            "long",
-            "nonroot",
-            "identity",
-            "shellless",
-            "dns",
-            "network",
-            "private-network",
-        ),
+        choices=("hello", "identity", "private-network"),
         default="hello",
     )
     args = parser.parse_args()
@@ -121,12 +112,8 @@ def main():
         ("state/deleted", "file", b"removed", 0o644, 0, 0),
         ("state/opaque/old", "file", b"hidden", 0o644, 0, 0),
     ]
-    if args.mode in ("dns", "network", "private-network"):
-        probe = {
-            "dns": "dnsprobe",
-            "network": "netlimits",
-            "private-network": "private-network",
-        }[args.mode]
+    if args.mode == "private-network":
+        probe = "private-network"
         with scratch.TemporaryDirectory(prefix=f"capsid-{probe}-") as temporary:
             binary = Path(temporary) / probe
             subprocess.run(
@@ -169,25 +156,6 @@ def main():
         ("state/hard-copy", "hardlink", "state/hard-source", 0o644, 0, 0),
         ("state/symlink", "symlink", "hard-source", 0o777, 0, 0),
     ]
-    if args.mode == "shellless":
-        with scratch.TemporaryDirectory(prefix="capsid-echo-") as temporary:
-            binary = Path(temporary) / "echo"
-            subprocess.run(
-                [
-                    "rustc",
-                    "--edition=2024",
-                    "--target=x86_64-unknown-linux-musl",
-                    "-Copt-level=s",
-                    "-Cpanic=abort",
-                    str(REPO / "guest/echo.rs"),
-                    "-o",
-                    str(binary),
-                ],
-                check=True,
-                timeout=60,
-            )
-            first = [("echo", "file", binary.read_bytes(), 0o755, 0, 0)]
-        second = []
     layers, diff_ids = [], []
     for entries in (first, second):
         raw = layer(entries)
@@ -206,17 +174,7 @@ def main():
         "User": "0",
         "StopSignal": "SIGTERM",
     }
-    if args.mode == "long":
-        defaults.update(Entrypoint=["/app/hello"], Cmd=["long"])
-    elif args.mode == "nonroot":
-        defaults.update(
-            Entrypoint=["/bin/sh"],
-            Cmd=["-c", "id -u; id -g; pwd; echo writable > owned"],
-            User="1001:1002",
-            WorkingDir="/workspace",
-            StopSignal="SIGUSR1",
-        )
-    elif args.mode == "identity":
+    if args.mode == "identity":
         defaults.update(
             Entrypoint=["/bin/sh"],
             Cmd=[
@@ -234,8 +192,6 @@ def main():
                 "DUPLICATE=last",
             ],
         )
-    elif args.mode == "shellless":
-        defaults.update(Entrypoint=["/echo"], Cmd=[], Env=[])
     config = blob(
         encode(
             {
@@ -302,4 +258,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

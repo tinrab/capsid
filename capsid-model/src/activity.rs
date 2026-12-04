@@ -1,11 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ProjectId,
-    access::{Principal, TokenId},
-    error::Category,
-    time::UnixMillis,
-};
+use crate::{ProjectId, TokenId, access::Principal, error::Category, time::UnixMillis};
 
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 

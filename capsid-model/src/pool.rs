@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result},
     one,
     run::RunIntent,
-    time::BootTime,
+    time::{BootTime, UnixMillis},
 };
 
 pub const MAX_POOLS: u32 = 32;
@@ -228,7 +228,7 @@ pub struct Selection {
 
     pub deadline: BootTime,
 
-    pub expires_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -53,18 +53,6 @@ impl UnixMillis {
     pub fn after(self, delay_ms: u64) -> Self {
         Self(self.0.saturating_add(delay_ms))
     }
-
-    pub fn since(self, earlier_ms: u64) -> u64 {
-        self.0.saturating_sub(earlier_ms)
-    }
-
-    pub fn until(self, deadline_ms: u64) -> u64 {
-        deadline_ms.saturating_sub(self.0)
-    }
-
-    pub fn reached(self, deadline_ms: u64) -> bool {
-        self.0 >= deadline_ms
-    }
 }
 
 impl Add<Duration> for UnixMillis {
@@ -219,11 +207,14 @@ mod tests {
     fn test_unix_millis_measures_against_record_fields() {
         let now = UnixMillis::from_ms(1000);
         assert_eq!(now.after(500).as_ms(), 1500);
-        assert_eq!(now.since(400), 600);
-        assert_eq!(now.since(2000), 0);
-        assert_eq!(now.until(1500), 500);
-        assert!(now.reached(1000));
-        assert!(!now.reached(1001));
+        assert_eq!(
+            now.duration_since(UnixMillis::from_ms(400)),
+            Duration::from_millis(600)
+        );
+        assert_eq!(
+            now.duration_since(UnixMillis::from_ms(2000)),
+            Duration::ZERO
+        );
     }
 
     #[test]

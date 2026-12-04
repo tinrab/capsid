@@ -13,14 +13,14 @@ use openraft::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{BasicNode, Error, NodeId, Raft, TypeConfig};
+use crate::{BasicNode, Error, MemberId, Raft, TypeConfig};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
     AppendEntries(AppendEntriesRequest<TypeConfig>),
 
-    Vote(VoteRequest<NodeId>),
+    Vote(VoteRequest<MemberId>),
 
     InstallSnapshot(Chunk),
 
@@ -30,8 +30,8 @@ pub enum Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Chunk {
-    vote: Vote<NodeId>,
-    meta: SnapshotMeta<NodeId, BasicNode>,
+    vote: Vote<MemberId>,
+    meta: SnapshotMeta<MemberId, BasicNode>,
     offset: u64,
     #[serde(with = "capsid_protocol::encoding")]
     data: Vec<u8>,
@@ -65,21 +65,21 @@ impl From<Chunk> for InstallSnapshotRequest<TypeConfig> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Response {
-    AppendEntries(Result<AppendEntriesResponse<NodeId>, RaftError<NodeId>>),
+    AppendEntries(Result<AppendEntriesResponse<MemberId>, RaftError<MemberId>>),
 
-    Vote(Result<VoteResponse<NodeId>, RaftError<NodeId>>),
+    Vote(Result<VoteResponse<MemberId>, RaftError<MemberId>>),
 
     InstallSnapshot(
-        Result<InstallSnapshotResponse<NodeId>, RaftError<NodeId, InstallSnapshotError>>,
+        Result<InstallSnapshotResponse<MemberId>, RaftError<MemberId, InstallSnapshotError>>,
     ),
 
-    ReadIndex(Result<Option<u64>, RaftError<NodeId, CheckIsLeaderError<NodeId, BasicNode>>>),
+    ReadIndex(Result<Option<u64>, RaftError<MemberId, CheckIsLeaderError<MemberId, BasicNode>>>),
 }
 
 pub trait Transport: Clone + Send + Sync + 'static {
     fn call(
         &self,
-        target: NodeId,
+        target: MemberId,
         node: &BasicNode,
         request: Request,
     ) -> impl Future<Output = io::Result<Response>> + Send;
@@ -114,14 +114,14 @@ impl<T> Network<T> {
 
 pub(crate) struct Connection<T> {
     transport: T,
-    target: NodeId,
+    target: MemberId,
     node: BasicNode,
 }
 
 impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     type Network = Connection<T>;
 
-    async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
+    async fn new_client(&mut self, target: MemberId, node: &BasicNode) -> Self::Network {
         Connection {
             transport: self.transport.clone(),
             target,
@@ -130,7 +130,7 @@ impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     }
 }
 
-fn unexpected<E: error::Error>() -> RPCError<NodeId, BasicNode, E> {
+fn unexpected<E: error::Error>() -> RPCError<MemberId, BasicNode, E> {
     RPCError::Unreachable(Unreachable::new(&Error::MismatchedResponse))
 }
 
@@ -138,7 +138,7 @@ impl<T: Transport> Connection<T> {
     async fn send<E: error::Error>(
         &self,
         request: Request,
-    ) -> Result<Response, RPCError<NodeId, BasicNode, E>> {
+    ) -> Result<Response, RPCError<MemberId, BasicNode, E>> {
         self.transport
             .call(self.target, &self.node, request)
             .await
@@ -151,7 +151,8 @@ impl<T: Transport> RaftNetwork<TypeConfig> for Connection<T> {
         &mut self,
         request: AppendEntriesRequest<TypeConfig>,
         _option: RPCOption,
-    ) -> Result<AppendEntriesResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+    ) -> Result<AppendEntriesResponse<MemberId>, RPCError<MemberId, BasicNode, RaftError<MemberId>>>
+    {
         match self.send(Request::AppendEntries(request)).await? {
             Response::AppendEntries(result) => {
                 result.map_err(|error| RPCError::RemoteError(RemoteError::new(self.target, error)))
@@ -165,8 +166,8 @@ impl<T: Transport> RaftNetwork<TypeConfig> for Connection<T> {
         request: InstallSnapshotRequest<TypeConfig>,
         _option: RPCOption,
     ) -> Result<
-        InstallSnapshotResponse<NodeId>,
-        RPCError<NodeId, BasicNode, RaftError<NodeId, InstallSnapshotError>>,
+        InstallSnapshotResponse<MemberId>,
+        RPCError<MemberId, BasicNode, RaftError<MemberId, InstallSnapshotError>>,
     > {
         match self.send(Request::InstallSnapshot(request.into())).await? {
             Response::InstallSnapshot(result) => {
@@ -178,9 +179,9 @@ impl<T: Transport> RaftNetwork<TypeConfig> for Connection<T> {
 
     async fn vote(
         &mut self,
-        request: VoteRequest<NodeId>,
+        request: VoteRequest<MemberId>,
         _option: RPCOption,
-    ) -> Result<VoteResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+    ) -> Result<VoteResponse<MemberId>, RPCError<MemberId, BasicNode, RaftError<MemberId>>> {
         match self.send(Request::Vote(request)).await? {
             Response::Vote(result) => {
                 result.map_err(|error| RPCError::RemoteError(RemoteError::new(self.target, error)))

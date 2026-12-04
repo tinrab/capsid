@@ -1,6 +1,6 @@
 use capsid_model::{
-    ProjectId,
-    access::{Principal, TokenId},
+    ProjectId, TokenId,
+    access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
     time::UnixMillis,
 };

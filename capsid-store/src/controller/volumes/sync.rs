@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ClusterId, NodeId, ObservedState, versions,
     volume::{
@@ -11,11 +12,9 @@ use capsid_placement::{
     node::Report,
     reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
-use capsid_worker_journal::volumes::compatible;
+use capsid_worker_journal::compatible;
 
-use crate::controller::volumes::{
-    ControllerStore, StoreError, management_reservations, records, reservations,
-};
+use crate::controller::{ControllerStore, management, volumes::reservations};
 
 const PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
@@ -23,12 +22,7 @@ const PENDING_ON_WORKER: &str = "
 const ON_WORKER: &str = "SELECT record FROM volumes WHERE worker = ?1 ORDER BY id";
 
 impl ControllerStore {
-    pub fn admit_remote_volume(
-        &self,
-        node: NodeId,
-        report: &Report,
-        size_mib: u64,
-    ) -> Result<(), StoreError> {
+    pub fn admit_remote_volume(&self, node: NodeId, report: &Report, size_mib: u64) -> Result<()> {
         records::ensure_capacity(
             &self.connection,
             PENDING_ON_WORKER,
@@ -38,7 +32,7 @@ impl ControllerStore {
         )?;
 
         let mut resources = reservations(&self.connection, node)?;
-        let management = management_reservations(&self.connection, node, report)?;
+        let management = management::reservations(&self.connection, node, report)?;
         resources.memory_mib = resources.memory_mib.saturating_add(management.memory_mib);
         resources.disk_bytes = resources.disk_bytes.saturating_add(management.disk_bytes);
         let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
@@ -80,11 +74,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn volume_snapshot(
-        &self,
-        cluster: ClusterId,
-        node: NodeId,
-    ) -> Result<Snapshot, StoreError> {
+    pub fn volume_snapshot(&self, cluster: ClusterId, node: NodeId) -> Result<Snapshot> {
         let volumes = records::list(&self.connection, ON_WORKER, [node])?;
         let snapshot = Snapshot {
             protocol: versions::CLUSTER_PROTOCOL,
@@ -100,7 +90,7 @@ impl ControllerStore {
         &mut self,
         snapshot: &Snapshot,
         report: &protocol::Report,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         if report.protocol != versions::CLUSTER_PROTOCOL
             || report.volumes.len() > protocol::CAPACITY
         {

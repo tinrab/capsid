@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Pull from a registry that requires a login, with the password in a managed secret."""
 
-import argparse
 import base64
-import json
 import subprocess
-import sys
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
+from acceptance_report import Report
 from cli_session import CliSession
 from registry_fixture import TOKEN, RegistryFixture
 
@@ -18,13 +17,8 @@ PASSWORD = "fixture-password-must-not-be-persisted"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
@@ -55,11 +49,8 @@ def main():
         timeout=10,
     )
     image = f"{registry.authority}/test/app:latest"
-    checks = []
-
-    def check(name):
-        checks.append(name)
-        print(f"PASS: {name}", flush=True)
+    report = Report(args.report_dir, capsid=session.capsid)
+    check = report.checked
 
     try:
         session.start()
@@ -119,13 +110,12 @@ def main():
         session.command("registry", "logout", registry.authority)
         assert session.json("registry", "ls") == []
         check("logout_forgets_the_login")
+        report.succeed()
     finally:
         session.stop_daemon()
-        (args.report_dir / "report.json").write_text(
-            json.dumps({"checks": checks}, indent=2) + "\n"
-        )
+        report.save()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

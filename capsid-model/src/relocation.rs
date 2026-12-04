@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use crate::{BackupId, InstanceId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
+use crate::{
+    BackupId, CheckpointId, InstanceId, NodeId, RelocationId, RequestId, VolumeId, WorkloadId,
+    time::UnixMillis,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +82,7 @@ pub struct Restored {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relocation {
-    pub id: Uuid,
+    pub id: RelocationId,
 
     pub request_id: RequestId,
 
@@ -98,7 +100,7 @@ pub struct Relocation {
     // The drain that asked for the move, if any.
     pub drain: Option<RequestId>,
 
-    pub checkpoint: Option<Uuid>,
+    pub checkpoint: Option<CheckpointId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeMove>,

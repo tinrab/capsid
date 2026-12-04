@@ -1,8 +1,10 @@
-use std::io;
+use std::{io, str};
+
+use tar::{EntryType, Header};
 
 use crate::{
-    Error,
-    archive::decimal,
+    Error, Result,
+    archive::{Entry, decimal},
     error::{input_error, invalid},
 };
 
@@ -11,84 +13,17 @@ const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
 // umoci's Lutimes converts through time.Time.UnixNano. Later instants wrap.
 const MAX_TIME_NS: i128 = i64::MAX as i128;
 
-pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), Error> {
-    match entry.header.entry_type() {
-        tar::EntryType::Regular
-        | tar::EntryType::Directory
-        | tar::EntryType::Link
-        | tar::EntryType::Symlink
-        | tar::EntryType::Char
-        | tar::EntryType::Block
-        | tar::EntryType::Fifo => {}
-        kind => {
-            return Err(invalid(format!(
-                "unsupported OCI filesystem entry type 0x{:02x}",
-                kind.as_byte()
-            )));
-        }
-    }
-
-    let header = &entry.header;
-    for (raw, value) in [
-        (&header.as_old().uid[..], header.uid()),
-        (&header.as_old().gid[..], header.gid()),
-    ] {
-        if header_number(raw, value)? >= u64::from(u32::MAX) {
-            return Err(invalid(
-                "OCI ownership exceeds supported Linux UID/GID range",
-            ));
-        }
-    }
-
+pub(crate) fn validate(entry: &Entry<'_>) -> Result<()> {
+    entry_type(entry.header.entry_type())?;
+    ownership(&entry.header)?;
     let mut mtime_override = false;
     let mut atime_override = false;
     for extension in &entry.pax {
-        let key = std::str::from_utf8(extension.key)
+        let key = str::from_utf8(extension.key)
             .map_err(|_| invalid("OCI PAX metadata key is not UTF-8"))?;
-        let value = extension.value;
-        match key {
-            "mtime" | "atime" => {
-                timestamp(value)?;
-                mtime_override |= key == "mtime";
-                atime_override |= key == "atime";
-            }
-            "uid" | "gid" => {
-                if decimal(value)? >= u64::from(u32::MAX) {
-                    return Err(invalid(
-                        "OCI ownership exceeds supported Linux UID/GID range",
-                    ));
-                }
-            }
-            "size" => {
-                decimal(value)?;
-            }
-            // Numeric IDs control ownership; names are advisory. Linux
-            // cannot restore the source inode's change time.
-            "path" | "linkpath" | "uname" | "gname" | "ctime" | "comment" | "charset"
-            | "hdrcharset" => {}
-            _ => {
-                let name = key
-                    .strip_prefix("SCHILY.xattr.")
-                    .ok_or_else(|| unsupported(key))?;
-                if name.len() > 255 || name.contains('\0') {
-                    return Err(invalid("invalid OCI extended attribute name"));
-                }
-                match name {
-                    "system.posix_acl_access" | "system.posix_acl_default" => {}
-                    "security.capability" => {
-                        if value.len() != 20 || !matches!(&value[..4], [0 | 1, 0, 0, 2]) {
-                            return Err(invalid(
-                                "unsupported OCI file capability encoding; require Linux revision 2",
-                            ));
-                        }
-                    }
-                    _ if name
-                        .strip_prefix("user.")
-                        .is_some_and(|name| !name.is_empty()) => {}
-                    _ => return Err(unsupported(key)),
-                }
-            }
-        }
+        pax_key(key, extension.value)?;
+        mtime_override |= key == "mtime";
+        atime_override |= key == "atime";
     }
 
     if !mtime_override {
@@ -102,7 +37,84 @@ pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), Error> {
+fn entry_type(kind: EntryType) -> Result<()> {
+    match kind {
+        EntryType::Regular
+        | EntryType::Directory
+        | EntryType::Link
+        | EntryType::Symlink
+        | EntryType::Char
+        | EntryType::Block
+        | EntryType::Fifo => Ok(()),
+        kind => Err(invalid(format!(
+            "unsupported OCI filesystem entry type 0x{:02x}",
+            kind.as_byte()
+        ))),
+    }
+}
+
+fn ownership(header: &Header) -> Result<()> {
+    for (raw, value) in [
+        (&header.as_old().uid[..], header.uid()),
+        (&header.as_old().gid[..], header.gid()),
+    ] {
+        if header_number(raw, value)? >= u64::from(u32::MAX) {
+            return Err(invalid(
+                "OCI ownership exceeds supported Linux UID/GID range",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn pax_key(key: &str, value: &[u8]) -> Result<()> {
+    match key {
+        "mtime" | "atime" => timestamp(value),
+        "uid" | "gid" => {
+            if decimal(value)? >= u64::from(u32::MAX) {
+                return Err(invalid(
+                    "OCI ownership exceeds supported Linux UID/GID range",
+                ));
+            }
+            Ok(())
+        }
+        "size" => decimal(value).map(drop),
+        // Numeric IDs control ownership; names are advisory. Linux
+        // cannot restore the source inode's change time.
+        "path" | "linkpath" | "uname" | "gname" | "ctime" | "comment" | "charset"
+        | "hdrcharset" => Ok(()),
+        _ => xattr(key, value),
+    }
+}
+
+fn xattr(key: &str, value: &[u8]) -> Result<()> {
+    let name = key
+        .strip_prefix("SCHILY.xattr.")
+        .ok_or_else(|| unsupported(key))?;
+    if name.len() > 255 || name.contains('\0') {
+        return Err(invalid("invalid OCI extended attribute name"));
+    }
+    match name {
+        "system.posix_acl_access" | "system.posix_acl_default" => Ok(()),
+        "security.capability" => {
+            if value.len() != 20 || !matches!(&value[..4], [0 | 1, 0, 0, 2]) {
+                return Err(invalid(
+                    "unsupported OCI file capability encoding; require Linux revision 2",
+                ));
+            }
+            Ok(())
+        }
+        _ if name
+            .strip_prefix("user.")
+            .is_some_and(|name| !name.is_empty()) =>
+        {
+            Ok(())
+        }
+        _ => Err(unsupported(key)),
+    }
+}
+
+fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<()> {
     let seconds = if raw[0] & 0x80 != 0 {
         // GNU timestamps use signed base-256. Header::mtime returns u64 and
         // cannot distinguish a negative timestamp from unsigned overflow.
@@ -121,7 +133,7 @@ fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), Error
     time_range(seconds * 1_000_000_000)
 }
 
-fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64, Error> {
+fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64> {
     // Go archive/tar treats an empty numeric field as zero. Preserve that
     // accepted encoding without accepting malformed nonempty numeric fields.
     if raw.iter().all(|&byte| byte == 0 || byte == b' ') {
@@ -138,8 +150,8 @@ fn unsupported(key: &str) -> Error {
     ))
 }
 
-fn timestamp(value: &[u8]) -> Result<(), Error> {
-    let value = std::str::from_utf8(value).map_err(|_| invalid("invalid OCI PAX timestamp"))?;
+fn timestamp(value: &[u8]) -> Result<()> {
+    let value = str::from_utf8(value).map_err(|_| invalid("invalid OCI PAX timestamp"))?;
     let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
     let negative = seconds.starts_with('-');
     let magnitude = seconds.strip_prefix(['-', '+']).unwrap_or(seconds);
@@ -169,7 +181,7 @@ fn timestamp(value: &[u8]) -> Result<(), Error> {
     time_range(if negative { -magnitude } else { magnitude })
 }
 
-fn time_range(nanoseconds: i128) -> Result<(), Error> {
+fn time_range(nanoseconds: i128) -> Result<()> {
     if !(MIN_TIME_NS..=MAX_TIME_NS).contains(&nanoseconds) {
         return Err(invalid(
             "unsupported OCI timestamp range; require -2147483648 through 9223372036.854775807 seconds",

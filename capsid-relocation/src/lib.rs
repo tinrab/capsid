@@ -6,8 +6,7 @@ pub mod template;
 use std::path::Path;
 
 use capsid_model::{
-    Category, CheckpointId, DesiredState, Instance, NodeId, ObservedState, OperationKind,
-    RequestId,
+    Category, DesiredState, Instance, NodeId, ObservedState, OperationKind, RequestId,
     checkpoint::{self, Checkpoint},
     cluster::Labels,
     drain::Mode,
@@ -34,7 +33,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         };
         match context
             .store
-            .create_relocation(&instance.id.to_string(), &request, Some(drain))
+            .create_relocation(instance.id, &request, Some(drain))
         {
             // Checkpoints run one at a time; the next poll starts the next move.
             Err(error) if error.category() == Category::Busy => break,
@@ -51,10 +50,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             request_id: RequestId::new(),
             node: None,
         };
-        match context
-            .store
-            .create_relocation(&instance.id.to_string(), &request, None)
-        {
+        match context.store.create_relocation(instance.id, &request, None) {
             Err(error) if error.category() == Category::Busy => {}
             result => {
                 result?;
@@ -94,7 +90,7 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
     let store = &mut *context.store;
     let checkpoint = record
         .checkpoint
-        .map(|id| store.find_checkpoint(CheckpointId::from_uuid(id)))
+        .map(|id| store.find_checkpoint(id))
         .transpose()?;
     let source = store.find_instance(record.instance)?;
     match record.state.clone() {
@@ -150,12 +146,7 @@ fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
                                 request_id: volume.request_id,
                                 node: Some(node),
                             };
-                            store.move_volume(
-                                &volume.from.to_string(),
-                                &request,
-                                node,
-                                Some(source.id),
-                            )?
+                            store.move_volume(volume.from, &request, node, Some(source.id))?
                         };
                         volume.to = Some(new.id);
                         new.id
@@ -301,7 +292,7 @@ fn remove_checkpoint(store: &mut ControllerStore, checkpoint: &Checkpoint) -> Re
     match checkpoint.state {
         checkpoint::State::Deleted => Ok(true),
         checkpoint::State::Ready | checkpoint::State::Failed { .. } => {
-            store.remove_checkpoint(&checkpoint.id.to_string(), RequestId::new())?;
+            store.remove_checkpoint(checkpoint.id, RequestId::new())?;
             Ok(false)
         }
         _ => Ok(false),
@@ -335,7 +326,7 @@ fn revert(
                 return Ok(false);
             }
 
-            store.restore_checkpoint(&checkpoint.id.to_string(), RequestId::new())?;
+            store.restore_checkpoint(checkpoint.id, RequestId::new())?;
             Ok(false)
         }
         checkpoint::State::Restoring { .. } => Ok(false),
@@ -439,12 +430,7 @@ fn restore_lost(
         backup: backup.id.to_string(),
         node: Some(node),
     };
-    Ok(store.restore_volume(
-        &volume.from.to_string(),
-        &request,
-        Some(node),
-        Some(source.id),
-    )?)
+    Ok(store.restore_volume(volume.from, &request, Some(node), Some(source.id))?)
 }
 
 // Creates the replacement that starts cold on the target with the moved
@@ -533,10 +519,7 @@ fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
             request_id: RequestId::new(),
             node: Some(target),
         };
-        match context
-            .store
-            .move_volume(&volume.id.to_string(), &request, target, None)
-        {
+        match context.store.move_volume(volume.id, &request, target, None) {
             Err(error) if error.category() == Category::Busy => {}
             result => {
                 result?;

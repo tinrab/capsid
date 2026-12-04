@@ -306,7 +306,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
         return Err("lease was not renewed".into());
     };
     assert_eq!(renewed.token, held.token);
-    assert_eq!(renewed.expires_ms, 1040);
+    assert_eq!(renewed.expires_at, UnixMillis::from_ms(1040));
 
     // Stopping the holder's attempt voids its lease before expiry.
     store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;

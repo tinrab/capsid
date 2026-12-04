@@ -9,10 +9,8 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{self as error, ImageError};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
-use capsid_model::{
-    ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
-};
-use capsid_protocol::{ContentDigest, read_bounded};
+use capsid_model::{ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_secret_bindings};
+use capsid_protocol::{ContentDigest, read_bounded, validate_process_input};
 use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 

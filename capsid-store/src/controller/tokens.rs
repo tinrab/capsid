@@ -1,7 +1,7 @@
-use capsid_database::{Resource, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    ProjectId, RequestId,
-    access::{Grant, MAX_TOKENS, Token, TokenId},
+    ProjectId, RequestId, TokenId,
+    access::{Grant, MAX_TOKENS, Token},
     time::UnixMillis,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,10 +41,7 @@ fn project_of(grant: Grant) -> Option<ProjectId> {
     }
 }
 
-pub(crate) fn remove_project_tokens(
-    connection: &Connection,
-    project: ProjectId,
-) -> Result<(), StoreError> {
+pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId) -> Result<()> {
     connection.execute(DELETE_PROJECT, [project])?;
     Ok(())
 }
@@ -66,7 +63,7 @@ impl ControllerStore {
         request: RequestId,
         token: &Token,
         secret_sha256: &str,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         if let Some(id) = receipts::replay(
             &tx,
@@ -108,7 +105,7 @@ impl ControllerStore {
         id: TokenId,
         secret_sha256: &str,
         now: UnixMillis,
-    ) -> Result<Option<Token>, StoreError> {
+    ) -> Result<Option<Token>> {
         let row: Option<(String, String)> = self
             .connection
             .prepare_cached(DIGEST)?
@@ -126,38 +123,44 @@ impl ControllerStore {
     }
 
     // Tokens of one project, or with `None` every token.
-    pub fn list_tokens(&self, project: Option<ProjectId>) -> Result<Vec<Token>, StoreError> {
+    pub fn list_tokens(&self, project: Option<ProjectId>) -> Result<Vec<Token>> {
         records::list(&self.connection, LIST, [project])
     }
 
-    pub fn list_cluster_tokens(&self) -> Result<Vec<Token>, StoreError> {
+    pub fn list_cluster_tokens(&self) -> Result<Vec<Token>> {
         records::list(&self.connection, LIST_PROJECT, [Option::<ProjectId>::None])
     }
 
-    pub fn count_tokens(&self, project: ProjectId) -> Result<u64, StoreError> {
+    pub fn count_tokens(&self, project: ProjectId) -> Result<u64> {
         records::count(&self.connection, COUNT_PROJECT, [project])
     }
 
     // Finds a token by ID or name among the tokens `project` may see.
     pub fn find_token(
         &self,
-        target: &str,
+        target: impl Into<Target<TokenId>>,
         project: Option<ProjectId>,
-    ) -> Result<Token, StoreError> {
-        find(&self.connection, target, project)
+    ) -> Result<Token> {
+        find(&self.connection, target.into(), project)
     }
 
     pub fn revoke_token(
         &mut self,
-        target: &str,
+        target: impl Into<Target<TokenId>>,
         project: Option<ProjectId>,
         now: UnixMillis,
-    ) -> Result<Token, StoreError> {
+    ) -> Result<Token> {
         let tx = self.connection.write()?;
-        let mut token = find(&tx, target, project)?;
+        let mut token = find(&tx, target.into(), project)?;
         if token.revoked_at.is_none() {
             token.revoked_at = Some(now);
-            tx.execute(UPDATE, params![token.id, records::encode(&token)?])?;
+            records::update(
+                &tx,
+                UPDATE,
+                params![token.id, records::encode(&token)?],
+                Resource::Token,
+                token.id,
+            )?;
         }
 
         tx.commit()?;
@@ -167,18 +170,17 @@ impl ControllerStore {
 
 fn find(
     connection: &Connection,
-    target: &str,
+    target: Target<TokenId>,
     project: Option<ProjectId>,
-) -> Result<Token, StoreError> {
-    let not_found = || StoreError::not_found(Resource::Token, target);
-    let token = match target.parse::<TokenId>() {
-        Ok(id) => records::get::<Token>(connection, BY_ID, [id])?,
-        Err(_) => {
-            let mut found: Vec<Token> =
-                records::list(connection, BY_NAME, params![target, project])?;
+) -> Result<Token> {
+    let not_found = || StoreError::not_found(Resource::Token, target.to_string());
+    let token = match &target {
+        Target::Id(id) => records::get::<Token>(connection, BY_ID, [id])?,
+        Target::Name(name) => {
+            let mut found: Vec<Token> = records::list(connection, BY_NAME, params![name, project])?;
             if found.len() > 1 {
                 return Err(StoreError::conflict(format!(
-                    "several tokens are named {target}; use the token's ID"
+                    "several tokens are named {name}; use the token's ID"
                 )));
             }
             found.pop()

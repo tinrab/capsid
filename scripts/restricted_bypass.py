@@ -84,7 +84,7 @@ def run(session, root, report, instance, definition):
         while not ending.is_set():
             try:
                 connection, address = listener.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             accepted.append(address[0])
             connection.close()
@@ -102,7 +102,6 @@ def run(session, root, report, instance, definition):
                 egress="public",
             ),
             "--detach",
-            "--json",
             "--request-id",
             str(uuid.uuid4()),
         )

@@ -54,7 +54,7 @@ pub fn inspect(
         replicas,
         job: workload
             .job
-            .map(|id| store.find_job_run(&workload.id.to_string(), id))
+            .map(|id| store.find_job_run(workload.id, id))
             .transpose()?,
         job_submission: None,
         submission: None,

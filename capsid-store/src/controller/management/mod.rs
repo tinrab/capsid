@@ -1,5 +1,7 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use capsid_authority::Transaction;
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId,
     management::{self as protocol, Desired, Intent, Observation, State},
@@ -9,10 +11,13 @@ use capsid_placement::{
     node::{Capability, Report},
     reservation::Reservations,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{ControllerStore, Resource, StoreError, records};
+use crate::controller::{
+    ControllerStore, dispatch,
+    instances::{bind_copy_in, find_instance},
+};
 
 const LEASES: &str = "
     SELECT record FROM remote_management
@@ -36,7 +41,7 @@ const EXPIRED_LEASES: &str = "
         SELECT 1 FROM remote_management
         WHERE state <> 'released'
         AND json_extract(record, '$.intent.desired') = 'open'
-        AND json_extract(record, '$.intent.expires_ms') <= ?1
+        AND json_extract(record, '$.intent.expires_at') <= ?1
     )";
 
 const ACCEPTED_SEQUENCE: &str = "
@@ -60,23 +65,17 @@ pub struct ManagementLease {
     pub command: Option<NonZeroU64>,
 }
 
-fn leases(
-    connection: &Connection,
-    instance: Option<InstanceId>,
-) -> Result<Vec<ManagementLease>, StoreError> {
+fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<ManagementLease>> {
     records::list(connection, LEASES, [instance])
 }
 
-pub(crate) fn busy(connection: &Connection, instance: InstanceId) -> Result<bool, StoreError> {
+pub(crate) fn busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
     Ok(leases(connection, Some(instance))?
         .iter()
         .any(|lease| !lease.state.terminated()))
 }
 
-pub(crate) fn intents(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<Vec<Intent>, StoreError> {
+pub(crate) fn intents(connection: &Connection, instance: InstanceId) -> Result<Vec<Intent>> {
     Ok(leases(connection, Some(instance))?
         .into_iter()
         .map(|lease| lease.intent)
@@ -84,23 +83,20 @@ pub(crate) fn intents(
 }
 
 pub(crate) fn publish(
-    connection: &super::authority::Transaction<'_>,
+    connection: &Transaction<'_>,
     instance: InstanceId,
     sequence: NonZeroU64,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for mut lease in leases(connection, Some(instance))? {
         if lease.command.is_none() {
             lease.command = Some(sequence);
-            save(connection, &lease)?;
+            put_lease(connection, &lease)?;
         }
     }
     Ok(())
 }
 
-fn save(
-    connection: &super::authority::Transaction<'_>,
-    lease: &ManagementLease,
-) -> Result<(), StoreError> {
+fn put_lease(connection: &Transaction<'_>, lease: &ManagementLease) -> Result<()> {
     connection.execute(
         SAVE_LEASE,
         params![
@@ -118,7 +114,7 @@ pub(crate) fn observed_leases(
     instance: InstanceId,
     command: NonZeroU64,
     incoming: &[Observation],
-) -> Result<Vec<ManagementLease>, StoreError> {
+) -> Result<Vec<ManagementLease>> {
     if incoming.len() > protocol::MAX_JOBS {
         return Err(StoreError::conflict("too many management observations"));
     }
@@ -165,20 +161,20 @@ pub(crate) fn observed_leases(
 }
 
 pub(crate) fn apply_observations(
-    connection: &super::authority::Transaction<'_>,
+    connection: &Transaction<'_>,
     planned: &[ManagementLease],
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for lease in planned {
-        save(connection, lease)?;
+        put_lease(connection, lease)?;
     }
     Ok(())
 }
 
-pub fn reservations(
+pub(crate) fn reservations(
     connection: &Connection,
     node: NodeId,
     report: &Report,
-) -> Result<Reservations, StoreError> {
+) -> Result<Reservations> {
     let mut reserved = Reservations::default();
     for lease in leases(connection, None)?
         .into_iter()
@@ -188,7 +184,7 @@ pub fn reservations(
             .disk_bytes
             .saturating_add(lease.intent.temporary_bytes);
         if !lease.state.terminated() {
-            let parent = super::find_instance(connection, lease.intent.instance)?;
+            let parent = find_instance(connection, lease.intent.instance)?;
             reserved.memory_mib = reserved
                 .memory_mib
                 .saturating_add(memory_delta(&parent, report));
@@ -213,12 +209,7 @@ fn memory_delta(parent: &Instance, report: &Report) -> u64 {
     helper.saturating_sub(application)
 }
 
-fn admit(
-    connection: &Connection,
-    parent: &Instance,
-    report: &Report,
-    bytes: u64,
-) -> Result<(), StoreError> {
+fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64) -> Result<()> {
     let node = parent
         .worker
         .ok_or_else(|| StoreError::conflict("management requires an assigned worker"))?;
@@ -281,7 +272,7 @@ fn admit(
 }
 
 impl ControllerStore {
-    pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease, StoreError> {
+    pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
         records::find(
             &self.connection,
             "SELECT record FROM remote_management WHERE id = ?1",
@@ -295,10 +286,10 @@ impl ControllerStore {
         &mut self,
         request: &protocol::Request,
         report: &Report,
-    ) -> Result<ManagementLease, StoreError> {
+    ) -> Result<ManagementLease> {
         request.action.validate()?;
         let tx = self.connection.write()?;
-        let parent = super::find_instance(&tx, request.instance)?;
+        let parent = find_instance(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
             return Err(StoreError::conflict(
                 "management application attempt changed",
@@ -313,7 +304,7 @@ impl ControllerStore {
                 parent.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             )
-            || !super::dispatch::terminated(&tx, &parent)?
+            || !dispatch::terminated(&tx, &parent)?
         {
             return Err(StoreError::conflict(
                 "management requires confirmed application termination",
@@ -331,12 +322,8 @@ impl ControllerStore {
             source_attempt: parent.attempt,
             request: request.request,
             action_digest: protocol::action_digest(&request.action)?,
-            created_ms: request.now.as_ms(),
-            expires_ms: request
-                .now
-                .as_ms()
-                .checked_add(capsid_protocol::copy::DEADLINE.as_millis() as u64)
-                .ok_or_else(|| StoreError::conflict("management expiry overflow"))?,
+            created_at: request.now,
+            expires_at: request.now + capsid_protocol::copy::DEADLINE,
             runtime_image: request.runtime_image.clone(),
             temporary_bytes: request.temporary_bytes,
             desired: Desired::Open,
@@ -344,7 +331,7 @@ impl ControllerStore {
         intent.validate()?;
         admit(&tx, &parent, report, request.temporary_bytes)?;
         if matches!(request.action, capsid_protocol::copy::Action::Upload { .. }) {
-            super::bind_copy_in(&tx, request.request, parent.id, &request.action)?;
+            bind_copy_in(&tx, request.request, parent.id, &request.action)?;
         }
 
         let lease = ManagementLease {
@@ -354,12 +341,12 @@ impl ControllerStore {
             state: State::Reserved,
             command: None,
         };
-        save(&tx, &lease)?;
+        put_lease(&tx, &lease)?;
         tx.commit()?;
         Ok(lease)
     }
 
-    pub fn close_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
+    pub fn close_management(&mut self, id: AttemptId) -> Result<()> {
         let tx = self.connection.write()?;
         let mut lease: ManagementLease = records::get(
             &tx,
@@ -368,23 +355,22 @@ impl ControllerStore {
         )?
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         lease.intent.desired = Desired::Closed;
-        save(&tx, &lease)?;
+        put_lease(&tx, &lease)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn expire_management(&mut self, now: UnixMillis) -> Result<(), StoreError> {
-        let cutoff = i64::try_from(now.as_ms())
-            .map_err(|_| StoreError::conflict("management clock overflow"))?;
+    pub fn expire_management(&mut self, now: UnixMillis) -> Result<()> {
+        let cutoff = records::signed(now.as_ms())?;
         if !records::exists(&self.connection, EXPIRED_LEASES, [cutoff])? {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
         for mut lease in leases(&tx, None)? {
-            if lease.intent.desired == Desired::Open && now.reached(lease.intent.expires_ms) {
+            if lease.intent.desired == Desired::Open && now >= lease.intent.expires_at {
                 lease.intent.desired = Desired::Closed;
-                save(&tx, &lease)?;
+                put_lease(&tx, &lease)?;
             }
         }
 
@@ -392,17 +378,16 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn management_accepted(&self, id: AttemptId) -> Result<bool, StoreError> {
+    pub fn management_accepted(&self, id: AttemptId) -> Result<bool> {
         let lease = self.find_management_lease(id)?;
-        let accepted: Option<i64> = self
-            .connection
-            .query_row(ACCEPTED_SEQUENCE, [lease.node], |row| row.get(0))
-            .optional()?
-            .flatten();
-        Ok(lease.command.is_some_and(|issued| {
-            accepted
-                .is_some_and(|accepted| accepted >= i64::try_from(issued.get()).unwrap_or(i64::MAX))
-        }))
+        let accepted =
+            records::value::<Option<i64>>(&self.connection, ACCEPTED_SEQUENCE, [lease.node])?
+                .flatten()
+                .map(records::unsigned)
+                .transpose()?;
+        Ok(lease
+            .command
+            .is_some_and(|issued| accepted.is_some_and(|accepted| accepted >= issued.get())))
     }
 
     pub fn cached_management_upload(
@@ -410,7 +395,7 @@ impl ControllerStore {
         instance: InstanceId,
         request: RequestId,
         action: &capsid_protocol::copy::Action,
-    ) -> Result<Option<capsid_protocol::copy::Receipt>, StoreError> {
+    ) -> Result<Option<capsid_protocol::copy::Receipt>> {
         if !matches!(action, capsid_protocol::copy::Action::Upload { .. }) {
             return Ok(None);
         }
@@ -434,9 +419,7 @@ impl ControllerStore {
         Ok(None)
     }
 
-    pub fn list_management_images(
-        &self,
-    ) -> Result<Vec<capsid_protocol::ContentDigest>, StoreError> {
+    pub fn list_management_images(&self) -> Result<Vec<capsid_protocol::ContentDigest>> {
         Ok(leases(&self.connection, None)?
             .into_iter()
             .filter_map(|lease| lease.intent.runtime_image)
@@ -451,7 +434,7 @@ fn existing_lease(
     parent: &Instance,
     node: NodeId,
     request: &protocol::Request,
-) -> Result<Option<ManagementLease>, StoreError> {
+) -> Result<Option<ManagementLease>> {
     for lease in existing {
         if lease.intent.instance == parent.id
             && lease.intent.request == request.request
@@ -465,7 +448,7 @@ fn existing_lease(
             return if lease.intent.request == request.request
                 && lease.action == request.action
                 && lease.intent.desired == Desired::Open
-                && !request.now.reached(lease.intent.expires_ms)
+                && request.now < lease.intent.expires_at
             {
                 Ok(Some(lease.clone()))
             } else {

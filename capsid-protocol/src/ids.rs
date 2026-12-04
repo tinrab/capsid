@@ -94,6 +94,12 @@ identity!(
     PoolId,
     LeaseId,
     ProjectId,
+    TokenId,
+    RelocationId,
+    LeaseToken,
+    ReporterId,
+    ReporterEpoch,
+    ObserverId,
 );
 
 impl ProjectId {
@@ -101,7 +107,15 @@ impl ProjectId {
     pub const DEFAULT: Self = Self(Uuid::from_u128(1));
 }
 
+impl TokenId {
+    // The bearer form writes the ID without hyphens.
+    pub fn simple(&self) -> String {
+        self.0.simple().to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentTag {
     pub id: AgentId,
 

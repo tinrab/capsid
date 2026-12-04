@@ -41,7 +41,7 @@ async fn controller() -> Result<(NodeId, SocketAddr, String)> {
 }
 
 fn credentials(ca: String, servers: Vec<Server>) -> Credentials {
-    Credentials::create(ca, servers, "capsid_token".into(), Some("team-a".into()))
+    Credentials::new(ca, servers, "capsid_token".into(), Some("team-a".into()))
 }
 
 #[tokio::test]

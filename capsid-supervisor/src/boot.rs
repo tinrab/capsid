@@ -19,12 +19,12 @@ use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{
-    AttemptDir, StateLayout,
+    AttemptDir, FileLock, StateLayout,
     secret::{self, LaunchEnvironment},
 };
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
-    logs::LogStream, versions,
+    logs::LogStream, mib, versions,
 };
 use capsid_network::{NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::{ErrorReport, reason};
@@ -79,7 +79,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
     result
 }
 
-fn lock(directory: &AttemptDir) -> Result<File> {
+fn lock(directory: &AttemptDir) -> Result<FileLock> {
     capsid_host::try_lock_file(&directory.lock())?
         .ok_or_else(|| Error::busy("another supervisor owns this attempt"))
 }
@@ -175,7 +175,7 @@ fn format_private_disk(
     private: &Path,
     backing: &Path,
 ) -> Result<()> {
-    let size = disk::mib(u64::from(config.spec.resources.writable_mib));
+    let size = mib(u64::from(config.spec.resources.writable_mib));
     let staging_id = DiskStagingId::new();
     let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
     let file = disk::allocate(&staging, size)?;

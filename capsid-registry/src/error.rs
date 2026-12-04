@@ -2,7 +2,7 @@ use capsid_protocol::image::FailureCategory;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid registry input: {0}")]
+    #[error("{0}")]
     Invalid(&'static str),
 
     #[error("invalid OCI value")]

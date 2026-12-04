@@ -1,4 +1,5 @@
 use capsid_authority::Transaction;
+use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
     drain::Mode,
@@ -13,11 +14,12 @@ use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    drain, find_instance, find_intent, save_intent,
+    ControllerStore, drain,
+    instances::{find_instance, get_intent, update_intent},
     workloads::{
-        ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision,
-        save,
+        cleanup_request, created, find_by_id, manual_stop, revision,
         scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
+        update_workload,
     },
 };
 
@@ -25,7 +27,7 @@ pub(crate) fn insert_launch(
     connection: &Connection,
     workload: WorkloadId,
     selected: &Selection,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     connection.execute(
         "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
         params![selected.run_request, workload, selected.revision],
@@ -39,7 +41,7 @@ pub(crate) fn begin_rollout(
     replica_id: ReplicaId,
     selected: Selection,
     settings: UpdateSettings,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let replica = workload
         .replicas
         .iter_mut()
@@ -67,10 +69,10 @@ pub(crate) fn begin_rollout(
         cancel_stop: RequestId::new(),
         cancel_remove: RequestId::new(),
     });
-    save(tx, workload)
+    update_workload(tx, workload)
 }
 
-fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool, StoreError> {
+fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool> {
     if workload.job.is_some()
         || workload.state != Lifecycle::Active
         || workload.replicas.iter().any(|r| {
@@ -102,7 +104,7 @@ fn migration_target(
     connection: &Connection,
     workload: &Workload,
     now: UnixMillis,
-) -> Result<Option<MigrationTarget>, StoreError> {
+) -> Result<Option<MigrationTarget>> {
     for replica in &workload.replicas {
         if replica.revision != workload.revision
             || replica.generation != workload.template_generation
@@ -123,7 +125,7 @@ fn migration_target(
         let Some(policy) = drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode, Mode::Draining { deadline_ms } if now.reached(deadline_ms))
+        if matches!(policy.mode, Mode::Draining { deadline } if now >= deadline)
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
@@ -150,7 +152,7 @@ fn start_node_migration(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     now: UnixMillis,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if migration_blocked(tx, workload)? {
         return Ok(());
     }
@@ -177,14 +179,14 @@ fn start_node_migration(
         rollout.migration = Some(cause);
     }
 
-    save(tx, workload)
+    update_workload(tx, workload)
 }
 
-pub fn retire_selected(
+pub(crate) fn retire_selected(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     target: &PublicationTarget,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let replica = workload
         .replicas
         .iter_mut()
@@ -205,11 +207,11 @@ pub fn retire_selected(
     scaling::retire(tx, replica, workload.update.drain_timeout_ms)
 }
 
-pub fn scale_in_transaction(
+pub(crate) fn scale_in_transaction(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     replicas: u16,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if workload.state != Lifecycle::Active || workload.job.is_some() {
         return Err(StoreError::conflict(
             "only active services can scale; finite jobs use explicit retry",
@@ -225,16 +227,12 @@ pub fn scale_in_transaction(
     workload.desired_replicas = replicas;
     reconcile_slots(tx, workload)?;
     start_rollout(tx, workload)?;
-    save(tx, workload)?;
+    update_workload(tx, workload)?;
     Ok(())
 }
 
 impl ControllerStore {
-    pub fn reconcile_workload(
-        &mut self,
-        id: WorkloadId,
-        now: UnixMillis,
-    ) -> Result<(), StoreError> {
+    pub fn reconcile_workload(&mut self, id: WorkloadId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
@@ -245,7 +243,7 @@ impl ControllerStore {
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload)?;
         start_node_migration(&tx, &mut workload, now)?;
-        save(&tx, &workload)?;
+        update_workload(&tx, &workload)?;
         tx.commit()?;
         Ok(())
     }
@@ -257,7 +255,7 @@ impl ControllerStore {
         expected: &Rollout,
         phase: UpdatePhase,
         promote: Option<InstanceId>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active {
@@ -287,11 +285,11 @@ impl ControllerStore {
                 };
             }
 
-            if let Some(mut intent) = find_intent(&tx, expected.selection.run_request)?
+            if let Some(mut intent) = get_intent(&tx, expected.selection.run_request)?
                 && matches!(intent.state, capsid_model::run::State::Pending { .. })
             {
                 intent.state = capsid_model::run::State::Cancelled;
-                save_intent(&tx, &intent)?;
+                update_intent(&tx, &intent)?;
             }
             if let Some(created) = created(&tx, expected.selection.run_request)?
                 && created.desired != DesiredState::Absent
@@ -311,7 +309,7 @@ impl ControllerStore {
             phase,
             ..expected.clone()
         });
-        save(&tx, &workload)?;
+        update_workload(&tx, &workload)?;
         tx.commit()?;
         Ok(())
     }
@@ -322,7 +320,7 @@ impl ControllerStore {
         replica_id: ReplicaId,
         expected: &State,
         state: State,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active && state != State::Removed {
@@ -338,7 +336,7 @@ impl ControllerStore {
         {
             replica.state = state;
             replica.blocked = None;
-            save(&tx, &workload)?;
+            update_workload(&tx, &workload)?;
         }
 
         tx.commit()?;
@@ -350,7 +348,7 @@ impl ControllerStore {
         id: WorkloadId,
         replica_id: ReplicaId,
         reason: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Active
@@ -363,7 +361,7 @@ impl ControllerStore {
             let reason = reason.map(|reason| reason::truncate(&reason));
             if replica.blocked != reason {
                 replica.blocked = reason;
-                save(&tx, &workload)?;
+                update_workload(&tx, &workload)?;
             }
         }
 

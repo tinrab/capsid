@@ -1,7 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    io::Error,
     mem,
     path::{Path, PathBuf},
     pin::Pin,
@@ -14,10 +12,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, Transport};
+use capsid_database::{Result, StoreError};
+use capsid_host::FileLock;
+use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
 use tokio::sync::watch;
 
-use crate::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
+use crate::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, lock_path};
 
 // A loaded host, such as one booting several VMs, can delay a heartbeat by
 // hundreds of milliseconds; a shorter election timeout moves leadership
@@ -50,10 +50,10 @@ pub(crate) struct Group {
 
     leading: watch::Receiver<bool>,
     // One member per log: a second owner would be a second writer.
-    _lock: fs::File,
+    _lock: FileLock,
 }
 
-pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("capsid-raft")
@@ -64,7 +64,7 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
 pub(crate) fn wait<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
-) -> Result<T, StoreError> {
+) -> Result<T> {
     let (sender, receiver) = mpsc::sync_channel(1);
     runtime.spawn(async move {
         let _ = sender.send(future.await);
@@ -79,9 +79,9 @@ impl Group {
         databases: &[(&'static str, PathBuf)],
         log: &Path,
         mode: Mode,
-        member: NodeId,
+        member: MemberId,
         transport: impl Transport,
-    ) -> Result<Self, StoreError> {
+    ) -> Result<Self> {
         let lock = capsid_host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
             StoreError::authority("controller state is already open by another controller process")
         })?;
@@ -125,9 +125,11 @@ impl Group {
             raft.wait(Some(STARTUP))
                 .current_leader(member, "controller leadership")
                 .await
-                .map_err(Error::other)?;
+                .map_err(capsid_raft::Error::Wait)?;
             // Apply every committed change before the controller serves reads.
-            raft.ensure_linearizable().await.map_err(Error::other)?;
+            raft.ensure_linearizable()
+                .await
+                .map_err(capsid_raft::Error::from)?;
             Ok::<_, StoreError>(raft)
         })??;
         let confirmed = Arc::new(AtomicU64::new(0));
@@ -158,7 +160,7 @@ impl Group {
     pub(crate) fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
-    ) -> Result<T, StoreError> {
+    ) -> Result<T> {
         let runtime = self
             .runtime
             .as_ref()
@@ -166,11 +168,7 @@ impl Group {
         wait(runtime, future)
     }
 
-    pub(crate) fn propose(
-        &self,
-        database: &str,
-        changeset: Vec<u8>,
-    ) -> Result<Proposal, StoreError> {
+    pub(crate) fn propose(&self, database: &str, changeset: Vec<u8>) -> Result<Proposal> {
         let raft = self.raft.clone();
         let command = Command {
             database: database.to_owned(),
@@ -192,7 +190,7 @@ impl Group {
 
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
-    pub(crate) async fn read_index(&self) -> Result<(), StoreError> {
+    pub(crate) async fn read_index(&self) -> Result<()> {
         let runtime = self
             .runtime
             .as_ref()
@@ -209,7 +207,7 @@ impl Group {
         }
     }
 
-    pub(crate) fn claimed_term(&self, member: NodeId) -> Option<u64> {
+    pub(crate) fn claimed_term(&self, member: MemberId) -> Option<u64> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
         (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
@@ -254,7 +252,7 @@ impl Drop for Group {
 }
 
 async fn follow(
-    member: NodeId,
+    member: MemberId,
     raft: Raft,
     confirmed: Arc<AtomicU64>,
     leading: watch::Sender<bool>,

@@ -1,7 +1,5 @@
 use std::{ffi::NulError, io};
 
-use capsid_protocol::ErrorReport;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("copy I/O")]
@@ -19,9 +17,11 @@ pub enum Error {
     #[error("copy source failed: {0}")]
     Source(String),
 
+    // The entry's failure is the source; a failure to finish the new
+    // directories afterwards stays in its own field.
     #[error(
         "copy publication stopped at entry {index}; earlier entries may have changed{}",
-        directories.as_ref().map(|error| format!("; directory metadata also failed: {}", error.report())).unwrap_or_default()
+        if directories.is_some() { "; directory metadata also failed" } else { "" }
     )]
     Interrupted {
         index: usize,

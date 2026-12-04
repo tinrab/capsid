@@ -11,7 +11,7 @@ pub use inspection::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::access::{Destination, Operation};
+use crate::access::{BrokerRoute, Destination, Operation, Policy};
 
 pub const MAX_CREDENTIAL_BYTES: usize = 4096;
 
@@ -30,9 +30,9 @@ pub struct CredentialRequest {
 pub struct Snapshot {
     pub grant: Grant,
 
-    pub policy: super::access::Policy,
+    pub policy: Policy,
 
-    pub brokers: BTreeMap<String, super::access::BrokerRoute>,
+    pub brokers: BTreeMap<String, BrokerRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +60,7 @@ pub enum Action {
 
     Cancel { id: RequestId, target: Target },
 
-    Renew { request_id: RequestId },
+    Renew { id: RequestId },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

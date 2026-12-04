@@ -1,14 +1,13 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
-
-use capsid_model::RegistryReference;
 
 use crate::{Error, Result};
 
@@ -36,7 +35,7 @@ const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const USER_AGENT: &str = "capsid-registry/0.1.0";
+const USER_AGENT: &str = concat!("capsid-registry/", env!("CARGO_PKG_VERSION"));
 
 const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
 
@@ -48,6 +47,31 @@ const MANIFEST_TYPES: [MediaType; 4] = [
 ];
 
 const BLOB_ACCEPT: &str = "application/octet-stream, application/json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    Manifests,
+
+    Blobs,
+}
+
+impl Endpoint {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Manifests => "manifests",
+            Self::Blobs => "blobs",
+        }
+    }
+
+    fn accept(self) -> String {
+        match self {
+            Self::Manifests => MANIFEST_TYPES
+                .map(|media| media.as_str().to_owned())
+                .join(", "),
+            Self::Blobs => BLOB_ACCEPT.to_owned(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct RegistryOptions {
@@ -137,7 +161,7 @@ impl RegistryClient {
         if options.insecure_registries.len() > MAX_POLICY_ENTRIES
             || options.root_certificates.len() > MAX_POLICY_ENTRIES
         {
-            return Err(Error::Limit("host registry policy limit"));
+            return Err(Error::Invalid("too many registry policy entries"));
         }
 
         let mut insecure = HashSet::new();
@@ -174,7 +198,7 @@ impl RegistryClient {
             .user_agent(USER_AGENT);
         for pem in &options.root_certificates {
             if pem.len() > MAX_CERTIFICATE_BYTES {
-                return Err(Error::Limit("root certificate byte limit"));
+                return Err(Error::Invalid("root certificate exceeds its byte limit"));
             }
 
             let certificate = reqwest::Certificate::from_pem(pem).map_err(Error::Certificate)?;
@@ -230,18 +254,13 @@ impl RegistryClient {
 }
 
 impl RegistrySession {
-    pub(crate) async fn get(&mut self, kind: &str, selector: &str) -> Result<Response> {
+    pub(crate) async fn get(&mut self, endpoint: Endpoint, selector: &str) -> Result<Response> {
         let url = self.origin.join(&format!(
-            "v2/{}/{kind}/{selector}",
-            self.reference.repository()
+            "v2/{}/{}/{selector}",
+            self.reference.repository(),
+            endpoint.path()
         ))?;
-        let accept = if kind == "manifests" {
-            MANIFEST_TYPES
-                .map(|media| media.as_str().to_owned())
-                .join(", ")
-        } else {
-            BLOB_ACCEPT.to_owned()
-        };
+        let accept = endpoint.accept();
         let mut response = self
             .request(url.clone(), Authorization::Token, &accept)
             .await?;

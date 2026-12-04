@@ -2,10 +2,8 @@ use std::{iter, ops::Range};
 
 use syn::{File, LitStr, parse_str};
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    error_support::{self, Message},
-};
+use super::error_support::{self, Message};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 const TRAILING: [char; 5] = ['.', '!', ':', ';', ','];
 

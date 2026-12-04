@@ -1,6 +1,8 @@
+use capsid_authority::Transaction;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
-    OperationKind, OperationState, ProjectId, RequestId,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, OperationKind,
+    OperationState, ProjectId, RequestId,
     access::Principal,
     checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
@@ -11,15 +13,16 @@ use uuid::Uuid;
 
 use crate::{
     controller::{
-        ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target,
-        authority::Transaction,
-        find_instance,
+        ControllerStore,
+        instances::{
+            find_instance, find_operation_for_request, request_in_transaction, update_instance,
+            update_operation,
+        },
         projects::quota,
-        put_instance, put_operation,
-        receipts::{self, RequestKind},
-        records, request_in_transaction, workloads, workspaces,
+        workloads, workspaces,
     },
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
 
 #[derive(Serialize, serde::Deserialize)]
@@ -27,18 +30,18 @@ use crate::{
 enum Receipt {
     Create {
         selector: String,
-        checkpoint: Uuid,
+        checkpoint: CheckpointId,
         instance: InstanceId,
         name: Option<String>,
     },
     Restore {
         selector: String,
-        checkpoint: Uuid,
+        checkpoint: CheckpointId,
         attempt: AttemptId,
     },
     Remove {
         selector: String,
-        checkpoint: Uuid,
+        checkpoint: CheckpointId,
     },
 }
 
@@ -88,11 +91,11 @@ impl Named for Checkpoint {
         "SELECT record FROM checkpoints WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-fn find(connection: &Connection, id: Uuid) -> Result<Checkpoint, StoreError> {
-    named::find_id::<Checkpoint>(connection, &CheckpointId::from_uuid(id))
+fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
+    named::find_id::<Checkpoint>(connection, &id)
 }
 
-fn save(connection: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
+fn update_checkpoint(connection: &Connection, record: &Checkpoint) -> Result<()> {
     let name = if matches!(record.state, State::Deleted) {
         None
     } else {
@@ -106,18 +109,13 @@ fn save(connection: &Connection, record: &Checkpoint) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn fail_operation(
-    connection: &Connection,
-    request: RequestId,
-    reason: String,
-) -> Result<(), StoreError> {
-    let value: String = connection.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
-    let mut operation: Operation = records::decode(&value)?;
+fn fail_operation(connection: &Connection, request: RequestId, reason: String) -> Result<()> {
+    let mut operation = find_operation_for_request(connection, request)?;
     operation.state = OperationState::Failed { code: None, reason };
-    put_operation(connection, &operation)
+    update_operation(connection, &operation)
 }
 
-fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
+fn validate_name(name: Option<&str>) -> Result<()> {
     if name.is_some_and(|name| {
         name.is_empty()
             || name.len() > 63
@@ -133,7 +131,7 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Result<()> {
     check_standalone(connection, instance)?;
     if !instance.spec.mounts.is_empty() {
         return Err(StoreError::conflict(
@@ -144,10 +142,7 @@ pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Resu
 }
 
 // A running standalone sandbox without shared state other than volumes.
-pub(crate) fn check_standalone(
-    connection: &Connection,
-    instance: &Instance,
-) -> Result<(), StoreError> {
+pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> Result<()> {
     check_standalone_shape(connection, instance)?;
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
@@ -161,10 +156,7 @@ pub(crate) fn check_standalone(
 
 // A standalone sandbox in any state: no owner, shared workspaces, private
 // network, or managed secrets.
-pub(crate) fn check_standalone_shape(
-    connection: &Connection,
-    instance: &Instance,
-) -> Result<(), StoreError> {
+pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -214,10 +206,10 @@ enum MutationKind {
 fn mutation_target(
     connection: &Connection,
     scope: Option<ProjectId>,
-    target: &str,
+    target: &Target<CheckpointId>,
     request: RequestId,
     kind: MutationKind,
-) -> Result<(Checkpoint, bool), StoreError> {
+) -> Result<(Checkpoint, bool)> {
     let replayed = receipts::replay(
         connection,
         scope,
@@ -238,7 +230,7 @@ fn mutation_target(
                     checkpoint,
                     selector,
                 },
-            ) if target == selector || target == checkpoint.to_string() => Some(checkpoint),
+            ) if target.matches(&checkpoint, &selector) => Some(checkpoint),
             _ => None,
         },
     )?;
@@ -254,9 +246,9 @@ fn mutation_target(
 // worker fetches from the controllers.
 pub(crate) fn admit_fork(
     connection: &Connection,
-    checkpoint: Uuid,
+    checkpoint: CheckpointId,
     fork: &Instance,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let mut record = find(connection, checkpoint)?;
     if !matches!(record.state, State::Ready) {
         return Err(StoreError::conflict("checkpoint is not ready to fork"));
@@ -268,10 +260,10 @@ pub(crate) fn admit_fork(
     }
 
     record.restores.push(fork.attempt);
-    save(connection, &record)
+    update_checkpoint(connection, &record)
 }
 
-fn request_export(record: &mut Checkpoint, source: &Instance) -> Result<(), StoreError> {
+fn request_export(record: &mut Checkpoint, source: &Instance) -> Result<()> {
     if source.worker.is_none() {
         return Err(StoreError::conflict(
             "a checkpoint captured on the controller host is restored only there",
@@ -290,7 +282,7 @@ pub(crate) fn restore_source(
     connection: &Connection,
     instance: InstanceId,
     attempt: AttemptId,
-) -> Result<Option<RestoreSource>, StoreError> {
+) -> Result<Option<RestoreSource>> {
     let all: Vec<Checkpoint> = records::list(connection, ALL, [])?;
     Ok(all
         .into_iter()
@@ -308,7 +300,7 @@ pub(crate) fn restore_source(
 pub(crate) fn worker_work(
     connection: &Connection,
     instance: InstanceId,
-) -> Result<Vec<Checkpoint>, StoreError> {
+) -> Result<Vec<Checkpoint>> {
     let records: Vec<Checkpoint> = records::list(connection, WORKER_WORK, [instance])?;
     Ok(records
         .into_iter()
@@ -326,7 +318,7 @@ pub(crate) fn observe_worker(
     connection: &Connection,
     instance: InstanceId,
     reported: &[Checkpoint],
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for report in reported {
         let mut record = find(connection, report.id)?;
         if record.instance != instance || record.source_attempt != report.source_attempt {
@@ -364,7 +356,7 @@ pub(crate) fn insert(
     request: &CreateRequest,
     instance: &Instance,
     created_by: Option<Principal>,
-) -> Result<Checkpoint, StoreError> {
+) -> Result<Checkpoint> {
     if records::exists(tx, OPERATION_EXISTS, [request.request_id])? {
         return Err(StoreError::conflict(
             "request ID belongs to an existing instance operation",
@@ -390,7 +382,7 @@ pub(crate) fn insert(
         created_by,
         project: instance.project,
         last_error: None,
-        id: Uuid::new_v4(),
+        id: CheckpointId::new(),
         name: request.name.clone(),
         instance: instance.id,
         source_attempt: instance.attempt,
@@ -424,30 +416,25 @@ pub(crate) fn insert(
     Ok(record)
 }
 
-pub(crate) fn pins_instance(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<bool, StoreError> {
+pub(crate) fn pins_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, PINS_INSTANCE, [instance])
 }
 
-pub(crate) fn operation_busy(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<bool, StoreError> {
+pub(crate) fn operation_busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, OPERATION_BUSY, [instance])
 }
 
 impl ControllerStore {
     pub fn checkpoint_restore_target(
         &self,
-        target: &str,
+        target: impl Into<Target<CheckpointId>>,
         request: RequestId,
-    ) -> Result<Checkpoint, StoreError> {
+    ) -> Result<Checkpoint> {
+        let target = target.into();
         mutation_target(
             &self.connection,
             self.scope,
-            target,
+            &target,
             request,
             MutationKind::Restore,
         )
@@ -456,23 +443,21 @@ impl ControllerStore {
 
     pub fn checkpoint_remove_target(
         &self,
-        target: &str,
+        target: impl Into<Target<CheckpointId>>,
         request: RequestId,
-    ) -> Result<Checkpoint, StoreError> {
+    ) -> Result<Checkpoint> {
+        let target = target.into();
         mutation_target(
             &self.connection,
             self.scope,
-            target,
+            &target,
             request,
             MutationKind::Remove,
         )
         .map(|(record, _)| record)
     }
 
-    pub fn replay_create_checkpoint(
-        &self,
-        request: &CreateRequest,
-    ) -> Result<Option<Checkpoint>, StoreError> {
+    pub fn replay_create_checkpoint(&self, request: &CreateRequest) -> Result<Option<Checkpoint>> {
         receipts::replay(
             &self.connection,
             self.scope,
@@ -492,7 +477,7 @@ impl ControllerStore {
         .transpose()
     }
 
-    pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>, StoreError> {
+    pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>> {
         records::list(
             &self.connection,
             "SELECT record FROM checkpoints WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
@@ -500,18 +485,15 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_checkpoint(
-        &self,
-        target: impl Into<Target<CheckpointId>>,
-    ) -> Result<Checkpoint, StoreError> {
+    pub fn find_checkpoint(&self, target: impl Into<Target<CheckpointId>>) -> Result<Checkpoint> {
         named::find_named(&self.connection, self.scope, target)
     }
 
-    pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
+    pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool> {
         operation_busy(&self.connection, instance)
     }
 
-    pub fn checkpoint_pins_attempt(&self, attempt: AttemptId) -> Result<bool, StoreError> {
+    pub fn checkpoint_pins_attempt(&self, attempt: AttemptId) -> Result<bool> {
         Ok(self.list_checkpoints()?.iter().any(|record| {
             record.source_attempt == attempt && !matches!(record.state, State::Deleted)
         }))
@@ -521,11 +503,11 @@ impl ControllerStore {
         &self,
         instance: InstanceId,
         attempt: AttemptId,
-    ) -> Result<Option<RestoreSource>, StoreError> {
+    ) -> Result<Option<RestoreSource>> {
         restore_source(&self.connection, instance, attempt)
     }
 
-    pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint, StoreError> {
+    pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint> {
         if let Some(record) = self.replay_create_checkpoint(request)? {
             return Ok(record);
         }
@@ -552,12 +534,13 @@ impl ControllerStore {
 
     pub fn restore_checkpoint(
         &mut self,
-        target: &str,
+        target: impl Into<Target<CheckpointId>>,
         request: RequestId,
-    ) -> Result<Checkpoint, StoreError> {
+    ) -> Result<Checkpoint> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let (mut record, replayed) =
-            mutation_target(&tx, self.scope, target, request, MutationKind::Restore)?;
+            mutation_target(&tx, self.scope, &target, request, MutationKind::Restore)?;
         if replayed {
             return Ok(record);
         }
@@ -597,14 +580,14 @@ impl ControllerStore {
             request_id: request,
             attempt: instance.attempt,
         };
-        save(&tx, &record)?;
+        update_checkpoint(&tx, &record)?;
         receipts::insert(
             &tx,
             self.scope,
             RequestKind::Checkpoint,
             request,
             &Receipt::Restore {
-                selector: target.into(),
+                selector: target.to_string(),
                 checkpoint: record.id,
                 attempt: instance.attempt,
             },
@@ -615,12 +598,13 @@ impl ControllerStore {
 
     pub fn remove_checkpoint(
         &mut self,
-        target: &str,
+        target: impl Into<Target<CheckpointId>>,
         request: RequestId,
-    ) -> Result<Checkpoint, StoreError> {
+    ) -> Result<Checkpoint> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let (mut record, replayed) =
-            mutation_target(&tx, self.scope, target, request, MutationKind::Remove)?;
+            mutation_target(&tx, self.scope, &target, request, MutationKind::Remove)?;
         if replayed {
             return Ok(record);
         }
@@ -639,7 +623,7 @@ impl ControllerStore {
 
         if !matches!(record.state, State::Deleted) {
             record.state = State::Deleting;
-            save(&tx, &record)?;
+            update_checkpoint(&tx, &record)?;
         }
 
         receipts::insert(
@@ -648,7 +632,7 @@ impl ControllerStore {
             RequestKind::Checkpoint,
             request,
             &Receipt::Remove {
-                selector: target.into(),
+                selector: target.to_string(),
                 checkpoint: record.id,
             },
         )?;
@@ -657,20 +641,24 @@ impl ControllerStore {
     }
 
     // Asks the worker that holds the checkpoint to copy it to the controllers.
-    pub fn export_checkpoint(&mut self, target: &str) -> Result<Checkpoint, StoreError> {
+    pub fn export_checkpoint(
+        &mut self,
+        target: impl Into<Target<CheckpointId>>,
+    ) -> Result<Checkpoint> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut record: Checkpoint = named::find_named(&tx, self.scope, target)?;
+        let mut record: Checkpoint = named::find_named(&tx, self.scope, &target)?;
         if record.export.is_none() {
             let source = find_instance(&tx, record.instance)?;
             request_export(&mut record, &source)?;
-            save(&tx, &record)?;
+            update_checkpoint(&tx, &record)?;
         }
 
         tx.commit()?;
         Ok(record)
     }
 
-    pub fn finish_checkpoint_export(&mut self, id: Uuid) -> Result<(), StoreError> {
+    pub fn finish_checkpoint_export(&mut self, id: CheckpointId) -> Result<()> {
         let tx = self.connection.write()?;
         let mut record = find(&tx, id)?;
         if record.export != Some(Export::Requested) {
@@ -678,12 +666,12 @@ impl ControllerStore {
         }
 
         record.export = Some(Export::Ready);
-        save(&tx, &record)?;
+        update_checkpoint(&tx, &record)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn observe_checkpoint(&mut self, record: &Checkpoint) -> Result<(), StoreError> {
+    pub fn observe_checkpoint(&mut self, record: &Checkpoint) -> Result<()> {
         let tx = self.connection.write()?;
         observe(&tx, record)?;
         tx.commit()?;
@@ -691,7 +679,7 @@ impl ControllerStore {
     }
 }
 
-fn observe(tx: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
+fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
     let old = find(tx, record.id)?;
     // A fork may have added a restore since the observer read the record.
     if old.instance != record.instance
@@ -706,7 +694,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
 
     let mut record = record.clone();
     record.restores = old.restores;
-    save(tx, &record)?;
+    update_checkpoint(tx, &record)?;
     if let State::Failed { error, .. } = &record.state {
         fail_operation(tx, record.create_request, error.clone())?;
     }
@@ -726,7 +714,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
                     running_since: None,
                 }
             };
-            put_instance(tx, &instance)?;
+            update_instance(tx, &instance)?;
         }
     }
 
@@ -741,7 +729,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
         if instance.attempt == attempt {
             instance.desired = DesiredState::Stopped;
             instance.restart.phase = Phase::Suspended;
-            put_instance(tx, &instance)?;
+            update_instance(tx, &instance)?;
             fail_operation(
                 tx,
                 request_id,

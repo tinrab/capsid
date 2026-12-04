@@ -1,5 +1,6 @@
 mod comments;
-mod doc_sentences;
+mod conventions;
+mod doc_comments;
 mod duplicate_context;
 mod duration_literals;
 mod eager_context;
@@ -41,6 +42,42 @@ pub(crate) struct Rule {
 }
 
 pub(crate) const RULES: &[Rule] = &[
+    Rule {
+        id: "require-derive-order",
+        fixable: false,
+        description: "Order derives as Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, then the rest.",
+        check: conventions::check_derive_order,
+    },
+    Rule {
+        id: "require-shared-test-result",
+        fixable: false,
+        description: "Declare the test Result alias once, in the crate's testing module.",
+        check: conventions::check_test_results,
+    },
+    Rule {
+        id: "require-store-result",
+        fixable: false,
+        description: "Write capsid_database::Result<T> instead of Result<T, StoreError>.",
+        check: conventions::check_store_results,
+    },
+    Rule {
+        id: "no-library-printing",
+        fixable: false,
+        description: "Keep println! and eprintln! out of library crates; report through capsid_host::diagnostic.",
+        check: conventions::check_printing,
+    },
+    Rule {
+        id: "no-poison-propagation",
+        fixable: false,
+        description: "Continue with a poisoned lock's value through the shared lock helpers instead of failing.",
+        check: conventions::check_poison,
+    },
+    Rule {
+        id: "no-literal-routes",
+        fixable: false,
+        description: "Write API paths only in capsid_model::api::route.",
+        check: conventions::check_route_literals,
+    },
     Rule {
         id: "require-mods-before-imports",
         fixable: false,
@@ -162,10 +199,10 @@ pub(crate) const RULES: &[Rule] = &[
         check: module_layout::check,
     },
     Rule {
-        id: "require-sentence-per-line",
-        fixable: true,
-        description: "Write each sentence of a doc comment on its own line.",
-        check: doc_sentences::check,
+        id: "no-doc-comments",
+        fixable: false,
+        description: "Do not write `///` or `//!` doc comments.",
+        check: doc_comments::check,
     },
     Rule {
         id: "no-source-in-error-display",
@@ -190,12 +227,6 @@ pub(crate) const RULES: &[Rule] = &[
         fixable: false,
         description: "Name modules for a responsibility rather than utils, helpers, common, or misc.",
         check: vague_names::check_modules,
-    },
-    Rule {
-        id: "no-dense-statement-runs",
-        fixable: false,
-        description: "Break long runs of sibling statements with blank lines where their purpose changes.",
-        check: statement_spacing::check_runs,
     },
     Rule {
         id: "require-blank-after-block",

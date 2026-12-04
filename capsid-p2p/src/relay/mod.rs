@@ -107,7 +107,7 @@ impl Budget {
     pub(crate) fn new(limits: &RelayLimits) -> Self {
         Self {
             traffic: Arc::new(traffic::Traffic::new(limits.bytes_per_second)),
-            idle: limits.idle_timeout,
+            idle: Duration::from_millis(limits.idle_timeout_ms),
             read: AtomicU64::new(0),
             written: AtomicU64::new(0),
             waits: AtomicU64::new(0),

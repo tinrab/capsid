@@ -17,7 +17,7 @@ import restricted_pressure
 import restricted_protection
 import restricted_recovery
 from node_observer import NodeObserver
-from test_template_jobs import write_definition
+from template_fixture import write_definition
 
 
 def reference(value):
@@ -147,7 +147,6 @@ def run(
             "--request-id",
             str(uuid.uuid4()),
             "--detach",
-            "--json",
         )
 
     def running(name):
@@ -240,25 +239,15 @@ def run(
         grants.append(first_details["grant"]["id"])
         assert first_details["grant"]["usage"]["requests"] == 2
 
-        rotated = subprocess.run(
-            [
-                session.capsid,
-                "--socket",
-                session.socket_path,
-                "secret",
-                "put",
-                "mock-api",
-                "--expect",
-                reference(secret_v1),
-                "--json",
-            ],
-            input=rotated_token,
-            capture_output=True,
-            check=True,
+        secret_v2 = session.json(
+            "secret",
+            "put",
+            "mock-api",
+            "--expect",
+            reference(secret_v1),
+            input=rotated_token.decode(),
             timeout=10,
-            env=session.environment,
-        )
-        secret_v2 = json.loads(rotated.stdout)["reference"]
+        )["reference"]
         original_route["spec"]["secret"] = secret_v2
         route_v2 = publish("workload-api", original_route, route_v1)
         policy["spec"]["brokers"]["api"] = route_v2
@@ -278,7 +267,7 @@ def run(
             "/state/release",
             expected=None,
         )
-        completed = command("workload", "wait", "restricted-job", "--json")
+        completed = command("workload", "wait", "restricted-job")
         assert completed["attempts"] == 2
         assert completed["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         second = inspect("restricted-job")["instance"]
@@ -342,12 +331,12 @@ def run(
 
         (root / "broker.token").write_bytes(original_token)
         session.command(
+            "--json",
             "workload",
             "rollback",
             "restricted-service",
             original["revision"]["id"],
             "--detach",
-            "--json",
         )
         rolled_back = session.wait(lambda: service_ready(second_service), timeout=120)
         restored = rolled_back["instance"]
@@ -556,7 +545,7 @@ def run(
         )
     finally:
         try:
-            for workload in command("workload", "ls", "--json"):
+            for workload in command("workload", "ls"):
                 if workload["name"] in names:
                     session.command("workload", "rm", workload["id"])
         finally:
@@ -571,7 +560,7 @@ def run(
             value["grant"]["state"]["kind"] == "revoked"
             and value["open_operations"] == []
         )
-    assert command("ps", "--json") == []
+    assert command("ps") == []
     (report / "workload-grants.json").write_text(
         json.dumps(
             [

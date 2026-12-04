@@ -122,7 +122,7 @@ fn test_route_owner_change_and_sample_gap_reset_observation_window() {
 fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_worker_window()
 -> Result {
     use capsid_model::{
-        InstanceSpec, NamedCreation, RequestId,
+        InstanceSpec, NamedCreation, ReporterId, RequestId,
         autoscale::queue::{Activity, Mutation, Operation, Phase, Report},
         workload::Spec,
     };
@@ -187,7 +187,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             &Mutation {
                 request_id: RequestId::new(),
                 operation: Operation::Register {
-                    reporter: uuid::Uuid::new_v4(),
+                    reporter: ReporterId::new(),
                 },
             },
             &time(0),

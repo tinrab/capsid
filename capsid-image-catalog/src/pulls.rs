@@ -1,15 +1,14 @@
-use std::{fs, path::Path};
-
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_model::{ProjectId, RequestId};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::{Serialize, de::DeserializeOwned};
+use std::path::Path;
 
 use capsid_database::{
-    StoreError, records,
+    Result, records,
     schema::{self, Database},
     sql::Transactions,
 };
+use capsid_host::StateLayout;
+use capsid_model::{ProjectId, RequestId};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
 
 const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
 
@@ -30,31 +29,25 @@ pub struct PullJournal {
 }
 
 impl PullJournal {
-    pub fn open(root: &Path) -> Result<Self, StoreError> {
+    pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             connection: schema::open(&root.pulls_db(), Database::Pulls)?,
         })
     }
 
-    pub fn open_existing(root: &Path) -> Result<Option<Self>, StoreError> {
-        let path = root.pulls_db();
-        if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
-            return Ok(None);
-        }
-
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(Some(Self { connection }))
+    pub fn open_existing(root: &Path) -> Result<Option<Self>> {
+        Ok(schema::open_read_only(&root.pulls_db())?.map(|connection| Self { connection }))
     }
 
-    pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>, StoreError> {
+    pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>> {
         records::get(&self.connection, SELECT, [request])
     }
 
-    pub fn pending<T: DeserializeOwned>(&self) -> Result<Vec<T>, StoreError> {
+    pub fn pending<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         records::list(&self.connection, PENDING, [])
     }
 
-    pub fn put<T: Serialize>(&self, request: RequestId, record: &T) -> Result<(), StoreError> {
+    pub fn update<T: Serialize>(&self, request: RequestId, record: &T) -> Result<()> {
         self.connection
             .prepare_cached(UPDATE)?
             .execute(params![records::encode(record)?, request])?;
@@ -67,7 +60,7 @@ impl PullJournal {
         project: ProjectId,
         name: &str,
         record: &T,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         tx.execute(INSERT, params![request, records::encode(record)?])?;
         // Acceptance order fences mutable-name publication, including across crashes.
@@ -76,11 +69,7 @@ impl PullJournal {
         Ok(())
     }
 
-    pub fn name_owner(
-        &self,
-        project: ProjectId,
-        name: &str,
-    ) -> Result<Option<RequestId>, StoreError> {
+    pub fn name_owner(&self, project: ProjectId, name: &str) -> Result<Option<RequestId>> {
         Ok(self
             .connection
             .prepare_cached(NAME_OWNER)?
@@ -93,9 +82,7 @@ impl PullJournal {
 mod tests {
     use capsid_model::{ProjectId, RequestId};
 
-    use super::PullJournal;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::{PullJournal, testing::Result};
 
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {

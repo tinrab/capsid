@@ -1,8 +1,9 @@
 pub mod backup;
 pub mod remote;
 
-use std::{fmt, str::FromStr};
+use std::str::FromStr;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -96,21 +97,12 @@ pub struct Spec {
     pub runtime: Runtime,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Filesystem {
-    #[default]
-    Ext4,
-
-    Ext4Quota,
-}
-
-impl fmt::Display for Filesystem {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Ext4 => "ext4",
-            Self::Ext4Quota => "ext4_quota",
-        })
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Filesystem {
+        #[default]
+        Ext4 = "ext4",
+        Ext4Quota = "ext4_quota",
     }
 }
 
@@ -118,11 +110,7 @@ impl FromStr for Filesystem {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "ext4" => Ok(Self::Ext4),
-            "ext4_quota" => Ok(Self::Ext4Quota),
-            _ => Err(Error::invalid("expected ext4 or ext4_quota")),
-        }
+        Self::from_name(value).ok_or_else(|| Error::invalid("expected ext4 or ext4_quota"))
     }
 }
 

@@ -13,7 +13,7 @@ use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::Membership;
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, DesiredState, InstanceId, ObservedState, TransferId,
+    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState, TransferId,
     cluster::{Role, WorkerSession},
     management::Desired,
     private_network::Network,
@@ -28,7 +28,6 @@ use capsid_transfer::{Part, Step, checkpoint as checkpoints};
 use capsid_volume::{backup as volume_backup, directory as volume_directory, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
-use uuid::Uuid;
 
 use super::{
     dispatch::{
@@ -171,14 +170,14 @@ impl Downloads {
             .spawn(async move { fetch_template(&root, session, instance, &disk).await });
     }
 
-    fn fetch_checkpoint(&mut self, session: WorkerSession, instance: InstanceId, id: Uuid) {
+    fn fetch_checkpoint(&mut self, session: WorkerSession, instance: InstanceId, id: CheckpointId) {
         self.active = Some(Work::Download(instance, None));
         let root = self.root.clone();
         self.running
             .spawn(async move { fetch_checkpoint(&root, session, instance, id).await });
     }
 
-    fn export(&mut self, session: WorkerSession, id: Uuid) {
+    fn export(&mut self, session: WorkerSession, id: CheckpointId) {
         self.active = Some(Work::Upload);
         let root = self.root.clone();
         self.running
@@ -533,7 +532,7 @@ async fn fetch_template(
     receiver.pull(fetch).await
 }
 
-fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, Uuid)>> {
+fn missing_checkpoint(root: &Path) -> Result<Option<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
         .list_restore_sources()?
@@ -554,7 +553,7 @@ async fn fetch_checkpoint(
     root: &Path,
     session: WorkerSession,
     instance: InstanceId,
-    id: Uuid,
+    id: CheckpointId,
 ) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let fetched = checkpoints::fetch(root, id, None, true, |part, offset| {
@@ -605,7 +604,7 @@ async fn upload(
     .await
 }
 
-async fn export(root: &Path, session: WorkerSession, id: Uuid) -> Result<()> {
+async fn export(root: &Path, session: WorkerSession, id: CheckpointId) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
     let subject = Subject::Checkpoint { id };
     checkpoints::upload(root, id, |step| {
@@ -857,7 +856,7 @@ fn wanted(
         return Ok(false);
     };
     Ok(intent.desired == Desired::Open
-        && !UnixMillis::now().reached(intent.expires_ms)
+        && UnixMillis::now() < intent.expires_at
         && journal
             .list_management_observations(instance)?
             .iter()

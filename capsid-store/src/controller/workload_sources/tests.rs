@@ -39,7 +39,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     workload.replicas.clear();
     workload.desired_replicas = 0;
     let tx = store.connection.write()?;
-    workloads::save(&tx, &workload)?;
+    workloads::update_workload(&tx, &workload)?;
     tx.commit()?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;

@@ -92,10 +92,7 @@ in
     conntrack-tools
     dnsmasq
     slirp4netns
-    tcpdump
     e2fsprogs
-    squashfsTools
-    cpio
     util-linux
     curl
     jq

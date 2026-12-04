@@ -116,7 +116,7 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
     let unpublished = format!("image {} not found", spec.image);
     core.store
         .set_actor(Some(capsid_model::access::Principal::Token {
-            id: capsid_model::access::TokenId::new(),
+            id: capsid_model::TokenId::new(),
             name: "ci".into(),
         }));
     let refused = dispatch(create(&spec), &mut core).err().ok_or("created")?;

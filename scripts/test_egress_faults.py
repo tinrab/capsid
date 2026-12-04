@@ -2,12 +2,10 @@
 """Kill actual supervisors at network boundaries and verify cleanup through the CLI."""
 
 import argparse
-import ctypes
 import errno
 import json
 import os
 import shutil
-import signal
 import socket
 import sqlite3
 import subprocess
@@ -18,9 +16,11 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_network import command
+from acceptance_arguments import suite_parser
+from acceptance_network import command, host_namespace, namespaced
+from acceptance_process import kill, process
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
 
 REPO = Path(__file__).resolve().parent.parent
 SETUP = (
@@ -41,58 +41,16 @@ CLEANUP = (
 )
 
 
-def alive(identity):
-    try:
-        fields = (
-            Path(f"/proc/{identity['pid']}/stat").read_text().rsplit(")", 1)[1].split()
-        )
-        return (
-            fields[0] not in ("Z", "X") and int(fields[19]) == identity["start_ticks"]
-        )
-    except FileNotFoundError:
-        return False
-
-
-def kill(identity):
-    # This Python build omits os.pidfd_open; use the libc wrappers with explicit
-    # signatures so the check and signal still refer to one pinned process.
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.pidfd_open.argtypes = (ctypes.c_int, ctypes.c_uint)
-    libc.pidfd_open.restype = ctypes.c_int
-    libc.pidfd_send_signal.argtypes = (
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        ctypes.c_uint,
-    )
-    libc.pidfd_send_signal.restype = ctypes.c_int
-    descriptor = libc.pidfd_open(identity["pid"], 0)
-    if descriptor < 0:
-        raise OSError(ctypes.get_errno(), "pidfd_open")
-    try:
-        assert alive(identity)
-        if libc.pidfd_send_signal(descriptor, signal.SIGKILL, None, 0):
-            raise OSError(ctypes.get_errno(), "pidfd_send_signal")
-    finally:
-        os.close(descriptor)
-
-
 def stop_request(session, target):
-    connection = session.send(
-        f"/v1/instances/{target}/stop", {"request_id": str(uuid.uuid4())}
+    session.request(
+        "POST", f"/v1/instances/{target}/stop", {"request_id": str(uuid.uuid4())}
     )
-    try:
-        response = connection.getresponse()
-        data = response.read()
-        assert response.status == 200, data
-    finally:
-        connection.close()
 
 
 def worker_record(session, root, attempt):
     # Two sequential actor replies bracket a reconciliation after the first.
-    session.command("ps", "--json")
-    session.command("ps", "--json")
+    session.command("--json", "ps")
+    session.command("--json", "ps")
     with sqlite3.connect(root / "worker.db") as journal:
         return json.loads(
             journal.execute(
@@ -102,7 +60,7 @@ def worker_record(session, root, attempt):
 
 
 def lab(args):
-    original = os.environ.get("CAPSID_EGRESS_HOST_NETNS")
+    original = host_namespace()
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("network fault tests require a disposable node namespace")
     assert {
@@ -115,15 +73,12 @@ def lab(args):
     )
     faults = root / "faults"
     faults.mkdir(mode=0o700)
-    report = {
-        "schema_version": 1,
-        "result": "failed",
-        "checks": [],
-        "cases": [],
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        cases=[],
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
     clean, clients = False, []
     try:
         command("ip", "link", "set", "lo", "up")
@@ -197,7 +152,7 @@ def lab(args):
             assert reached["attempt"] == instance["attempt"]
             assert reached["process"] == snapshot["supervisor"]
             assert session.health()
-            session.command("ps", "--json")
+            session.command("--json", "ps")
             with socket.socket(socket.AF_UNIX) as reserve:
                 try:
                     reserve.bind("\0" + f"capsid-egress-slot-{lease['slot']}")
@@ -214,7 +169,7 @@ def lab(args):
                 ]["outcome"] == {"kind": "code", "value": 0}
             kill(reached["process"])
             flag.unlink()
-            session.wait(lambda: not alive(reached["process"]))
+            session.wait(lambda: not process(reached["process"]))
             saved = worker_record(session, root, instance["attempt"])
             case["worker_after_death"] = saved
             if point in CLEANUP:
@@ -253,9 +208,7 @@ def lab(args):
                 v.get("table", {}).get("name", "").startswith("capsid_")
                 for v in tables["nftables"]
             )
-            report["checks"].append(
-                point + "_crash_recovers_without_replay_or_resource_leak"
-            )
+            report.checked(point + "_crash_recovers_without_replay_or_resource_leak")
         if not args.boundaries_only:
             for action in ("cancel", "foreign_interface", "foreign_table"):
                 point = "network_dns_ready"
@@ -323,7 +276,7 @@ def lab(args):
                 else:
                     kill(reached["process"])
                     flag.unlink()
-                    session.wait(lambda: not alive(reached["process"]))
+                    session.wait(lambda: not process(reached["process"]))
                     session.wait(
                         lambda: all(
                             v["ifname"] != interface
@@ -384,7 +337,7 @@ def lab(args):
                     v["ifname"].startswith("ce")
                     for v in json.loads(command("ip", "-json", "link", "show"))
                 )
-                report["checks"].append(action + "_preserves_ownership_and_converges")
+                report.checked(action + "_preserves_ownership_and_converges")
             foreign = json.loads(command("ip", "-json", "link", "show", "foreign0"))
             assert foreign[0]["ifalias"] == "fixture foreign interface"
         sentinel = json.loads(
@@ -392,7 +345,7 @@ def lab(args):
         )
         counter = [v["counter"] for v in sentinel["nftables"] if "counter" in v][0]
         assert counter["packets"] == 7 and counter["bytes"] == 777
-        report["checks"].append("unrelated_host_rules_and_counters_are_unchanged")
+        report.checked("unrelated_host_rules_and_counters_are_unchanged")
         clean = True
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
@@ -407,11 +360,10 @@ def lab(args):
                 client.terminate()
                 client.wait(timeout=5)
         session.stop_daemon()
-        report["result"] = "diagnostic_pass" if clean else "failed"
+        if clean:
+            report.succeed(diagnostic=True)
         report["state_root"] = None if clean else str(root)
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -424,54 +376,39 @@ def lab(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--capsid", type=Path, default=REPO / "target/faults/debug/capsid"
-    )
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
-    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument(
         "--cases", nargs="+", choices=SETUP + CLEANUP, default=SETUP + CLEANUP
     )
     parser.add_argument("--boundaries-only", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
     if not args.inside:
-        return subprocess.run(
+        argv, env = namespaced(
+            __file__,
             [
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
                 "--inside",
                 "--capsid",
-                str(args.capsid.resolve()),
+                args.capsid.resolve(),
                 "--assets",
-                str(args.assets.resolve()),
+                args.assets.resolve(),
                 "--layout",
-                str(args.layout.resolve()),
+                args.layout.resolve(),
                 "--report-dir",
-                str(args.report_dir),
+                args.report_dir,
                 *(["--boundaries-only"] if args.boundaries_only else []),
                 "--cases",
                 *args.cases,
             ],
-            env=dict(
-                os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")
-            ),
-        ).returncode
+        )
+        return subprocess.run(argv, env=env).returncode
     return lab(args)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
-        sys.exit(1)
+        raise SystemExit(1) from None

@@ -38,7 +38,7 @@ impl TestGuest {
         let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        let stop = StopFlag::new();
+        let stop = StopFlag::default();
         let cancel = stop.clone();
         let relay =
             thread::spawn(move || capsid_relay::relay(upstream.into(), socket.into(), cancel));

@@ -11,7 +11,7 @@ use capsid_model::workspace::{
 use crate::{
     NewInstance,
     controller::workspaces::*,
-    testing::{Result, spec, valid_name, workspace::Fixture},
+    testing::{Result, valid_name, workspace::Fixture},
 };
 
 #[test]

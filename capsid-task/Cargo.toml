@@ -13,7 +13,7 @@ categories = ["command-line-interface"]
 include.workspace = true
 
 [dependencies]
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 thiserror.workspace = true
 
 [lints]

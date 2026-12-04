@@ -3,7 +3,10 @@ use std::{fmt, num::NonZeroU64, str::FromStr};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    revision,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,17 +26,14 @@ impl FromStr for PolicyReference {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (id, revision) = value
-            .split_once(':')
-            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
-        let id = Uuid::parse_str(id).map_err(|_| Error::invalid("invalid network identity"))?;
-        let revision: NonZeroU64 = revision
-            .parse()
-            .map_err(|_| Error::invalid("invalid network revision"))?;
-        if id.is_nil() || revision.get() > i64::MAX as u64 {
-            return Err(Error::invalid("invalid network reference"));
-        }
+        let (id, revision) = revision::parse(value, "egress policy")?;
         Ok(Self { id, revision })
+    }
+}
+
+impl PolicyReference {
+    pub fn is_valid(&self) -> bool {
+        revision::is_valid(self.id, self.revision)
     }
 }
 

@@ -421,7 +421,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
         workers[0].node,
         DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 60,
+            timeout_ms: 60_000,
         },
         UnixMillis::now(),
     )?;
@@ -437,7 +437,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
         workers[1].node,
         DrainRequest {
             request_id: RequestId::new(),
-            timeout_seconds: 60,
+            timeout_ms: 60_000,
         },
         UnixMillis::now(),
     )?;

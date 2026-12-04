@@ -66,7 +66,7 @@ impl FailureKind {
             | Error::StreamCancelled
             | Error::StreamClosed
             | Error::StreamFailed => Self::Connection,
-            Error::Configuration(_)
+            Error::Invalid(_)
             | Error::Unsupported
             | Error::Protocol(_)
             | Error::Noise(_)

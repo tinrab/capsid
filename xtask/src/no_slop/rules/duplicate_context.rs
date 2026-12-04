@@ -3,10 +3,8 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    error_support::{context_message, unwrapped},
-};
+use super::error_support::{context_message, unwrapped};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn duplicate(outer: &ExprMethodCall) -> bool {
     let Expr::MethodCall(inner) = unwrapped(&outer.receiver) else {

@@ -2,7 +2,7 @@ pub const SOCKET: &str = "/run/capsid/capsid.sock";
 
 pub const LOOPBACK: &str = "127.0.0.1:7377";
 
-pub const VERSION: &str = "/v1";
+pub const PATH_PREFIX: &str = "/v1";
 
 pub const REQUEST_HEADER: &str = "x-capsid-request-id";
 

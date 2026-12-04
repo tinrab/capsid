@@ -12,7 +12,35 @@ pub const MAX_DATA_BYTES: usize = 16 * 1024;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub const DATA_HEADER_BYTES: usize = 4;
+
 pub const RECEIPT: &[u8; 4] = b"DONE";
+
+// A forwarded stream travels as data frames: a big-endian length, then that
+// many bytes. A zero length ends the stream in that direction, and each side
+// then sends `RECEIPT` once both directions have ended.
+pub fn data_header(count: usize) -> Result<[u8; DATA_HEADER_BYTES]> {
+    if count > MAX_DATA_BYTES {
+        return Err(Error::DataFrameSize);
+    }
+    Ok((count as u32).to_be_bytes())
+}
+
+// The length a data frame header announces; `None` ends the stream.
+pub fn data_length(header: [u8; DATA_HEADER_BYTES]) -> Result<Option<usize>> {
+    match u32::from_be_bytes(header) as usize {
+        0 => Ok(None),
+        count if count > MAX_DATA_BYTES => Err(Error::DataFrameSize),
+        count => Ok(Some(count)),
+    }
+}
+
+pub fn verify_receipt(receipt: [u8; RECEIPT.len()]) -> Result<()> {
+    if receipt != *RECEIPT {
+        return Err(Error::Receipt);
+    }
+    Ok(())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +96,21 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
+
+    #[test]
+    fn test_data_headers_round_trip_and_bound_the_frame() -> testing::Result {
+        assert_eq!(data_length(data_header(0)?)?, None);
+        assert_eq!(
+            data_length(data_header(MAX_DATA_BYTES)?)?,
+            Some(MAX_DATA_BYTES)
+        );
+        assert!(data_header(MAX_DATA_BYTES + 1).is_err());
+        assert!(data_length(((MAX_DATA_BYTES + 1) as u32).to_be_bytes()).is_err());
+        assert!(verify_receipt(*RECEIPT).is_ok());
+        assert!(verify_receipt(*b"DONT").is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_responses_verify_version_attempt_and_acceptance() {

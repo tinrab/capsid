@@ -39,7 +39,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = key.csr;
     let certificate = registry.enroll(&request, current)?;
-    let peer_identity = capsid_p2p::Identity::create(&directory.peer_directory())?;
+    let peer_identity = capsid_p2p::Identity::create(&directory.peer())?;
     let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
     registry.bind_peer(
         &certificate.member.certificate_sha256,

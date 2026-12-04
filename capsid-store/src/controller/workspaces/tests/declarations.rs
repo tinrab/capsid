@@ -1,11 +1,16 @@
 use std::num::NonZeroU16;
 
-use capsid_model::{Resources, Valid, job::group::Spec, workload::State, workspace::CreateRequest};
+use capsid_model::{
+    Resources, Valid,
+    job::group::Spec,
+    workload::State,
+    workspace::{Access, CreateRequest, Grant},
+};
 
 use crate::{
     NewInstance,
-    controller::workspaces::tests::{Access, Fixture, Grant, RequestId, Result, StoreError, spec},
-    testing::valid_name,
+    controller::workspaces::tests::{RequestId, StoreError},
+    testing::{Result, spec, valid_name, workspace::Fixture},
 };
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {

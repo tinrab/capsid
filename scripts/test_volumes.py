@@ -1,61 +1,47 @@
 #!/usr/bin/env python3
 """Exercise named disks through the actual CLI, independent workers, and KVM."""
 
-import argparse
 import json
 import os
 import shutil
 import sys
-import time
 import traceback
 import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_arguments import suite_parser
+from acceptance_process import process, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
-from smoke import prerequisites
+from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument(
-        "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
+    parser = suite_parser(
+        __doc__, "capsid", "prepared", "assets", "diagnostic-unjailed"
     )
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-vol-", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
-    checks, identities = [], []
+    identities = []
     clean = False
-    report = {
-        "schema_version": 1,
-        "result": "failed",
-        "checks": checks,
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "prepared": json.loads(args.prepared.read_bytes()),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-        "host_kernel": os.uname().release,
-    }
-
-    def checked(label):
-        checks.append(label)
-        print(f"PASS: {label}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        prepared=json.loads(args.prepared.read_bytes()),
+        guest_assets=json.loads(args.assets.read_bytes()),
+        host_kernel=os.uname().release,
+    )
+    checks = report.checks
+    checked = report.checked
 
     def create(name, *options, request=None):
         request = request or str(uuid.uuid4())
@@ -431,18 +417,19 @@ def main():
                 if item["scheduled"]
             ]
 
-        deadline = time.monotonic() + 60
         seen = set()
-        while time.monotonic() < deadline:
+
+        def rotated():
             current = scheduled()
             seen.update(item["id"] for item in current)
             ready = [item for item in current if item["state"] == {"kind": "ready"}]
             assert len(ready) <= 2, current
-            if len(seen) >= 4 and len(ready) == 2:
-                break
-            time.sleep(0.5)
-        else:
-            raise AssertionError(f"scheduled backups did not rotate: {seen}")
+            return len(seen) >= 4 and len(ready) == 2
+
+        try:
+            wait_until(rotated, 60, 0.5)
+        except TimeoutError as error:
+            raise AssertionError(f"scheduled backups did not rotate: {seen}") from error
         session.command("volume", "backup", "schedule", "kept", "--off")
         assert any(
             item["id"] == backup["id"]
@@ -461,9 +448,7 @@ def main():
         assert not list((root / "volumes").iterdir())
         assert not any(process(identity) for identity in identities)
         clean = True
-        report["result"] = (
-            "diagnostic_pass" if args.diagnostic_unjailed else "jailed_pass"
-        )
+        report.succeed(diagnostic=args.diagnostic_unjailed)
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
@@ -476,9 +461,7 @@ def main():
             session.stop_daemon()
             report["observed_processes"] = identities
             report["state_root"] = None if clean else str(root)
-            (args.report_dir / "report.json").write_text(
-                json.dumps(report, indent=2) + "\n"
-            )
+            report.save()
             if clean:
                 shutil.rmtree(root)
             else:
@@ -492,7 +475,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
-    except (Exception, KeyboardInterrupt):  # noqa: BLE001 - retain any acceptance failure
+        raise SystemExit(main())
+    except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         sys.exit(1)

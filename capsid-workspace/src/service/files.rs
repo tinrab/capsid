@@ -5,7 +5,10 @@ use std::{
     path::Path,
 };
 
-use capsid_guest::{Error, Result, files::write_atomic};
+use capsid_guest::{
+    Error, Result,
+    files::{IgnoreNotFound, write_atomic},
+};
 use capsid_protocol::WorkspaceId;
 use nix::{
     sys::{
@@ -40,7 +43,7 @@ impl Service {
             .workspaces
             .get(&id)
             .ok_or(Error::NotFound("unknown workspace"))?;
-        let root = self.root.join("workspaces").join(id.to_string());
+        let root = self.workspace_root(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
             directory(&root.join(name), 0o755)?;
@@ -104,7 +107,7 @@ impl Service {
             &root.join("etc"),
             &root.join("dev"),
             &root,
-            &self.root.join("workspaces"),
+            &self.workspaces_root(),
         ] {
             File::open(path)?.sync_all()?;
         }
@@ -112,11 +115,7 @@ impl Service {
     }
 
     pub(crate) fn remove_files(&self, id: WorkspaceId) -> Result<()> {
-        match fs::remove_dir_all(self.root.join("workspaces").join(id.to_string())) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(File::open(self.root.join("workspaces"))?.sync_all()?)
+        fs::remove_dir_all(self.workspace_root(id)).ignore_not_found()?;
+        Ok(File::open(self.workspaces_root())?.sync_all()?)
     }
 }

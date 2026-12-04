@@ -4,7 +4,9 @@
 Host suites run unjailed on the development machine against a fault-injection
 build. `--root` runs the suites that need root instead, inside the test VM
 (`just vm run test-all /results/all --root`); build on the host first.
-A suite passes when it exits 0; the runner keeps going after a failure.
+A suite passes when it exits 0 and is BLOCKED when it exits 77 because the host
+cannot run it; the runner keeps going after either and exits 1 if any suite did
+not pass.
 """
 
 import argparse
@@ -14,155 +16,81 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-CAPSID = "target/debug/capsid"
-ASSETS = "fixtures/builder/builder.json"
-HELLO = "fixtures/hello/prepared.json"
-PYTHON_FIXTURE = "fixtures/python/prepared.json"
-WORKSPACE = "fixtures/workspace/prepared.json"
-SSHFS = "fixtures/workspace-sshfs/prepared.json"
-LAYOUT = "fixtures/oci/hello"
-WHEEL = "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"
-PRIVATE = [
-    "--assets",
-    ASSETS,
-    "--layout",
-    "fixtures/oci/private-network",
-    "--postgres-layout",
-    "fixtures/oci/postgres",
-]
-UNJAILED = "--diagnostic-unjailed"
-BUILT = ["--capsid", CAPSID, "--assets", ASSETS]
-TEMPLATE = [*BUILT, "--wheel", WHEEL, "--prepared", PYTHON_FIXTURE, UNJAILED]
+from acceptance_arguments import CAPSID
 
-# (name, group, script, arguments); "{report}" is the suite's report directory.
+REPO = Path(__file__).resolve().parent.parent
+UNJAILED = "--diagnostic-unjailed"
+
+# (name, group, script, arguments); every suite defaults to the binaries and
+# fixtures that build() produces, so the arguments name only what differs.
 HOST = [
     ("projects", "core", "test_projects.py", []),
     ("cli", "core", "test_cli.py", [UNJAILED]),
-    ("run-io", "core", "test_run_io.py", [*BUILT, "--layout", LAYOUT, UNJAILED]),
-    ("sandboxes", "core", "test_sandboxes.py", [*BUILT, UNJAILED]),
-    ("web", "core", "test_web.py", [*BUILT, UNJAILED]),
-    ("schedules", "core", "test_schedules.py", [*BUILT, UNJAILED]),
-    ("snapshots", "core", "test_snapshots.py", [*BUILT, UNJAILED]),
+    ("run-io", "core", "test_run_io.py", [UNJAILED]),
+    ("sandboxes", "core", "test_sandboxes.py", [UNJAILED]),
+    ("web", "core", "test_web.py", [UNJAILED]),
+    ("schedules", "core", "test_schedules.py", [UNJAILED]),
+    ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("volumes", "core", "test_volumes.py", [UNJAILED]),
-    ("jobs", "core", "test_jobs.py", ["--assets", ASSETS, UNJAILED]),
-    ("updates", "core", "test_updates.py", ["--assets", ASSETS, UNJAILED]),
-    ("functions", "core", "test_functions.py", [*BUILT, UNJAILED]),
-    ("readiness", "core", "test_readiness.py", [*BUILT, "--prepared", HELLO, UNJAILED]),
+    ("jobs", "core", "test_jobs.py", [UNJAILED]),
+    ("updates", "core", "test_updates.py", [UNJAILED]),
+    ("functions", "core", "test_functions.py", [UNJAILED]),
+    ("readiness", "core", "test_readiness.py", [UNJAILED]),
     ("registry-login", "core", "test_registry_login.py", []),
-    ("templates", "templates", "test_templates.py", TEMPLATE),
-    ("template-jobs", "templates", "test_template_jobs.py", TEMPLATE),
-    ("template-services", "templates", "test_template_services.py", TEMPLATE),
-    ("queue-scale-zero", "templates", "test_queue_scale_zero.py", TEMPLATE),
-    ("http-activation", "templates", "test_http_activation.py", TEMPLATE),
-    ("warm-sandbox-pools", "templates", "test_warm_sandbox_pools.py", TEMPLATE),
-    ("ha", "cluster", "test_ha.py", ["--assets", ASSETS, UNJAILED]),
+    ("guest", "core", "test_guest.py", [UNJAILED]),
+    ("templates", "templates", "test_templates.py", [UNJAILED]),
+    ("template-jobs", "templates", "test_template_jobs.py", [UNJAILED]),
+    ("template-services", "templates", "test_template_services.py", [UNJAILED]),
+    ("queue-scale-zero", "templates", "test_queue_scale_zero.py", [UNJAILED]),
+    ("http-activation", "templates", "test_http_activation.py", [UNJAILED]),
+    ("warm-sandbox-pools", "templates", "test_warm_sandbox_pools.py", [UNJAILED]),
+    ("ha", "cluster", "test_ha.py", [UNJAILED]),
     ("p2p-network", "cluster", "test_p2p.py", []),
-    (
-        "p2p-capsid-proxy",
-        "cluster",
-        "test_p2p_capsid.py",
-        ["--assets", ASSETS, UNJAILED, "--proxy", "--files"],
-    ),
-    (
-        "p2p-capsid-relay",
-        "cluster",
-        "test_p2p_capsid.py",
-        ["--assets", ASSETS, UNJAILED, "--relay"],
-    ),
+    ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
+    ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", [UNJAILED]),
     ("queue-autoscale", "cluster", "test_queue_autoscale.py", [UNJAILED]),
-    ("scaling", "cluster", "test_scaling.py", ["--assets", ASSETS, UNJAILED]),
-    (
-        "node-drain",
-        "cluster",
-        "test_node_drain.py",
-        [*BUILT, "--layout", LAYOUT, UNJAILED],
-    ),
+    ("scaling", "cluster", "test_scaling.py", [UNJAILED]),
+    ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
-    (
-        "worker-intent",
-        "cluster",
-        "test_worker_intent.py",
-        [*BUILT, "--probe", "target/debug/examples/worker_intent_probe", UNJAILED],
-    ),
-    (
-        "job-groups",
-        "cluster",
-        "test_job_groups.py",
-        ["--assets", ASSETS, "--layout", LAYOUT],
-    ),
+    ("worker-intent", "cluster", "test_worker_intent.py", []),
+    ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",
         "cluster",
         "test_job_groups.py",
-        ["--assets", ASSETS, "--layout", LAYOUT, "--case", "core", "--inject-failure"],
+        ["--case", "core", "--inject-failure"],
     ),
-    (
-        "workspace-backend",
-        "workspaces",
-        "test_workspace_backend.py",
-        ["--prepared", SSHFS, UNJAILED],
-    ),
-    (
-        "workspace-service",
-        "workspaces",
-        "test_workspace_service.py",
-        ["--prepared", SSHFS, UNJAILED],
-    ),
-    (
-        "workspace-control",
-        "workspaces",
-        "test_workspace_control.py",
-        ["--prepared", WORKSPACE, UNJAILED],
-    ),
+    ("workspace-backend", "workspaces", "test_workspace_backend.py", [UNJAILED]),
+    ("workspace-service", "workspaces", "test_workspace_service.py", [UNJAILED]),
+    ("workspace-control", "workspaces", "test_workspace_control.py", [UNJAILED]),
     (
         "workspace-catalogue",
         "workspaces",
         "test_workspace_catalogue.py",
-        ["--prepared", WORKSPACE, UNJAILED],
+        [UNJAILED],
     ),
-    (
-        "workspace-mounts",
-        "workspaces",
-        "test_workspace_mounts.py",
-        ["--prepared", WORKSPACE, UNJAILED],
-    ),
+    ("workspace-mounts", "workspaces", "test_workspace_mounts.py", [UNJAILED]),
     (
         "workspace-workflow",
         "workspaces",
         "test_workspace_workflow.py",
-        ["--prepared", WORKSPACE, UNJAILED],
+        [UNJAILED],
     ),
-    (
-        "private-network",
-        "network",
-        "test_private_network.py",
-        ["--capsid", CAPSID, *PRIVATE],
-    ),
+    ("private-network", "network", "test_private_network.py", []),
     (
         "private-network-faults",
         "network",
         "test_private_network.py",
-        ["--capsid", CAPSID, *PRIVATE, "--fault-injection"],
+        ["--fault-injection"],
     ),
-    (
-        "private-workers",
-        "network",
-        "test_private_workers.py",
-        ["--capsid", CAPSID, *PRIVATE],
-    ),
-    (
-        "capabilities",
-        "network",
-        "test_private_network_capabilities.py",
-        ["--capsid", CAPSID],
-    ),
-    ("egress", "network", "test_egress.py", BUILT),
-    ("egress-faults", "network", "test_egress_faults.py", [*BUILT, "--layout", LAYOUT]),
+    ("private-workers", "network", "test_private_workers.py", []),
+    ("capabilities", "network", "test_private_network_capabilities.py", []),
+    ("egress", "network", "test_egress.py", []),
+    ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
-    ("ssh", "network", "test_remote.py", [*BUILT, UNJAILED]),
-    ("ingress", "network", "test_remote_ingress.py", [*BUILT, UNJAILED]),
+    ("ssh", "network", "test_remote.py", [UNJAILED]),
+    ("ingress", "network", "test_remote_ingress.py", [UNJAILED]),
 ]
 
 ROOT = [
@@ -172,13 +100,13 @@ ROOT = [
         "guest-protocol",
         "root",
         "test_guest_protocol.py",
-        ["--assets", ASSETS, "--image", "fixtures/oci/ledger.oci.tar"],
+        ["--image", "fixtures/oci/ledger.oci.tar"],
     ),
     (
         "guest-protocol-enrolled",
         "root",
         "test_guest_protocol.py",
-        ["--assets", ASSETS, "--image", "fixtures/oci/ledger.oci.tar", "--enrolled"],
+        ["--image", "fixtures/oci/ledger.oci.tar", "--enrolled"],
     ),
     (
         "restricted-network",
@@ -190,31 +118,21 @@ ROOT = [
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
-        [
-            "--jailed",
-            "--kill-worker",
-            "--assets",
-            ASSETS,
-            "--image",
-            "fixtures/oci/crawler.oci.tar",
-        ],
+        ["--jailed", "--kill-worker", "--image", "fixtures/oci/crawler.oci.tar"],
     ),
     # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
-    ("ha-jailed", "jailed", "test_ha.py", ["--assets", ASSETS, "--capsid", CAPSID]),
-    ("jobs-jailed", "jailed", "test_jobs.py", ["--assets", ASSETS]),
+    ("ha-jailed", "jailed", "test_ha.py", []),
+    ("jobs-jailed", "jailed", "test_jobs.py", []),
     ("autoscale-jailed", "jailed", "test_autoscale.py", []),
     ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
-    ("ingress-jailed", "jailed", "test_remote_ingress.py", BUILT),
-    (
-        "private-network-jailed",
-        "jailed",
-        "test_private_network.py",
-        ["--capsid", CAPSID, *PRIVATE, "--jailed"],
-    ),
+    ("ingress-jailed", "jailed", "test_remote_ingress.py", []),
+    ("private-network-jailed", "jailed", "test_private_network.py", ["--jailed"]),
 ]
 
-# These suites name their report directory `--report`; the rest use `--report-dir`.
-REPORT_FLAG = {"test_p2p.py": "--report", "test_p2p_capsid.py": "--report"}
+
+# A suite exits 77 when the host cannot run it; that is incomplete verification, not a failure.
+BLOCKED = 77
+STATUS = {0: "PASS", BLOCKED: "BLOCKED"}
 
 
 def firecrackers():
@@ -242,8 +160,10 @@ def build():
             "capsid-daemon",
             "--example",
             "worker_intent_probe",
+            "--example",
+            "egress_proxy",
         ],
-        [sys.executable, "scripts/build_fixtures.py", "--capsid", CAPSID],
+        [sys.executable, "scripts/build_fixtures.py", "--capsid", str(CAPSID)],
     ):
         print("+", " ".join(command), flush=True)
         subprocess.run(command, cwd=REPO, check=True)
@@ -289,7 +209,7 @@ def main():
     # The fault suites need a fault-injection build; a plain cargo build or
     # cargo test of the capsid package replaces target/debug/capsid with one without it.
     version = json.loads(
-        subprocess.check_output([str(REPO / CAPSID), "version", "--json"], text=True)
+        subprocess.check_output([str(CAPSID), "version", "--json"], text=True)
     )
     if not version.get("fault_injection"):
         parser.error(
@@ -303,7 +223,7 @@ def main():
             sys.executable,
             str(REPO / "scripts" / script),
             *arguments,
-            REPORT_FLAG.get(script, "--report-dir"),
+            "--report-dir",
             str(report),
         ]
         print(f"RUN {name}", flush=True)
@@ -321,21 +241,25 @@ def main():
         }
         results.append(result)
         summary.write_text(json.dumps(results, indent=2) + "\n")
-        status = "PASS" if exit_code == 0 else "FAIL"
+        status = STATUS.get(exit_code, "FAIL")
         print(f"{status} {name} ({result['seconds']} s)", flush=True)
         if result["firecracker_after"]:
             print(
                 f"  {result['firecracker_after']} Firecracker processes left running",
                 flush=True,
             )
-    failed = [result["name"] for result in results if result["exit_code"]]
-    print(
-        f"{len(results) - len(failed)} of {len(results)} suites passed; summary in {summary}"
-    )
+    blocked = [result["name"] for result in results if result["exit_code"] == BLOCKED]
+    failed = [
+        result["name"] for result in results if result["exit_code"] not in (0, BLOCKED)
+    ]
+    passed = len(results) - len(blocked) - len(failed)
+    print(f"{passed} of {len(results)} suites passed; summary in {summary}")
+    if blocked:
+        print("blocked: " + ", ".join(blocked))
     if failed:
         print("failed: " + ", ".join(failed))
-    return 1 if failed else 0
+    return 1 if failed or blocked else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

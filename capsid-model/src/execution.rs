@@ -21,9 +21,7 @@ pub const ACTIVE_CAPACITY: i64 = 128;
 pub fn command_receipt(command: &Command) -> Result<Receipt> {
     Ok(Receipt {
         sequence: command.sequence,
-        digest: ContentDigest::of(&serde_json::to_vec(command)?)
-            .hex()
-            .to_owned(),
+        digest: ContentDigest::of(&serde_json::to_vec(command)?),
     })
 }
 
@@ -71,7 +69,7 @@ pub struct Delivery {
 pub struct Receipt {
     pub sequence: NonZeroU64,
 
-    pub digest: String,
+    pub digest: ContentDigest,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

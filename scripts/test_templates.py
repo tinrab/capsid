@@ -1,25 +1,25 @@
+#!/usr/bin/env python3
 """Prepare Python once, seal its filesystem, and run independent local clones."""
 
-import argparse
 import concurrent.futures
-import hashlib
 import json
 import shutil
-import sys
-import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from acceptance_process import process, terminate_owned
-from cli_session import CliSession, UnixHTTP
-from guest_images import STATE_RECORD_VERSION
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
+from acceptance_process import attempt_terminal, terminal, terminate_owned
+from acceptance_report import Report
+from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits
 
 REPO = Path(__file__).resolve().parent.parent
-WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
 
 TASK = """import json, os, pathlib, stat, sys, time
 sys.path.insert(0, '/work/deps')
@@ -43,24 +43,19 @@ print(json.dumps({'dependency': six.__version__, 'result': sum(six.moves.range(1
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/release/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
-    parser.add_argument("--prepared", type=Path)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256, "unexpected dependency wheel"
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="tp", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="tp", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid.resolve(),
         root,
@@ -76,28 +71,27 @@ def main():
     capture_request = str(uuid.uuid4())
     capture_flag = root / "faults/template_published"
     capacity_flag = root / "faults/run_capacity"
-    report = {
-        "ok": False,
-        "root": str(root),
-        "checks": checks,
-        "timings": timings,
-        "faults": args.faults,
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        "driver_sha256": digest(Path(__file__)),
-        "assets_sha256": digest(args.assets),
-        "dependency_sha256": digest(args.wheel),
-    }
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        checks=checks,
+        timings=timings,
+        faults=args.faults,
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        assets_sha256=digest(args.assets),
+        dependency_sha256=digest(args.wheel),
+    )
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     try:
         session.start()
         started = time.monotonic()
         if args.prepared is None:
-            session.command("pull", args.image, "--json", timeout=300)
+            session.command("--json", "pull", args.image, timeout=300)
             session.wait(lambda: terminal(root, ["preparations"]), timeout=30)
             source_selection = [args.image, "--pull", "never"]
         else:
@@ -208,6 +202,7 @@ def main():
             accepted = session.wait(capture, timeout=30)
         else:
             result = session.execute(
+                "--json",
                 "template",
                 "create",
                 "python",
@@ -215,7 +210,6 @@ def main():
                 source["id"],
                 "--request-id",
                 capture_request,
-                "--json",
                 timeout=180,
             )
             accepted = json.loads(result.stdout)
@@ -270,7 +264,7 @@ def main():
             "not-inherited" not in json.dumps(captured),
         )
         session.command("rm", source["id"], timeout=45)
-        session.command("image", "prune", "--all", "--json", timeout=90)
+        session.command("--json", "image", "prune", "--all", timeout=90)
         sealed_digest = digest(root / "templates" / template / "private.ext4")
         check(
             "template remains ready after source removal and cache pruning",
@@ -459,7 +453,7 @@ def main():
         )
         session.wait(lambda: terminal(root), timeout=40)
         check("VMM count and free storage remain within local limits", limits.valid())
-        report["ok"] = True
+        report.succeed()
     finally:
         capture_flag.unlink(missing_ok=True)
         capacity_flag.unlink(missing_ok=True)
@@ -467,7 +461,7 @@ def main():
             try:
                 for value in session.json("template", "ls"):
                     if value["deletion_request"] is None:
-                        session.command("template", "rm", value["id"], "--json")
+                        session.command("--json", "template", "rm", value["id"])
                 session.wait(
                     lambda: (
                         not any(
@@ -490,7 +484,6 @@ def main():
         limits.stop()
         forced, remaining = terminate_owned(identities)
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             all_processes_terminal=not remaining,
             forced_cleanup=forced,
@@ -498,205 +491,11 @@ def main():
             peak_vmm_count=limits.peak_vmm_count,
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
         )
-        report["ok"] = report["ok"] and not forced and not remaining and limits.valid()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if forced or remaining or not limits.valid():
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
-
-
-class ResourceLimits:
-    """Sample all host VMMs, including guests still stopping, every 50 ms."""
-
-    def __init__(self):
-        self.peak_vmm_count = 0
-        self.minimum_disk_free_bytes = shutil.disk_usage(REPO).free
-        self.error = None
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def _run(self):
-        try:
-            while not self.stopped.is_set():
-                count = 0
-                for path in Path("/proc").glob("[0-9]*/comm"):
-                    try:
-                        if path.read_text().strip() == "firecracker":
-                            fields = (
-                                (path.parent / "stat")
-                                .read_text()
-                                .rsplit(")", 1)[1]
-                                .split()
-                            )
-                            count += fields[0] not in ("Z", "X")
-                    except (FileNotFoundError, ProcessLookupError):
-                        pass
-                self.peak_vmm_count = max(self.peak_vmm_count, count)
-                self.minimum_disk_free_bytes = min(
-                    self.minimum_disk_free_bytes, shutil.disk_usage(REPO).free
-                )
-                self.stopped.wait(0.05)
-        except Exception as error:  # noqa: BLE001 - report a failed accounting thread
-            self.error = str(error)
-
-    def valid(self):
-        return (
-            self.error is None
-            and self.peak_vmm_count <= 3
-            and self.minimum_disk_free_bytes >= 20 * 1024**3
-        )
-
-    def stop(self):
-        self.stopped.set()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive(), "resource observer did not stop"
-        assert self.error is None, self.error
-
-
-class Fixture:
-    def __init__(self, session):
-        self.session = session
-
-    def request(self, method, path, body=None, expected=200):
-        connection = UnixHTTP(self.session.socket_path)
-        try:
-            connection.request(
-                method,
-                path,
-                json.dumps(body) if body is not None else None,
-                {"Content-Type": "application/json"},
-            )
-            response = connection.getresponse()
-            value = json.loads(response.read())
-            assert response.status in (
-                expected if isinstance(expected, tuple) else (expected,)
-            ), (response.status, value)
-            return value
-        finally:
-            connection.close()
-
-    def template(self, target):
-        return self.request("GET", f"/v1/templates/{target}")
-
-    def run_status(self, request):
-        return self.request("GET", f"/v1/runs/{request}")
-
-    def accept_clone(self, name, target, request, expected=200):
-        return self.request(
-            "POST",
-            "/v1/runs",
-            {
-                "request_id": request,
-                "run": {
-                    "name": name,
-                    "template": target,
-                    "environment": {"FRESH": name},
-                    "egress": "none",
-                    "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
-                },
-            },
-            expected,
-        )
-
-    def created(self, request):
-        def selected():
-            value = self.run_status(request)
-            if "instance" in value:
-                return value["instance"]
-            assert value["state"]["kind"] == "pending", value
-            return None
-
-        return self.session.wait(selected, timeout=60)
-
-    def running(self, target):
-        def ready():
-            value = self.session.inspect(target)
-            assert value["observed"]["kind"] not in ["failed", "unknown", "removed"], (
-                value
-            )
-            return value if value["observed"]["kind"] == "running" else None
-
-        return self.session.wait(ready, timeout=45)
-
-    def exec(self, instance, *argv):
-        return self.session.command(
-            "exec",
-            instance["id"],
-            "--attempt",
-            instance["attempt"],
-            "--",
-            *argv,
-            timeout=60,
-        )
-
-    @staticmethod
-    def clone_arguments(name, target, request):
-        return [
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--template",
-            target,
-            "--request-id",
-            request,
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            f"FRESH={name}",
-        ]
-
-    def timing(self, instance, label, started):
-        path = self.session.root / "attempts" / instance["attempt"] / "startup.json"
-        timeline = json.loads(path.read_text())
-        assert (
-            timeline["version"] == STATE_RECORD_VERSION
-            and timeline["attempt"] == instance["attempt"]
-        )
-        names = [
-            "preparation_started",
-            "files_ready",
-            "vmm_started",
-            "management_ready",
-        ]
-        assert all(timeline[name] is not None for name in names), timeline
-        assert len({timeline[name]["boot_id"] for name in names}) == 1
-        values = [timeline[name]["ms"] for name in names]
-        assert values == sorted(values)
-        return {
-            "kind": label,
-            "instance": instance["id"],
-            "attempt": instance["attempt"],
-            "request_to_first_command_seconds": time.monotonic() - started,
-            "file_preparation_ms": values[1] - values[0],
-            "vmm_start_ms": values[2] - values[1],
-            "vmm_to_management_ready_ms": values[3] - values[2],
-            "timeline": timeline,
-        }
-
-
-def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def terminal(root, categories=None):
-    return all(
-        attempt_terminal(path)
-        for category in categories or ["attempts", "publishers", "preparations"]
-        for path in (root / category).glob("*/status.json")
-    )
-
-
-def attempt_terminal(path):
-    value = json.loads(path.read_text())
-    return (
-        value.get("runtime", {}).get("kind") != "running"
-        or not process(value["runtime"]["process"])
-    ) and not process(value.get("supervisor", value.get("process")))
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

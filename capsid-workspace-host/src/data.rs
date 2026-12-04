@@ -163,7 +163,7 @@ where
             .await
             .map_err(io::Error::other)?
             .to_bytes();
-        return Err(Error::response(status.as_u16(), &body));
+        return Err(Error::response(status, &body));
     }
     Ok(Box::new(TokioIo::new(
         hyper::upgrade::on(&mut response)

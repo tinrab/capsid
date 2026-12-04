@@ -1,18 +1,20 @@
 use std::collections::BTreeSet;
 
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, Valid, WorkloadId,
     ledger::Access,
     run::RunSource,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, Resource, StoreError,
+use crate::{
+    controller::{
+        ControllerStore,
+        workloads::{self, deploy_with_source, find, owner, revision},
+    },
     receipts::{self, RequestKind},
-    records,
-    workloads::{self, deploy_with_source, find, owner, revision},
 };
 
 const CHILDREN: &str = "
@@ -26,6 +28,10 @@ const ACTIVE_CHILDREN: &str = "
     JOIN workloads w ON w.id = c.workload
     LEFT JOIN instances i ON i.id = c.parent
     WHERE json_extract(w.record, '$.state.kind') = 'active'";
+
+const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
+
+const CHILD: &str = "SELECT workload FROM guest_children WHERE parent = ?1 AND name = ?2";
 
 const INSERT_CHILD: &str = "
     INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)
@@ -46,7 +52,7 @@ pub struct ChildDefinition {
 }
 
 impl ChildDefinition {
-    pub fn create(parent: &Instance, mut spec: Spec) -> Result<Self, StoreError> {
+    pub fn create(parent: &Instance, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
@@ -83,7 +89,7 @@ fn workload_name(parent: InstanceId, name: &str) -> String {
     format!("{name}-{}", &parent[..8])
 }
 
-fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>, StoreError> {
+fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>> {
     let rows = connection
         .prepare_cached(CHILDREN)?
         .query_map([parent], |row| {
@@ -120,17 +126,12 @@ fn charge(template: &Template, replicas: u16) -> Charge {
     }
 }
 
-fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, StoreError> {
+fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     let mut depth = 0;
     while let Some(workload) = owner(connection, instance)? {
-        let parent: Option<InstanceId> = connection
-            .query_row(
-                "SELECT parent FROM guest_children WHERE workload = ?1",
-                [workload.id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(parent) = parent else { break };
+        let Some(parent) = records::value::<InstanceId>(connection, PARENT, [workload.id])? else {
+            break;
+        };
         instance = parent;
         depth += 1;
         if depth > MAX_DEPTH {
@@ -140,7 +141,7 @@ fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, Sto
     Ok(depth)
 }
 
-fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
+fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
     let budget = parent
         .spec
         .children
@@ -230,7 +231,7 @@ impl ControllerStore {
         request_id: RequestId,
         child: ChildDefinition,
         source: Option<&RunSource>,
-    ) -> Result<Child, StoreError> {
+    ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
         let tx = self.connection.write()?;
         if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
@@ -284,24 +285,17 @@ impl ControllerStore {
         Ok(Child { name, workload })
     }
 
-    pub fn list_children(&self, parent: InstanceId) -> Result<Vec<Child>, StoreError> {
+    pub fn list_children(&self, parent: InstanceId) -> Result<Vec<Child>> {
         current(&self.connection, parent)
     }
 
-    pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload, StoreError> {
-        let id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT workload FROM guest_children WHERE parent = ?1 AND name = ?2",
-                params![parent, name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = id.ok_or_else(|| StoreError::not_found(Resource::Workload, name))?;
-        find(&self.connection, None, &id)
+    pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
+        let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
+            .ok_or_else(|| StoreError::not_found(Resource::Workload, name))?;
+        find(&self.connection, None, id)
     }
 
-    pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>, StoreError> {
+    pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {
         let rows = self
             .connection
             .prepare_cached(ACTIVE_CHILDREN)?

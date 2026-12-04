@@ -47,11 +47,11 @@ pub struct Intent {
 
     pub request: RequestId,
 
-    pub action_digest: String,
+    pub action_digest: ContentDigest,
 
-    pub created_ms: u64,
+    pub created_at: UnixMillis,
 
-    pub expires_ms: u64,
+    pub expires_at: UnixMillis,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_image: Option<ContentDigest>,
@@ -137,33 +137,20 @@ pub struct Observation {
     pub state: State,
 }
 
-pub fn action_digest(action: &capsid_protocol::copy::Action) -> Result<String> {
-    Ok(ContentDigest::of(&serde_json::to_vec(action)?)
-        .hex()
-        .to_owned())
+pub fn action_digest(action: &capsid_protocol::copy::Action) -> Result<ContentDigest> {
+    Ok(ContentDigest::of(&serde_json::to_vec(action)?))
 }
 
 impl Intent {
     pub fn validate(&self) -> Result<()> {
-        let digest = |value: &str| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
         if self.id == self.source_attempt
             || self.request.is_internal()
             || self.temporary_bytes < capsid_protocol::copy::MAX_BYTES
-            || !digest(&self.action_digest)
-            || self
-                .expires_ms
-                .checked_sub(self.created_ms)
-                .is_none_or(|duration| {
-                    duration == 0 || duration > capsid_protocol::copy::DEADLINE.as_millis() as u64
-                })
+            || self.expires_at <= self.created_at
+            || self.expires_at.duration_since(self.created_at) > capsid_protocol::copy::DEADLINE
         {
             return Err(Error::invalid(
-                "invalid management identity, action, assets, or expiry",
+                "invalid management identity, assets, or expiry",
             ));
         }
         Ok(())

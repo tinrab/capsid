@@ -1,10 +1,9 @@
 use capsid_model::{
-    RequestId,
+    RelocationId, RequestId,
     relocation::{MoveRequest, Relocation},
     workload::State,
 };
 use capsid_store::PoolAccess;
-use uuid::Uuid;
 
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
@@ -65,7 +64,7 @@ impl Request for MoveService {
                 _ => None,
             })
             .ok_or_else(|| Error::conflict("the service has no serving replica to move"))?;
-        Ok(store.create_relocation(&instance.to_string(), &self.request, None)?)
+        Ok(store.create_relocation(instance, &self.request, None)?)
     }
 }
 
@@ -80,7 +79,7 @@ impl Request for List {
 }
 
 pub(crate) struct Get {
-    pub id: Uuid,
+    pub id: RelocationId,
 }
 
 impl Request for Get {

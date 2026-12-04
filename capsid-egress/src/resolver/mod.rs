@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_host::with_deadline;
 use hickory_resolver::{
     TokioResolver,
     config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
@@ -14,8 +15,10 @@ use hickory_resolver::{
 use ipnet::Ipv4Net;
 use tokio::{net::TcpStream, sync::Semaphore};
 
-use super::access::Destination;
-use crate::error::{Error, Result};
+use crate::{
+    access::Destination,
+    error::{Error, Result},
+};
 
 const MAX_LOOKUPS: usize = 8;
 const MAX_ADDRESSES: usize = 16;
@@ -75,25 +78,29 @@ impl Resolved {
     }
 
     pub async fn connect(&self) -> Result<TcpStream> {
-        tokio::time::timeout(CONNECT_DEADLINE, async {
-            let mut last_error = None;
-            for address in &self.addresses {
-                self.check_current_protection()?;
-                // One unresponsive address cannot consume every fallback attempt.
-                match tokio::time::timeout(ADDRESS_DEADLINE, TcpStream::connect(*address)).await {
-                    Ok(Ok(stream)) => {
-                        self.check_current_protection()?;
-                        return Ok(stream);
+        with_deadline(
+            CONNECT_DEADLINE,
+            "restricted destination connection",
+            async {
+                let mut last_error = None;
+                for address in &self.addresses {
+                    self.check_current_protection()?;
+                    // One unresponsive address cannot consume every fallback attempt.
+                    match tokio::time::timeout(ADDRESS_DEADLINE, TcpStream::connect(*address)).await
+                    {
+                        Ok(Ok(stream)) => {
+                            self.check_current_protection()?;
+                            return Ok(stream);
+                        }
+                        Ok(Err(error)) => last_error = Some(error.into()),
+                        Err(_) => last_error = Some(connect_timed_out()),
                     }
-                    Ok(Err(error)) => last_error = Some(error.into()),
-                    Err(_) => last_error = Some(connect_timed_out()),
                 }
-            }
-            Err(last_error
-                .unwrap_or_else(|| Error::internal("restricted destination has no addresses")))
-        })
-        .await
-        .map_err(|_| connect_timed_out())?
+                Err(last_error
+                    .unwrap_or_else(|| Error::internal("restricted destination has no addresses")))
+            },
+        )
+        .await?
     }
 }
 
@@ -196,13 +203,13 @@ impl Resolver {
             .slots
             .try_acquire()
             .map_err(|_| Error::busy("restricted DNS capacity exhausted"))?;
-        let answers = tokio::time::timeout(
+        let answers = with_deadline(
             DNS_DEADLINE,
+            "restricted DNS lookup",
             self.resolver
                 .lookup_ip(format!("{}.", destination.host.as_str())),
         )
-        .await
-        .map_err(|_| Error::timed_out("restricted DNS lookup timed out"))?
+        .await?
         .map_err(|error| match error {
             NetError::Timeout => Error::timed_out("restricted DNS lookup timed out"),
             NetError::Busy => Error::busy("restricted DNS capacity exhausted"),

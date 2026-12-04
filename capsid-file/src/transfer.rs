@@ -57,16 +57,16 @@ enum Packet {
     },
 }
 
-impl Snapshot {
-    pub fn send_failure(output: &mut impl Write, message: &str) -> io::Result<()> {
-        write_frame(
-            output,
-            &Packet::Failure {
-                message: truncate(message, MAX_FAILURE_CHARS),
-            },
-        )
-    }
+pub fn send_failure(output: &mut impl Write, message: &str) -> io::Result<()> {
+    write_frame(
+        output,
+        &Packet::Failure {
+            message: truncate(message, MAX_FAILURE_CHARS),
+        },
+    )
+}
 
+impl Snapshot {
     pub fn send(&self, output: &mut impl Write) -> Result<()> {
         let identity = self.tree.identity()?;
         write_frame(

@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use capsid_model::time::{BootTime, UnixMillis};
 
-use crate::StoreError;
+use crate::Result;
 
 #[derive(Default)]
 pub struct Clock {
@@ -10,7 +10,7 @@ pub struct Clock {
 }
 
 impl Clock {
-    pub fn boot_time(&self) -> Result<BootTime, StoreError> {
+    pub fn boot_time(&self) -> Result<BootTime> {
         match &*capsid_host::lock(&self.fixed) {
             Some((boot, _)) => Ok(boot.clone()),
             None => Ok(capsid_host::boot_time()?),

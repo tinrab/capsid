@@ -14,7 +14,6 @@ use std::{
 };
 
 use capsid_protocol::{
-    ErrorReport,
     boot::{CONTAINER_PROXY, Platform},
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
@@ -80,7 +79,7 @@ fn serve<S: Local>(
         let transport = transport.clone();
         thread::spawn(move || {
             if let Err(error) = splice(local, &transport, port) {
-                eprintln!("local socket: {}", error.report());
+                eprintln!("local socket: {}", capsid_guest::diagnostic(&error));
             }
 
             active.fetch_sub(1, Ordering::AcqRel);

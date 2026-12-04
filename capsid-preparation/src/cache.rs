@@ -1,11 +1,8 @@
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{FileLock, StateLayout};
 use capsid_protocol::{
     ContentDigest,
     builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
@@ -38,7 +35,7 @@ impl ConversionKey {
 
 pub(crate) struct Conversion {
     directory: PathBuf,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl Conversion {

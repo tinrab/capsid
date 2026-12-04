@@ -9,12 +9,6 @@ use capsid_model::volume::Filesystem;
 
 use capsid_error::{Error, Result};
 
-const MIB: u64 = 1024 * 1024;
-
-pub fn mib(count: u64) -> u64 {
-    count.saturating_mul(MIB)
-}
-
 // Creates a private backing file with its whole size physically allocated.
 pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
     let file = OpenOptions::new()

@@ -1,19 +1,19 @@
-pub mod activity;
+mod activity;
 mod autoscale;
 mod autoscale_queue;
 mod bundles;
 mod checkpoints;
 mod children;
 mod dispatch;
-pub mod drain;
+mod drain;
 mod egress;
-pub mod failure;
+mod failure;
 mod instances;
-pub mod job_groups;
+mod job_groups;
 mod jobs;
 mod ledgers;
 mod management;
-pub mod placement;
+mod placement;
 mod pools;
 mod prepared_images;
 mod private_network;
@@ -28,34 +28,31 @@ mod runs;
 mod secrets;
 mod templates;
 mod tokens;
-pub mod volumes;
+mod volumes;
 mod workload_sources;
-pub mod workloads;
+mod workloads;
 mod workspaces;
 
 use std::sync::Arc;
 
-use capsid_authority::{self as authority, Authority, ControllerStatus, commits::Commits};
-use capsid_database::{AuthorityEpoch, Resource, StoreError, records, target::Target};
-use capsid_model::{Instance, InstanceId, ProjectId, VolumeId, access::Principal, volume::Volume};
-pub use children::ChildDefinition;
-pub use dispatch::{recovery_ownership, referenced_images};
-pub use instances::find_volume;
-use instances::{
-    CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, bind_copy_in, find_creation,
-    find_instance, find_intent, insert_instance, insert_operation, put_instance, put_operation,
-    request_in_transaction, resolve_mounts, save_intent, validate_placed_mounts,
-};
-pub use management::{ManagementLease, reservations as management_reservations};
+use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnection};
+use capsid_database::{AuthorityEpoch, Result};
+use capsid_model::{ProjectId, access::Principal};
+
+pub use activity::Filter;
+pub use children::{Child, ChildDefinition};
+pub use dispatch::RecoveryOwnership;
+pub use failure::WorkerPresence;
+pub use job_groups::{Membership, Observation};
+pub use management::ManagementLease;
 pub use pools::PoolAccess;
 pub use private_network::{Backend, Backends};
-pub use runs::{NewInstance, Placement, has_local_instances};
+pub use runs::{NewInstance, Placement};
+pub use volumes::VolumeReferences;
 pub use workspaces::GrantReport;
 
-use crate::{named, receipts};
-
 pub struct ControllerStore {
-    pub(crate) connection: authority::ReplicatedConnection,
+    pub(crate) connection: ReplicatedConnection,
 
     // The project a request acts in; `None` for the controller's own loops,
     // which see every project.
@@ -65,44 +62,20 @@ pub struct ControllerStore {
     pub(crate) actor: Option<Principal>,
 }
 
-impl named::Named for Instance {
-    type Id = InstanceId;
-
-    const RESOURCE: Resource = Resource::Instance;
-
-    const BY_ID: &'static str =
-        "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
-
-    const BY_NAME: &'static str =
-        "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
-}
-
-impl named::Named for Volume {
-    type Id = VolumeId;
-
-    const RESOURCE: Resource = Resource::Volume;
-
-    const BY_ID: &'static str =
-        "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
-
-    const BY_NAME: &'static str =
-        "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
-}
-
 impl ControllerStore {
-    pub fn authority_epoch(&self) -> Result<AuthorityEpoch, StoreError> {
-        self.connection.epoch()
+    pub fn authority_epoch(&self) -> Result<AuthorityEpoch> {
+        Ok(self.connection.epoch().clone())
     }
 
     pub fn is_leader(&self) -> bool {
         self.connection.leader()
     }
 
-    pub fn promote_controllers(&self) -> Result<Vec<u64>, StoreError> {
+    pub fn promote_controllers(&self) -> Result<Vec<u64>> {
         self.connection.promote_caught_up()
     }
 
-    pub fn remove_controller(&self, member: u64) -> Result<(), StoreError> {
+    pub fn remove_controller(&self, member: u64) -> Result<()> {
         self.connection.remove_member(member)
     }
 
@@ -110,8 +83,8 @@ impl ControllerStore {
         self.connection.status()
     }
 
-    pub fn open(authority: &Authority) -> Result<Self, StoreError> {
-        let connection = authority::ReplicatedConnection::open(authority)?;
+    pub fn open(authority: &Authority) -> Result<Self> {
+        let connection = ReplicatedConnection::open_controller(authority)?;
         Ok(Self {
             connection,
             scope: None,
@@ -149,6 +122,10 @@ impl ControllerStore {
 
     pub fn ledger_commits(&self) -> Arc<Commits> {
         self.connection.ledger_commits()
+    }
+
+    pub fn peer_addresses(&self) -> Vec<String> {
+        self.connection.peer_addresses()
     }
 }
 

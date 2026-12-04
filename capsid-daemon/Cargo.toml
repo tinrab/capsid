@@ -53,6 +53,7 @@ capsid-supervisor.workspace = true
 capsid-task.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 goblin.workspace = true
@@ -78,7 +79,6 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
 capsid-database.workspace = true
-capsid-worker-journal.workspace = true
 
 [lints]
 workspace = true

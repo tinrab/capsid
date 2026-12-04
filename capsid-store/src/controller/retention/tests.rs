@@ -4,7 +4,7 @@ use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restar
 
 use crate::{
     NewInstance,
-    controller::{request_in_transaction, retention::*},
+    controller::{instances::request_in_transaction, retention::*},
     testing::{self, Result},
 };
 

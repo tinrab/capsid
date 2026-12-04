@@ -30,16 +30,19 @@ use nix::sys::{
     signal::{SigSet, Signal},
     signalfd::{SfdFlags, SignalFd},
 };
+use rustix::fs::OFlags;
 
-use crate::journal::Journal;
+use crate::journal::{BYTES_PER_INODE, Journal};
 
 const SECTOR_BYTES: u64 = 512;
 
 const MIN_CAPACITY: u64 = 128 * 1024 * 1024;
 
-const BYTES_PER_INODE: u64 = 16384;
-
 const MAX_SFTP_BYTES: u64 = 4 * 1024 * 1024;
+
+const METADATA_DIRECTORY: &str = ".capsid";
+
+const WORKSPACES_DIRECTORY: &str = "workspaces";
 
 pub(crate) struct Service {
     root: PathBuf,
@@ -62,25 +65,22 @@ impl Service {
         attempt: AttemptId,
     ) -> Result<Self> {
         let capacity = storage_capacity(root, device)?;
-        files::directory(&root.join(".capsid"), 0o700)?;
-        files::directory(&root.join("workspaces"), 0o755)?;
+        let metadata = root.join(METADATA_DIRECTORY);
+        files::directory(&metadata, 0o700)?;
+        files::directory(&root.join(WORKSPACES_DIRECTORY), 0o755)?;
         File::open(root)?.sync_all()?;
-        let metadata = root.join(".capsid");
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(metadata.join("service.lock"))?;
         lock.try_lock()
             .map_err(|_| Error::Conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
-            .trim()
-            .to_owned();
-        capsid_guest::canonical_id(&boot)?;
+        let boot = capsid_guest::boot::boot_id()?.hyphenated().to_string();
         let mut journal = Journal::load(&metadata, &boot)?;
         sessions::recover(&journal, &boot)?;
         journal.boot = boot;
@@ -102,6 +102,14 @@ impl Service {
             poisoned: false,
             _lock: lock,
         })
+    }
+
+    fn workspaces_root(&self) -> PathBuf {
+        self.root.join(WORKSPACES_DIRECTORY)
+    }
+
+    fn workspace_root(&self, id: WorkspaceId) -> PathBuf {
+        self.workspaces_root().join(id.to_string())
     }
 
     fn persist(&mut self) -> Result<()> {
@@ -162,7 +170,8 @@ impl Service {
                 uid,
                 quota,
             } => {
-                self.journal.create(workspace, uid, quota, self.capacity)?;
+                self.journal
+                    .allocate(workspace, uid, quota, self.capacity)?;
                 self.persist()?;
                 if self
                     .journal
@@ -232,7 +241,7 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request| self.control(request))
             .unwrap_or_else(|error| StorageResult::Error {
-                message: error.diagnostic(),
+                message: capsid_guest::diagnostic(&error),
             });
         let response = StorageResponse {
             version: VERSION,
@@ -247,7 +256,7 @@ impl Service {
             .map_err(Error::from)
             .and_then(|request: DataRequest| self.start_session(&mut stream, request));
         if let Err(error) = result {
-            let message = error.diagnostic();
+            let message = capsid_guest::diagnostic(&error);
             let _ = write_frame(&mut stream, &DataResponse::Error { message });
         }
     }

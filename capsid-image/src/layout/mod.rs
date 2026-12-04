@@ -11,15 +11,16 @@ use capsid_oci_spec::{
         ANNOTATION_REF_NAME, Descriptor, ImageConfiguration, ImageIndex, ImageManifest, MediaType,
         OciLayout,
     },
+    json,
 };
 use capsid_protocol::{ContentDigest, HashingReader, image::ImageDefaults, read_bounded};
 use flate2::read::MultiGzDecoder;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Error, ImageLimits, MAX_DOCUMENT_BYTES, Result, archive,
+    Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, MAX_DOCUMENT_BYTES, Result, archive, blob_path,
     defaults::image_defaults,
-    error::{input_error, invalid},
+    error::{Limit, input_error, invalid},
     metadata,
     selection::{self, Documents, LayerEncoding},
 };
@@ -52,7 +53,7 @@ impl Layout {
         let layout = Self {
             root: fs::canonicalize(root)?,
         };
-        let _: OciLayout = layout.json(&layout.root.join("oci-layout"))?;
+        let _: OciLayout = layout.json(&layout.root.join(LAYOUT_FILE))?;
         Ok(layout)
     }
 
@@ -68,16 +69,12 @@ impl Layout {
 
     fn json<T: DeserializeOwned + Validate>(&self, path: &Path) -> Result<T> {
         let bytes = read_bounded(self.open_regular(path)?, MAX_DOCUMENT_BYTES)?;
-        Ok(capsid_oci_spec::json::from_slice(&bytes)?)
-    }
-
-    fn blob_path(&self, digest: &ContentDigest) -> PathBuf {
-        self.root.join("blobs/sha256").join(digest.hex())
+        Ok(json::from_slice(&bytes)?)
     }
 
     fn blob(&self, descriptor: &Descriptor, limit: u64) -> Result<File> {
         let digest = selection::check_descriptor(descriptor, limit)?;
-        let mut file = self.open_regular(&self.blob_path(&digest))?;
+        let mut file = self.open_regular(&blob_path(&self.root, &digest))?;
         if file.metadata()?.len() != descriptor.size.get()
             || ContentDigest::read(&mut file)? != digest
         {
@@ -89,7 +86,7 @@ impl Layout {
     }
 
     fn roots(&self, reference: Option<&str>) -> Result<Vec<Descriptor>> {
-        let index: ImageIndex = self.json(&self.root.join("index.json"))?;
+        let index: ImageIndex = self.json(&self.root.join(INDEX_FILE))?;
         let roots: Vec<_> = index
             .manifests
             .into_iter()
@@ -116,7 +113,7 @@ impl Layout {
         limits: &ImageLimits,
     ) -> Result<()> {
         if manifest.layers.len() > limits.layers {
-            return Err(Error::Limit("the layer count limit"));
+            return Err(Error::Limit(Limit::Layers));
         }
 
         let mut budget = LayerBudget::default();
@@ -125,7 +122,7 @@ impl Layout {
                 .source
                 .checked_add(layer.size.get())
                 .filter(|source| *source <= limits.source_bytes)
-                .ok_or(Error::Limit("the source layer byte limit"))?;
+                .ok_or(Error::Limit(Limit::SourceBytes))?;
             let file = self.blob(layer, limits.source_bytes)?;
             let decoder: Box<dyn Read> = match LayerEncoding::of(&layer.media_type) {
                 Some(LayerEncoding::Tar) => Box::new(file),
@@ -175,8 +172,8 @@ impl VerifiedImage {
             UNPACK_REFERENCE.to_owned(),
         )]));
         fs::write(
-            root.join("index.json"),
-            capsid_oci_spec::json::to_vec(&ImageIndex::new(vec![descriptor]))?,
+            root.join(INDEX_FILE),
+            json::to_vec(&ImageIndex::new(vec![descriptor]))?,
         )?;
         Ok(())
     }
@@ -195,9 +192,9 @@ fn adapt_docker_manifest(root: &Path, descriptor: &Descriptor) -> Result<Descrip
         }
     }
 
-    let bytes = capsid_oci_spec::json::to_vec(&manifest)?;
+    let bytes = json::to_vec(&manifest)?;
     let digest = ContentDigest::of(&bytes);
-    fs::write(layout.blob_path(&digest), &bytes)?;
+    fs::write(blob_path(&layout.root, &digest), &bytes)?;
     Ok(Descriptor::new(
         MediaType::ImageManifest,
         digest
@@ -222,15 +219,19 @@ fn verify_layer(
         budget.files += 1;
         declared = declared
             .checked_add(entry.size)
-            .ok_or(Error::Limit("the expanded layer byte limit"))?;
-        if budget.files > limits.files || declared > available {
-            return Err(Error::Limit("the layer file count or expanded byte limit"));
+            .ok_or(Error::Limit(Limit::ExpandedBytes))?;
+        if budget.files > limits.files {
+            return Err(Error::Limit(Limit::LayerFiles));
+        }
+
+        if declared > available {
+            return Err(Error::Limit(Limit::ExpandedBytes));
         }
         Ok(())
     })?;
     io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
     if source.length() > available {
-        return Err(Error::Limit("the expanded layer byte limit"));
+        return Err(Error::Limit(Limit::ExpandedBytes));
     }
 
     budget.expanded += source.length();

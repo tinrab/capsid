@@ -4,12 +4,8 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    readable_spacing::{has_blank_line, separating_edit},
-};
-
-const DENSE_RUN: usize = 6;
+use super::readable_spacing::separating_edit;
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 type StatementCheck = fn(&[Stmt], &Context<'_>, &mut Vec<Diagnostic>);
 
@@ -45,28 +41,6 @@ fn check_blocks(
     };
     blocks.visit_file(file);
     blocks.findings
-}
-
-fn dense_runs(statements: &[Stmt], context: &Context<'_>, findings: &mut Vec<Diagnostic>) {
-    let adjacent = |previous: &Stmt, current: &Stmt| {
-        !matches!(previous, Stmt::Item(_))
-            && !matches!(current, Stmt::Item(_))
-            && !has_blank_line(
-                context,
-                previous.span().byte_range().end,
-                current.span().byte_range().start,
-            )
-    };
-    for run in statements.chunk_by(adjacent) {
-        if run.len() >= DENSE_RUN {
-            findings.push(context.report(
-                "no-dense-statement-runs",
-                run[0].span(),
-                format!("{} statements run without a blank line", run.len()),
-                "Insert blank lines where the purpose changes, or explain an intentionally uniform sequence with a local exception.",
-            ));
-        }
-    }
 }
 
 fn is_multi_line_block(statement: &Stmt) -> bool {
@@ -128,10 +102,6 @@ fn blocks_without_blank(
             );
         }
     }
-}
-
-pub(crate) fn check_runs(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
-    check_blocks(file, context, dense_runs)
 }
 
 pub(crate) fn check_block_endings(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {

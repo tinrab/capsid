@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """Probe live SSHFS sharing and server-side grants with three real microVMs."""
 
-import argparse
-import base64
 import json
 import select
 import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 
 import scratch
-from acceptance_process import resources
+from acceptance_arguments import SSHFS, suite_parser
+from acceptance_process import resources, wait_until
+from acceptance_report import Report
 from guest_images import digest, make_disk
-from smoke import prerequisites
-from test_guest import Guest, exact, finish, launch
+from guest_vm import Guest, exact, finish, launch
+from host_prerequisites import block, prerequisites
+from workspace_guest import execute
 
 
 class Bridge:
@@ -73,19 +73,6 @@ class Bridge:
         assert self.error is None, self.error
 
 
-def execute(guest, command, *, success=True):
-    result = guest.execute(["/bin/sh", "-c", command])
-    assert not result["truncated"], "probe output exceeded its observation bound"
-    passed = result["outcome"] == {"kind": "code", "value": 0}
-    assert passed == success, {
-        "command": command,
-        "outcome": result["outcome"],
-        "stdout": base64.b64decode(result["stdout"]).decode(errors="replace"),
-        "stderr": base64.b64decode(result["stderr"]).decode(errors="replace"),
-    }
-    return base64.b64decode(result["stdout"]).decode()
-
-
 def serve(storage, port, mode):
     result = storage.request(
         {
@@ -132,17 +119,17 @@ def attach(client, port, *, target="/workspaces/alpha", remote="/data", options=
         f"mount-{port}",
     )
     assert result["kind"] == "exec", result
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        mounted = execute(client, "cat /proc/mounts")
-        if f" {target} fuse.sshfs " in mounted:
+
+    def mounted():
+        if f" {target} fuse.sshfs " in execute(client, "cat /proc/mounts"):
             marker = "/data/.workspace" if remote == "/" else "/.workspace"
             if execute(client, f"cat {shlex.quote(target + marker)}") == "alpha\n":
-                return
+                return True
         status = client.request({"kind": "exec_status", "exec_id": f"mount-{port}"})
         assert status["state"]["kind"] != "exited", status
-        time.sleep(0.1)
-    raise TimeoutError("SSHFS mount did not appear")
+        return False
+
+    wait_until(mounted, 10, 0.1, description="SSHFS mount")
 
 
 def sshfs_probe(storage, parent, child, bridges, report):
@@ -392,36 +379,30 @@ EXPORT {
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=SSHFS)
     parser.add_argument("--backend", choices=("sshfs", "nfs"), default="sshfs")
     parser.add_argument("--workspace-quotas", action="store_true")
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("this prototype requires explicit --diagnostic-unjailed")
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3, (
         "reserve three GiB of scratch space while keeping twenty GiB free"
     )
     args.report_dir.mkdir(parents=True, exist_ok=False)
     guests, bridges = [], []
     work = Path(scratch.mkdtemp(prefix="capsid-ws-backend-", default_dir="/var/tmp"))
-    report = {
-        "result": "failed",
-        "scope": "three real VMs on one kernel; diagnostic unjailed; fixed local vsock routes",
-        "driver_sha256": digest(Path(__file__)),
-        "prepared_sha256": digest(args.prepared),
-        "backend": args.backend,
-        "workspace_quotas": args.workspace_quotas,
-        "configured_guest_memory_mib": 1280,
-        "vm_count": 3,
-        "checks": [],
-        "cleanup": [],
-    }
+    report = Report(
+        args.report_dir,
+        scope="three real VMs on one kernel; diagnostic unjailed; fixed local vsock routes",
+        prepared_sha256=digest(args.prepared),
+        backend=args.backend,
+        workspace_quotas=args.workspace_quotas,
+        configured_guest_memory_mib=1280,
+        vm_count=3,
+        cleanup=[],
+    )
     try:
         disk = work / "workspaces.ext4"
         make_disk(disk, size_mib=1024)
@@ -476,7 +457,7 @@ def main():
         for guest in guests:
             guest.request({"kind": "stop", "grace_ms": 2000})
             finish(guest, {"kind": "code", "value": 0})
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = str(error)
         if args.backend == "nfs" and guests:
@@ -500,7 +481,7 @@ def main():
                 bridge.close()
             except Exception as error:
                 report["cleanup"].append({"route_error": str(error)})
-                report["result"] = "failed"
+                report.fail()
         for guest in guests:
             try:
                 forced = guest.process is not None and guest.process.poll() is None
@@ -522,17 +503,15 @@ def main():
                     {"identity": guest.identity, "forced": forced, "stopped": True}
                 )
                 if forced:
-                    report["result"] = "failed"
+                    report.fail()
             except Exception as error:
                 report["cleanup"].append({"stopped": False, "error": str(error)})
-                report["result"] = "failed"
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+                report.fail()
+        report.save()
         if all(guest.confirmed_stopped for guest in guests):
             shutil.rmtree(work)
     print(json.dumps(report, indent=2))
-    return 0 if report["result"] == "pass" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

@@ -1,13 +1,13 @@
 use capsid_authority::Transaction;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
-    ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
-    RunSpec, StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
+    Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
+    ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
+    StartupStage,
     api::Creation,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{Origin, Phase, Policy},
     run::RunIntent,
-    volume::{self, Volume},
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 use capsid_worker_journal::HISTORY_CAPACITY;
@@ -15,82 +15,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     controller::{
-        ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure,
-        jobs, management, pools, projects::quota, records, retention, templates, workloads,
-        workspaces,
+        ControllerStore, PoolAccess, checkpoints, jobs, management, placement, pools,
+        projects::quota, retention, templates, workloads, workspaces,
     },
-    named,
+    named::{self, Named},
 };
-
-pub fn find_volume(
-    connection: &Connection,
-    scope: Option<ProjectId>,
-    target: impl Into<Target<VolumeId>>,
-) -> Result<Volume, StoreError> {
-    named::find_named(connection, scope, target)
-}
-
-pub(crate) fn resolve_mounts(
-    connection: &Connection,
-    project: ProjectId,
-    mounts: &[VolumeMountRequest],
-) -> Result<Vec<VolumeMount>, StoreError> {
-    VolumeMountRequest::validate_all(mounts)?;
-    let mut selected = Vec::<VolumeMount>::new();
-    for mount in mounts {
-        let volume = find_volume(connection, Some(project), &mount.volume)?;
-        if volume.state != volume::State::Ready {
-            return Err(StoreError::conflict(format!(
-                "volume {} is not ready",
-                volume.spec.name
-            )));
-        }
-
-        if selected.iter().any(|old| old.volume == volume.id) {
-            return Err(StoreError::conflict(
-                "a volume cannot be attached twice, including through name and ID aliases",
-            ));
-        }
-
-        selected.push(VolumeMount {
-            volume: volume.id,
-            target: mount.target.clone(),
-            read_only: mount.read_only,
-        });
-    }
-    Ok(selected)
-}
-
-pub(crate) fn validate_placed_mounts(
-    connection: &Connection,
-    project: ProjectId,
-    mounts: &[VolumeMount],
-    worker: Option<NodeId>,
-) -> Result<(), StoreError> {
-    let requests: Vec<_> = mounts
-        .iter()
-        .map(|mount| VolumeMountRequest {
-            volume: mount.volume.to_string(),
-            target: mount.target.clone(),
-            read_only: mount.read_only,
-        })
-        .collect();
-    resolve_mounts(connection, project, &requests)?;
-    for mount in mounts {
-        let volume = find_volume(connection, Some(project), mount.volume)?;
-        if volume.worker != worker {
-            return Err(StoreError::conflict(
-                "volume storage belongs to a different node than the selected execution target",
-            ));
-        }
-    }
-    Ok(())
-}
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
-pub(crate) const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
+const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
+
+const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
 
 const INSERT_INSTANCE: &str = "
     INSERT INTO instances (id, name, creation_request, worker, attempt, state, record, project)
@@ -105,6 +41,8 @@ const INSERT_OPERATION: &str = "
     INSERT INTO operations (id, request, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
+const UPDATE_INTENT: &str = "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3";
+
 const UPDATE_OPERATION: &str =
     "UPDATE operations SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
@@ -116,6 +54,18 @@ const TRIM_COMPLETION_LOGS: &str = "
         SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
     )";
 
+impl Named for Instance {
+    type Id = InstanceId;
+
+    const RESOURCE: Resource = Resource::Instance;
+
+    const BY_ID: &'static str =
+        "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+
+    const BY_NAME: &'static str =
+        "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+}
+
 fn live_name(instance: &Instance) -> Option<&str> {
     (instance.observed != ObservedState::Removed && instance.replaced_by.is_none())
         .then_some(instance.spec.name.as_str())
@@ -125,7 +75,7 @@ pub(crate) fn insert_instance(
     connection: &Connection,
     request: RequestId,
     instance: &Instance,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     connection
         .prepare_cached(INSERT_INSTANCE)?
         .execute(params![
@@ -140,23 +90,23 @@ pub(crate) fn insert_instance(
     Ok(())
 }
 
-pub(crate) fn put_instance(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
-    connection
-        .prepare_cached(UPDATE_INSTANCE)?
-        .execute(params![
+pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_INSTANCE,
+        params![
             instance.id,
             live_name(instance),
             instance.worker,
             instance.attempt,
             records::encode(instance)?
-        ])?;
-    Ok(())
+        ],
+        Resource::Instance,
+        instance.id,
+    )
 }
 
-pub(crate) fn insert_operation(
-    connection: &Connection,
-    operation: &Operation,
-) -> Result<(), StoreError> {
+pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
     connection
         .prepare_cached(INSERT_OPERATION)?
         .execute(params![
@@ -168,14 +118,14 @@ pub(crate) fn insert_operation(
     Ok(())
 }
 
-pub(crate) fn put_operation(
-    connection: &Connection,
-    operation: &Operation,
-) -> Result<(), StoreError> {
-    connection
-        .prepare_cached(UPDATE_OPERATION)?
-        .execute(params![operation.id, records::encode(operation)?])?;
-    Ok(())
+pub(crate) fn update_operation(connection: &Connection, operation: &Operation) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_OPERATION,
+        params![operation.id, records::encode(operation)?],
+        Resource::Operation,
+        operation.id,
+    )
 }
 
 fn save_completion(
@@ -183,7 +133,7 @@ fn save_completion(
     instance: &mut Instance,
     application: &RetainedLog,
     serial: &RetainedLog,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for log in [application, serial] {
         log.validate()?;
     }
@@ -202,7 +152,7 @@ fn save_completion(
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
     connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION as i64])?;
-    put_instance(connection, instance)
+    update_instance(connection, instance)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,12 +186,12 @@ pub(crate) enum CreationLookup<'a> {
     Named(&'a RunSpec),
 }
 
-pub(crate) fn find_creation(
+pub(crate) fn get_creation(
     connection: &Connection,
     request: RequestId,
     input: CreationLookup<'_>,
-) -> Result<Option<Creation>, StoreError> {
-    if let Some(intent) = find_intent(connection, request)? {
+) -> Result<Option<Creation>> {
+    if let Some(intent) = get_intent(connection, request)? {
         let matches = match &input {
             CreationLookup::Named(run) => *run == &intent.run,
             CreationLookup::Resolved(_) => false,
@@ -267,18 +217,13 @@ pub(crate) fn find_creation(
         ));
     }
 
-    let operation: String =
-        connection.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
     Ok(Some(Creation {
         instance: old,
-        operation: records::decode(&operation)?,
+        operation: find_operation_for_request(connection, request)?,
     }))
 }
 
-pub(crate) fn find_intent(
-    connection: &Connection,
-    request: RequestId,
-) -> Result<Option<RunIntent>, StoreError> {
+pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<Option<RunIntent>> {
     records::get(
         connection,
         "SELECT record FROM run_intents WHERE request = ?1",
@@ -286,21 +231,20 @@ pub(crate) fn find_intent(
     )
 }
 
-pub(crate) fn find_instance(
-    connection: &Connection,
-    id: InstanceId,
-) -> Result<Instance, StoreError> {
+pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance> {
     named::find_id::<Instance>(connection, &id)
 }
 
-pub(crate) fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
+pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Result<()> {
     let name = matches!(intent.state, capsid_model::run::State::Pending { .. })
         .then_some(&intent.run.name);
-    connection.execute(
-        "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3",
+    records::update(
+        connection,
+        UPDATE_INTENT,
         params![name, records::encode(intent)?, intent.request_id],
-    )?;
-    Ok(())
+        Resource::Run,
+        intent.request_id,
+    )
 }
 
 impl ControllerStore {
@@ -309,21 +253,18 @@ impl ControllerStore {
         request: RequestId,
         instance: InstanceId,
         action: &capsid_protocol::copy::Action,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         bind_copy_in(&tx, request, instance, action)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn find_instance(
-        &self,
-        target: impl Into<Target<InstanceId>>,
-    ) -> Result<Instance, StoreError> {
+    pub fn find_instance(&self, target: impl Into<Target<InstanceId>>) -> Result<Instance> {
         named::find_named(&self.connection, self.scope, target)
     }
 
-    pub fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn list_instances(&self) -> Result<Vec<Instance>> {
         records::list(
             &self.connection,
             "SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
@@ -332,7 +273,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_operation(&self, id: OperationId) -> Result<Operation, StoreError> {
+    pub fn find_operation(&self, id: OperationId) -> Result<Operation> {
         records::find(
             &self.connection,
             "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
@@ -349,14 +290,14 @@ impl ControllerStore {
         request: RequestId,
         instance: InstanceId,
         action: OperationKind,
-    ) -> Result<Option<Operation>, StoreError> {
+    ) -> Result<Option<Operation>> {
         if request.is_internal() {
             return Err(StoreError::conflict(
                 "request ID belongs to an automatic restart operation",
             ));
         }
 
-        records::get::<Operation>(&self.connection, OPERATION_BY_REQUEST, [request])?
+        get_operation_for_request(&self.connection, request)?
             .map(|operation| {
                 if operation.instance != instance || operation.action != action {
                     return Err(StoreError::conflict(
@@ -374,10 +315,7 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub fn list_attempts(
-        &self,
-        target: impl Into<Target<InstanceId>>,
-    ) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_attempts(&self, target: impl Into<Target<InstanceId>>) -> Result<Vec<Attempt>> {
         let target = target.into();
         let instance = self.find_instance(target.clone())?;
         if let Some(completion) = instance.completion {
@@ -393,7 +331,7 @@ impl ControllerStore {
         self.list_execution_attempts(instance.id)
     }
 
-    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         let tx = self.connection.snapshot()?;
         let instance = find_instance(&tx, id)?;
         let mut history: Vec<Attempt> = records::list(
@@ -409,8 +347,13 @@ impl ControllerStore {
         Ok(history)
     }
 
-    pub fn find_attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
-        self.list_attempts(target)?
+    pub fn find_attempt(
+        &self,
+        target: impl Into<Target<InstanceId>>,
+        attempt: AttemptId,
+    ) -> Result<Attempt> {
+        let target = target.into();
+        self.list_attempts(&target)?
             .into_iter()
             .find(|record| record.id == attempt)
             .ok_or_else(|| {
@@ -426,7 +369,7 @@ impl ControllerStore {
         id: InstanceId,
         request: RequestId,
         action: OperationKind,
-    ) -> Result<Operation, StoreError> {
+    ) -> Result<Operation> {
         let tx = self.connection.write()?;
         let operation = request_in_transaction(&tx, id, request, action, Origin::Operator)?;
         tx.commit()?;
@@ -439,7 +382,7 @@ impl ControllerStore {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         self.capture_completion(id, attempt, application, serial, Capture::AutoRemove)
     }
 
@@ -449,7 +392,7 @@ impl ControllerStore {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         self.capture_completion(id, attempt, application, serial, Capture::Service)?;
         Ok(())
     }
@@ -461,7 +404,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
         capture: Capture,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         let mut instance = find_instance(&self.connection, id)?;
         if !capture.admits(&instance, attempt) {
             return Ok(false);
@@ -487,7 +430,7 @@ impl ControllerStore {
         &self,
         id: InstanceId,
         stream: LogStream,
-    ) -> Result<Option<RetainedLog>, StoreError> {
+    ) -> Result<Option<RetainedLog>> {
         let instance = find_instance(&self.connection, id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
@@ -502,11 +445,7 @@ impl ControllerStore {
                 "SELECT serial FROM completion_logs WHERE instance = ?1",
             ),
         };
-        let bytes = self
-            .connection
-            .query_row(query, [id], |row| row.get::<_, Vec<u8>>(0))
-            .optional()?
-            .unwrap_or_default();
+        let bytes = records::value::<Vec<u8>>(&self.connection, query, [id])?.unwrap_or_default();
         let start = end
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| StoreError::corrupt("completion log offsets"))?;
@@ -520,7 +459,7 @@ impl ControllerStore {
         id: InstanceId,
         attempt: AttemptId,
         observed: ObservedState,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         let mut instance = self.find_instance(id)?;
         if !capsid_model::accepts_observation(&instance, attempt, &observed) {
             return Ok(false);
@@ -552,7 +491,7 @@ impl ControllerStore {
             tx.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
         }
 
-        put_instance(&tx, &instance)?;
+        update_instance(&tx, &instance)?;
         settle_operations(&tx, id, attempt, &observation)?;
         tx.commit()?;
         Ok(true)
@@ -564,7 +503,7 @@ fn settle_operations(
     id: InstanceId,
     attempt: AttemptId,
     observation: &ObservedState,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let pending: Vec<Operation> = records::list(tx, PENDING_OPERATIONS, [id])?;
     for mut operation in pending {
         if operation
@@ -576,7 +515,7 @@ fn settle_operations(
 
         if let Some(state) = settled_state(operation.action, observation) {
             operation.state = state;
-            put_operation(tx, &operation)?;
+            update_operation(tx, &operation)?;
         }
     }
     Ok(())
@@ -587,7 +526,7 @@ fn settles_any(
     id: InstanceId,
     attempt: AttemptId,
     observation: &ObservedState,
-) -> Result<bool, StoreError> {
+) -> Result<bool> {
     let pending: Vec<Operation> = records::list(connection, PENDING_OPERATIONS, [id])?;
     Ok(pending.into_iter().any(|operation| {
         operation.attempt.is_none_or(|selected| selected == attempt)
@@ -627,7 +566,7 @@ pub(crate) fn request_in_transaction(
     request: RequestId,
     action: OperationKind,
     origin: Origin<'_>,
-) -> Result<Operation, StoreError> {
+) -> Result<Operation> {
     check_request(tx, id, request, action, origin)?;
     if let Some(old) = replayed_operation(tx, id, request, action, origin)? {
         return Ok(old);
@@ -655,7 +594,7 @@ pub(crate) fn request_in_transaction(
         },
     };
     apply_operation(tx, &mut instance, &operation, origin)?;
-    put_instance(tx, &instance)?;
+    update_instance(tx, &instance)?;
     insert_operation(tx, &operation)?;
     Ok(operation)
 }
@@ -666,7 +605,7 @@ fn check_request(
     request: RequestId,
     action: OperationKind,
     origin: Origin<'_>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if action == OperationKind::Create {
         return Err(StoreError::conflict(
             "use create with an instance specification",
@@ -683,12 +622,36 @@ fn check_request(
         ));
     }
 
-    if find_intent(tx, request)?.is_some() {
+    if get_intent(tx, request)?.is_some() {
         return Err(StoreError::conflict(
             "request ID was already used for a run request",
         ));
     }
     Ok(())
+}
+
+pub(crate) fn find_operation(connection: &Connection, id: OperationId) -> Result<Operation> {
+    records::find(connection, OPERATION_BY_ID, [id], Resource::Operation, id)
+}
+
+pub(crate) fn get_operation_for_request(
+    connection: &Connection,
+    request: RequestId,
+) -> Result<Option<Operation>> {
+    records::get(connection, OPERATION_BY_REQUEST, [request])
+}
+
+pub(crate) fn find_operation_for_request(
+    connection: &Connection,
+    request: RequestId,
+) -> Result<Operation> {
+    records::find(
+        connection,
+        OPERATION_BY_REQUEST,
+        [request],
+        Resource::Operation,
+        request,
+    )
 }
 
 fn replayed_operation(
@@ -697,8 +660,8 @@ fn replayed_operation(
     request: RequestId,
     action: OperationKind,
     origin: Origin<'_>,
-) -> Result<Option<Operation>, StoreError> {
-    let Some(old) = records::get::<Operation>(tx, OPERATION_BY_REQUEST, [request])? else {
+) -> Result<Option<Operation>> {
+    let Some(old) = get_operation_for_request(tx, request)? else {
         return Ok(None);
     };
     if old.source != origin.source() {
@@ -721,7 +684,7 @@ fn admit_owners(
     instance: &Instance,
     action: OperationKind,
     origin: Origin<'_>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let id = instance.id;
     if checkpoints::operation_busy(tx, id)? || templates::operation_busy(tx, id)? {
         return Err(StoreError::conflict(
@@ -763,14 +726,13 @@ fn admit_execution(
     instance: &Instance,
     action: OperationKind,
     origin: Origin<'_>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let id = instance.id;
     if action == OperationKind::Start
         && matches!(origin, Origin::Operator)
         && let Some(node) = instance.worker
     {
-        drain::admit(tx, node)?;
-        failure::admit(tx, node)?;
+        placement::admit_node(tx, node)?;
     }
 
     if matches!(action, OperationKind::Start | OperationKind::Remove) && management::busy(tx, id)? {
@@ -825,7 +787,7 @@ fn workload_admits_start(workload: &Workload, id: InstanceId) -> bool {
         })
 }
 
-fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool, StoreError> {
+fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool> {
     let stopped = matches!(
         instance.observed,
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -849,7 +811,7 @@ fn begin_attempt(
     instance: &mut Instance,
     origin: Origin<'_>,
     stopped: bool,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let id = instance.id;
     if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
         return Err(StoreError::busy(
@@ -919,7 +881,7 @@ fn apply_operation(
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let action = operation.action;
     instance.operation = operation.id;
     instance.desired = match action {
@@ -946,7 +908,7 @@ pub(crate) fn bind_copy_in(
     request: RequestId,
     instance: InstanceId,
     action: &capsid_protocol::copy::Action,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let old: Option<(InstanceId, String)> = connection
         .query_row(
             "SELECT instance, action FROM copy_requests WHERE request = ?1",

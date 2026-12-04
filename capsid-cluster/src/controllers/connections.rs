@@ -10,9 +10,7 @@ use capsid_cluster_protocol::{CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic};
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
-use capsid_raft::{
-    BasicNode, NodeId as MemberId, Request as RaftRequest, Response as RaftResponse,
-};
+use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -120,7 +118,7 @@ impl ControllerConnections {
     ) -> Result<Vec<u8>> {
         capsid_host::lock(&self.idle).insert(address, sender);
         if status != StatusCode::OK {
-            return Err(Error::response(status.as_u16(), &bytes));
+            return Err(Error::response(status, &bytes));
         }
         Ok(bytes.to_vec())
     }

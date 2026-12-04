@@ -39,7 +39,7 @@ impl Pending {
 
     pub fn cancel_disconnected(&mut self, store: &mut ControllerStore) -> Result<(), StoreError> {
         for request in self.disconnected() {
-            store.end_pool_claim(&request.to_string(), End::Cancelled, None)?;
+            store.end_pool_claim(request, End::Cancelled, None)?;
             self.replies.remove(&request);
         }
 

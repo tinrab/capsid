@@ -113,7 +113,7 @@ fn tag(generation: u64) -> Result<AgentTag> {
 fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replacement() -> Result {
     let fixture = Fixture::create()?;
     let mut poll = fixture.poll()?;
-    let peer = capsid_p2p::Identity::create(&fixture.cluster.path().peer_directory())?;
+    let peer = capsid_p2p::Identity::create(&fixture.cluster.path().peer())?;
     poll.destination = NodeAddress::Libp2p {
         peer: peer.peer_id(),
     };

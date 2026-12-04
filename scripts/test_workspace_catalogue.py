@@ -5,21 +5,18 @@ This checks accepted intent, not completed workspace materialization or routing.
 The storage application is a trusted fixture, not the workspace service.
 """
 
-import argparse
 import json
 import shutil
-import sys
 import uuid
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import process
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def assert_pending_replay(actual, expected):
@@ -32,18 +29,12 @@ def assert_pending_replay(actual, expected):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=WORKSPACE
     )
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-catalogue-", default_dir="/var/tmp"))
@@ -51,19 +42,14 @@ def main():
         args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     observer = NodeObserver(session)
-    report = {
-        "result": "failed",
-        "scope": "local real-KVM quota volume and controller catalogue only; no workspace service or mount routing",
-        "capsid_sha256": digest(session.capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "prepared": json.loads(args.prepared.read_bytes()),
-        "checks": [],
-        "cleanup_errors": [],
-    }
-
-    def checked(name):
-        report["checks"].append(name)
-        print(f"PASS: {name}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        scope="local real-KVM quota volume and controller catalogue only; no workspace service or mount routing",
+        prepared=json.loads(args.prepared.read_bytes()),
+        cleanup_errors=[],
+    )
+    checked = report.checked
 
     try:
         session.start()
@@ -171,7 +157,7 @@ def main():
             "pending workspace deletion protects the storage job and backing volume after VM shutdown"
         )
         report["workspace"] = removing
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = str(error) or repr(error)
         raise
@@ -193,18 +179,16 @@ def main():
         except Exception as error:
             report["cleanup_errors"].append(str(error))
         if report["cleanup_errors"]:
-            report["result"] = "failed"
+            report.fail()
             report["state_root"] = str(root)
         else:
             # Only this disposable test state is discarded, after confirming
             # process termination. This is not a production workspace delete.
             shutil.rmtree(root)
             report["state_root"] = None
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
     print(f"PASS: {len(report['checks'])} workspace catalogue checks")
-    return 0 if report["result"] == "pass" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

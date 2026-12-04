@@ -1,12 +1,13 @@
 use std::str::FromStr;
 
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, ProjectId, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
-    workspace::AttachRequest,
+    workspace::{AttachRequest, State},
 };
 use rusqlite::Connection;
 
-use crate::controller::workspaces::{State, StoreError, attach, find, records};
+use crate::controller::workspaces::{attachments::attach, find};
 
 const RUN_REFERENCES: &str = "
     SELECT DISTINCT request
@@ -24,7 +25,7 @@ pub(crate) fn resolve(
     connection: &Connection,
     project: ProjectId,
     requests: &[WorkspaceMountRequest],
-) -> Result<Vec<WorkspaceMount>, StoreError> {
+) -> Result<Vec<WorkspaceMount>> {
     WorkspaceMountRequest::validate_all(requests)?;
     requests
         .iter()
@@ -47,7 +48,7 @@ pub(crate) fn validate(
     project: ProjectId,
     mounts: &[WorkspaceMount],
     blocks: &[capsid_model::VolumeMount],
-) -> Result<(), StoreError> {
+) -> Result<()> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
         if find(connection, Some(project), mount.workspace)?.state != State::Ready {
@@ -65,12 +66,12 @@ pub(crate) fn validate(
     Ok(())
 }
 
-pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result<(), StoreError> {
+pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result<()> {
     for mount in &instance.spec.workspaces {
         let value = attach(
             connection,
             Some(instance.project),
-            &mount.workspace.to_string(),
+            &Target::Id(mount.workspace),
             AttachRequest {
                 request_id: RequestId::internal(),
                 instance: instance.id.to_string(),
@@ -95,21 +96,14 @@ pub(crate) struct References {
     pub workloads: Vec<WorkloadId>,
 }
 
-pub(crate) fn references(
-    connection: &Connection,
-    id: WorkspaceId,
-) -> Result<References, StoreError> {
+pub(crate) fn references(connection: &Connection, id: WorkspaceId) -> Result<References> {
     Ok(References {
         runs: owners(connection, RUN_REFERENCES, id)?,
         workloads: owners(connection, WORKLOAD_REFERENCES, id)?,
     })
 }
 
-fn owners<T: FromStr>(
-    connection: &Connection,
-    sql: &str,
-    id: WorkspaceId,
-) -> Result<Vec<T>, StoreError> {
+fn owners<T: FromStr>(connection: &Connection, sql: &str, id: WorkspaceId) -> Result<Vec<T>> {
     records::values::<String>(connection, sql, [id])?
         .into_iter()
         .map(|owner| {

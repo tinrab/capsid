@@ -4,15 +4,15 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use rusqlite::{Connection, session::Session};
 
 use crate::{
-    BasicNode, Command, NodeId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
-    propose, serve, start,
+    BasicNode, Command, MemberId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
+    lock, propose, serve, start,
 };
 
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -35,30 +35,27 @@ const POLLS: u32 = 200;
 
 #[derive(Default)]
 struct Members {
-    running: BTreeMap<NodeId, Raft>,
-    isolated: BTreeSet<NodeId>,
+    running: BTreeMap<MemberId, Raft>,
+    isolated: BTreeSet<MemberId>,
     // Members that receive heartbeats but no new entries.
-    lagging: BTreeSet<NodeId>,
+    lagging: BTreeSet<MemberId>,
 }
 
 #[derive(Clone)]
 struct Router {
-    from: NodeId,
+    from: MemberId,
     members: Arc<Mutex<Members>>,
 }
 
 impl Transport for Router {
     async fn call(
         &self,
-        target: NodeId,
+        target: MemberId,
         _node: &BasicNode,
         request: Request,
     ) -> io::Result<Response> {
         let raft = {
-            let members = self
-                .members
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let members = lock(&self.members);
             if members.isolated.contains(&self.from) || members.isolated.contains(&target) {
                 return Err(io::Error::new(io::ErrorKind::NotConnected, "partitioned"));
             }
@@ -103,17 +100,11 @@ impl Cluster {
         self.root.path()
     }
 
-    pub(crate) fn database(&self, name: &str, id: NodeId) -> PathBuf {
+    pub(crate) fn database(&self, name: &str, id: MemberId) -> PathBuf {
         self.root().join(format!("{name}-{id}.db"))
     }
 
-    fn members(&self) -> MutexGuard<'_, Members> {
-        self.members
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub(crate) async fn start(&self, id: NodeId) -> Result<Raft> {
+    pub(crate) async fn start(&self, id: MemberId) -> Result<Raft> {
         let (main, extra) = (self.database(MAIN, id), self.database(EXTRA, id));
         // Schema is part of each member's initial state, as controller migrations are.
         Connection::open(&main)?.execute_batch(SCHEMA)?;
@@ -130,11 +121,11 @@ impl Cluster {
             self.timing,
         )
         .await?;
-        self.members().running.insert(id, raft.clone());
+        lock(&self.members).running.insert(id, raft.clone());
         Ok(raft)
     }
 
-    pub(crate) async fn start_all(&self, ids: &[NodeId]) -> Result {
+    pub(crate) async fn start_all(&self, ids: &[MemberId]) -> Result {
         for id in ids {
             self.start(*id).await?;
         }
@@ -142,25 +133,24 @@ impl Cluster {
         Ok(())
     }
 
-    pub(crate) async fn stop(&self, id: NodeId) -> Result {
-        let raft = self.members().running.remove(&id);
+    pub(crate) async fn stop(&self, id: MemberId) -> Result {
+        let raft = lock(&self.members).running.remove(&id);
         if let Some(raft) = raft {
             raft.shutdown().await?;
         }
         Ok(())
     }
 
-    pub(crate) fn raft(&self, id: NodeId) -> Result<Raft> {
-        Ok(self
-            .members()
+    pub(crate) fn raft(&self, id: MemberId) -> Result<Raft> {
+        Ok(lock(&self.members)
             .running
             .get(&id)
             .cloned()
             .ok_or("member is down")?)
     }
 
-    pub(crate) fn isolate(&self, id: NodeId, isolated: bool) {
-        let mut members = self.members();
+    pub(crate) fn isolate(&self, id: MemberId, isolated: bool) {
+        let mut members = lock(&self.members);
         if isolated {
             members.isolated.insert(id);
         } else {
@@ -168,8 +158,8 @@ impl Cluster {
         }
     }
 
-    pub(crate) fn lag(&self, id: NodeId, lagging: bool) {
-        let mut members = self.members();
+    pub(crate) fn lag(&self, id: MemberId, lagging: bool) {
+        let mut members = lock(&self.members);
         if lagging {
             members.lagging.insert(id);
         } else {
@@ -177,16 +167,16 @@ impl Cluster {
         }
     }
 
-    pub(crate) fn transport(&self, id: NodeId) -> impl Transport {
+    pub(crate) fn transport(&self, id: MemberId) -> impl Transport {
         Router {
             from: id,
             members: Arc::clone(&self.members),
         }
     }
 
-    pub(crate) async fn leader(&self, among: &[NodeId]) -> Result<NodeId> {
+    pub(crate) async fn leader(&self, among: &[MemberId]) -> Result<MemberId> {
         wait(|| {
-            let members = self.members();
+            let members = lock(&self.members);
             let leaders: Vec<_> = among
                 .iter()
                 .filter_map(|id| members.running.get(id))
@@ -200,7 +190,7 @@ impl Cluster {
         .await
     }
 
-    pub(crate) fn names(&self, database: &str, id: NodeId) -> Vec<String> {
+    pub(crate) fn names(&self, database: &str, id: MemberId) -> Vec<String> {
         Connection::open(self.database(database, id))
             .and_then(|connection| {
                 let mut statement = connection.prepare("SELECT name FROM items ORDER BY id")?;
@@ -211,7 +201,7 @@ impl Cluster {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn converge(&self, members: &[NodeId], expected: &[String]) -> Result {
+    pub(crate) async fn converge(&self, members: &[MemberId], expected: &[String]) -> Result {
         wait(|| {
             members
                 .iter()
@@ -221,7 +211,12 @@ impl Cluster {
         .await
     }
 
-    pub(crate) fn changeset(&self, database: &str, id: NodeId, statement: &str) -> Result<Command> {
+    pub(crate) fn changeset(
+        &self,
+        database: &str,
+        id: MemberId,
+        statement: &str,
+    ) -> Result<Command> {
         let connection = Connection::open(self.database(database, id))?;
         let mut session = Session::new(&connection)?;
         session.attach(Some("items"))?;
@@ -237,7 +232,7 @@ impl Cluster {
         })
     }
 
-    pub(crate) async fn insert(&self, leader: NodeId, names: &[String]) -> Result {
+    pub(crate) async fn insert(&self, leader: MemberId, names: &[String]) -> Result {
         let raft = self.raft(leader)?;
         // A new leader may not have applied every committed entry yet.
         raft.ensure_linearizable().await?;
@@ -263,7 +258,7 @@ pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {
     Err("condition was not reached within 10 seconds".into())
 }
 
-pub(crate) fn voters(ids: &[NodeId]) -> BTreeMap<NodeId, BasicNode> {
+pub(crate) fn voters(ids: &[MemberId]) -> BTreeMap<MemberId, BasicNode> {
     ids.iter()
         .map(|id| (*id, BasicNode::new(format!("member-{id}"))))
         .collect()

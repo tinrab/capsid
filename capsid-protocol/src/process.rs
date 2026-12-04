@@ -4,9 +4,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, path::is_absolute};
 
+pub const MAX_ARGS: usize = 128;
+
+pub const MAX_ARG_BYTES: usize = 4096;
+
+pub const MAX_ENVIRONMENT: usize = 128;
+
+pub const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
+
+pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = 4096;
+
+pub const MAX_USER_BYTES: usize = 256;
+
 const MAX_HTTP_PATH_BYTES: usize = 2048;
 
-const MAX_USER_BYTES: usize = 256;
+pub fn validate_process_input(
+    argv: &[String],
+    environment: &BTreeMap<String, String>,
+) -> Result<()> {
+    if argv.len() > MAX_ARGS
+        || argv
+            .iter()
+            .any(|value| value.len() > MAX_ARG_BYTES || value.contains('\0'))
+        || environment.len() > MAX_ENVIRONMENT
+        || environment.iter().any(|(key, value)| {
+            key.is_empty()
+                || key.len() > MAX_ENVIRONMENT_NAME_BYTES
+                || key.contains(['=', '\0'])
+                || value.len() > MAX_ENVIRONMENT_VALUE_BYTES
+                || value.contains('\0')
+        })
+    {
+        return Err(Error::Invalid(
+            "invalid application arguments or environment",
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]

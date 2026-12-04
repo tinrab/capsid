@@ -9,8 +9,8 @@ use std::{
 use capsid_client::{Client, Credentials, Server};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ProjectId,
-    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, TokenId, Whoami},
+    ProjectId, TokenId,
+    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, Whoami},
     activity::Entry,
     api::route,
     cluster::Labels,
@@ -428,7 +428,7 @@ pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) ->
                     .get("ca_certificate")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))?;
-                Credentials::create(
+                Credentials::new(
                     ca.to_owned(),
                     servers(client, given).await?,
                     created.bearer.clone(),
@@ -585,7 +585,7 @@ mod tests {
             node: NodeId::new(),
             address: "192.0.2.10:7443".into(),
         };
-        Credentials::create(
+        Credentials::new(
             "certificate".into(),
             vec![old],
             "capsid_secret".into(),

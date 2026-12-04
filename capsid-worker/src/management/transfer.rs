@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_file::Snapshot;
+use capsid_file::{Snapshot, send_failure};
 use capsid_protocol::{
     ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
@@ -191,7 +191,7 @@ fn report_failure<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let message = reason::of(error);
     if let CopyAction::Download { .. } = action {
-        return Ok(Snapshot::send_failure(&mut wire, &message)?);
+        return Ok(send_failure(&mut wire, &message)?);
     }
 
     let response = if may_have_written {

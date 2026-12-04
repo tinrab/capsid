@@ -1,8 +1,8 @@
 use std::{fmt, str::FromStr};
 
 use capsid_model::{
-    BackupId, CheckpointId, InstanceId, JobGroupId, LedgerId, NetworkId, PoolId, RequestId,
-    TemplateId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId, PoolId,
+    ProjectId, RequestId, TemplateId, TokenId, VolumeId, WorkloadId, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,12 +20,29 @@ impl<Id: FromStr> Target<Id> {
     }
 }
 
+impl<Id: PartialEq> Target<Id> {
+    // Whether this target selects what an earlier request selected as
+    // `original` and resolved to `id`.
+    pub fn matches(&self, id: &Id, original: &str) -> bool {
+        match self {
+            Self::Id(target) => target == id,
+            Self::Name(name) => name == original,
+        }
+    }
+}
+
 impl<Id: fmt::Display> fmt::Display for Target<Id> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Id(id) => id.fmt(formatter),
             Self::Name(name) => formatter.write_str(name),
         }
+    }
+}
+
+impl<Id: Clone> From<&Target<Id>> for Target<Id> {
+    fn from(target: &Target<Id>) -> Self {
+        target.clone()
     }
 }
 
@@ -69,11 +86,14 @@ target!(
     CheckpointId,
     InstanceId,
     JobGroupId,
+    JobRunId,
     LedgerId,
     NetworkId,
     PoolId,
+    ProjectId,
     RequestId,
     TemplateId,
+    TokenId,
     VolumeId,
     WorkloadId,
     WorkspaceId,

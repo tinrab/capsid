@@ -2,16 +2,16 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
+use capsid_database::{Result, StoreError, records};
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::controller::{
-    ControllerStore, StoreError,
+use crate::{
+    controller::ControllerStore,
     receipts::{self, RequestKind},
-    records,
 };
 
 const CURRENT: &str = "
@@ -56,7 +56,7 @@ struct Receipt {
     result: Entry,
 }
 
-fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
+fn revision(reference: PolicyReference) -> Result<i64> {
     if reference.id.is_nil() {
         return Err(StoreError::conflict("invalid network catalogue identity"));
     }
@@ -69,7 +69,7 @@ fn resolve(
     connection: &Connection,
     project: Option<ProjectId>,
     reference: PolicyReference,
-) -> Result<Entry, StoreError> {
+) -> Result<Entry> {
     let entry: Entry = records::get(
         connection,
         "SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
@@ -90,7 +90,7 @@ pub(crate) fn validate_selection(
     connection: &Connection,
     project: ProjectId,
     selection: EgressPolicy,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, Some(project), reference)?.definition
         else {
@@ -107,7 +107,7 @@ fn validate_brokers(
     connection: &Connection,
     project: Option<ProjectId>,
     policy: &Policy,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for reference in policy.brokers.values() {
         if !matches!(
             resolve(connection, project, *reference)?.definition,
@@ -121,11 +121,7 @@ fn validate_brokers(
     Ok(())
 }
 
-fn current(
-    connection: &Connection,
-    project: ProjectId,
-    name: &str,
-) -> Result<Option<Entry>, StoreError> {
+fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Option<Entry>> {
     records::get(connection, CURRENT, params![name, project])
 }
 
@@ -134,7 +130,7 @@ fn previous(
     project: Option<ProjectId>,
     request: RequestId,
     mutation: &Mutation,
-) -> Result<Option<Entry>, StoreError> {
+) -> Result<Option<Entry>> {
     receipts::replay(
         connection,
         project,
@@ -145,7 +141,7 @@ fn previous(
 }
 
 impl ControllerStore {
-    pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
+    pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>> {
         records::list(&self.connection, ENTRIES, params![after, self.scope])
     }
 
@@ -155,7 +151,8 @@ impl ControllerStore {
         name: &str,
         expected: Option<PolicyReference>,
         definition: Valid<Definition>,
-    ) -> Result<Entry, StoreError> {
+    ) -> Result<Entry> {
+        let project = self.project();
         NAME.validate(name)?;
         let definition = definition.into_inner();
         let mutation = Mutation::Put {
@@ -163,7 +160,6 @@ impl ControllerStore {
             expected,
             definition: Box::new(definition.clone()),
         };
-        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
         if let Some(result) = previous(&tx, self.scope, request, &mutation)? {
             return Ok(result);
@@ -197,13 +193,12 @@ impl ControllerStore {
                     ));
                 }
 
-                let next = revision(expected)?
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::quota_exceeded("network revision limit reached"))?;
+                let current = records::unsigned(revision(expected)?)?;
+                let next = records::next_sequence(current, "network revision")?;
                 PolicyReference {
                     id: expected.id,
-                    revision: NonZeroU64::new(next as u64)
-                        .ok_or_else(|| StoreError::conflict("invalid network revision"))?,
+                    revision: NonZeroU64::new(next)
+                        .ok_or_else(|| StoreError::corrupt("network revision"))?,
                 }
             }
             _ => {
@@ -243,11 +238,11 @@ impl ControllerStore {
         Ok(entry)
     }
 
-    pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
+    pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry> {
         resolve(&self.connection, self.scope, reference)
     }
 
-    pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>, StoreError> {
+    pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>> {
         current(&self.connection, self.project(), name)
     }
 
@@ -255,7 +250,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         reference: PolicyReference,
-    ) -> Result<Entry, StoreError> {
+    ) -> Result<Entry> {
         let mutation = Mutation::Remove { reference };
         let tx = self.connection.write()?;
         if let Some(result) = previous(&tx, self.scope, request, &mutation)? {

@@ -1,6 +1,6 @@
 use capsid_model::{
-    ProjectId,
-    access::{Bearer, CreateTokenRequest, Created, Grant, Permission, Principal, Token, TokenId},
+    ProjectId, TokenId,
+    access::{Bearer, CreateTokenRequest, Created, Grant, Permission, Principal, Token},
     api::ALL_PROJECTS,
     project::Project,
     time::UnixMillis,

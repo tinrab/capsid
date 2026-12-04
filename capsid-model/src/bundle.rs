@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use capsid_protocol::{ContentDigest, path};
+use capsid_protocol::{ContentDigest, copy, path};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -10,9 +10,7 @@ pub const MAX_BUNDLES: usize = 4;
 // Bundles carry code; data belongs in volumes.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-pub const MAX_ENTRIES: usize = capsid_protocol::copy::MAX_ENTRIES;
-
-const MAX_COMPONENT_BYTES: usize = 255;
+pub const MAX_ENTRIES: usize = copy::MAX_ENTRIES;
 
 const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
 
@@ -35,7 +33,9 @@ pub struct Mount {
 impl Mount {
     pub fn validate_all(mounts: &[Self]) -> Result<()> {
         if mounts.len() > MAX_BUNDLES {
-            return Err(Error::invalid("an instance takes at most four bundles"));
+            return Err(Error::invalid(format!(
+                "an instance takes at most {MAX_BUNDLES} bundles"
+            )));
         }
 
         for (index, mount) in mounts.iter().enumerate() {
@@ -70,17 +70,7 @@ impl FromStr for Mount {
 // The guest publishes a bundle into an existing parent directory, so the
 // target names a new or replaceable directory below one.
 fn validate_target(target: &str) -> Result<()> {
-    let relative = target.strip_prefix('/').unwrap_or_default();
-    if !path::is_absolute(target.as_bytes())
-        || relative.is_empty()
-        || relative.split('/').any(|part| {
-            part.is_empty() || part == "." || part == ".." || part.len() > MAX_COMPONENT_BYTES
-        })
-        || target.chars().any(char::is_control)
-        || RESERVED
-            .iter()
-            .any(|reserved| path::overlap(reserved, target))
-    {
+    if !path::is_guest_target(target, &RESERVED) {
         return Err(Error::invalid("invalid or reserved bundle target"));
     }
     Ok(())

@@ -52,7 +52,9 @@ pub(crate) fn supervise_files(
     attempt.status.write()?;
     let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
     let expiry = Instant::now()
-        + Duration::from_millis(UnixMillis::now().until(expires_ms)).min(MAX_MANAGEMENT_LIFETIME);
+        + UnixMillis::from_ms(expires_ms)
+            .duration_since(UnixMillis::now())
+            .min(MAX_MANAGEMENT_LIFETIME);
     let config = attempt.config;
     let channel = Channel::of(attempt.state, &config.launch());
     let mut ready = false;
@@ -488,10 +490,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
         self.publications.disable();
         let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
-        let elapsed = UnixMillis::now().since(intent.requested_ms);
+        let elapsed = UnixMillis::now().duration_since(UnixMillis::from_ms(intent.requested_ms));
         let remaining = Duration::from_millis(intent.grace_ms)
             .min(MAX_STOP_GRACE)
-            .saturating_sub(Duration::from_millis(elapsed));
+            .saturating_sub(elapsed);
         self.stop_deadline = Some(Instant::now() + remaining);
         Ok(())
     }

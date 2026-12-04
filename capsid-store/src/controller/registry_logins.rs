@@ -1,15 +1,17 @@
+use capsid_database::{Result, StoreError};
 use capsid_host::secret::{HostKey, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
 use rusqlite::{OptionalExtension, params};
 
-use crate::controller::{ControllerStore, StoreError, secrets::metadata};
+use crate::controller::{ControllerStore, secrets::metadata};
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(project, registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
 
 impl ControllerStore {
-    pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<(), StoreError> {
+    pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<()> {
+        let project = self.project();
         if login.username.is_empty()
             || login.username.len() > 256
             || login.username.contains([':', '\0', '\n'])
@@ -23,8 +25,6 @@ impl ControllerStore {
                 login.secret
             )));
         }
-
-        let project = self.project();
         let tx = self.connection.write()?;
         tx.execute(
             PUT_LOGIN,
@@ -34,7 +34,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool, StoreError> {
+    pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool> {
         let project = self.project();
         let tx = self.connection.write()?;
         let removed = tx.execute(
@@ -45,7 +45,7 @@ impl ControllerStore {
         Ok(removed > 0)
     }
 
-    pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
+    pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {
         let mut statement = self.connection.prepare(
             "SELECT registry, username, secret FROM registry_logins
                  WHERE ?1 IS NULL OR project = ?1 ORDER BY registry",
@@ -65,7 +65,7 @@ impl ControllerStore {
         key: &HostKey,
         project: ProjectId,
         registry: &str,
-    ) -> Result<Option<(String, Value)>, StoreError> {
+    ) -> Result<Option<(String, Value)>> {
         let login = self
             .connection
             .query_row(

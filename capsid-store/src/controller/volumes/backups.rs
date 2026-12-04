@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use capsid_database::Resource;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     BackupId, DesiredState, InstanceId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
     Valid, VolumeId,
@@ -16,18 +16,17 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        find_instance,
+        ControllerStore,
+        instances::find_instance,
         projects::quota,
         volumes::{
-            ControllerStore, StoreError, Target,
             catalog::{Receipt, created, insert_created, insert_new},
-            find_volume, put_volume,
-            receipts::{self, RequestKind},
-            records,
+            find_volume, update_volume,
         },
         workloads,
     },
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
@@ -65,22 +64,27 @@ fn find_backup(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<BackupId>>,
-) -> Result<Backup, StoreError> {
+) -> Result<Backup> {
     named::find_named(connection, scope, target)
 }
 
-fn put_backup(connection: &Connection, backup: &Backup) -> Result<(), StoreError> {
-    connection.execute(UPDATE_BACKUP, params![backup.id, records::encode(backup)?])?;
-    Ok(())
+fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_BACKUP,
+        params![backup.id, records::encode(backup)?],
+        Resource::Backup,
+        backup.id,
+    )
 }
 
 // Drops a backup's record; each controller then discards its copy.
-fn delete_backup(connection: &Connection, backup: &Backup) -> Result<(), StoreError> {
+fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
     connection.execute("DELETE FROM volume_backups WHERE id = ?1", [backup.id])?;
     let mut volume = find_volume(connection, None, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
-        put_volume(connection, &volume)?;
+        update_volume(connection, &volume)?;
     }
     Ok(())
 }
@@ -93,7 +97,7 @@ fn insert_backup(
     scheduled: bool,
     now: UnixMillis,
     created_by: Option<Principal>,
-) -> Result<Backup, StoreError> {
+) -> Result<Backup> {
     if volume.state != State::Ready || volume.moving.is_some() {
         return Err(StoreError::conflict(
             "only a ready volume that is not moving can be backed up",
@@ -168,17 +172,17 @@ fn insert_backup(
     // controller takes backups of its own volumes itself.
     if volume.worker.is_some() {
         volume.backup = Some(backup.id);
-        put_volume(connection, volume)?;
+        update_volume(connection, volume)?;
     }
     Ok(backup)
 }
 
 impl ControllerStore {
-    pub fn find_backup(&self, target: impl Into<Target<BackupId>>) -> Result<Backup, StoreError> {
+    pub fn find_backup(&self, target: impl Into<Target<BackupId>>) -> Result<Backup> {
         find_backup(&self.connection, self.scope, target)
     }
 
-    pub fn list_backups(&self, volume: Option<VolumeId>) -> Result<Vec<Backup>, StoreError> {
+    pub fn list_backups(&self, volume: Option<VolumeId>) -> Result<Vec<Backup>> {
         match volume {
             Some(volume) => records::list(&self.connection, VOLUME_BACKUPS, [volume]),
             None => records::list(&self.connection, BACKUPS, [self.scope]),
@@ -187,10 +191,11 @@ impl ControllerStore {
 
     pub fn create_backup(
         &mut self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: &backup::CreateRequest,
         now: UnixMillis,
-    ) -> Result<Backup, StoreError> {
+    ) -> Result<Backup> {
+        let target = target.into();
         if let Some(backup) = receipts::replay(
             &self.connection,
             self.scope,
@@ -200,7 +205,7 @@ impl ControllerStore {
                 Receipt::Backup {
                     backup,
                     target: original,
-                } if original == target => Some(backup),
+                } if target.to_string() == original => Some(backup),
                 _ => None,
             },
         )? {
@@ -208,7 +213,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, self.scope, target)?;
+        let mut volume = find_volume(&tx, self.scope, &target)?;
         let backup = insert_backup(
             &tx,
             &mut volume,
@@ -225,7 +230,7 @@ impl ControllerStore {
             request.request_id,
             &Receipt::Backup {
                 backup: backup.id,
-                target: target.to_owned(),
+                target: target.to_string(),
             },
         )?;
         tx.commit()?;
@@ -234,9 +239,10 @@ impl ControllerStore {
 
     pub fn remove_backup(
         &mut self,
-        target: &str,
+        target: impl Into<Target<BackupId>>,
         request: RequestId,
-    ) -> Result<Backup, StoreError> {
+    ) -> Result<Backup> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(backup) = receipts::replay(
             &tx,
@@ -247,14 +253,14 @@ impl ControllerStore {
                 Receipt::RemoveBackup {
                     backup,
                     target: original,
-                } if original == target => Some(backup),
+                } if target.to_string() == original => Some(backup),
                 _ => None,
             },
         )? {
             return Ok(*backup);
         }
 
-        let backup = find_backup(&tx, self.scope, target)?;
+        let backup = find_backup(&tx, self.scope, &target)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'
@@ -275,7 +281,7 @@ impl ControllerStore {
             request,
             &Receipt::RemoveBackup {
                 backup: Box::new(backup.clone()),
-                target: target.to_owned(),
+                target: target.to_string(),
             },
         )?;
         tx.commit()?;
@@ -283,7 +289,7 @@ impl ControllerStore {
     }
 
     // The copy of a backup reached the controllers.
-    pub fn finish_backup(&mut self, id: BackupId, taken_at: UnixMillis) -> Result<(), StoreError> {
+    pub fn finish_backup(&mut self, id: BackupId, taken_at: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut backup = find_backup(&tx, None, id)?;
         if backup.state != backup::State::Creating {
@@ -292,11 +298,11 @@ impl ControllerStore {
 
         backup.state = backup::State::Ready;
         backup.taken_at = Some(taken_at);
-        put_backup(&tx, &backup)?;
+        update_backup(&tx, &backup)?;
         let mut volume = find_volume(&tx, None, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
-            put_volume(&tx, &volume)?;
+            update_volume(&tx, &volume)?;
         }
 
         if backup.scheduled
@@ -309,7 +315,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<(), StoreError> {
+    pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
         let mut backup = find_backup(&tx, None, id)?;
         if backup.state != backup::State::Creating {
@@ -319,11 +325,11 @@ impl ControllerStore {
         backup.state = backup::State::Failed {
             reason: capsid_protocol::reason::truncate(reason),
         };
-        put_backup(&tx, &backup)?;
+        update_backup(&tx, &backup)?;
         let mut volume = find_volume(&tx, None, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
-            put_volume(&tx, &volume)?;
+            update_volume(&tx, &volume)?;
         }
 
         tx.commit()?;
@@ -331,17 +337,18 @@ impl ControllerStore {
     }
 
     // Backups of the controller's own volumes, which it takes itself.
-    pub fn list_local_backups(&self) -> Result<Vec<Backup>, StoreError> {
+    pub fn list_local_backups(&self) -> Result<Vec<Backup>> {
         records::list(&self.connection, CREATING_LOCAL, [])
     }
 
     pub fn set_backup_policy(
         &mut self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         policy: Option<Valid<Policy>>,
-    ) -> Result<Volume, StoreError> {
+    ) -> Result<Volume> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, self.scope, target)?;
+        let mut volume = find_volume(&tx, self.scope, &target)?;
         if volume.spec.runtime == Runtime::Docker {
             return Err(StoreError::invalid(
                 "backups cover Firecracker volumes; Docker manages its own volumes",
@@ -349,14 +356,14 @@ impl ControllerStore {
         }
 
         volume.backups = policy.map(Valid::into_inner);
-        put_volume(&tx, &volume)?;
+        update_volume(&tx, &volume)?;
         tx.commit()?;
         Ok(volume)
     }
 
     // Takes the backups whose slots came and removes scheduled ones past
     // what their volume keeps. Returns the backups it started.
-    pub fn schedule_backups(&mut self, now: UnixMillis) -> Result<Vec<Backup>, StoreError> {
+    pub fn schedule_backups(&mut self, now: UnixMillis) -> Result<Vec<Backup>> {
         // Every controller tick calls this; it opens a write transaction only
         // when a volume has a schedule.
         if records::list::<Volume>(&self.connection, SCHEDULED_VOLUMES, [])?.is_empty() {
@@ -401,7 +408,7 @@ impl ControllerStore {
         Ok(started)
     }
 
-    pub fn newest_backup(&self, volume: VolumeId) -> Result<Option<Backup>, StoreError> {
+    pub fn newest_backup(&self, volume: VolumeId) -> Result<Option<Backup>> {
         Ok(self
             .list_backups(Some(volume))?
             .into_iter()
@@ -410,7 +417,7 @@ impl ControllerStore {
     }
 
     // The backup that a worker's new volume imports.
-    pub fn backup_import(&self, volume: VolumeId, node: NodeId) -> Result<Backup, StoreError> {
+    pub fn backup_import(&self, volume: VolumeId, node: NodeId) -> Result<Backup> {
         let volume = self.find_volume(volume)?;
         if volume.worker != Some(node) || volume.state != State::Creating {
             return Err(StoreError::denied(
@@ -437,7 +444,8 @@ impl ControllerStore {
         worker: Option<NodeId>,
         backup: Option<BackupId>,
         policy: Option<Valid<Policy>>,
-    ) -> Result<Volume, StoreError> {
+    ) -> Result<Volume> {
+        let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(volume) = created(&tx, self.scope, request, &spec, worker)? {
@@ -450,8 +458,6 @@ impl ControllerStore {
                 return Err(StoreError::conflict("the backup is not ready"));
             }
         }
-
-        let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         quota::admit(
             &tx,
             project,
@@ -472,7 +478,7 @@ impl ControllerStore {
         insert_created(&tx, &volume)?;
         if let Some(policy) = policy {
             volume.backups = Some(policy.into_inner());
-            put_volume(&tx, &volume)?;
+            update_volume(&tx, &volume)?;
         }
 
         tx.commit()?;
@@ -485,9 +491,10 @@ impl ControllerStore {
     // one.
     pub fn replay_restore_volume(
         &self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: RequestId,
-    ) -> Result<Option<Volume>, StoreError> {
+    ) -> Result<Option<Volume>> {
+        let target = target.into();
         receipts::replay(
             &self.connection,
             self.scope,
@@ -497,7 +504,7 @@ impl ControllerStore {
                 Receipt::Restore {
                     volume,
                     target: original,
-                } if original == target => Some(volume),
+                } if target.to_string() == original => Some(volume),
                 _ => None,
             },
         )?
@@ -507,16 +514,17 @@ impl ControllerStore {
 
     pub fn restore_volume(
         &mut self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: &backup::RestoreRequest,
         node: Option<NodeId>,
         mounted_by: Option<InstanceId>,
-    ) -> Result<Volume, StoreError> {
-        if let Some(volume) = self.replay_restore_volume(target, request.request_id)? {
+    ) -> Result<Volume> {
+        let target = target.into();
+        if let Some(volume) = self.replay_restore_volume(&target, request.request_id)? {
             return Ok(volume);
         }
 
-        let mut old = self.find_volume(target)?;
+        let mut old = self.find_volume(&target)?;
         let backup = self.find_backup(request.backup.as_str())?;
         if backup.state != backup::State::Ready {
             return Err(StoreError::conflict("the backup is not ready"));
@@ -580,7 +588,7 @@ impl ControllerStore {
             restore: true,
         });
         old.move_error = None;
-        put_volume(&tx, &old)?;
+        update_volume(&tx, &old)?;
         let mut spec = backup.spec.clone();
         spec.name = old.spec.name.clone();
         let new = insert_new(
@@ -594,13 +602,13 @@ impl ControllerStore {
         )?;
         let mut new = new;
         new.backups = old.backups.clone();
-        put_volume(&tx, &new)?;
+        update_volume(&tx, &new)?;
         old.moving = Some(Moving {
             to: new.id,
             export: Export::Ready,
             restore: true,
         });
-        put_volume(&tx, &old)?;
+        update_volume(&tx, &old)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -608,7 +616,7 @@ impl ControllerStore {
             request.request_id,
             &Receipt::Restore {
                 volume: new.id,
-                target: target.to_owned(),
+                target: target.to_string(),
             },
         )?;
         tx.commit()?;
@@ -625,7 +633,7 @@ struct Pruned {
 
 // Removes the scheduled backups of a volume past what its policy keeps,
 // oldest first, and every failed one but the newest.
-fn prune(connection: &Connection, volume: VolumeId, policy: &Policy) -> Result<Pruned, StoreError> {
+fn prune(connection: &Connection, volume: VolumeId, policy: &Policy) -> Result<Pruned> {
     let mut scheduled: Vec<Backup> = records::list::<Backup>(connection, VOLUME_BACKUPS, [volume])?
         .into_iter()
         .filter(|backup| backup.scheduled)
@@ -665,7 +673,7 @@ pub(crate) fn reassign_backups(
     connection: &Connection,
     old: VolumeId,
     new: VolumeId,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     for mut backup in records::list::<Backup>(connection, VOLUME_BACKUPS, [old])? {
         backup.volume = new;
         connection.execute(
@@ -676,7 +684,7 @@ pub(crate) fn reassign_backups(
     Ok(())
 }
 
-fn restoring(connection: &Connection, backup: BackupId) -> Result<bool, StoreError> {
+fn restoring(connection: &Connection, backup: BackupId) -> Result<bool> {
     records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'

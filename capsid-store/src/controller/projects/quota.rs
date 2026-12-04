@@ -1,4 +1,4 @@
-use capsid_database::{StoreError, records};
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
@@ -79,24 +79,17 @@ pub(crate) fn counts_running(instance: &Instance) -> bool {
 
 // A guest's children draw from their parent's budget, which was charged when
 // the parent started.
-pub(crate) fn is_child(connection: &Connection, launch: RequestId) -> Result<bool, StoreError> {
+pub(crate) fn is_child(connection: &Connection, launch: RequestId) -> Result<bool> {
     records::exists(connection, CHILD, [launch])
 }
 
-pub(crate) fn is_child_instance(
-    connection: &Connection,
-    instance: InstanceId,
-) -> Result<bool, StoreError> {
+pub(crate) fn is_child_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, CHILD_INSTANCE, [instance])
 }
 
 impl ControllerStore {
     // Why a launch of this template waits, naming the limit it would pass.
-    pub fn quota_blocker(
-        &self,
-        project: ProjectId,
-        launch: &Launch,
-    ) -> Result<Option<String>, StoreError> {
+    pub fn quota_blocker(&self, project: ProjectId, launch: &Launch) -> Result<Option<String>> {
         Ok(admit(&self.connection, project, &replicas(launch, 1))
             .err()
             .map(|error| error.to_string()))
@@ -105,11 +98,7 @@ impl ControllerStore {
 
 // Refuses a change that would take the project past a limit. Only the limits
 // the change adds to are checked, so a lowered quota stops nothing that runs.
-pub(crate) fn admit(
-    connection: &Connection,
-    project: ProjectId,
-    needed: &Usage,
-) -> Result<(), StoreError> {
+pub(crate) fn admit(connection: &Connection, project: ProjectId, needed: &Usage) -> Result<()> {
     admit_launch(connection, project, None, needed)
 }
 
@@ -120,7 +109,7 @@ pub(crate) fn admit_launch(
     project: ProjectId,
     launch: Option<RequestId>,
     needed: &Usage,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let project = find(connection, project)?;
     let limited = Limit::ALL
         .into_iter()

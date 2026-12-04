@@ -2,7 +2,8 @@ use std::{path::Path, slice};
 
 use capsid_host::StateLayout;
 use capsid_model::{
-    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
+    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, ReporterId,
+    RequestId, Valid,
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
         queue::{
@@ -48,7 +49,7 @@ fn register(
     expected: Option<Authority>,
     millis: u64,
 ) -> Result<Authority> {
-    let reporter = uuid::Uuid::new_v4();
+    let reporter = ReporterId::new();
     let operation = match expected {
         Some(expected) => Operation::Replace { expected, reporter },
         None => Operation::Register { reporter },

@@ -2,14 +2,9 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{ClusterId, cluster::Role};
-use capsid_worker_journal::{
-    WorkerJournal,
-    agent::{self, AgentState},
-    node::*,
-};
+use capsid_worker_journal::{WorkerJournal, check_controller_binding};
 
-use crate::{ControllerStore, check_controller_binding, testing::Result};
+use crate::{ControllerStore, testing::Result};
 
 #[test]
 fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
@@ -52,33 +47,6 @@ fn test_modern_missing_or_malformed_identity_is_not_regenerated() -> Result {
         assert_eq!(fs::read(&path)?, before);
         assert!(WorkerJournal::open(&path).is_err(), "{damage}");
     }
-    Ok(())
-}
-
-#[test]
-fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = root.path().worker_db();
-    let cluster = ClusterId::new();
-    let ca = "b".repeat(64);
-    let mut journal = WorkerJournal::open(&path)?;
-    journal.join_cluster(cluster, &ca, Role::Proxy)?;
-    let node = journal.node_id()?;
-    assert!(journal.begin_agent().is_err());
-    assert_eq!(
-        agent::read(&journal.connection)?,
-        AgentState {
-            agent: None,
-            controller_epoch: 0,
-        }
-    );
-    assert!(journal.join_cluster(cluster, &ca, Role::Worker).is_err());
-    drop(journal);
-    let mut journal = WorkerJournal::open(&path)?;
-    journal.join_cluster(cluster, &ca, Role::Proxy)?;
-    assert!(journal.begin_agent().is_err());
-    check_worker_cluster(root.path(), node, cluster, &ca, Role::Proxy)?;
-    assert!(check_worker_cluster(root.path(), node, cluster, &ca, Role::Worker).is_err());
     Ok(())
 }
 

@@ -287,7 +287,7 @@ fn prepare_enrollment(
     }
 
     check_empty_state(root, grant)?;
-    capsid_store::check_controller_binding(root)?;
+    capsid_worker_journal::check_controller_binding(root)?;
     capsid_worker_journal::check_enrollment_state(
         root,
         grant.cluster.id,
@@ -298,7 +298,7 @@ fn prepare_enrollment(
     match grant.cluster.libp2p {
         Some(controller) => install_enrolled_profile(root, grant, supplied, controller),
         None => {
-            if supplied.is_some() || present(&root.peer_directory())? {
+            if supplied.is_some() || present(&root.peer())? {
                 return Err(Error::invalid("enrollment grant does not enable libp2p"));
             }
             Ok(())
@@ -316,7 +316,7 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
 
     match grant.cluster.libp2p {
         Some(_) => {
-            let identity = Identity::load(&root.peer_directory())?;
+            let identity = Identity::load(&root.peer())?;
             let retained: Config = private_read(&root.peer_config())?;
             let retained = p2p::prepare_profile(
                 &retained,
@@ -394,10 +394,8 @@ fn install_enrolled_profile(
     supplied: Option<&Config>,
     controller: PeerId,
 ) -> Result<()> {
-    let directory = root.peer_directory();
-    let identity_path = directory.join("identity.json");
-    let identity = if present(&identity_path)? {
-        Identity::load(&directory)?
+    let identity = if present(&root.peer_identity())? {
+        Identity::load(&root.peer())?
     } else {
         Identity::generate()
     };
@@ -409,7 +407,7 @@ fn install_enrolled_profile(
 
     let profile = match supplied {
         Some(profile) => profile.clone(),
-        None => private_read(&directory.join("config.json")).map_err(|error| {
+        None => private_read(&root.peer_config()).map_err(|error| {
             Error::from(error).context("libp2p enrollment requires --peer-config")
         })?,
     };
@@ -428,7 +426,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     }
 
     check_empty_state(&root, &grant)?;
-    capsid_store::check_controller_binding(&root)?;
+    capsid_worker_journal::check_controller_binding(&root)?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     if !journal.list()?.is_empty() {
         return Err(Error::conflict("worker execution journal is not empty"));

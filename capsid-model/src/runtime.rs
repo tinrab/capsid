@@ -1,5 +1,6 @@
-use std::{fmt, str::FromStr};
+use std::str::FromStr;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,23 +9,14 @@ use crate::{
     is_default,
 };
 
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Runtime {
-    #[default]
-    Firecracker,
-
-    Docker,
-}
-
-impl fmt::Display for Runtime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Firecracker => "firecracker",
-            Self::Docker => "docker",
-        })
+named_enum! {
+    #[derive(
+        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    )]
+    pub enum Runtime {
+        #[default]
+        Firecracker = "firecracker",
+        Docker = "docker",
     }
 }
 
@@ -63,31 +55,19 @@ impl FromStr for Runtime {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "firecracker" => Ok(Self::Firecracker),
-            "docker" => Ok(Self::Docker),
-            _ => Err(Error::invalid("runtime requires firecracker or docker")),
-        }
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid("runtime requires firecracker or docker"))
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Isolation {
-    #[default]
-    Standard,
-
-    Gvisor,
-}
-
-impl fmt::Display for Isolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Standard => "standard",
-            Self::Gvisor => "gvisor",
-        })
+named_enum! {
+    #[derive(
+        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    )]
+    pub enum Isolation {
+        #[default]
+        Standard = "standard",
+        Gvisor = "gvisor",
     }
 }
 
@@ -95,11 +75,8 @@ impl FromStr for Isolation {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "standard" => Ok(Self::Standard),
-            "gvisor" => Ok(Self::Gvisor),
-            _ => Err(Error::invalid("isolation requires standard or gvisor")),
-        }
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid("isolation requires standard or gvisor"))
     }
 }
 

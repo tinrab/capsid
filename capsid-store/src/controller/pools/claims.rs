@@ -1,3 +1,4 @@
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, ProjectId,
     RequestId,
@@ -9,13 +10,16 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::pools::{
-        ControllerStore, Receipt, RequestKind, Resource, StoreError, Target, budget, find_instance,
-        find_pool,
-        members::{member, members, save_member},
-        receipts, records,
+    controller::{
+        ControllerStore,
+        instances::find_instance,
+        pools::{
+            Receipt, budget, find_pool,
+            members::{member, members, update_member},
+        },
     },
     named,
+    receipts::{self, RequestKind},
 };
 
 const OWNING_MEMBER: &str = "
@@ -26,7 +30,7 @@ const OWNING_MEMBER: &str = "
 const WAITING_CLAIMS: &str =
     "SELECT COUNT(*) FROM pool_claims WHERE json_extract(record, '$.state.kind') = 'waiting'";
 
-pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
+pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>> {
     records::list(
         connection,
         "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid",
@@ -34,7 +38,7 @@ pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>, 
     )
 }
 
-fn get_claim(connection: &Connection, request: RequestId) -> Result<Option<Claim>, StoreError> {
+fn get_claim(connection: &Connection, request: RequestId) -> Result<Option<Claim>> {
     records::get(
         connection,
         "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
@@ -46,7 +50,7 @@ fn find_claim(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: Target<RequestId>,
-) -> Result<Claim, StoreError> {
+) -> Result<Claim> {
     let claim = match &target {
         Target::Id(id) => records::get(
             connection,
@@ -60,7 +64,7 @@ fn find_claim(
     claim.ok_or_else(|| StoreError::not_found(Resource::Pool, target.to_string()))
 }
 
-fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> {
+fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
     connection.execute(
         "UPDATE pool_claims SET record = ?2 WHERE request = ?1",
         params![claim.request.request_id, records::encode(claim)?],
@@ -79,7 +83,7 @@ pub(crate) fn access(
     connection: &Connection,
     instance: InstanceId,
     access: PoolAccess<'_>,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let Some(owned) = records::get::<Member>(connection, OWNING_MEMBER, [instance])? else {
         return Ok(());
     };
@@ -118,7 +122,7 @@ fn assign(
     value: &mut Claim,
     now: &BootTime,
     wall: UnixMillis,
-) -> Result<bool, StoreError> {
+) -> Result<bool> {
     let record = find_pool(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
@@ -157,20 +161,20 @@ fn assign(
             instance: instance.id,
             attempt: instance.attempt,
             deadline: now.after(value.lease_ms),
-            expires_ms: wall.after(value.lease_ms).as_ms(),
+            expires_at: wall.after(value.lease_ms),
         };
         owned.state = MemberState::Assigned {
             claim: value.request.request_id,
         };
         value.state = ClaimState::Reserved { selection };
-        save_member(connection, &owned)?;
+        update_member(connection, &owned)?;
         return Ok(true);
     }
     Ok(false)
 }
 
 impl ControllerStore {
-    pub fn recover_pool_waiters(&mut self) -> Result<(), StoreError> {
+    pub fn recover_pool_waiters(&mut self) -> Result<()> {
         for record in self.list_pools()? {
             for claim in self.list_pool_claims(record.id)? {
                 if matches!(
@@ -184,30 +188,26 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn find_pool_claim(
-        &self,
-        target: impl Into<Target<RequestId>>,
-    ) -> Result<Claim, StoreError> {
+    pub fn find_pool_claim(&self, target: impl Into<Target<RequestId>>) -> Result<Claim> {
         find_claim(&self.connection, self.scope, target.into())
     }
 
-    pub fn list_pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
+    pub fn list_pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>> {
         list(&self.connection, pool)
     }
 
     pub fn claim_pool(
         &mut self,
-        target: &str,
+        target: impl Into<Target<PoolId>>,
         request: ClaimRequest,
         now: &BootTime,
         wall: UnixMillis,
-    ) -> Result<Claim, StoreError> {
+    ) -> Result<Claim> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(old) = get_claim(&tx, request.request_id)? {
             let owner = find_pool(&tx, old.pool)?;
-            if old.request != request
-                || (target != owner.spec.name && target != owner.id.to_string())
-            {
+            if old.request != request || !target.matches(&owner.id, owner.spec.name.as_ref()) {
                 return Err(StoreError::conflict(
                     "claim request ID already has different input or owner",
                 ));
@@ -224,7 +224,7 @@ impl ControllerStore {
             ));
         }
 
-        let record: Pool = named::find_named(&tx, self.scope, target)?;
+        let record: Pool = named::find_named(&tx, self.scope, &target)?;
         let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
         if request.wait_ms > pool::MAX_WAIT_MS
             || lease_ms == 0
@@ -280,7 +280,7 @@ impl ControllerStore {
         request: RequestId,
         now: &BootTime,
         wall: UnixMillis,
-    ) -> Result<Claim, StoreError> {
+    ) -> Result<Claim> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
         if let ClaimState::Waiting { ref deadline } = value.state {
@@ -293,14 +293,14 @@ impl ControllerStore {
                 assign(&tx, &mut value, now, wall)?;
             }
 
-            save_claim(&tx, &value)?;
+            update_claim(&tx, &value)?;
         }
 
         tx.commit()?;
         Ok(value)
     }
 
-    pub fn activate_pool_claim(&mut self, request: RequestId) -> Result<Claim, StoreError> {
+    pub fn activate_pool_claim(&mut self, request: RequestId) -> Result<Claim> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
         if let ClaimState::Reserved { selection } = value.state.clone() {
@@ -321,7 +321,7 @@ impl ControllerStore {
             }
 
             value.state = ClaimState::Active { selection };
-            save_claim(&tx, &value)?;
+            update_claim(&tx, &value)?;
         }
 
         tx.commit()?;
@@ -330,12 +330,13 @@ impl ControllerStore {
 
     pub fn end_pool_claim(
         &mut self,
-        target: &str,
+        target: impl Into<Target<RequestId>>,
         reason: End,
         expected: Option<AttemptId>,
-    ) -> Result<Claim, StoreError> {
+    ) -> Result<Claim> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut value = find_claim(&tx, self.scope, target.into())?;
+        let mut value = find_claim(&tx, self.scope, target)?;
         let captured = match &value.state {
             ClaimState::Reserved { selection }
             | ClaimState::Active { selection }
@@ -373,18 +374,18 @@ impl ControllerStore {
                 }
 
                 owned.state = MemberState::Retiring;
-                save_member(&tx, &owned)?;
+                update_member(&tx, &owned)?;
                 value.state = ClaimState::Retiring { selection, reason };
             }
             _ => {}
         }
 
-        save_claim(&tx, &value)?;
+        update_claim(&tx, &value)?;
         tx.commit()?;
         Ok(value)
     }
 
-    pub fn finish_pool_claim_if_removed(&mut self, request: RequestId) -> Result<(), StoreError> {
+    pub fn finish_pool_claim_if_removed(&mut self, request: RequestId) -> Result<()> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
         if let ClaimState::Retiring { selection, reason } = value.state.clone() {
@@ -396,18 +397,14 @@ impl ControllerStore {
                 selection: Some(selection),
                 reason,
             };
-            save_claim(&tx, &value)?;
+            update_claim(&tx, &value)?;
         }
 
         tx.commit()?;
         Ok(())
     }
 
-    pub fn pool_access(
-        &self,
-        instance: InstanceId,
-        access: PoolAccess<'_>,
-    ) -> Result<(), StoreError> {
+    pub fn pool_access(&self, instance: InstanceId, access: PoolAccess<'_>) -> Result<()> {
         self::access(&self.connection, instance, access)
     }
 }

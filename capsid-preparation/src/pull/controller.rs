@@ -9,7 +9,7 @@ use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
 use capsid_error::{self as error, Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::HostKey;
-use capsid_image_catalog::pulls::PullJournal;
+use capsid_image_catalog::PullJournal;
 use capsid_model::{Category, Instance, PendingReason, PreparationId, ProjectId, RequestId};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{
@@ -118,7 +118,9 @@ impl Controller {
     }
 
     fn save(&self, operation: &PullOperation) -> Result<()> {
-        Ok(self.journal.put(operation.request.request_id, operation)?)
+        Ok(self
+            .journal
+            .update(operation.request.request_id, operation)?)
     }
 
     pub fn start(

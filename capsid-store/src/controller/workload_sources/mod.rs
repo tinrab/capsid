@@ -1,3 +1,4 @@
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     RequestId, RevisionId, Source,
     run::RunSource,
@@ -5,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, Resource, StoreError, records, workloads};
+use crate::controller::{ControllerStore, templates, workloads};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 
@@ -23,10 +24,7 @@ const LIVE: &str = "
     WHERE w.name IS NOT NULL
     ORDER BY s.rowid";
 
-pub(crate) fn find(
-    connection: &Connection,
-    revision: RevisionId,
-) -> Result<Acquisition, StoreError> {
+pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acquisition> {
     records::find(
         connection,
         "SELECT record FROM workload_sources WHERE revision = ?1",
@@ -36,7 +34,7 @@ pub(crate) fn find(
     )
 }
 
-fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError> {
+fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
     connection.execute(
         "UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
         WHERE revision = ?2",
@@ -49,7 +47,7 @@ pub(crate) fn accept_template(
     connection: &Connection,
     revision: &Revision,
     selection: &RunSource,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     let RunSource::Template {
         template,
         manifest,
@@ -60,7 +58,7 @@ pub(crate) fn accept_template(
             "workload requires a resolved filesystem-template selection",
         ));
     };
-    super::templates::admit_source(connection, selection)?;
+    templates::admit_source(connection, selection)?;
     if !matches!(revision.spec.launch.source, Source::Template(_))
         || spec.egress != revision.spec.launch.egress
         || spec.mounts != revision.mounts
@@ -83,10 +81,10 @@ pub(crate) fn accept_template(
         manifest: manifest.clone(),
         resolved,
     };
-    save(connection, &source)
+    update_source(connection, &source)
 }
 
-pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<(), StoreError> {
+pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()> {
     let source = Acquisition {
         revision,
         request_id: RequestId::new(),
@@ -101,14 +99,11 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
 }
 
 impl ControllerStore {
-    pub fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
+    pub fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition> {
         find(&self.connection, revision)
     }
 
-    pub fn request_revision_source(
-        &mut self,
-        revision: RevisionId,
-    ) -> Result<Acquisition, StoreError> {
+    pub fn request_revision_source(&mut self, revision: RevisionId) -> Result<Acquisition> {
         let tx = self.connection.write()?;
         let mut source = find(&tx, revision)?;
         if source.state == AcquisitionState::Deferred {
@@ -124,7 +119,7 @@ impl ControllerStore {
                 )?;
 
                 source.state = AcquisitionState::Queued;
-                save(&tx, &source)?;
+                update_source(&tx, &source)?;
             }
         }
 
@@ -136,7 +131,7 @@ impl ControllerStore {
         &mut self,
         expected: &Acquisition,
         state: AcquisitionState,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let revision = workloads::revision(&tx, expected.revision)?;
         let workload = workloads::find_by_id(&tx, revision.workload)?;
@@ -157,14 +152,14 @@ impl ControllerStore {
             )
         {
             current.state = state;
-            save(&tx, &current)?;
+            update_source(&tx, &current)?;
         }
 
         tx.commit()?;
         Ok(())
     }
 
-    pub fn list_revision_sources(&self) -> Result<Vec<Acquisition>, StoreError> {
+    pub fn list_revision_sources(&self) -> Result<Vec<Acquisition>> {
         records::list(&self.connection, LIVE, [])
     }
 }

@@ -1,10 +1,9 @@
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, InstanceSpec, Name, NodeId, Operation, RequestId, RuntimeMode,
-    cluster::Labels,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, RequestId,
+    RuntimeMode, cluster::Labels,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +35,7 @@ pub struct Manifest {
 
     pub version: u32,
 
-    pub id: Uuid,
+    pub id: CheckpointId,
 
     pub instance: InstanceId,
 
@@ -112,7 +111,7 @@ pub struct Checkpoint {
 
     pub last_error: Option<String>,
 
-    pub id: Uuid,
+    pub id: CheckpointId,
 
     pub project: crate::ProjectId,
 
@@ -185,7 +184,7 @@ pub struct RestoreSource {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork: bool,
 
-    pub checkpoint: Uuid,
+    pub checkpoint: CheckpointId,
 
     pub source_attempt: AttemptId,
 }

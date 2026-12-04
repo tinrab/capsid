@@ -97,7 +97,7 @@ impl Drive {
 }
 
 impl VmConfig {
-    pub fn create(
+    pub fn new(
         kernel: String,
         boot_argument: &str,
         vcpus: u64,

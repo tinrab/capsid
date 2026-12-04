@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Exercise standalone libp2p applications over direct and firewall-isolated relay paths."""
 
-import argparse
 import base64
 import errno
-import hashlib
 import json
 import os
 import shutil
@@ -13,33 +11,19 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 from pathlib import Path
 
-from acceptance_network import Namespace, command
+import scratch
+from acceptance_arguments import suite_parser
+from acceptance_network import Namespace, command, host_namespace, namespaced
 from acceptance_process import resources
+from acceptance_report import Report
+from guest_images import digest
+from p2p_operations import wait
 
 REPO = Path(__file__).resolve().parent.parent
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def wait(predicate, description, timeout=45):
-    deadline = time.monotonic() + timeout
-    last = None
-    while time.monotonic() < deadline:
-        try:
-            value = predicate()
-            if value:
-                return value
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            last = str(error)
-        time.sleep(0.1)
-    raise TimeoutError(f"{description}: {last}")
 
 
 def receive(stream):
@@ -76,14 +60,15 @@ def subscribe(root):
 
 
 class Fixture:
-    def __init__(self, binary, root, report):
+    def __init__(self, binary, root, report, summary):
         self.binary, self.root, self.report = binary, root, report
+        self.summary = summary
         self.processes = {}
         self.logs = []
         self.namespaces = []
         self.identities = {}
         self.configs = {}
-        self.checks = []
+        self.evidence = []
         self.started = time.monotonic()
 
     def cli(self, name, *args, check=True):
@@ -151,7 +136,7 @@ class Fixture:
         assert not (self.root / name / "control.sock").exists()
 
     def checked(self, name, **evidence):
-        self.checks.append(
+        self.evidence.append(
             {
                 "name": name,
                 "elapsed_seconds": time.monotonic() - self.started,
@@ -163,6 +148,7 @@ class Fixture:
                 **evidence,
             }
         )
+        self.summary.checked(name)
 
     def exchange(self, mode, source="a", destination="b"):
         connected = wait(
@@ -188,7 +174,7 @@ class Fixture:
         assert (self.root / f"echo-{source}-{destination}.bin").read_bytes() == (
             self.root / "input.bin"
         ).read_bytes()
-        expected = sha256(self.root / "object.bin")
+        expected = digest(self.root / "object.bin")
         with (
             subscribe(self.root / source) as subscriber,
             subscribe(self.root / destination),
@@ -212,7 +198,7 @@ class Fixture:
             "--output",
             self.root / f"fetched-{source}-{destination}.bin",
         )
-        assert sha256(self.root / f"fetched-{source}-{destination}.bin") == expected
+        assert digest(self.root / f"fetched-{source}-{destination}.bin") == expected
         self.checked(
             f"{mode}_{source}_{destination}_binary_gossip_verified_fetch",
             path=connected,
@@ -465,45 +451,30 @@ def run(fixture):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--report", type=Path, required=True)
-    args = parser.parse_args()
-    original = os.environ.get("CAPSID_P2P_HOST_NETNS")
+    args = suite_parser(__doc__, "capsid").parse_args()
+    original = host_namespace()
     if not original:
-        env = {**os.environ, "CAPSID_P2P_HOST_NETNS": os.readlink("/proc/self/ns/net")}
-        os.execvpe(
-            "unshare",
-            [
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--net",
-                sys.executable,
-                str(Path(__file__).resolve()),
-                *sys.argv[1:],
-            ],
-            env,
-        )
+        argv, env = namespaced(__file__, sys.argv[1:])
+        os.execvpe(argv[0], argv, env)
     assert original != os.readlink("/proc/self/ns/net")
     assert {entry["ifname"] for entry in json.loads(command("ip", "-j", "link"))} == {
         "lo"
     }
-    report = args.report.resolve()
+    report = args.report_dir.resolve()
     report.mkdir(parents=True, exist_ok=False)
     binary = report / "capsid"
-    shutil.copy2(args.binary.resolve(strict=True), binary)
-    summary = {
-        "status": "failed",
-        "binary_sha256": sha256(binary),
-        "dependencies": {
+    shutil.copy2(args.capsid.resolve(strict=True), binary)
+    summary = Report(
+        report,
+        capsid=binary,
+        dependencies={
             package["name"]: package["version"]
             for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
             if package["name"].startswith("libp2p")
             or package["name"] in ("multiaddr", "yamux", "tokio")
         },
-        "source": {
-            str(path.relative_to(REPO)): sha256(path)
+        source={
+            str(path.relative_to(REPO)): digest(path)
             for path in [
                 REPO / "Cargo.toml",
                 REPO / "Cargo.lock",
@@ -514,13 +485,13 @@ def main():
                 Path(__file__).resolve(),
             ]
         },
-        "scope": "Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
-    }
-    with tempfile.TemporaryDirectory(prefix="capsid-p2p-") as temporary:
-        fixture = Fixture(binary, Path(temporary), report)
+        scope="Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
+    )
+    with scratch.TemporaryDirectory(prefix="capsid-p2p-") as temporary:
+        fixture = Fixture(binary, Path(temporary), report, summary)
         try:
             run(fixture)
-            summary["status"] = "passed"
+            summary.succeed()
         finally:
             try:
                 fixture.close()
@@ -531,14 +502,12 @@ def main():
                     "owned_vms": 0,
                 }
             finally:
-                summary["checks"] = fixture.checks
-                (report / "summary.json").write_text(
-                    json.dumps(summary, indent=2) + "\n"
-                )
+                summary["evidence"] = fixture.evidence
+                summary.save()
     print(
         json.dumps(
             {
-                "status": summary["status"],
+                "result": summary["result"],
                 "checks": len(summary["checks"]),
                 "report": str(report),
             }

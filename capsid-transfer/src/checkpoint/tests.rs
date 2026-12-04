@@ -52,7 +52,7 @@ fn artifact(bytes: &[u8]) -> Artifact {
 
 // Writes a captured checkpoint whose memory file is mostly a hole.
 fn captured(root: &Path) -> Result<Manifest> {
-    let id = Uuid::new_v4();
+    let id = CheckpointId::new();
     let folder = directory(root, id);
     fs::create_dir_all(&folder)?;
     let mut memory = File::create(folder.join("memory"))?;
@@ -86,7 +86,7 @@ fn captured(root: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn same_files(left: &Path, right: &Path, id: Uuid) -> Result<bool> {
+fn same_files(left: &Path, right: &Path, id: CheckpointId) -> Result<bool> {
     for name in FILES.into_iter().chain([MANIFEST]) {
         if fs::read(directory(left, id).join(name))? != fs::read(directory(right, id).join(name))? {
             return Ok(false);

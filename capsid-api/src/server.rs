@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_artifact::ArtifactCache;
-use capsid_authority::{Leadership, commits::Commits};
+use capsid_authority::{Commits, Leadership};
 use capsid_cluster::Service;
 use capsid_controller::Channel;
 use capsid_error::{Error, Result};

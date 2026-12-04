@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, BackupId, InstanceId, NodeId, ProjectId, RequestId, Valid, VolumeId, VolumeMount,
     VolumeMountRequest,
@@ -8,10 +9,12 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::volumes::{
-    ControllerStore, StoreError, Target, drain, failure, find_volume, insert_volume, put_volume,
+use crate::{
+    controller::{
+        ControllerStore, placement,
+        volumes::{find_volume, insert_volume, resolve_mounts, update_volume},
+    },
     receipts::{self, RequestKind},
-    records, resolve_mounts,
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -55,7 +58,7 @@ pub(crate) fn created(
     request: RequestId,
     spec: &Spec,
     worker: Option<NodeId>,
-) -> Result<Option<Volume>, StoreError> {
+) -> Result<Option<Volume>> {
     receipts::replay(
         connection,
         project,
@@ -83,7 +86,7 @@ pub(crate) fn insert_new(
     worker: Option<NodeId>,
     source: Option<Source>,
     created_by: Option<Principal>,
-) -> Result<Volume, StoreError> {
+) -> Result<Volume> {
     if records::exists(
         tx,
         "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1 AND project = ?2)",
@@ -100,8 +103,7 @@ pub(crate) fn insert_new(
         StoreError::busy("volume provisioning capacity is busy"),
     )?;
     if let Some(node) = worker {
-        drain::admit(tx, node)?;
-        failure::admit(tx, node)?;
+        placement::admit_node(tx, node)?;
         records::ensure_capacity(
             tx,
             RETAINED_ON_WORKER,
@@ -130,7 +132,7 @@ pub(crate) fn insert_new(
     Ok(volume)
 }
 
-pub(crate) fn insert_created(tx: &Connection, volume: &Volume) -> Result<(), StoreError> {
+pub(crate) fn insert_created(tx: &Connection, volume: &Volume) -> Result<()> {
     receipts::insert(
         tx,
         Some(volume.project),
@@ -151,11 +153,11 @@ pub struct VolumeReferences {
 }
 
 impl ControllerStore {
-    pub fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume, StoreError> {
+    pub fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume> {
         find_volume(&self.connection, self.scope, target)
     }
 
-    pub fn list_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_volumes(&self) -> Result<Vec<Volume>> {
         records::list(
             &self.connection,
             "SELECT record FROM volumes WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY name",
@@ -165,7 +167,7 @@ impl ControllerStore {
 
     // Allocations on the controller's own host, including unnamed old ones
     // that a move or restore deletes.
-    pub fn list_local_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_local_volumes(&self) -> Result<Vec<Volume>> {
         records::list(
             &self.connection,
             "SELECT record FROM volumes WHERE worker IS NULL AND state != 'removed' ORDER BY rowid",
@@ -178,15 +180,11 @@ impl ControllerStore {
         request: RequestId,
         spec: &Spec,
         worker: Option<NodeId>,
-    ) -> Result<Option<Volume>, StoreError> {
+    ) -> Result<Option<Volume>> {
         created(&self.connection, self.scope, request, spec, worker)
     }
 
-    pub fn create_volume(
-        &mut self,
-        request: RequestId,
-        spec: Valid<Spec>,
-    ) -> Result<Volume, StoreError> {
+    pub fn create_volume(&mut self, request: RequestId, spec: Valid<Spec>) -> Result<Volume> {
         self.create_volume_on(request, spec, None)
     }
 
@@ -195,18 +193,15 @@ impl ControllerStore {
         request: RequestId,
         spec: Valid<Spec>,
         worker: Option<NodeId>,
-    ) -> Result<Volume, StoreError> {
+    ) -> Result<Volume> {
         self.create_volume_with(request, spec, worker, None, None)
     }
 
-    pub fn resolve_mounts(
-        &self,
-        mounts: &[VolumeMountRequest],
-    ) -> Result<Vec<VolumeMount>, StoreError> {
+    pub fn resolve_mounts(&self, mounts: &[VolumeMountRequest]) -> Result<Vec<VolumeMount>> {
         resolve_mounts(&self.connection, self.project(), mounts)
     }
 
-    pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {
+    pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences> {
         let instances = self
             .list_instances()?
             .into_iter()
@@ -230,9 +225,10 @@ impl ControllerStore {
 
     pub fn replay_remove_volume(
         &self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: RequestId,
-    ) -> Result<Option<Volume>, StoreError> {
+    ) -> Result<Option<Volume>> {
+        let target = target.into();
         receipts::replay(
             &self.connection,
             self.scope,
@@ -242,7 +238,7 @@ impl ControllerStore {
                 Receipt::Remove {
                     volume,
                     target: original,
-                } if target == original || target == volume.to_string() => Some(volume),
+                } if target.matches(&volume, &original) => Some(volume),
                 _ => None,
             },
         )?
@@ -252,14 +248,15 @@ impl ControllerStore {
 
     pub fn remove_volume(
         &mut self,
-        target: &str,
+        target: impl Into<Target<VolumeId>>,
         request: RequestId,
-    ) -> Result<Volume, StoreError> {
-        if let Some(volume) = self.replay_remove_volume(target, request)? {
+    ) -> Result<Volume> {
+        let target = target.into();
+        if let Some(volume) = self.replay_remove_volume(&target, request)? {
             return Ok(volume);
         }
 
-        let mut volume = self.find_volume(target)?;
+        let mut volume = self.find_volume(&target)?;
         if !self.list_volume_workspaces(volume.id)?.is_empty() {
             return Err(StoreError::busy("volume retains shared workspaces"));
         }
@@ -282,7 +279,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        put_volume(&tx, &volume)?;
+        update_volume(&tx, &volume)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -290,14 +287,14 @@ impl ControllerStore {
             request,
             &Receipt::Remove {
                 volume: volume.id,
-                target: target.to_owned(),
+                target: target.to_string(),
             },
         )?;
         tx.commit()?;
         Ok(volume)
     }
 
-    pub fn observe_volume(&mut self, id: VolumeId, state: State) -> Result<bool, StoreError> {
+    pub fn observe_volume(&mut self, id: VolumeId, state: State) -> Result<bool> {
         let mut volume = self.find_volume(id)?;
         if !matches!(
             (&volume.state, &state),
@@ -309,7 +306,7 @@ impl ControllerStore {
 
         volume.state = state;
         let tx = self.connection.write()?;
-        put_volume(&tx, &volume)?;
+        update_volume(&tx, &volume)?;
         tx.commit()?;
         Ok(true)
     }

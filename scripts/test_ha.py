@@ -9,7 +9,6 @@ and a template captured on the worker run on the worker from the next leader.
 Requires a fault-injection build.
 """
 
-import argparse
 import json
 import shutil
 import socket
@@ -19,12 +18,14 @@ import traceback
 from pathlib import Path
 
 import scratch
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
-from acceptance_process import process
+from acceptance_process import process, remember
+from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import digest
+from cluster_fixture import free_endpoint, join, start_worker
+from host_prerequisites import block, prerequisites
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
@@ -46,15 +47,10 @@ def listening(endpoint):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
-    parser.add_argument("--report-dir", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-ha-", default_dir="/var/tmp"))
@@ -83,20 +79,15 @@ def main():
         controllers.append(controller)
     execution = root / "w"
     worker = proxy = None
-    checks, identities, failovers = [], {}, []
+    identities, failovers = {}, []
     clean = False
-    report = {
-        "result": "failed",
-        "checks": checks,
-        "failovers": failovers,
-        "capsid_sha256": digest(controllers[0].capsid),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets": json.loads(args.assets.read_bytes()),
-    }
-
-    def checked(name):
-        checks.append(name)
-        print(f"PASS: {name}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=controllers[0].capsid,
+        failovers=failovers,
+        guest_assets=json.loads(args.assets.read_bytes()),
+    )
+    checked = report.checked
 
     def running(controller):
         return controller.daemon is not None and controller.daemon.poll() is None
@@ -121,18 +112,6 @@ def main():
     def wait(predicate, timeout=60):
         alive = next(controller for controller in controllers if running(controller))
         return alive.wait(predicate, timeout)
-
-    def remember():
-        for path in (execution / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            records = [value["supervisor"]]
-            if value.get("runtime", {}).get("kind") == "running":
-                records.append(value["runtime"]["process"])
-            for record in records:
-                identities[(record["pid"], record["start_ticks"])] = record
 
     def live_vmms():
         count = 0
@@ -255,7 +234,7 @@ def main():
 
         current = leader()
         follower = next(c for c in controllers if c is not current)
-        read = follower.execute("workload", "ls", "--json")
+        read = follower.execute("--json", "workload", "ls")
         assert "may be stale" in read.stderr, read.stderr
         refused = follower.execute(
             "deploy", "-d", definition("refused", "exit 0"), expected=1
@@ -277,15 +256,7 @@ def main():
             "token", "create", "ha", "--cluster", "--credentials", credentials, *servers
         )
 
-        def with_token(*argv):
-            return subprocess.run(
-                [current.capsid, *map(str, argv)],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=60,
-                env={**current.environment, "CAPSID_CREDENTIALS": str(credentials)},
-            ).stdout
+        with_token = current.with_credentials(credentials).command
 
         def projects(controller):
             return {project["name"] for project in controller.json("project", "ls")}
@@ -364,7 +335,7 @@ def main():
         assert "after-failover" in projects(current)
         checked("a_token_created_before_the_leader_died_works_against_the_new_leader")
         result = current.json("workload", "wait", "dispatch", timeout=300)
-        remember()
+        remember(execution, identities, ("attempts",))
         assert result["attempts"] == 1, result
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command("logs", inspect(current, "dispatch")["instance"]["id"])
@@ -375,7 +346,7 @@ def main():
         checked("restarted_leader_follows_without_dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
-        remember()
+        remember(execution, identities, ("attempts",))
         before = inspect(current, "service")
         pause("rollout_before_create")
         current.command(
@@ -399,7 +370,7 @@ def main():
             )
 
         after = current.wait(rolled, 180)
-        remember()
+        remember(execution, identities, ("attempts",))
         current.wait(lambda: live_vmms() == 1, 60)
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
@@ -505,7 +476,7 @@ def main():
         current = leader(excluding=old)
         current.command("deploy", artifacts("artifacts-after", reader), timeout=300)
         result = current.json("workload", "wait", "artifacts-after", timeout=300)
-        remember()
+        remember(execution, identities, ("attempts",))
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command(
             "logs", inspect(current, "artifacts-after")["instance"]["id"]
@@ -574,7 +545,7 @@ def main():
             node,
             timeout=300,
         )
-        remember()
+        remember(execution, identities, ("attempts",))
         forked = current.command(
             "exec", "forked", "--", "/bin/sh", "-c", "cat /saved", timeout=60
         )
@@ -658,7 +629,7 @@ def main():
         )
         current.command("start", "writer", timeout=300)
         current.wait(lambda: writer_running() or None, 120)
-        remember()
+        remember(execution, identities, ("attempts",))
         restored = current.command(
             "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker", timeout=60
         )
@@ -694,7 +665,7 @@ def main():
         # publisher holds the declared port until it rejoins and withdraws.
         rejoin(old, current)
         current.command("deploy", web("two"), timeout=300)
-        remember()
+        remember(execution, identities, ("attempts",))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
         checked("published_service_keeps_serving_and_proxy_follows_the_new_leader")
@@ -715,7 +686,7 @@ def main():
             for flag in (controller.root / "faults").iterdir():
                 flag.unlink()
         try:
-            remember()
+            remember(execution, identities, ("attempts",))
             current = next(
                 (controller for controller in controllers if running(controller)),
                 None,
@@ -738,14 +709,9 @@ def main():
             clean = False
         report["observed_processes"] = list(identities.values())
         report["state_root"] = None if clean else str(root)
-        report["result"] = (
-            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
-            if clean
-            else "failed"
-        )
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        if clean:
+            report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -758,39 +724,14 @@ def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
     execution.mkdir(mode=0o700)
     enrollment = root / "worker.json"
     controller.command("cluster", "token", "--output", enrollment)
-    joined = subprocess.run(
-        [
-            controller.capsid,
-            "--json",
-            "node",
-            "join",
-            "--state-dir",
-            execution,
-            "--enrollment-file",
-            enrollment,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=15,
-        env=controller.environment,
+    node = join(controller, execution, enrollment)
+    worker = start_worker(
+        controller,
+        execution,
+        report_dir / "worker.log",
+        unjailed=diagnostic_unjailed,
+        expect_online=False,
     )
-    node = json.loads(joined.stdout)["node"]
-    with (report_dir / "worker.log").open("wb") as output:
-        worker = subprocess.Popen(
-            [
-                controller.capsid,
-                "worker",
-                "--state-dir",
-                execution,
-                *(["--diagnostic-unjailed"] if diagnostic_unjailed else []),
-                "--ingress-endpoint",
-                free_endpoint(),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=output,
-            env=controller.environment,
-        )
     return worker, node
 
 
@@ -835,11 +776,5 @@ def serve_proxy(controller, root, report_dir, public):
         )
 
 
-def free_endpoint():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{listener.getsockname()[1]}"
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -82,7 +82,7 @@ impl Agent {
 
     pub(crate) fn manage_files(&mut self, user: String) -> Result<GuestResult> {
         if let Some(failure) = &self.mount_failure {
-            return Err(Error::Mount(Arc::clone(failure)));
+            return Err(mount_failure(failure));
         }
 
         if !self.boot.is_management() || self.stop_deadline.is_some() {
@@ -112,7 +112,7 @@ impl Agent {
 
     pub(crate) fn stage_files(&mut self, user: String) -> Result<GuestResult> {
         if let Some(failure) = &self.mount_failure {
-            return Err(Error::Mount(Arc::clone(failure)));
+            return Err(mount_failure(failure));
         }
 
         if self.boot.is_management() || self.boot.launch().is_some() || self.stop_deadline.is_some()
@@ -189,14 +189,14 @@ impl Agent {
                 self.main =
                     MainProcess::Failed(format!("volume mounting failed: {}", failure.report()));
                 self.mount_failure = Some(Arc::clone(&failure));
-                Err(Error::Mount(failure))
+                Err(mount_failure(&failure))
             }
         }
     }
 
     pub(crate) fn launch(&mut self, request_id: String, launch: Launch) -> Result<GuestResult> {
         if let Some(failure) = &self.mount_failure {
-            return Err(Error::Mount(Arc::clone(failure)));
+            return Err(mount_failure(failure));
         }
 
         if self.boot.is_management() {
@@ -358,8 +358,8 @@ impl Agent {
         }
 
         let context = self.exec_context(&argv, &overrides)?;
-        let process =
-            spawn(&argv, &context, None).map_err(|error| Error::ExecLaunch(Box::new(error)))?;
+        let process = spawn(&argv, &context, None)
+            .map_err(|error| Error::context("exec launch failed", error))?;
         self.execs.insert(
             request_id,
             RetainedExec {
@@ -442,4 +442,8 @@ impl Agent {
         self.exit = Exit::Acknowledged;
         Ok(GuestResult::Accepted)
     }
+}
+
+fn mount_failure(failure: &Arc<Error>) -> Error {
+    Error::context("volume mounting failed", Arc::clone(failure))
 }

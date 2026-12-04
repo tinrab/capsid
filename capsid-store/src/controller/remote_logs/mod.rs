@@ -1,3 +1,4 @@
+use capsid_database::{Result, records};
 use capsid_model::{
     AttemptId, InstanceId,
     execution::Completion,
@@ -5,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::controller::{ControllerStore, StoreError, records};
+use crate::controller::ControllerStore;
 
 const PUT_LOGS: &str = "
     INSERT INTO remote_attempt_logs (attempt, instance, application, serial)
@@ -30,7 +31,7 @@ impl ControllerStore {
         instance: InstanceId,
         attempt: AttemptId,
         completion: &Completion,
-    ) -> Result<(), StoreError> {
+    ) -> Result<()> {
         completion.application.validate()?;
         completion.serial.validate()?;
         let tx = self.connection.write()?;
@@ -53,7 +54,7 @@ impl ControllerStore {
         instance: InstanceId,
         attempt: AttemptId,
         stream: LogStream,
-    ) -> Result<Option<RetainedLog>, StoreError> {
+    ) -> Result<Option<RetainedLog>> {
         let query = match stream {
             LogStream::Application => APPLICATION_LOG,
             LogStream::Serial => SERIAL_LOG,

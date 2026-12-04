@@ -1,26 +1,26 @@
+#!/usr/bin/env python3
 """Wake prepared local workers from zero and retire them with application idle proofs."""
 
-import argparse
 import copy
 import json
 import shutil
 import socket
-import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
+import scratch
+from acceptance_arguments import PYTHON, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import process, terminate_owned
+from acceptance_process import process, terminal, terminate_owned
+from acceptance_report import Report
 from cli_session import CliSession
+from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
+from prepared_queue import SERVER, TASK, Coordinator, PreparedQueue, definition
 from registry_fixture import RegistryFixture
-from smoke import prerequisites
-from test_queue_autoscale import Coordinator
-from test_template_jobs import write_definition
-from test_template_services import SERVER, TASK, PreparedQueue, definition
-from test_templates import WHEEL_SHA256, Fixture, ResourceLimits, digest, terminal
+from template_fixture import WHEEL_SHA256, Fixture, ResourceLimits, write_definition
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -50,24 +50,19 @@ class Queue(PreparedQueue):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, required=True)
-    parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "wheel", "diagnostic-unjailed", prepared=PYTHON
+    )
     parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
-        print("BLOCKED: " + reason, file=sys.stderr)
-        return 77
+        return block(reason)
     assert digest(args.wheel) == WHEEL_SHA256
     assert shutil.disk_usage(REPO).free >= 20 * 1024**3
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(tempfile.mkdtemp(prefix="qz", dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="qz", default_dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     session = CliSession(
         args.capsid.resolve(),
@@ -82,39 +77,36 @@ def main():
     limits = ResourceLimits()
     queue = Queue(session, root)
     checks = []
-    report = {
-        "ok": False,
-        "root": str(root),
-        "faults": args.faults,
-        "checks": checks,
-        "results": queue.results,
-        "transitions": queue.transitions,
-        "decisions": queue.decisions,
-        "native_mode": "diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
-        "driver_sha256": digest(Path(__file__)),
-        "assets_sha256": digest(args.assets),
-        "dependency_sha256": digest(args.wheel),
-        "helper_sha256": {
+    report = Report(
+        output,
+        capsid=session.capsid,
+        root=str(root),
+        faults=args.faults,
+        checks=checks,
+        results=queue.results,
+        transitions=queue.transitions,
+        decisions=queue.decisions,
+        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        assets_sha256=digest(args.assets),
+        dependency_sha256=digest(args.wheel),
+        helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
-                "test_templates.py",
-                "test_template_jobs.py",
-                "test_template_services.py",
-                "test_queue_autoscale.py",
+                "template_fixture.py",
+                "prepared_queue.py",
                 "cli_session.py",
                 "node_observer.py",
                 "registry_fixture.py",
             )
         },
-    }
+    )
     (output / "driver.py").write_bytes(Path(__file__).read_bytes())
     capacity = root / "faults/service_capacity_busy"
     port = unused_port()
 
     def check(name, condition=True):
         assert condition, name
-        checks.append(name)
-        print("PASS", name, flush=True)
+        report.checked(name)
 
     def wait(predicate, *, reports=True, timeout=90, coordinator=None):
         owner = coordinator or queue
@@ -177,7 +169,7 @@ def main():
 
     def remove(owner=queue):
         target = owner.inspect()["workload"]["id"]
-        session.command("workload", "rm", target, "--json")
+        session.command("--json", "workload", "rm", target)
         session.wait(
             lambda: (
                 lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
@@ -210,7 +202,7 @@ def main():
         if args.prepared:
             selection = ["--prepared", args.prepared.resolve()]
         else:
-            session.command("pull", args.image, "--json", timeout=300)
+            session.command("--json", "pull", args.image, timeout=300)
             session.wait(lambda: terminal(root, ["preparations"]), timeout=45)
             selection = [args.image, "--pull", "never"]
         session.command(
@@ -443,8 +435,8 @@ def main():
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["progress"]["kind"] == "blocked",
         )
-        session.command("template", "rm", template["id"], "--json")
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "template", "rm", template["id"])
+        session.command("--json", "image", "prune", "--all", timeout=120)
         lab.request(
             "POST",
             "/v1/workloads",
@@ -486,7 +478,7 @@ def main():
         ]
         manual = str(uuid.uuid4())
         session.command(
-            "scale", "workers", "--replicas", 0, "--request-id", manual, "--json"
+            "--json", "scale", "workers", "--replicas", 0, "--request-id", manual
         )
         queue.enqueue()
         queue.submit(
@@ -512,7 +504,7 @@ def main():
         check(
             "manual zero stays paused and rejects reports from the old policy authority"
         )
-        session.command("workload", "rollback", "workers", original_revision, "--json")
+        session.command("--json", "workload", "rollback", "workers", original_revision)
         check(
             "rollback while asleep preserves zero and selects the original pinned source",
             queue.inspect()["workload"]["revision"] == original_revision
@@ -522,7 +514,7 @@ def main():
             capacity.touch()
         report["sealed_digest_after"] = digest(sealed)
         assert report["sealed_digest_after"] == sealed_digest
-        session.command("workload", "autoscale", "resume", "workers", "--json")
+        session.command("--json", "workload", "autoscale", "resume", "workers")
         queue.replace()
         if args.faults:
             pending = wait(
@@ -597,7 +589,7 @@ def main():
         )
         image_queue.acknowledge(retirement, "acknowledge_idle")
         wait(asleep, coordinator=image_queue)
-        session.command("image", "prune", "--all", "--json", timeout=120)
+        session.command("--json", "image", "prune", "--all", timeout=120)
         image_queue.enqueue()
         wait(lambda value: len(image_queue.active) == 1, coordinator=image_queue)
         image_second = image_queue.inspect()
@@ -620,19 +612,19 @@ def main():
             "all source types finish without retaining application VMMs",
             not live_vmms(),
         )
-        report["ok"] = True
+        report.succeed()
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
                 for value in lab.request("GET", "/v1/workloads"):
-                    session.command("workload", "rm", value["id"], "--json")
+                    session.command("--json", "workload", "rm", value["id"])
                 session.wait(
                     lambda: not lab.request("GET", "/v1/workloads"), timeout=60
                 )
                 capacity.unlink(missing_ok=True)
                 for value in session.json("template", "ls"):
                     if value["deletion_request"] is None:
-                        session.command("template", "rm", value["id"], "--json")
+                        session.command("--json", "template", "rm", value["id"])
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=45)
@@ -646,7 +638,6 @@ def main():
         forced, remaining = terminate_owned(identities)
         limits.stop()
         report.update(
-            binary_sha256=digest(session.capsid),
             processes=identities,
             forced_cleanup=forced,
             all_processes_terminal=not remaining,
@@ -654,17 +645,12 @@ def main():
             minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
             disk_free_bytes=shutil.disk_usage(REPO).free,
         )
-        report["ok"] = (
-            report["ok"]
-            and not forced
-            and not remaining
-            and limits.valid()
-            and "cleanup_error" not in report
-        )
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if forced or remaining or not limits.valid() or "cleanup_error" in report:
+            report.fail()
+        report.save()
         print(output, flush=True)
-    return 0 if report["ok"] else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

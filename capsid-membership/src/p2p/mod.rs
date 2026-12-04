@@ -116,12 +116,11 @@ pub fn prepare_profile(
 }
 
 pub fn install_prepared(root: &Path, identity: &Identity, profile: &PreparedProfile) -> Result<()> {
-    let directory = root.peer_directory();
-    if !present(&directory.join("identity.json"))? {
-        identity.persist_new(&directory)?;
+    if !present(&root.peer_identity())? {
+        identity.persist_new(&root.peer())?;
     }
     Ok(capsid_host::atomic_json(
-        &directory.join("config.json"),
+        &root.peer_config(),
         &profile.config,
     )?)
 }
@@ -136,9 +135,9 @@ fn require_memory(memory: capsid_p2p::MemoryReservation) -> Result<()> {
 
 pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     let config = normalize_peer_profile(config)?;
-    let directory = root.peer_directory();
+    let directory = root.peer();
     let retained = configured(root)?;
-    let identity = if retained || present(&directory.join("identity.json"))? {
+    let identity = if retained || present(&root.peer_identity())? {
         Identity::load(&directory)?
     } else {
         Identity::generate()
@@ -187,7 +186,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     }
 
     if retained {
-        let retained: Config = private_read(&directory.join("config.json"))?;
+        let retained: Config = private_read(&root.peer_config())?;
         if serde_json::to_vec(&retained)? != serde_json::to_vec(&config)? {
             return Err(Error::internal(
                 "retained Capsid peer profile differs; restart with its original profile",
@@ -206,13 +205,10 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     }
 
     require_memory(config.memory_reservation()?)?;
-    if !present(&directory.join("identity.json"))? {
+    if !present(&root.peer_identity())? {
         identity.persist_new(&directory)?;
     }
-    Ok(capsid_host::atomic_json(
-        &directory.join("config.json"),
-        &config,
-    )?)
+    Ok(capsid_host::atomic_json(&root.peer_config(), &config)?)
 }
 
 pub fn peer_memory_reservation(root: &Path) -> Result<Option<capsid_p2p::MemoryReservation>> {
@@ -340,8 +336,8 @@ impl Network {
             return Ok(None);
         }
 
-        let directory = root.peer_directory();
-        let mut config: Config = private_read(&directory.join("config.json"))?;
+        let directory = root.peer();
+        let mut config: Config = private_read(&root.peer_config())?;
         let identity = Identity::load(&directory)?;
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams = resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
@@ -467,5 +463,5 @@ pub fn resolve_peer_profile(
 }
 
 pub fn local_directory(root: &Path) -> PathBuf {
-    root.peer_directory()
+    root.peer()
 }

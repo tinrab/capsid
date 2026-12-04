@@ -69,11 +69,9 @@ pub(crate) async fn cluster_networking(state: ApiState) -> Result<Json<Networkin
     let info = state.cluster.info().await?;
     let bindings = state.cluster.peer_bindings().await?;
     let query = async {
-        let mut socket = capsid_p2p::connect_control(
-            &state.root.peer_directory(),
-            &capsid_p2p::LocalRequest::Inspect,
-        )
-        .await?;
+        let mut socket =
+            capsid_p2p::connect_control(&state.root.peer(), &capsid_p2p::LocalRequest::Inspect)
+                .await?;
         capsid_p2p::receive_local::<capsid_p2p::LocalReply>(&mut socket).await
     };
     let runtime = if info.libp2p.is_some() {

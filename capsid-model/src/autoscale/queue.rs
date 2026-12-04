@@ -1,14 +1,16 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use crate::{RequestId, publication::PublicationTarget, time::BootTime};
+use crate::{
+    ObserverId, ReporterEpoch, ReporterId, RequestId, publication::PublicationTarget,
+    time::BootTime,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Authority {
-    pub reporter: Uuid,
+    pub reporter: ReporterId,
 
-    pub epoch: Uuid,
+    pub epoch: ReporterEpoch,
 
     pub policy_generation: u64,
 }
@@ -44,7 +46,7 @@ pub struct Observation {
 
     pub received_at: BootTime,
 
-    pub observer: Uuid,
+    pub observer: ObserverId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,13 +109,13 @@ pub struct Mutation {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Register {
-        reporter: Uuid,
+        reporter: ReporterId,
     },
 
     Replace {
         expected: Authority,
 
-        reporter: Uuid,
+        reporter: ReporterId,
     },
 
     Revoke {

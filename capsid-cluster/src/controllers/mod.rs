@@ -14,7 +14,7 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, has_local_instances};
+use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
@@ -89,8 +89,7 @@ pub fn join(
     }
 
     // Another leader could not reach instances on this controller's host.
-    let state = ReplicatedConnection::open_controller(authority)?;
-    if has_local_instances(&state)? {
+    if ControllerStore::open(authority)?.has_local_instances()? {
         return Err(Error::invalid(
             "remove local instances before adding a controller; run them on enrolled workers",
         ));
@@ -112,7 +111,7 @@ pub fn join(
     joined.endpoint = Endpoint::try_from(request.address)?;
     Ok(JoinReply {
         member,
-        epoch: registry.connection.epoch()?.to_string(),
+        epoch: registry.connection.epoch().to_string(),
         identity: joined,
     })
 }
@@ -164,7 +163,7 @@ async fn join_cluster(
         return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    capsid_host::private_directory(&root.cluster_directory())?;
+    capsid_host::private_directory(&root.cluster())?;
     prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
     capsid_host::atomic_json(&root.cluster_identity(), &reply.identity)?;
     Ok(reply.member)

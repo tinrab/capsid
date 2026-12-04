@@ -20,7 +20,7 @@ struct Check<'a> {
     findings: Vec<Diagnostic>,
 }
 
-pub(crate) fn has_blank_line(context: &Context<'_>, start: usize, end: usize) -> bool {
+fn has_blank_line(context: &Context<'_>, start: usize, end: usize) -> bool {
     let mut offset = start;
     for (index, line) in context.source[start..end].split_inclusive('\n').enumerate() {
         let line_end = offset + line.len();

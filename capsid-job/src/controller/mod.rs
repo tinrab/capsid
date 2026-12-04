@@ -142,7 +142,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
         return Ok(());
     };
     let store = &mut *context.store;
-    let run = store.find_job_run(&workload.id.to_string(), id)?;
+    let run = store.find_job_run(workload.id, id)?;
     if matches!(run.state, State::Finished { .. }) {
         return Ok(());
     }

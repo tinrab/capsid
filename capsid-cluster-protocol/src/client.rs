@@ -223,7 +223,7 @@ async fn request_once(
             }
 
             if status != StatusCode::OK {
-                return Err(Error::response(status.as_u16(), &bytes));
+                return Err(Error::response(status, &bytes));
             }
             Ok(bytes.to_vec())
         };

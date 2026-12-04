@@ -1,3 +1,4 @@
+use capsid_database::{Result, target::Target};
 use capsid_model::{
     DesiredState, OperationKind, RequestId, WorkloadId,
     workload::{Lifecycle, State, Workload},
@@ -5,17 +6,21 @@ use capsid_model::{
 
 use crate::{
     controller::{
-        autoscale, find_intent, job_groups, jobs, save_intent,
-        workloads::{
-            ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id,
-            receipts, save,
-        },
+        ControllerStore, autoscale,
+        instances::{get_intent, update_intent},
+        job_groups, jobs,
+        workloads::{Request, cleanup_request, created, find, find_by_id, update_workload},
     },
-    receipts::RequestKind,
+    receipts::{self, RequestKind},
 };
 
 impl ControllerStore {
-    pub fn remove_workload(&mut self, target: &str, id: RequestId) -> Result<Workload, StoreError> {
+    pub fn remove_workload(
+        &mut self,
+        target: impl Into<Target<WorkloadId>>,
+        id: RequestId,
+    ) -> Result<Workload> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -26,7 +31,7 @@ impl ControllerStore {
                 Request::Remove {
                     target: original,
                     workload,
-                } if target == original || target == workload.to_string() => Some(workload),
+                } if target.matches(&workload, &original) => Some(workload),
                 _ => None,
             },
         )?;
@@ -34,7 +39,7 @@ impl ControllerStore {
             return find_by_id(&tx, workload);
         }
 
-        let mut workload = find(&tx, self.scope, target)?;
+        let mut workload = find(&tx, self.scope, &target)?;
         job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
             jobs::deleting(&tx, &workload)?;
@@ -50,7 +55,7 @@ impl ControllerStore {
                 }
             }
 
-            save(&tx, &workload)?;
+            update_workload(&tx, &workload)?;
         }
 
         for replica in &workload.replicas {
@@ -68,11 +73,11 @@ impl ControllerStore {
                 {
                     cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
-                if let Some(mut intent) = find_intent(&tx, request)?
+                if let Some(mut intent) = get_intent(&tx, request)?
                     && matches!(intent.state, capsid_model::run::State::Pending { .. })
                 {
                     intent.state = capsid_model::run::State::Cancelled;
-                    save_intent(&tx, &intent)?;
+                    update_intent(&tx, &intent)?;
                 }
             }
         }
@@ -83,7 +88,7 @@ impl ControllerStore {
             RequestKind::Workload,
             id,
             &Request::Remove {
-                target: target.to_owned(),
+                target: target.to_string(),
                 workload: workload.id,
             },
         )?;
@@ -91,7 +96,7 @@ impl ControllerStore {
         Ok(workload)
     }
 
-    pub fn finish_workload_removal(&mut self, id: WorkloadId) -> Result<(), StoreError> {
+    pub fn finish_workload_removal(&mut self, id: WorkloadId) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Deleting
@@ -102,7 +107,7 @@ impl ControllerStore {
         {
             jobs::removed(&tx, &workload)?;
             workload.state = Lifecycle::Removed;
-            save(&tx, &workload)?;
+            update_workload(&tx, &workload)?;
         }
 
         tx.commit()?;

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use capsid_database::records;
+use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
     DesiredState, Instance, NodeId, Validate, VolumeId,
     cluster::WorkerSession,
@@ -12,7 +12,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{StoreError, Transactions, WorkerJournal, agent, node};
+use crate::{WorkerJournal, agent, node};
 
 const UPSERT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)
@@ -20,13 +20,21 @@ const UPSERT_WORKER_VOLUME: &str = "
 
 const WORKER_VOLUME: &str = "SELECT record FROM worker_volumes WHERE id = ?1";
 
-pub fn check(connection: &Connection) -> Result<(), StoreError> {
+const WORKER_VOLUMES: &str = "SELECT record FROM worker_volumes ORDER BY id";
+
+const UPDATE_WORKER_VOLUME: &str = "UPDATE worker_volumes SET record = ?1 WHERE id = ?2";
+
+const HEAD: &str = "SELECT record FROM volume_head WHERE id = 1";
+
+const SET_HEAD: &str = "UPDATE volume_head SET record = ?1 WHERE id = 1";
+
+pub(crate) fn check(connection: &Connection) -> Result<()> {
     let tx = connection.snapshot()?;
     let rows = worker_volumes(&tx)?;
     if let Some(snapshot) = head(&tx)? {
         protocol::digest(&snapshot)?;
-        if node::read_identity(&tx)? != snapshot.node
-            || node::read_cluster(&tx)?.map(|c| c.0) != Some(snapshot.cluster)
+        if node::find_identity(&tx)? != snapshot.node
+            || node::get_cluster(&tx)?.map(|(cluster, _)| cluster) != Some(snapshot.cluster)
         {
             return Err(StoreError::conflict(
                 "worker volume catalogue has another enrolled identity",
@@ -51,11 +59,11 @@ pub fn check(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub fn check_worker_mounts(
+pub(crate) fn check_worker_mounts(
     connection: &Connection,
     instance: &Instance,
     node: NodeId,
-) -> Result<(), StoreError> {
+) -> Result<()> {
     if instance.desired != DesiredState::Running || instance.spec.mounts.is_empty() {
         return Ok(());
     }
@@ -74,19 +82,12 @@ pub fn check_worker_mounts(
     Ok(())
 }
 
-fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>, StoreError> {
-    records::list(
-        connection,
-        "SELECT record FROM worker_volumes ORDER BY id",
-        [],
-    )
+fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
+    records::list(connection, WORKER_VOLUMES, [])
 }
 
-fn head(connection: &Connection) -> Result<Option<Snapshot>, StoreError> {
-    let head: Option<String> =
-        connection.query_row("SELECT record FROM volume_head WHERE id = 1", [], |row| {
-            row.get(0)
-        })?;
+fn head(connection: &Connection) -> Result<Option<Snapshot>> {
+    let head: Option<String> = connection.query_row(HEAD, [], |row| row.get(0))?;
     head.map(|head| records::decode(&head)).transpose()
 }
 
@@ -118,11 +119,7 @@ fn advances(old: &State, next: &State) -> bool {
 }
 
 impl WorkerJournal {
-    pub fn accept_volumes(
-        &mut self,
-        session: WorkerSession,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
+    pub fn accept_volumes(&mut self, session: WorkerSession, snapshot: &Snapshot) -> Result<()> {
         protocol::digest(snapshot)?;
         let tx = self.connection.write()?;
         agent::check_session(&tx, &session)?;
@@ -183,14 +180,11 @@ impl WorkerJournal {
             )?;
         }
 
-        tx.execute(
-            "UPDATE volume_head SET record = ?1 WHERE id = 1",
-            [records::encode(snapshot)?],
-        )?;
+        tx.execute(SET_HEAD, [records::encode(snapshot)?])?;
         Ok(tx.commit()?)
     }
 
-    pub fn volume_report(&self) -> Result<Report, StoreError> {
+    pub fn volume_report(&self) -> Result<Report> {
         Ok(Report {
             protocol: versions::CLUSTER_PROTOCOL,
             digest: head(&self.connection)?
@@ -200,12 +194,12 @@ impl WorkerJournal {
         })
     }
 
-    pub fn list_worker_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_worker_volumes(&self) -> Result<Vec<Volume>> {
         worker_volumes(&self.connection)
     }
 
     // Ready volumes the controllers asked this worker to upload for a move.
-    pub fn list_volume_exports(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_volume_exports(&self) -> Result<Vec<Volume>> {
         let Some(head) = head(&self.connection)? else {
             return Ok(Vec::new());
         };
@@ -227,7 +221,7 @@ impl WorkerJournal {
 
     // Ready volumes the controllers asked this worker to back up; each
     // names its pending backup.
-    pub fn list_volume_backups(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_volume_backups(&self) -> Result<Vec<Volume>> {
         let Some(head) = head(&self.connection)? else {
             return Ok(Vec::new());
         };
@@ -245,21 +239,16 @@ impl WorkerJournal {
     }
 
     // Volumes this worker creates by importing another worker's data.
-    pub fn list_volume_imports(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_volume_imports(&self) -> Result<Vec<Volume>> {
         Ok(worker_volumes(&self.connection)?
             .into_iter()
             .filter(|volume| volume.source.is_some() && volume.state == State::Creating)
             .collect())
     }
 
-    pub fn observe_worker_volume(
-        &mut self,
-        id: VolumeId,
-        state: State,
-    ) -> Result<bool, StoreError> {
+    pub fn observe_worker_volume(&mut self, id: VolumeId, state: State) -> Result<bool> {
         let tx = self.connection.write()?;
-        let record: String = tx.query_row(WORKER_VOLUME, [id], |row| row.get(0))?;
-        let mut value: Volume = records::decode(&record)?;
+        let mut value: Volume = records::find(&tx, WORKER_VOLUME, [id], Resource::Volume, id)?;
         if !matches!(
             (&value.state, &state),
             (State::Creating, State::Ready | State::Failed { .. })
@@ -269,10 +258,7 @@ impl WorkerJournal {
         }
 
         value.state = state;
-        tx.execute(
-            "UPDATE worker_volumes SET record = ?1 WHERE id = ?2",
-            params![records::encode(&value)?, id],
-        )?;
+        tx.execute(UPDATE_WORKER_VOLUME, params![records::encode(&value)?, id])?;
         tx.commit()?;
         Ok(true)
     }

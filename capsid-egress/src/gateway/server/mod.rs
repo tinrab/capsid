@@ -289,7 +289,7 @@ async fn monitor<A: Authority>(
         let renewing = deadline.saturating_duration_since(Instant::now()) < RENEW_MARGIN;
         let action = if renewing {
             Action::Renew {
-                request_id: RequestId::new(),
+                id: RequestId::new(),
             }
         } else {
             Action::Check

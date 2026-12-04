@@ -50,6 +50,10 @@ impl Error {
         Self::new(Category::NotFound, message)
     }
 
+    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(Category::Conflict, message)
+    }
+
     pub fn denied(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(Category::PermissionDenied, message)
     }
@@ -89,8 +93,7 @@ impl Error {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::Io(error) => Category::from_io_kind(error.kind()),
-            Self::Protocol(capsid_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) => Category::InvalidInput,
+            Self::Protocol(error) => Category::from_protocol(error),
             Self::Model(error) => error.category(),
         }
     }

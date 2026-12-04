@@ -14,4 +14,6 @@ pub use relay::{
     Activity, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_until_eof,
     relay_with_drain,
 };
-pub use socket::{bind_owned_socket, configure_socket, peer_closed};
+pub use socket::{
+    bind_owned_socket, bind_socket_for, bind_unserved_socket, configure_socket, peer_closed,
+};

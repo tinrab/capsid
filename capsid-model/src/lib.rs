@@ -26,6 +26,7 @@ pub mod publication;
 mod reference;
 pub mod relocation;
 pub mod restart;
+mod revision;
 pub mod run;
 mod runtime;
 mod secrets;
@@ -43,9 +44,10 @@ pub mod workspace;
 
 pub use capsid_protocol::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
-    InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
-    PreparationId, ProjectId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId,
-    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId,
+    OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch,
+    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TokenId, TransferId, VolumeId,
+    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};
@@ -67,12 +69,15 @@ pub use runtime::{
 };
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
 use serde::{Deserialize, Serialize};
-pub use spec::{
-    ChildBudget, InstanceSpec, Launch, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,
-    MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, NamedCreation, PullPolicy, RunSpec,
-    Source, validate_process_input,
-};
+pub use spec::{ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source};
 pub use valid::{Valid, Validate};
+
+pub const MIB: u64 = 1024 * 1024;
+
+// Bytes in `count` mebibytes, saturating at `u64::MAX`.
+pub fn mib(count: u64) -> u64 {
+    count.saturating_mul(MIB)
+}
 
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()

@@ -24,13 +24,15 @@ import traceback
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_arguments import suite_parser
+from acceptance_network import namespaced
+from acceptance_process import process, remember, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import enroll
 from guest_images import digest
-from smoke import prerequisites
+from host_prerequisites import block, prerequisites
 
-REPO = Path(__file__).resolve().parent.parent
 URLS = [
     "https://example.com",
     "https://www.wikipedia.org",
@@ -44,9 +46,7 @@ URLS = [
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--assets", type=Path, required=True)
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
@@ -83,7 +83,6 @@ def main():
         help="run as real root with the jailer; only the network is private",
     )
     parser.add_argument("--gvisor-runtime", default="runsc")
-    parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
@@ -91,19 +90,13 @@ def main():
     if args.jailed and os.geteuid() != 0:
         parser.error("--jailed needs real root, as in the test VM")
     if reason := prerequisites(not args.jailed):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     if shutil.which("slirp4netns") is None:
-        print("BLOCKED: missing slirp4netns; enter nix develop", file=sys.stderr)
-        return 77
+        return block("missing slirp4netns; enter nix develop")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    inside = subprocess.Popen(
+    argv, env = namespaced(
+        __file__,
         [
-            "unshare",
-            *([] if args.jailed else ["--user", "--map-root-user"]),
-            "--net",
-            sys.executable,
-            str(Path(__file__).resolve()),
             "--inside",
             "--capsid",
             str(args.capsid.resolve()),
@@ -131,8 +124,9 @@ def main():
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
-        env=dict(os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")),
+        map_root=not args.jailed,
     )
+    inside = subprocess.Popen(argv, env=env)
     # Give the namespace the host's internet through a user-mode network stack.
     time.sleep(1)
     slirp = subprocess.Popen(
@@ -155,13 +149,16 @@ def main():
 
 
 def swarm(args):
-    deadline = time.monotonic() + 30
-    while subprocess.run(
-        ["ip", "route", "get", "1.1.1.1"], capture_output=True
-    ).returncode:
-        if time.monotonic() > deadline:
-            raise TimeoutError("the namespace has no route to the internet")
-        time.sleep(0.2)
+    wait_until(
+        lambda: (
+            not subprocess.run(
+                ["ip", "route", "get", "1.1.1.1"], capture_output=True
+            ).returncode
+        ),
+        30,
+        0.2,
+        description="the namespace's route to the internet",
+    )
     Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
     root = Path(scratch.mkdtemp(prefix="capsid-swarm-", default_dir="/var/tmp"))
     docker = args.runtime == "docker"
@@ -197,31 +194,18 @@ def swarm(args):
         if pages > 1
         else URLS
     )
-    report = {
-        "result": "failed",
-        "urls": urls,
-        "workers": args.workers,
-        "execution": "enrolled" if args.enrolled else "local",
-        "runtime": args.runtime,
-        "isolation": args.isolation,
-        "leads": args.leads,
-        "timings": timings,
-        "capsid_sha256": digest(session.capsid),
-        "image_sha256": digest(args.image),
-    }
-
-    def remember():
-        for path in (execution / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except FileNotFoundError:
-                continue
-            for record in [value["supervisor"]] + (
-                [value["runtime"]["process"]]
-                if value.get("runtime", {}).get("kind") == "running"
-                else []
-            ):
-                identities[(record["pid"], record["start_ticks"])] = record
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        urls=urls,
+        workers=args.workers,
+        execution="enrolled" if args.enrolled else "local",
+        runtime=args.runtime,
+        isolation=args.isolation,
+        leads=args.leads,
+        timings=timings,
+        image_sha256=digest(args.image),
+    )
 
     def timed(name, action):
         started = time.monotonic()
@@ -332,7 +316,7 @@ def swarm(args):
                 "swarm",
                 lambda: session.json("deploy", definition, timeout=1000),
             )
-        remember()
+        remember(execution, identities, ("attempts",))
         report["run"] = run
         coordinator = session.json("workload", "inspect", "coordinator")
         report["coordinator_logs"] = session.command(
@@ -379,11 +363,10 @@ def swarm(args):
             worker.terminate()
             worker.wait(timeout=30)
         session.stop_daemon()
-        report["result"] = "pass" if clean else "failed"
+        if clean:
+            report.succeed(diagnostic=not args.jailed)
         report["state_root"] = None if clean else str(root)
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
         if clean:
             shutil.rmtree(root)
         else:
@@ -446,4 +429,4 @@ def kill_crawler(root, replica, docker):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

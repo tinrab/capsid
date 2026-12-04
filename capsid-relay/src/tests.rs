@@ -11,7 +11,7 @@ fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<(
     let (mut client, left) = UnixStream::pair()?;
     let (right, mut server) = UnixStream::pair()?;
     let (host_wire, guest_wire) = UnixStream::pair()?;
-    let stop = StopFlag::new();
+    let stop = StopFlag::default();
     let guest_stop = stop.clone();
     let host = thread::spawn(move || relay(socket(left), socket(host_wire), stop));
     let guest = thread::spawn(move || relay(socket(right), socket(guest_wire), guest_stop));
@@ -45,7 +45,7 @@ fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<(
 fn test_cancellation_interrupts_two_idle_directions() -> io::Result<()> {
     let (_client, left) = UnixStream::pair()?;
     let (right, _server) = UnixStream::pair()?;
-    let stop = StopFlag::new();
+    let stop = StopFlag::default();
     let flag = stop.clone();
     let worker = thread::spawn(move || relay(socket(left), socket(right), flag));
     thread::sleep(Duration::from_millis(50));

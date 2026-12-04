@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, io, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, error::Error as StdError, io};
 
 use capsid_protocol::ErrorReport;
 
@@ -25,18 +25,12 @@ pub enum Error {
     #[error("{0} service stopped unexpectedly")]
     Stopped(&'static str),
 
-    #[error("volume unmount at {}", target.display())]
-    Unmount {
-        target: PathBuf,
+    #[error("{message}")]
+    Context {
+        message: Cow<'static, str>,
 
-        source: nix::errno::Errno,
+        source: Box<dyn StdError + Send + Sync>,
     },
-
-    #[error("volume mounting failed")]
-    Mount(#[source] Arc<Error>),
-
-    #[error("exec launch failed")]
-    ExecLaunch(#[source] Box<Error>),
 
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -53,11 +47,17 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-pub const MAX_DIAGNOSTIC_CHARS: usize = 256;
+const MAX_DIAGNOSTIC_CHARS: usize = 256;
 
 impl Error {
-    pub fn diagnostic(&self) -> String {
-        diagnostic(self)
+    pub fn context(
+        message: impl Into<Cow<'static, str>>,
+        source: impl Into<Box<dyn StdError + Send + Sync>>,
+    ) -> Self {
+        Self::Context {
+            message: message.into(),
+            source: source.into(),
+        }
     }
 }
 

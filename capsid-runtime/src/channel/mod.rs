@@ -21,7 +21,7 @@ use socket2::{Domain, SockAddr, Socket, Type};
 pub use streams::{CopyOpening, attached};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory};
+use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory, firecracker::VSOCK_SOCKET};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -81,7 +81,7 @@ impl Channel {
 
     pub fn in_directory(directory: &Path) -> Self {
         Self::Vsock {
-            socket: directory.join("vsock.sock"),
+            socket: directory.join(VSOCK_SOCKET),
         }
     }
 

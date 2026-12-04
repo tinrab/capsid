@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use capsid_authority::commits::Commits;
+use capsid_authority::Commits;
 use capsid_model::ledger::{Page, Query};
 
 use super::*;

@@ -2,25 +2,22 @@ mod catalogue;
 mod claims;
 mod members;
 
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     PoolId, ProjectId, RequestId, TemplateId,
     pool::{self, Pool, State},
 };
-pub use claims::PoolAccess;
-pub(crate) use claims::access;
-pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{
-        ControllerStore, INSTANCE_BY_CREATION, Resource, StoreError, Target, find_instance,
-        find_intent,
-        receipts::{self, RequestKind},
-        records, templates,
-    },
     named::{self, Named},
+    receipts::{self, RequestKind},
 };
+
+pub use claims::PoolAccess;
+pub(crate) use claims::access;
+pub(crate) use members::launch_source;
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";
@@ -43,23 +40,27 @@ impl Named for Pool {
         "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-fn find_pool(connection: &Connection, id: PoolId) -> Result<Pool, StoreError> {
+fn find_pool(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
-fn save(connection: &Connection, record: &Pool) -> Result<(), StoreError> {
-    connection.execute(
-        "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1",
+const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
+
+fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_POOL,
         params![
             record.id,
             (record.state != State::Removed).then_some(&record.spec.name),
             records::encode(record)?
         ],
-    )?;
-    Ok(())
+        Resource::Pool,
+        record.id,
+    )
 }
 
-fn budget(connection: &Connection) -> Result<(), StoreError> {
+fn budget(connection: &Connection) -> Result<()> {
     let claims = records::count(connection, "SELECT COUNT(*) FROM pool_claims", [])?;
     if receipts::count(connection, RequestKind::Pool)? + claims >= u64::from(pool::MAX_REQUESTS) {
         return Err(StoreError::busy("pool receipt catalogue is full"));
@@ -72,7 +73,7 @@ fn previous(
     project: Option<ProjectId>,
     request: RequestId,
     input: &str,
-) -> Result<Option<Pool>, StoreError> {
+) -> Result<Option<Pool>> {
     let replayed = receipts::replay(
         connection,
         project,
@@ -99,7 +100,7 @@ fn previous(
 pub(crate) fn template_consumers(
     connection: &Connection,
     template: TemplateId,
-) -> Result<Vec<PoolId>, StoreError> {
+) -> Result<Vec<PoolId>> {
     records::values(connection, TEMPLATE_CONSUMERS, [template])
 }
 

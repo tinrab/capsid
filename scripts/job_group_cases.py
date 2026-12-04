@@ -1,16 +1,14 @@
 """Recovery, cancellation, retry, and replay cases for the real-VM group lab."""
 
-import json
 import sqlite3
 import time
 import uuid
 
 from acceptance_process import process, resources
-from cli_session import UnixHTTP
 
 
 def remove(lab, group):
-    lab.session.command("job-group", "rm", group, "--json")
+    lab.session.command("--json", "job-group", "rm", group)
     lab.wait(lambda: lab.inspect(group)["progress"] == "removed", timeout=120)
     assert all(
         not process(record)
@@ -21,11 +19,8 @@ def remove(lab, group):
 
 def replay_without_response(lab, path, body, committed):
     """Observe acceptance independently, then discard the unread HTTP reply."""
-    connection = UnixHTTP(lab.session.socket_path)
+    connection = lab.session.send(path, body)
     try:
-        connection.request(
-            "POST", path, json.dumps(body), {"Content-Type": "application/json"}
-        )
         lab.wait(committed)
     finally:
         connection.close()
@@ -69,7 +64,7 @@ def recovery_and_cancel(lab):
         assert uncertain["occupied"] == 4 and uncertain["queued"] == 8
         assert all(process(lab.monitor.seen[member["attempt"]]) for member in lost)
         lab.session.execute(
-            "job-group", "wait", group, "--timeout-seconds", 1, "--json", expected=125
+            "--json", "job-group", "wait", group, "--timeout-seconds", 1, expected=125
         )
         for member in healthy:
             lab.session.command(
@@ -144,7 +139,7 @@ def recovery_and_cancel(lab):
         assert lab.inspect(group)["group"]["state"] == "cancelling"
         assert all(process(lab.monitor.seen[member["attempt"]]) for member in lost)
         lab.session.command(
-            "job-group", "cancel", "recovery", "--request-id", cancel, "--json"
+            "--json", "job-group", "cancel", "recovery", "--request-id", cancel
         )
     lab.online()
     lab.wait(lambda: lab.inspect(group)["progress"] == "cancelled", timeout=120)
@@ -158,7 +153,7 @@ def recovery_and_cancel(lab):
         if member["workload"] in never_started
     )
     assert all(not process(lab.monitor.seen[member["attempt"]]) for member in lost)
-    lab.session.execute("job-group", "wait", group, "--json", expected=130)
+    lab.session.execute("--json", "job-group", "wait", group, expected=130)
     lab.checked(
         "cancellation_survives_controller_restart_and_waits_for_partitioned_live_vms"
     )
@@ -184,7 +179,7 @@ def recovery_and_cancel(lab):
         )
         assert receipt["group"]["id"] == group
     assert lab.inspect(replacement)["group"]["state"] == "active"
-    lab.session.command("job-group", "cancel", replacement, "--json")
+    lab.session.command("--json", "job-group", "cancel", replacement)
     lab.wait(lambda: lab.inspect(replacement)["progress"] == "cancelled")
     remove(lab, replacement)
     lab.report["recovery"] = {
@@ -256,7 +251,7 @@ def retries_and_timeouts(lab):
     member = next(row for row in timed["members"] if row["name"] == "timeout")
     assert member["run"]["state"]["result"]["kind"] == "timed_out"
     assert member["run"]["attempts"] == 1 and timed["occupied"] == 0
-    lab.session.execute("job-group", "wait", group, "--json", expected=1)
+    lab.session.execute("--json", "job-group", "wait", group, expected=1)
     lab.report["retry"] = timed
     remove(lab, group)
     lab.checked(
@@ -339,10 +334,10 @@ def repeated_batches(lab):
             None, f"standalone-{batch}", "echo standalone-success; sleep 1"
         )
         lab.session.command(
-            "workload", "wait", standalone["workload"]["id"], "--json", timeout=120
+            "--json", "workload", "wait", standalone["workload"]["id"], timeout=120
         )
         lab.session.command(
-            "workload", "rm", standalone["workload"]["id"], "--json", timeout=120
+            "--json", "workload", "rm", standalone["workload"]["id"], timeout=120
         )
         for group in groups:
             lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=120)
@@ -375,7 +370,7 @@ def repeated_batches(lab):
         )
     lab.report["repeated_batches"] = samples
     deltas = []
-    for previous, current in zip(samples, samples[1:]):
+    for previous, current in zip(samples, samples[1:], strict=False):
         for name, before, after in [
             ("controller", previous["controller"], current["controller"]),
             *[
@@ -455,7 +450,7 @@ def receipt_limits(lab):
     for _ in range(32):
         request = str(uuid.uuid4())
         lab.session.command(
-            "workload", "rm", member["workload"], "--request-id", request, "--json"
+            "--json", "workload", "rm", member["workload"], "--request-id", request
         )
         removals.append(request)
     rejected = lab.session.execute(
@@ -468,7 +463,7 @@ def receipt_limits(lab):
     )
     assert "receipt history is full" in rejected.stderr
     lab.session.command(
-        "workload", "rm", member["workload"], "--request-id", removals[0], "--json"
+        "--json", "workload", "rm", member["workload"], "--request-id", removals[0]
     )
     remove(lab, group)
     with sqlite3.connect(

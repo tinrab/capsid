@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from acceptance_process import process as process_alive
+from acceptance_process import remember
 from cli_session import CliSession
 from cluster_fixture import enroll
 
@@ -83,19 +84,6 @@ def run(root, report, image, assets, enrolled):
     def command(*args, timeout=60):
         return session.json(*args, timeout=timeout)
 
-    def remember():
-        for path in (execution / "attempts").glob("*/status.json"):
-            try:
-                value = json.loads(path.read_bytes())
-            except (FileNotFoundError, json.JSONDecodeError):
-                continue
-            for record in [value["supervisor"]] + (
-                [value["runtime"]["process"]]
-                if value.get("runtime", {}).get("kind") == "running"
-                else []
-            ):
-                identities[(record["pid"], record["start_ticks"])] = record
-
     def publish(name, definition):
         path = root / f"{name}.json"
         path.write_text(json.dumps(definition))
@@ -112,21 +100,8 @@ def run(root, report, image, assets, enrolled):
                 dns_upstream="1.2.3.53",
                 capability="restricted_egress",
             )
-        secret = subprocess.run(
-            [
-                session.capsid,
-                "--socket",
-                session.socket_path,
-                "secret",
-                "put",
-                "model-key",
-                "--json",
-            ],
-            input=token,
-            capture_output=True,
-            check=True,
-            timeout=10,
-            env=session.environment,
+        secret = session.json(
+            "secret", "put", "model-key", input=token.decode(), timeout=10
         )
         limits = {
             "concurrent": 4,
@@ -143,7 +118,7 @@ def run(root, report, image, assets, enrolled):
                     "upstream": {"host": "page.fixture.test", "port": 443},
                     "methods": ["POST"],
                     "paths": ["/v1/messages"],
-                    "secret": json.loads(secret.stdout)["reference"],
+                    "secret": secret["reference"],
                     "credential_header": "authorization",
                     "credential_prefix": "Bearer ",
                     # The SDK's API version must reach the upstream.
@@ -209,7 +184,7 @@ def run(root, report, image, assets, enrolled):
         run = {"job_submission": session.wait(finished, 400)}
         seconds = round(time.monotonic() - started, 2)
         assert len(attempts) >= 2, attempts
-        remember()
+        remember(execution, identities, ("attempts",))
         instance = command("workload", "inspect", "planner")["instance"]
         output = session.command("logs", instance["id"])
         assert run["job_submission"]["state"]["result"]["outcome"] == {
@@ -274,7 +249,7 @@ def run(root, report, image, assets, enrolled):
             ],
         }
     finally:
-        remember()
+        remember(execution, identities, ("attempts",))
         if worker is not None:
             worker.terminate()
             worker.wait(timeout=30)

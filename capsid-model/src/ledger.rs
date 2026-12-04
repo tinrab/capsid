@@ -2,11 +2,11 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, LedgerId, Name, RequestId, Validate,
+    AttemptId, InstanceId, LeaseToken, LedgerId, Name, RequestId, Validate,
     error::{Error, Result},
+    time::UnixMillis,
 };
 
 pub const MAX_BINDINGS: usize = 16;
@@ -294,17 +294,13 @@ impl SnapshotRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct LeaseToken(pub Uuid);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
     pub holder: Writer,
 
     pub token: LeaseToken,
 
-    pub expires_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

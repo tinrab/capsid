@@ -22,7 +22,7 @@ impl Server {
     where
         H: Fn(Handshake, StopFlag) -> Result<()> + Send + Sync + 'static,
     {
-        let stop = StopFlag::new();
+        let stop = StopFlag::default();
         let stopping = stop.clone();
         let handler = Arc::new(handler);
         let worker = thread::Builder::new()

@@ -38,7 +38,7 @@ fn job_submission(
 ) -> Result<Option<Run>> {
     Ok(store
         .get_job_submission(request)?
-        .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
+        .map(|id| store.find_job_run(inspection.workload.id, id))
         .transpose()?)
 }
 

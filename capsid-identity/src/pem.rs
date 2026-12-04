@@ -9,7 +9,7 @@ pub fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     Ok(CertificateDer::pem_slice_iter(pem.as_bytes()).collect::<Result<Vec<_>, _>>()?)
 }
 
-pub fn roots(pem: &str) -> Result<RootCertStore> {
+pub(crate) fn roots(pem: &str) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for certificate in certificates(pem)? {
         roots.add(certificate)?;
@@ -17,6 +17,6 @@ pub fn roots(pem: &str) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-pub fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
+pub(crate) fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
     Ok(PrivateKeyDer::from_pem_slice(pem.as_bytes())?)
 }

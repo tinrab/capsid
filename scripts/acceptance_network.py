@@ -2,11 +2,38 @@
 
 import http.server
 import json
+import os
 import select
 import socket
 import struct
 import subprocess
 import sys
+from pathlib import Path
+
+# The namespace a suite re-executed itself from, so the inner run can tell it is
+# inside a disposable namespace and compare against the original.
+HOST_NETNS = "CAPSID_HOST_NETNS"
+POSTGRES = "sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
+
+
+def host_namespace():
+    return os.environ.get(HOST_NETNS)
+
+
+def namespaced(script, arguments, *, map_root=True):
+    """The argv and environment that re-run `script` in a new network namespace.
+
+    Without `map_root`, the caller is real root and keeps its user namespace.
+    """
+    argv = [
+        "unshare",
+        *(["--user", "--map-root-user"] if map_root else []),
+        "--net",
+        sys.executable,
+        str(Path(script).resolve()),
+        *map(str, arguments),
+    ]
+    return argv, {**os.environ, HOST_NETNS: os.readlink("/proc/self/ns/net")}
 
 
 def command(*args, input=None):

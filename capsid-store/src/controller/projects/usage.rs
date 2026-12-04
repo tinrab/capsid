@@ -1,4 +1,4 @@
-use capsid_database::{StoreError, records};
+use capsid_database::{Result, records};
 use capsid_model::{
     Instance, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
@@ -11,10 +11,8 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::controller::{
-    projects::{
-        ControllerStore,
-        quota::{self, MIB},
-    },
+    ControllerStore,
+    projects::quota::{self, MIB},
     workloads::revision,
 };
 
@@ -52,7 +50,7 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     }
 }
 
-pub(crate) fn usage(connection: &Connection, project: ProjectId) -> Result<Usage, StoreError> {
+pub(crate) fn usage(connection: &Connection, project: ProjectId) -> Result<Usage> {
     usage_except(connection, project, None)
 }
 
@@ -61,7 +59,7 @@ pub(crate) fn usage_except(
     connection: &Connection,
     project: ProjectId,
     launch: Option<RequestId>,
-) -> Result<Usage, StoreError> {
+) -> Result<Usage> {
     let mut usage = Usage::default();
     for instance in records::list::<Instance>(connection, INSTANCES, [project])? {
         instance_usage(&mut usage, &instance);
@@ -126,7 +124,7 @@ pub(crate) fn usage_except(
 }
 
 impl ControllerStore {
-    pub fn project_usage(&self, project: ProjectId) -> Result<Usage, StoreError> {
+    pub fn project_usage(&self, project: ProjectId) -> Result<Usage> {
         usage(&self.connection, project)
     }
 }

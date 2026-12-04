@@ -279,9 +279,7 @@ impl Controller {
                 request.runtime,
             ))?
             .as_bytes(),
-        )
-        .hex()
-        .to_owned();
+        );
         let reusable = self.reusable(&cache_key)?;
         let created = reusable.is_none();
         let job = reusable.unwrap_or_else(|| Preparation {
@@ -338,7 +336,7 @@ impl Controller {
         self.get(id).map(Some)
     }
 
-    fn reusable(&self, cache_key: &str) -> Result<Option<Preparation>> {
+    fn reusable(&self, cache_key: &ContentDigest) -> Result<Option<Preparation>> {
         Ok(self.catalog.reusable(cache_key)?)
     }
 
@@ -524,7 +522,7 @@ impl Controller {
         for job in &mut jobs {
             if ids.contains(&job.id) {
                 job.availability = Availability::Evicted;
-                transaction.put_preparation(job.id, job)?;
+                transaction.update_preparation(job.id, job)?;
                 transaction.remove_names(job.id)?;
             }
         }
@@ -705,7 +703,7 @@ impl Controller {
     }
 
     fn save(&self, job: &Preparation) -> Result<()> {
-        Ok(self.catalog.put_preparation(job.id, job)?)
+        Ok(self.catalog.update_preparation(job.id, job)?)
     }
 
     fn launch(&mut self, job: &Preparation) -> Result<()> {

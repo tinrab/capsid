@@ -2,16 +2,19 @@ use std::{
     collections::BTreeMap,
     ffi::c_int,
     fs,
-    os::{fd::AsRawFd, unix::fs::FileTypeExt},
-    path::PathBuf,
+    os::unix::fs::FileTypeExt,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, files, poll_until};
 use capsid_protocol::volume::{Mount, validate_mounts};
-use nix::mount::{MntFlags, MsFlags, mount, umount2};
+use nix::{
+    errno::Errno,
+    mount::{MntFlags, MsFlags, mount, umount2},
+};
 use rustix::{
     fs::{Mode, OFlags},
     ioctl::{Opcode, Updater, ioctl, opcode},
@@ -47,17 +50,8 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
     for binding in &bindings {
         let mut directory = root.try_clone()?;
         for component in binding.target.trim_start_matches('/').split('/') {
-            match rustix::fs::mkdirat(&directory, component, Mode::from_raw_mode(0o755)) {
-                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                Err(error) => return Err(error.into()),
-            }
-
-            directory = rustix::fs::openat(
-                &directory,
-                component,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                Mode::empty(),
-            )?;
+            files::ensure_directory_at(&directory, component, 0o755)?;
+            directory = files::directory_at(&directory, component)?;
         }
 
         targets.push(directory);
@@ -77,7 +71,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
                 flags |= MsFlags::MS_RDONLY;
             }
 
-            let pinned = PathBuf::from(format!("/proc/self/fd/{}", target.as_raw_fd()));
+            let pinned = files::fd_path(target);
             mount(
                 Some(device.as_str()),
                 &pinned,
@@ -189,24 +183,23 @@ impl Mounted {
         }
 
         while let Some(root) = self.roots.pop() {
-            let target = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))?;
+            let target = fs::read_link(files::fd_path(&root))?;
             drop(root);
-            let deadline = Instant::now() + UNMOUNT_TIMEOUT;
-            loop {
+            let unmounted = poll_until(UNMOUNT_TIMEOUT, UNMOUNT_RETRY, || {
                 match umount2(&target, MntFlags::empty()) {
-                    Ok(()) => break,
-                    Err(nix::errno::Errno::EBUSY) if Instant::now() < deadline => {
-                        thread::sleep(UNMOUNT_RETRY)
-                    }
-                    Err(error) => {
-                        return Err(Error::Unmount {
-                            target,
-                            source: error,
-                        });
-                    }
+                    Ok(()) => Ok(Some(())),
+                    Err(Errno::EBUSY) => Ok(None),
+                    Err(error) => Err(unmount_failure(&target, error)),
                 }
+            })?;
+            if unmounted.is_none() {
+                return Err(unmount_failure(&target, Errno::EBUSY));
             }
         }
         Ok(())
     }
+}
+
+fn unmount_failure(target: &Path, error: Errno) -> Error {
+    Error::context(format!("volume unmount at {}", target.display()), error)
 }

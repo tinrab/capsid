@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 """Qualify CLI-owned workspace grants, data routes, and mounts in three real VMs."""
 
-import argparse
+import contextlib
 import json
 import os
 import shutil
 import socket
 import struct
 import subprocess
-import sys
 import threading
-import time
 import traceback
 import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_process import process, resources, terminate_owned
+from acceptance_arguments import WORKSPACE, suite_parser
+from acceptance_process import process, resources, terminate_owned, wait_until
+from acceptance_report import Report
 from cli_session import CliSession
 from guest_images import digest
+from host_prerequisites import block, prerequisites
 from node_observer import NodeObserver
-from smoke import prerequisites
-from test_workspace_service import VERSION, constant
-
-REPO = Path(__file__).resolve().parent.parent
+from workspace_guest import VERSION, constant
 
 
 class Budget:
@@ -119,11 +117,7 @@ class Budget:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
-    parser.add_argument("--prepared", type=Path, required=True)
-    parser.add_argument("--report-dir", type=Path, required=True)
-    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser = suite_parser(__doc__, "capsid", "diagnostic-unjailed", prepared=WORKSPACE)
     parser.add_argument(
         "--fault-cases",
         action="store_true",
@@ -133,8 +127,7 @@ def main():
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
     if reason := prerequisites(True):
-        print(f"BLOCKED: {reason}", file=sys.stderr)
-        return 77
+        return block(reason)
     guest_assets = args.prepared.parent / "workspace-builder.json"
     job_layout = args.prepared.parent / "application.oci.tar"
     if not guest_assets.is_file() or not job_layout.is_file():
@@ -149,25 +142,20 @@ def main():
     )
     observer = NodeObserver(session)
     budget = Budget([observer], root, args.report_dir)
-    report = {
-        "result": "failed",
-        "scope": "CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
-        "capsid_sha256": digest(session.capsid),
-        "prepared_sha256": digest(args.prepared),
-        "driver_sha256": digest(Path(__file__)),
-        "guest_assets_sha256": digest(guest_assets),
-        "job_layout_sha256": digest(job_layout),
-        "checks": [],
-        "cleanup_errors": [],
-        "forced_cleanup": [],
-        "vm_limit": 3,
-        "configured_guest_memory_mib": 1024,
-        "fault_cases": args.fault_cases,
-    }
-
-    def checked(message):
-        report["checks"].append(message)
-        print(f"PASS: {message}", flush=True)
+    report = Report(
+        args.report_dir,
+        capsid=session.capsid,
+        scope="CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
+        prepared_sha256=digest(args.prepared),
+        guest_assets_sha256=digest(guest_assets),
+        job_layout_sha256=digest(job_layout),
+        cleanup_errors=[],
+        forced_cleanup=[],
+        vm_limit=3,
+        configured_guest_memory_mib=1024,
+        fault_cases=args.fault_cases,
+    )
+    checked = report.checked
 
     def execute(name, *argv, success=True):
         return session.command("exec", name, "--", *argv, expected=0 if success else 1)
@@ -638,7 +626,7 @@ def main():
         checked(
             "child removal retains files until explicit workspace deletion releases storage references"
         )
-        report["result"] = "pass"
+        report.succeed()
     except BaseException as error:
         report["error"] = repr(error)
         report["traceback"] = traceback.format_exc()
@@ -653,12 +641,16 @@ def main():
             session.stop_daemon()
         except BaseException as error:
             report["cleanup_errors"].append(repr(error))
-        deadline = time.monotonic() + 15
-        while (
-            any(process(item) for item in list(observer.identities.values()))
-            and time.monotonic() < deadline
-        ):
-            threading.Event().wait(0.05)
+        # Give owned processes a bounded chance to exit before forced cleanup.
+        with contextlib.suppress(TimeoutError):
+            wait_until(
+                lambda: (
+                    not any(
+                        process(item) for item in list(observer.identities.values())
+                    )
+                ),
+                15,
+            )
         try:
             report["process_identities"] = observer.stop()
         except BaseException as error:
@@ -681,16 +673,14 @@ def main():
             or report.get("live_processes")
             or report["resources"]["errors"]
         ):
-            report["result"] = "failed"
+            report.fail()
         report["state_root"] = str(root)
-        if report["result"] == "pass":
+        if report.passed:
             shutil.rmtree(root)
             report["state_root"] = None
-        (args.report_dir / "report.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
+        report.save()
     print(json.dumps(report, indent=2))
-    return 0 if report["result"] == "pass" else 1
+    return 0 if report.passed else 1
 
 
 if __name__ == "__main__":

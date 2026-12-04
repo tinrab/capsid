@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak, mpsc};
 
-use capsid_authority::commits::Commits;
+use capsid_authority::Commits;
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, access::Principal};
 use tokio::sync::oneshot;

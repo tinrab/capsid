@@ -1,3 +1,4 @@
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     RequestId, WorkloadId,
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
@@ -6,10 +7,9 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, StoreError,
+use crate::{
+    controller::{ControllerStore, autoscale_queue, workloads},
     receipts::{self, RequestKind},
-    records, workloads,
 };
 
 const PUT: &str = "
@@ -22,7 +22,7 @@ const ACTIVE: &str = "
     WHERE w.state = 'active'
     ORDER BY p.workload";
 
-pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {
+pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Control>> {
     records::get(
         connection,
         "SELECT record FROM autoscale_policies WHERE workload = ?1",
@@ -30,12 +30,12 @@ pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Cont
     )
 }
 
-pub(crate) fn put(connection: &Connection, control: &Control) -> Result<(), StoreError> {
+pub(crate) fn put(connection: &Connection, control: &Control) -> Result<()> {
     connection.execute(PUT, params![control.workload, records::encode(control)?])?;
     Ok(())
 }
 
-fn increment(value: u64) -> Result<u64, StoreError> {
+fn increment(value: u64) -> Result<u64> {
     value
         .checked_add(1)
         .ok_or_else(|| StoreError::conflict("autoscale generation exhausted"))
@@ -46,7 +46,7 @@ pub(crate) fn configured_count(
     workload: &Workload,
     policy: Option<&Policy>,
     initial: u16,
-) -> Result<u16, StoreError> {
+) -> Result<u16> {
     Ok(
         if let Some(current) = get(connection, workload.id)?
             && Some(&current.policy) == policy
@@ -63,11 +63,11 @@ pub(crate) fn configure(
     connection: &Connection,
     workload: &Workload,
     policy: Option<&Policy>,
-) -> Result<bool, StoreError> {
+) -> Result<bool> {
     let old = get(connection, workload.id)?;
     let Some(policy) = policy else {
         if old.is_some() {
-            super::autoscale_queue::supersede(connection, workload.id, "policy removed")?;
+            autoscale_queue::supersede(connection, workload.id, "policy removed")?;
             connection.execute(
                 "DELETE FROM autoscale_policies WHERE workload = ?1",
                 [workload.id],
@@ -90,7 +90,7 @@ pub(crate) fn configure(
         return Ok(false);
     }
 
-    super::autoscale_queue::supersede(connection, workload.id, "policy replaced")?;
+    autoscale_queue::supersede(connection, workload.id, "policy replaced")?;
     let mode = old.as_ref().map_or(Mode::Active, |old| old.mode.clone());
     let progress = if matches!(mode, Mode::Paused { .. }) {
         Progress::Paused
@@ -118,12 +118,8 @@ pub(crate) fn configure(
     Ok(true)
 }
 
-pub(crate) fn pause(
-    connection: &Connection,
-    id: WorkloadId,
-    reason: &str,
-) -> Result<(), StoreError> {
-    super::autoscale_queue::supersede(connection, id, reason)?;
+pub(crate) fn pause(connection: &Connection, id: WorkloadId, reason: &str) -> Result<()> {
+    autoscale_queue::supersede(connection, id, reason)?;
     if let Some(mut control) = get(connection, id)? {
         control.generation = increment(control.generation)?;
         control.mode = Mode::Paused {
@@ -137,19 +133,20 @@ pub(crate) fn pause(
 }
 
 impl ControllerStore {
-    pub fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
+    pub fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>> {
         get(&self.connection, workload)
     }
 
-    pub fn list_autoscale_controls(&self) -> Result<Vec<Control>, StoreError> {
+    pub fn list_autoscale_controls(&self) -> Result<Vec<Control>> {
         records::list(&self.connection, ACTIVE, [])
     }
 
     pub fn put_autoscale(
         &mut self,
-        target: &str,
+        target: impl Into<Target<WorkloadId>>,
         mutation: &Mutation,
-    ) -> Result<Workload, StoreError> {
+    ) -> Result<Workload> {
+        let target = target.into();
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -161,9 +158,7 @@ impl ControllerStore {
                     target: original,
                     workload,
                     action,
-                } if mutation.action == action
-                    && (target == original || target == workload.to_string()) =>
-                {
+                } if mutation.action == action && target.matches(&workload, &original) => {
                     Some(workload)
                 }
                 _ => None,
@@ -173,7 +168,7 @@ impl ControllerStore {
             return workloads::find_by_id(&tx, workload);
         }
 
-        let workload = workloads::find(&tx, self.scope, target)?;
+        let workload = workloads::find(&tx, self.scope, &target)?;
         if workload.state != Lifecycle::Active {
             return Err(StoreError::conflict(
                 "autoscale ownership requires an active service",
@@ -213,7 +208,7 @@ impl ControllerStore {
             RequestKind::Workload,
             mutation.request_id,
             &workloads::Request::Autoscale {
-                target: target.into(),
+                target: target.to_string(),
                 workload: workload.id,
                 action: mutation.action,
             },
@@ -228,7 +223,7 @@ impl ControllerStore {
         mut next: Control,
         target: Option<u16>,
         now: &BootTime,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool> {
         let tx = self.connection.write()?;
         let Some(current) = get(&tx, next.workload)? else {
             return Ok(false);
@@ -280,7 +275,7 @@ impl ControllerStore {
             if target < workload.desired_replicas
                 && matches!(current.policy.source, Source::Queue { .. })
             {
-                super::autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
+                autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
             }
 
             workloads::scale_in_transaction(&tx, &mut workload, target)?;

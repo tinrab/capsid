@@ -1,4 +1,4 @@
-use capsid_database::target::Target;
+use capsid_database::{Result, StoreError, target::Target};
 use capsid_model::{
     JobGroupId, OperationKind, RequestId,
     job::{
@@ -12,19 +12,15 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        find_intent,
+        ControllerStore,
+        instances::{get_intent, request_in_transaction, update_intent},
         job_groups::{
-            ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt,
-            members, save, workloads,
+            Membership, Request, find, find_by_id, insert_receipt, members, update_group,
         },
-        jobs, request_in_transaction, save_intent,
+        jobs, workloads,
     },
     receipts::{self, RequestKind},
 };
-
-fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
-    target == accepted || target == group.to_string()
-}
 
 fn blocked_reason(
     group: &Group,
@@ -57,11 +53,7 @@ fn blocked_reason(
     })
 }
 
-fn inspect_member(
-    connection: &Connection,
-    group: &Group,
-    member: Membership,
-) -> Result<Member, StoreError> {
+fn inspect_member(connection: &Connection, group: &Group, member: Membership) -> Result<Member> {
     let workload = workloads::find_by_id(connection, member.workload)?;
     let run = jobs::find(
         connection,
@@ -134,10 +126,7 @@ fn progress(group: &Group, members: &[Member], occupied: usize) -> Progress {
 }
 
 impl ControllerStore {
-    pub fn inspect_job_group(
-        &self,
-        target: impl Into<Target<JobGroupId>>,
-    ) -> Result<Inspection, StoreError> {
+    pub fn inspect_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
         let group = find(&tx, self.scope, target)?;
         let values = members(&tx, Some(group.id))?
@@ -164,7 +153,12 @@ impl ControllerStore {
         })
     }
 
-    pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub fn cancel_job_group(
+        &mut self,
+        target: impl Into<Target<JobGroupId>>,
+        id: RequestId,
+    ) -> Result<Group> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(group) = receipts::replay(
             &tx,
@@ -175,21 +169,21 @@ impl ControllerStore {
                 Request::Cancel {
                     target: accepted,
                     group,
-                } if matches_target(target, &accepted, group) => Some(group),
+                } if target.matches(&group, &accepted) => Some(group),
                 _ => None,
             },
         )? {
             return find_by_id(&tx, group);
         }
 
-        let mut group = find(&tx, self.scope, target)?;
+        let mut group = find(&tx, self.scope, &target)?;
         if matches!(group.state, State::Removing | State::Removed) {
             return Err(StoreError::conflict("group removal is already in progress"));
         }
 
         if group.state == State::Active {
             group.state = State::Cancelling;
-            save(&tx, &group)?;
+            update_group(&tx, &group)?;
         }
 
         for member in members(&tx, Some(group.id))? {
@@ -222,11 +216,11 @@ impl ControllerStore {
                     Origin::Job { previous: None },
                 )?;
             } else {
-                if let Some(mut intent) = find_intent(&tx, replica.run_request)?
+                if let Some(mut intent) = get_intent(&tx, replica.run_request)?
                     && matches!(intent.state, capsid_model::run::State::Pending { .. })
                 {
                     intent.state = capsid_model::run::State::Cancelled;
-                    save_intent(&tx, &intent)?;
+                    update_intent(&tx, &intent)?;
                 }
 
                 for replica in &mut workload.replicas {
@@ -235,13 +229,13 @@ impl ControllerStore {
                     };
                 }
 
-                workloads::save(&tx, &workload)?;
+                workloads::update_workload(&tx, &workload)?;
                 run.state = JobState::Finished {
                     result: Outcome::Cancelled { attempt: None },
                 };
             }
 
-            jobs::save(&tx, &run)?;
+            jobs::update_run(&tx, &run)?;
         }
 
         insert_receipt(
@@ -249,7 +243,7 @@ impl ControllerStore {
             self.scope,
             id,
             &Request::Cancel {
-                target: target.into(),
+                target: target.to_string(),
                 group: group.id,
             },
         )?;
@@ -257,7 +251,12 @@ impl ControllerStore {
         Ok(group)
     }
 
-    pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub fn remove_job_group(
+        &mut self,
+        target: impl Into<Target<JobGroupId>>,
+        id: RequestId,
+    ) -> Result<Group> {
+        let target = target.into();
         let tx = self.connection.write()?;
         if let Some(group) = receipts::replay(
             &tx,
@@ -268,14 +267,14 @@ impl ControllerStore {
                 Request::Remove {
                     target: accepted,
                     group,
-                } if matches_target(target, &accepted, group) => Some(group),
+                } if target.matches(&group, &accepted) => Some(group),
                 _ => None,
             },
         )? {
             return find_by_id(&tx, group);
         }
 
-        let mut group = find(&tx, self.scope, target)?;
+        let mut group = find(&tx, self.scope, &target)?;
         for member in members(&tx, Some(group.id))? {
             let workload = workloads::find_by_id(&tx, member.workload)?;
             let run = jobs::find(
@@ -299,7 +298,7 @@ impl ControllerStore {
 
         if group.state != State::Removed {
             group.state = State::Removing;
-            save(&tx, &group)?;
+            update_group(&tx, &group)?;
         }
 
         insert_receipt(
@@ -307,7 +306,7 @@ impl ControllerStore {
             self.scope,
             id,
             &Request::Remove {
-                target: target.into(),
+                target: target.to_string(),
                 group: group.id,
             },
         )?;

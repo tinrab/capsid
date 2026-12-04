@@ -17,7 +17,7 @@ use capsid_host::{PreparationDir, StateLayout};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
-    logs::RetainedLog, time::BootId, versions,
+    logs::RetainedLog, mib, time::BootId, versions,
 };
 use capsid_protocol::{
     ContentDigest, ErrorReport,
@@ -313,7 +313,7 @@ fn stage_vm(
         disks.work_mib,
         None,
     )?;
-    disk::allocate(&vm.join("application.ext4"), disk::mib(disks.output_mib))?;
+    disk::allocate(&vm.join("application.ext4"), mib(disks.output_mib))?;
     for name in ["input.ext4", "work.ext4", "application.ext4"] {
         if config.mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&vm.join(name))?;
@@ -335,7 +335,7 @@ fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
             vm.join(name).display().to_string()
         }
     };
-    VmConfig::create(
+    VmConfig::new(
         path("vmlinux"),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),
         BUILDER_VCPUS,
@@ -443,7 +443,7 @@ fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<Image
         .filter_map(|line| serde_json::from_str::<FailureReport>(line).ok())
         .find(|report| {
             report.version == VERSION
-                && report.attempt == config.attempt.to_string()
+                && report.attempt == config.attempt
                 && report.failure.is_bounded()
         })
         .map(|report| report.failure)
@@ -480,7 +480,7 @@ fn builder_report(
     };
     let result: Report = serde_json::from_str(message)?;
     if result.resolution.version != VERSION
-        || result.resolution.attempt != config.attempt.to_string()
+        || result.resolution.attempt != config.attempt
         || result.preparer != PREPARER
     {
         return Err(Error::internal("builder result has a different identity"));
@@ -629,7 +629,7 @@ fn negotiate(
     // preparation's own deadline bounds it.
     stream.set_deadline(deadline);
     let resolution: Resolution = read_frame(&mut stream)?;
-    if resolution.version != VERSION || resolution.attempt != config.attempt.to_string() {
+    if resolution.version != VERSION || resolution.attempt != config.attempt {
         return Err(Error::internal(
             "builder resolution has the wrong version or attempt",
         ));
@@ -671,7 +671,7 @@ fn negotiate(
         &mut stream,
         &Decision {
             version: VERSION,
-            attempt: config.attempt.to_string(),
+            attempt: config.attempt,
             action: if cached.is_some() {
                 Action::Reuse
             } else {
@@ -785,10 +785,10 @@ fn format_disk(
     config: &Config,
     snapshot: &mut Snapshot,
     path: &Path,
-    mib: u64,
+    size_mib: u64,
     source: Option<&Path>,
 ) -> Result<()> {
-    disk::allocate(path, disk::mib(mib))?;
+    disk::allocate(path, mib(size_mib))?;
     let mut command = Ext4 {
         source,
         ..Ext4::root()

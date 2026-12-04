@@ -4,10 +4,8 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{
-    super::{context::Context, diagnostic::Diagnostic},
-    test_prefix::test_attribute,
-};
+use super::test_prefix::test_attribute;
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn vague(name: &str) -> bool {
     let Some(suffix) = name.strip_prefix("test_") else {

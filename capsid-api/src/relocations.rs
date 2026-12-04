@@ -5,10 +5,10 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    RelocationId,
     api::route,
     relocation::{MoveRequest, Relocation},
 };
-use uuid::Uuid;
 
 use super::{ApiState, control::relocations as control};
 
@@ -38,7 +38,10 @@ pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Relocation>>> {
     state.call(control::List).await.map(Json)
 }
 
-pub(crate) async fn inspect(state: ApiState, Path(id): Path<Uuid>) -> Result<Json<Relocation>> {
+pub(crate) async fn inspect(
+    state: ApiState,
+    Path(id): Path<RelocationId>,
+) -> Result<Json<Relocation>> {
     state.call(control::Get { id }).await.map(Json)
 }
 

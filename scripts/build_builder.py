@@ -27,11 +27,6 @@ TARGET = "x86_64-unknown-linux-musl"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/builder")
-    parser.add_argument(
-        "--unpacker-wrapper",
-        type=Path,
-        help="trusted development wrapper for umoci; the original binary is /sbin/umoci.real",
-    )
     args = parser.parse_args()
     keys = (
         "CAPSID_GUEST_KERNEL",
@@ -60,8 +55,6 @@ def main():
         disk_config=TRUSTED_DISK_CONFIG,
         formatter=trusted_formatter(),
     )
-    if args.unpacker_wrapper is not None:
-        sources["umoci_wrapper"] = args.unpacker_wrapper.resolve()
     fingerprint = {name: digest(path) for name, path in sources.items()}
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -100,10 +93,6 @@ def main():
         ]:
             shutil.copyfile(sources[key], tree / name)
             (tree / name).chmod(0o755)
-        if args.unpacker_wrapper is not None:
-            (tree / "sbin/umoci").rename(tree / "sbin/umoci.real")
-            shutil.copyfile(sources["umoci_wrapper"], tree / "sbin/umoci")
-            (tree / "sbin/umoci").chmod(0o755)
         (tree / "bin/sh").symlink_to("busybox")
         make_disk(staging / "builder.ext4", tree, size_mib=96)
         runtime = staging / "application-runtime"

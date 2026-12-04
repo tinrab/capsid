@@ -24,7 +24,7 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
     let current = UnixMillis::now();
     let first = enroll(&mut registry, Role::Worker, current)?;
     let second = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
+    let identity = PeerIdentity::create(&temporary.path().peer())?;
     let request = BindRequest::sign(&identity, &first.member, RequestId::new())?;
     assert!(
         registry
@@ -85,7 +85,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
     let mut registry = Registry::open(&controller, authority.clone())?;
     let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
+    let identity = PeerIdentity::create(&temporary.path().peer())?;
     let request = BindRequest::sign(&identity, &member.member, RequestId::new())?;
     registry.bind_peer(
         &member.member.certificate_sha256,

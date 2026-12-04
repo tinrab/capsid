@@ -245,7 +245,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         } => {
             let request = DrainRequest {
                 request_id: request.announce("node drain", json),
-                timeout_seconds,
+                timeout_ms: u64::from(timeout_seconds) * 1000,
             };
             return drain(client, node, request, detach, json).await;
         }

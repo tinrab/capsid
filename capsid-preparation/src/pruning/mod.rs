@@ -13,8 +13,8 @@ use capsid_attempt::SupervisorConfig;
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_image_catalog::prunes::PruneJournal;
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_image_catalog::PruneJournal;
 use capsid_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
 use capsid_protocol::{ContentDigest, read_bounded, reason};
 use capsid_runtime::docker;
@@ -96,7 +96,7 @@ struct Plan {
 struct Prepared {
     guard: CacheLock,
     // Retain the lock inodes until conversion records and data have been removed.
-    _conversions: Vec<File>,
+    _conversions: Vec<FileLock>,
     plan: Plan,
 }
 
@@ -413,7 +413,7 @@ fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
 }
 
 struct Claims {
-    locks: Vec<File>,
+    locks: Vec<FileLock>,
     owned: Vec<(String, Option<PreparedRecord>)>,
 }
 

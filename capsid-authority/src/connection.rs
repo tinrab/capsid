@@ -8,10 +8,9 @@ use std::{
     },
 };
 
-use capsid_database::{clock::Clock, schema};
+use capsid_database::{AuthorityEpoch, Result, StoreError, clock::Clock, schema};
 use capsid_model::LedgerId;
-use capsid_protocol::ErrorReport;
-use capsid_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
+use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
     hooks::{AuthAction, AuthContext, Authorization},
@@ -19,18 +18,18 @@ use rusqlite::{
 };
 
 use crate::{
-    Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
-    Replica, StoreError, commits::Commits, group::Proposal,
+    Authority, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica,
+    commits::Commits, group::Proposal,
 };
 
 pub struct ReplicatedConnection {
-    pub projection: Sqlite,
-    pub replica: Arc<Replica>,
+    pub(crate) projection: Sqlite,
+    pub(crate) replica: Arc<Replica>,
     database: &'static str,
     permit: Arc<AtomicBool>,
 }
 
-pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
+pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
     let exists: bool = projection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
         [HISTORY_TABLE],
@@ -51,8 +50,8 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, Sto
 }
 
 impl ReplicatedConnection {
-    pub fn epoch(&self) -> Result<AuthorityEpoch, StoreError> {
-        Ok(self.replica.epoch.clone())
+    pub fn epoch(&self) -> &AuthorityEpoch {
+        &self.replica.epoch
     }
 
     pub fn status(&self) -> ControllerStatus {
@@ -71,7 +70,7 @@ impl ReplicatedConnection {
         }
     }
 
-    pub fn open(authority: &Authority) -> Result<Self, StoreError> {
+    pub fn open_controller(authority: &Authority) -> Result<Self> {
         let mut connection = Self::open_named(authority, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.replica.epoch.to_string();
@@ -110,21 +109,16 @@ impl ReplicatedConnection {
         Authority(Arc::clone(&self.replica))
     }
 
-    fn change(&self, change: ChangeMembers<NodeId, BasicNode>) -> Result<(), StoreError> {
+    fn change(&self, change: ChangeMembers<MemberId, BasicNode>) -> Result<()> {
         let raft = self.replica.group.raft.clone();
         self.replica
             .group
             .run(async move { raft.change_membership(change, true).await })?
-            .map(|_| ())
-            .map_err(|error| {
-                StoreError::authority(format!(
-                    "controller membership change failed: {}",
-                    error.report()
-                ))
-            })
+            .map_err(capsid_raft::Error::from)?;
+        Ok(())
     }
 
-    pub fn set_address(&self, address: &str) -> Result<(), StoreError> {
+    pub fn set_address(&self, address: &str) -> Result<()> {
         let current = self
             .replica
             .group
@@ -144,20 +138,20 @@ impl ReplicatedConnection {
         )])))
     }
 
-    pub fn add_learner(&self, member: NodeId, address: &str) -> Result<(), StoreError> {
+    pub fn add_learner(&self, member: MemberId, address: &str) -> Result<()> {
         self.change(ChangeMembers::AddNodes(BTreeMap::from([(
             member,
             BasicNode::new(address),
         )])))
     }
 
-    pub fn promote_caught_up(&self) -> Result<Vec<NodeId>, StoreError> {
+    pub fn promote_caught_up(&self) -> Result<Vec<MemberId>> {
         let metrics = self.replica.group.raft.metrics().borrow().clone();
         let Some(replication) = &metrics.replication else {
             return Ok(Vec::new());
         };
         let last = metrics.last_log_index.unwrap_or(0);
-        let ready: BTreeSet<NodeId> = metrics
+        let ready: BTreeSet<MemberId> = metrics
             .membership_config
             .membership()
             .learner_ids()
@@ -176,8 +170,8 @@ impl ReplicatedConnection {
         Ok(ready.into_iter().collect())
     }
 
-    pub fn remove_member(&self, member: NodeId) -> Result<(), StoreError> {
-        let voters: BTreeSet<NodeId> = self
+    pub fn remove_member(&self, member: MemberId) -> Result<()> {
+        let voters: BTreeSet<MemberId> = self
             .replica
             .group
             .raft
@@ -193,15 +187,11 @@ impl ReplicatedConnection {
         self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))
     }
 
-    pub fn open_registry(authority: &Authority) -> Result<Self, StoreError> {
+    pub fn open_registry(authority: &Authority) -> Result<Self> {
         Self::open_named(authority, REGISTRY)
     }
 
-    pub fn open_controller(authority: &Authority) -> Result<Self, StoreError> {
-        Self::open_named(authority, CONTROLLER)
-    }
-
-    fn open_named(authority: &Authority, database: &'static str) -> Result<Self, StoreError> {
+    fn open_named(authority: &Authority, database: &'static str) -> Result<Self> {
         let replica = Arc::clone(&authority.0);
         let projection = schema::connect(&replica.paths[database])?;
         let permit = Arc::new(AtomicBool::new(false));
@@ -230,7 +220,7 @@ impl ReplicatedConnection {
         })
     }
 
-    pub fn write(&mut self) -> Result<Transaction<'_>, StoreError> {
+    pub fn write(&mut self) -> Result<Transaction<'_>> {
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
         for table in replicated_tables(&self.projection)? {
@@ -262,7 +252,7 @@ impl ReplicatedConnection {
         Arc::clone(&self.replica.commits)
     }
 
-    pub fn snapshot(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+    pub fn snapshot(&self) -> Result<rusqlite::Transaction<'_>> {
         Ok(rusqlite::Transaction::new_unchecked(
             &self.projection,
             TransactionBehavior::Deferred,
@@ -337,7 +327,7 @@ impl Transaction<'_> {
         self.appended.borrow_mut().insert(ledger);
     }
 
-    pub fn commit(self) -> Result<(), StoreError> {
+    pub fn commit(self) -> Result<()> {
         let Self {
             transaction,
             mut session,

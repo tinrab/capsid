@@ -8,19 +8,18 @@ use std::collections::BTreeMap;
 use capsid_protocol::{
     ContentDigest,
     copy::{MAX_BYTES, MAX_ENTRIES, MAX_PATH},
-    encoding,
+    encoding, path,
 };
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
 pub use filesystem::{Owner, Root};
 pub use snapshot::{Durability, Publication, Snapshot};
+pub use transfer::send_failure;
 
 pub const MAX_DEPTH: usize = 64;
 
 pub const MAX_METADATA: usize = 2 * 1024 * 1024;
-
-const MAX_NAME: usize = 255;
 
 const MAX_MODE: u32 = 0o777;
 
@@ -118,7 +117,7 @@ impl Tree {
         Ok(())
     }
 
-    pub fn payload_bytes(&self) -> u64 {
+    pub(crate) fn payload_bytes(&self) -> u64 {
         self.entries
             .iter()
             .map(|entry| match entry.node {
@@ -157,12 +156,7 @@ fn validate_entry(entry: &Entry, root: bool, earlier: &BTreeMap<&[u8], &Node>) -
 }
 
 pub(crate) fn component(name: &[u8]) -> Result<()> {
-    if name.is_empty()
-        || name.len() > MAX_NAME
-        || name.contains(&0)
-        || name.contains(&b'/')
-        || matches!(name, b"." | b"..")
-    {
+    if !path::is_component(name) {
         return Err(Error::Invalid("invalid copy path component"));
     }
     Ok(())

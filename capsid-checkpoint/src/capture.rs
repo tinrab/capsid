@@ -15,7 +15,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{
-    CheckpointId, GuestAction, GuestResult,
+    GuestAction, GuestResult,
     checkpoint::{Action, Phase},
 };
 use capsid_runtime::{
@@ -135,7 +135,7 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
 }
 
 fn quiesce(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
-    let checkpoint = CheckpointId::from_uuid(intent.id);
+    let checkpoint = intent.id;
     let status = guest(config, vm, Action::Prepare { checkpoint })?;
     if status.phase != Phase::Quiesced
         || status.checkpoint != checkpoint
@@ -257,7 +257,7 @@ pub fn cancel_capture(config: &SupervisorConfig, vm: &Path, intent: &CaptureInte
         config,
         vm,
         Action::Cancel {
-            checkpoint: CheckpointId::from_uuid(intent.id),
+            checkpoint: intent.id,
         },
     )?;
     if status.phase != Phase::Running {

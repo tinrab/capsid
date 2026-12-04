@@ -1,7 +1,7 @@
 use std::{
     ffi::{CStr, CString},
     fs::File,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
     path::Path,
 };
 
@@ -17,15 +17,15 @@ pub struct Root {
     pub(crate) fd: OwnedFd,
 }
 
-impl std::os::fd::AsFd for Root {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+impl AsFd for Root {
+    fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 }
 
-impl std::os::fd::AsRawFd for Root {
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        std::os::fd::AsRawFd::as_raw_fd(&self.fd)
+impl AsRawFd for Root {
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
     }
 }
 
@@ -201,7 +201,7 @@ pub(crate) fn cstring(bytes: &[u8]) -> Result<CString> {
 }
 
 pub(crate) fn reopen_pinned(file: &OwnedFd) -> Result<File> {
-    let number = std::os::fd::AsRawFd::as_raw_fd(file);
+    let number = file.as_raw_fd();
     Ok(File::from(fs::open(
         format!("/proc/self/fd/{number}"),
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,

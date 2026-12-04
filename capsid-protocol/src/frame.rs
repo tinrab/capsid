@@ -8,9 +8,10 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub const FRAME_HEADER_BYTES: usize = 4;
 
-pub fn frame_length(header: [u8; FRAME_HEADER_BYTES]) -> io::Result<usize> {
+// The body length a frame header announces: never zero and at most `max`.
+pub fn frame_length(header: [u8; FRAME_HEADER_BYTES], max: usize) -> io::Result<usize> {
     let length = u32::from_be_bytes(header) as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
+    if length == 0 || length > max {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             Error::FrameLength,
@@ -45,7 +46,7 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<T> 
 pub fn read_frame_body(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut header = [0; FRAME_HEADER_BYTES];
     reader.read_exact(&mut header)?;
-    let mut body = vec![0; frame_length(header)?];
+    let mut body = vec![0; frame_length(header, MAX_FRAME_BYTES)?];
     reader.read_exact(&mut body)?;
     Ok(body)
 }
@@ -88,7 +89,8 @@ impl FrameDecoder {
                 Ok(count) if self.header_read < FRAME_HEADER_BYTES => {
                     self.header_read += count;
                     if self.header_read == FRAME_HEADER_BYTES {
-                        self.body.resize(frame_length(self.header)?, 0);
+                        self.body
+                            .resize(frame_length(self.header, MAX_FRAME_BYTES)?, 0);
                     }
                 }
                 Ok(count) => {
