@@ -1,2 +1,2 @@
 # Appended to egress.nft when a brokered instance reaches the egress proxy.
-insert rule inet cell_egress input iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 3128 accept
+insert rule inet capsid_egress input iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 3128 accept

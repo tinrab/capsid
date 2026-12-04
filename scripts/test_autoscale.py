@@ -24,7 +24,7 @@ from test_readiness import PROGRAM
 REPO = Path(__file__).resolve().parent.parent
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
 parser.add_argument(
     "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
 )
@@ -45,7 +45,7 @@ root = Path(tempfile.mkdtemp(prefix="as", dir="/var/tmp"))
 registry = RegistryFixture(REPO / "fixtures/oci/hello")
 faults = args.faults
 session = CliSession(
-    args.cell.resolve(),
+    args.capsid.resolve(),
     root,
     RUN,
     args.diagnostic_unjailed,
@@ -424,7 +424,7 @@ finally:
     report.update(
         peak_observed_application_vms=peak_application_vms,
         checks=checks,
-        binary_sha256=hashlib.sha256(session.cell.read_bytes()).hexdigest(),
+        binary_sha256=hashlib.sha256(session.capsid.read_bytes()).hexdigest(),
         processes=identities,
         all_processes_terminal=not remaining,
         forced_cleanup=forced,

@@ -1,0 +1,207 @@
+pub mod route;
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
+    SecretReference, bundle,
+};
+
+pub const VERSION: u32 = 1;
+
+pub const VERSION_HEADER: &str = "x-capsid-api";
+
+// Selects the project a request acts in, by name or ID; `*` selects every project.
+pub const PROJECT_HEADER: &str = "x-capsid-project";
+
+pub const ALL_PROJECTS: &str = "*";
+
+pub const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
+
+pub const DELEGATION_HEADER: &str = "x-capsid-attachment-route";
+
+pub const FOLLOWER_HEADER: &str = "x-capsid-follower";
+
+// The node of the leader a follower knows, which clients holding API
+// endpoints by node move to.
+pub const LEADER_NODE_HEADER: &str = "x-capsid-leader-node";
+
+pub const TRANSFER_HEADER: &str = "x-capsid-transfer";
+
+pub const SECRET_REQUEST_HEADER: &str = "x-capsid-secret-request";
+
+pub const SECRET_EXPECTED_HEADER: &str = "x-capsid-secret-expected";
+
+pub const FILES_PROTOCOL: &str = "capsid-files-v1";
+
+pub const EXEC_PROTOCOL: &str = "capsid-exec-v1";
+
+pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
+
+pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorBody<'a> {
+    pub error: Cow<'a, str>,
+
+    pub code: Category,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    pub request_id: RequestId,
+
+    pub spec: InstanceSpec,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    pub request_id: RequestId,
+
+    pub run: RunSpec,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Creation {
+    pub instance: Instance,
+
+    pub operation: Operation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceRequest {
+    pub request_id: RequestId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub argv: Vec<String>,
+
+    #[serde(default)]
+    pub overrides: capsid_protocol::ExecOverrides,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<bundle::Mount>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub argv: Vec<String>,
+
+    #[serde(default)]
+    pub overrides: capsid_protocol::ExecOverrides,
+
+    pub options: capsid_protocol::session::Options,
+
+    #[serde(default)]
+    pub initial_size: Option<capsid_protocol::session::Size>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub action: capsid_protocol::copy::Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretMetadata {
+    pub name: String,
+
+    pub reference: SecretReference,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogin {
+    pub registry: String,
+
+    pub username: String,
+
+    pub secret: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogoutRequest {
+    pub registry: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegistryLogout {
+    pub removed: bool,
+}
+
+// Shares an image name or a template of the default project with every
+// project, or stops sharing it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    pub shared: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Revocation {
+    pub revoked: NodeId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRelease {
+    pub expected_attempt: AttemptId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CacheUsage {
+    pub limit_bytes: u64,
+
+    pub used_bytes: u64,
+
+    pub reserved_bytes: u64,
+
+    pub leases: usize,
+
+    pub objects: usize,
+
+    pub reserved_objects: usize,
+
+    // Boot snapshots are kept beside the cache, under their own budget.
+    pub snapshots: usize,
+
+    pub snapshot_bytes: u64,
+}

@@ -102,16 +102,16 @@ def worker_record(session, root, attempt):
 
 
 def lab(args):
-    original = os.environ.get("CELL_EGRESS_HOST_NETNS")
+    original = os.environ.get("CAPSID_EGRESS_HOST_NETNS")
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("network fault tests require a disposable node namespace")
     assert {
         v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
     } == {"lo"}
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-ef-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-ef-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, True, args.assets, default_egress=None
+        args.capsid, root, args.report_dir, True, args.assets, default_egress=None
     )
     faults = root / "faults"
     faults.mkdir(mode=0o700)
@@ -120,7 +120,7 @@ def lab(args):
         "result": "failed",
         "checks": [],
         "cases": [],
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
     }
@@ -146,7 +146,7 @@ def lab(args):
             flag.touch(mode=0o600)
             name, request = f"fault-{index}", str(uuid.uuid4())
             argv = [
-                str(session.cell),
+                str(session.capsid),
                 "--socket",
                 str(session.socket_path),
                 "run",
@@ -191,7 +191,7 @@ def lab(args):
                 assert (
                     len(node_link) == 1
                     and node_link[0].get("ifalias")
-                    == f"cell:{lease['host_boot_id']}:{instance['attempt']}"
+                    == f"capsid:{lease['host_boot_id']}:{instance['attempt']}"
                 ), node_link
             case["node_interface_at_boundary"] = node_link
             assert reached["attempt"] == instance["attempt"]
@@ -200,7 +200,7 @@ def lab(args):
             session.command("ps", "--json")
             with socket.socket(socket.AF_UNIX) as reserve:
                 try:
-                    reserve.bind("\0" + f"cell-egress-slot-{lease['slot']}")
+                    reserve.bind("\0" + f"capsid-egress-slot-{lease['slot']}")
                     raise AssertionError(
                         "live supervisor did not retain its subnet reservation"
                     )
@@ -243,14 +243,14 @@ def lab(args):
             case["after"] = session.inspect(instance["id"])
             assert case["after"]["observed"]["kind"] == "removed"
             with socket.socket(socket.AF_UNIX) as reserve:
-                reserve.bind("\0" + f"cell-egress-slot-{lease['slot']}")
+                reserve.bind("\0" + f"capsid-egress-slot-{lease['slot']}")
             assert not any(
                 v["ifname"].startswith("ce")
                 for v in json.loads(command("ip", "-json", "link", "show"))
             )
             tables = json.loads(command("nft", "-json", "list", "tables"))
             assert not any(
-                v.get("table", {}).get("name", "").startswith("cell_")
+                v.get("table", {}).get("name", "").startswith("capsid_")
                 for v in tables["nftables"]
             )
             report["checks"].append(
@@ -264,7 +264,7 @@ def lab(args):
                 flag.touch(mode=0o600)
                 name = action.replace("_", "-")
                 argv = [
-                    str(session.cell),
+                    str(session.capsid),
                     "--socket",
                     str(session.socket_path),
                     "run",
@@ -296,7 +296,7 @@ def lab(args):
                 snapshot = json.loads((directory / "status.json").read_bytes())
                 assert snapshot["runtime"]["kind"] == "not_started"
                 interface = "ce" + instance["attempt"].replace("-", "")[:12]
-                table = "cell_" + instance["attempt"].replace("-", "")
+                table = "capsid_" + instance["attempt"].replace("-", "")
                 case = {"action": action, "snapshot": snapshot}
                 report["cases"].append(case)
                 if action == "cancel":
@@ -425,7 +425,9 @@ def lab(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/faults/debug/cell")
+    parser.add_argument(
+        "--capsid", type=Path, default=REPO / "target/faults/debug/capsid"
+    )
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -448,8 +450,8 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--inside",
-                "--cell",
-                str(args.cell.resolve()),
+                "--capsid",
+                str(args.capsid.resolve()),
                 "--assets",
                 str(args.assets.resolve()),
                 "--layout",
@@ -461,7 +463,7 @@ def main():
                 *args.cases,
             ],
             env=dict(
-                os.environ, CELL_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")
+                os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")
             ),
         ).returncode
     return lab(args)

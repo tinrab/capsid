@@ -2,9 +2,9 @@
 # Trusted test instrumentation. Application layers must not change these files.
 set -eu
 B=/bin/busybox
-printf 'CELL_BUILDER_SENTINEL\n' > /work/escape-sentinel
+printf 'CAPSID_BUILDER_SENTINEL\n' > /work/escape-sentinel
 snapshot() {
-    for path in /work/escape-sentinel /work/oci/index.json /input/image.tar /sbin/cell-builder; do
+    for path in /work/escape-sentinel /work/oci/index.json /input/image.tar /sbin/capsid-builder; do
         "$B" stat -c '%i:%h:%u:%g:%a:%s:%Y' "$path"
         "$B" sha256sum "$path"
     done
@@ -14,8 +14,8 @@ result=0
 /sbin/umoci.real "$@" || result=$?
 after="$(snapshot)"
 if test "$before" != "$after"; then
-    echo CELL_UNPACK_SENTINELS_CHANGED >&2
+    echo CAPSID_UNPACK_SENTINELS_CHANGED >&2
     exit 99
 fi
-echo CELL_UNPACK_SENTINELS_PRESERVED
+echo CAPSID_UNPACK_SENTINELS_PRESERVED
 exit "$result"

@@ -1,0 +1,24 @@
+[package]
+name = "capsid-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Bounded file snapshots and descriptor-rooted publication for `capsid cp`."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+capsid-relay.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

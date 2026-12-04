@@ -29,7 +29,7 @@ def run(session, root, report, instance, execution_state):
 
     def arguments(program):
         return [
-            session.cell,
+            session.capsid,
             "--socket",
             session.socket_path,
             "exec",
@@ -50,7 +50,7 @@ def run(session, root, report, instance, execution_state):
 
     mutation = (
         "/bin/busybox wget -T 3 -Y off -O /state/accounting-result "
-        '--post-data=fixture "$CELL_BROKER_URL/api/v1/stream"'
+        '--post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"'
     )
     for stage, outcome in [
         ("reserve", "cancelled"),

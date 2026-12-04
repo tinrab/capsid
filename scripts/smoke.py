@@ -21,19 +21,19 @@ B=/bin/busybox
 $B mount -t proc proc /proc
 $B mount -t sysfs sysfs /sys
 case " $($B cat /proc/cmdline) " in
-    *" cell.mode=write "*)
+    *" capsid.mode=write "*)
         $B mount -t ext4 /dev/vdb /data
-        echo CELL_GUEST_READY
-        echo CELL_DISK_PROOF > /data/proof
+        echo CAPSID_GUEST_READY
+        echo CAPSID_DISK_PROOF > /data/proof
         $B sync
         $B umount /data
-        echo CELL_WRITE_COMPLETE
+        echo CAPSID_WRITE_COMPLETE
         ;;
-    *" cell.mode=verify "*)
+    *" capsid.mode=verify "*)
         $B mount -t ext4 -o ro /dev/vdb /data
-        test "$($B cat /data/proof)" = CELL_DISK_PROOF
+        test "$($B cat /data/proof)" = CAPSID_DISK_PROOF
         $B umount /data
-        echo CELL_VERIFY_COMPLETE
+        echo CAPSID_VERIFY_COMPLETE
         ;;
     *) exit 1 ;;
 esac
@@ -57,7 +57,7 @@ def prerequisites(unjailed):
     for name in required:
         if shutil.which(name) is None:
             return f"missing {name}; enter nix develop"
-    for name in ["CELL_GUEST_KERNEL", "CELL_GUEST_BUSYBOX"]:
+    for name in ["CAPSID_GUEST_KERNEL", "CAPSID_GUEST_BUSYBOX"]:
         if not os.environ.get(name) or not Path(os.environ[name]).is_file():
             return f"missing pinned {name}; enter nix develop"
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -107,7 +107,7 @@ def stop_unit(unit):
 
 
 def boot(work, rootfs, data, kernel, mode, unjailed):
-    vm_id = "cell-smoke-" + uuid.uuid4().hex
+    vm_id = "capsid-smoke-" + uuid.uuid4().hex
     unit = vm_id + ".service"
     firecracker = Path(shutil.which("firecracker")).resolve()
     if unjailed:
@@ -124,7 +124,7 @@ def boot(work, rootfs, data, kernel, mode, unjailed):
     config = {
         "boot-source": {
             "kernel_image_path": path("vmlinux"),
-            "boot_args": f"console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.mode={mode}",
+            "boot_args": f"console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init capsid.mode={mode}",
         },
         "machine-config": {"vcpu_count": 1, "mem_size_mib": 128},
         "drives": [
@@ -213,10 +213,10 @@ def boot(work, rootfs, data, kernel, mode, unjailed):
                 except (OSError, subprocess.TimeoutExpired) as error:
                     raise UnconfirmedTermination(str(error)) from error
     log = log_path.read_text(errors="replace")
-    marker = "CELL_WRITE_COMPLETE" if mode == "write" else "CELL_VERIFY_COMPLETE"
+    marker = "CAPSID_WRITE_COMPLETE" if mode == "write" else "CAPSID_VERIFY_COMPLETE"
     if marker not in log or "Kernel panic" in log:
         raise RuntimeError(f"{mode} guest failed its assertion:\n{log[-8192:]}")
-    if mode == "write" and "CELL_GUEST_READY" not in log:
+    if mode == "write" and "CAPSID_GUEST_READY" not in log:
         raise RuntimeError("writer never reached readiness")
     if digest(root / "rootfs.ext4") != root_checksum:
         raise RuntimeError("guest changed its read-only root disk")
@@ -240,11 +240,11 @@ def main():
         return block(reason)
     if args.report_dir:
         args.report_dir.mkdir(parents=True, exist_ok=False)
-    kernel = Path(os.environ["CELL_GUEST_KERNEL"])
-    busybox = Path(os.environ["CELL_GUEST_BUSYBOX"])
+    kernel = Path(os.environ["CAPSID_GUEST_KERNEL"])
+    busybox = Path(os.environ["CAPSID_GUEST_BUSYBOX"])
     # Manual cleanup preserves disk files if termination cannot be confirmed.
     # Keep uncertain live-VM resources outside nix develop's temporary directory.
-    work = Path(scratch.mkdtemp(prefix="cell-smoke-", default_dir="/var/tmp"))
+    work = Path(scratch.mkdtemp(prefix="capsid-smoke-", default_dir="/var/tmp"))
     logs = {}
     try:
         root = work / "source"

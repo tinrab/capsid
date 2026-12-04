@@ -41,7 +41,7 @@ class Guest:
         attempt_id=None,
     ):
         self.id = attempt_id or str(uuid.uuid4())
-        self.unit = "cell-guest-test-" + self.id + ".service"
+        self.unit = "capsid-guest-test-" + self.id + ".service"
         self.unjailed = unjailed
         self.confirmed_stopped = False
         self.process = None
@@ -257,7 +257,7 @@ def launch(guest, marker, argv=None):
     action = {
         "kind": "launch",
         "argv": argv or ["/app/hello", "long"],
-        "env": {"CELL_INSTANCE_MARKER": marker},
+        "env": {"CAPSID_INSTANCE_MARKER": marker},
         "settings": FIXTURE_PROCESS,
     }
     response = guest.request(action, "main")
@@ -286,7 +286,7 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(scratch.mkdtemp(prefix="cell-guest-test-", default_dir="/var/tmp"))
+    work = Path(scratch.mkdtemp(prefix="capsid-guest-test-", default_dir="/var/tmp"))
     guests = []
     success = False
     try:
@@ -338,7 +338,7 @@ def main():
         )
         assert reaped["outcome"] == {"kind": "code", "value": 0}, reaped
         logs = first.request({"kind": "logs", "offset": 0})
-        assert b"CELL_APP_READY" in base64.b64decode(logs["bytes"])
+        assert b"CAPSID_APP_READY" in base64.b64decode(logs["bytes"])
         assert logs["next_offset"] >= logs["offset"]
         # Malformed framing must terminate only that request, not the guest agent.
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:

@@ -1,0 +1,546 @@
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use capsid::{
+    error::{Error, Result},
+    image::PreparedImage,
+};
+use capsid_client::Client;
+use capsid_model::{
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
+    SecretBindings, Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    api::{CreateRequest, Creation, RunRequest, route},
+    bundle,
+    ledger::Binding,
+    private_network::{Attachment, ServicePort},
+    restart::Policy,
+    run::{RunResponse, RunStage},
+    validate_secret_bindings, volume, workspace,
+};
+use capsid_protocol::{ReadinessProbe, StopSignal};
+use clap::Args;
+
+use super::logs::{self, Follow};
+use crate::{cli::RequestArgs, egress, output, private_network, secret, wait};
+
+const RUN_TIMEOUT: Duration = Duration::from_secs(420);
+
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
+
+#[derive(Args)]
+pub(crate) struct RunArgs {
+    #[arg(long, conflicts_with_all = ["prepared", "image"])]
+    template: Option<String>,
+
+    #[arg(long)]
+    name: Option<Name>,
+
+    #[arg(long, required_unless_present_any = ["image", "template"], conflicts_with_all = ["image", "template"])]
+    prepared: Option<PathBuf>,
+
+    #[arg(long = "node", requires = "detach")]
+    worker: Option<NodeId>,
+
+    #[arg(required_unless_present_any = ["prepared", "template"], conflicts_with_all = ["prepared", "template"])]
+    image: Option<String>,
+
+    #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
+    pull_policy: PullPolicy,
+
+    #[arg(long)]
+    entrypoint: Option<String>,
+
+    #[arg(short = 'e', long = "env")]
+    environment: Vec<String>,
+
+    #[arg(long = "secret-env")]
+    secret_environment: Vec<String>,
+
+    #[arg(long = "ledger")]
+    ledgers: Vec<Binding>,
+
+    #[arg(short = 'w', long = "workdir")]
+    working_directory: Option<String>,
+
+    #[arg(short = 'u', long)]
+    user: Option<String>,
+
+    #[arg(long)]
+    stop_signal: Option<StopSignal>,
+
+    #[arg(long, conflicts_with = "readiness_file")]
+    readiness_http: Option<String>,
+
+    #[arg(long, conflicts_with = "readiness_http")]
+    readiness_file: Option<String>,
+
+    #[arg(short = 'p', long = "publish")]
+    published_ports: Vec<PublishedPort>,
+
+    #[arg(long = "mount")]
+    mounts: Vec<VolumeMountRequest>,
+
+    #[arg(long = "bundle")]
+    bundles: Vec<bundle::Mount>,
+
+    #[arg(long = "workspace")]
+    workspaces: Vec<WorkspaceMountRequest>,
+
+    #[arg(long)]
+    network: Option<String>,
+
+    #[arg(long = "private-service", requires = "network")]
+    private_services: Vec<ServicePort>,
+
+    #[arg(long = "allow-service", requires = "network")]
+    allowed_services: Vec<ServicePort>,
+
+    #[arg(long, env = "CAPSID_EGRESS", default_value = "none")]
+    egress: EgressPolicy,
+
+    #[arg(long, conflicts_with = "egress")]
+    egress_policy: Option<String>,
+
+    #[arg(short = 'd', long)]
+    detach: bool,
+
+    #[arg(long = "rm")]
+    auto_remove: bool,
+
+    #[arg(long, default_value = "never")]
+    restart: Policy,
+
+    #[arg(long)]
+    lifetime_seconds: Option<u64>,
+
+    #[command(flatten)]
+    request: RequestArgs,
+
+    #[arg(long, default_value_t = 512)]
+    memory_mib: u32,
+
+    #[arg(long, default_value_t = 2048)]
+    writable_mib: u32,
+
+    #[arg(long, default_value_t = 1)]
+    cpus: u8,
+
+    #[arg(long, default_value_t = 0)]
+    gpus: u8,
+
+    #[arg(long, default_value = "firecracker")]
+    runtime: Runtime,
+
+    #[arg(long, default_value = "standard")]
+    isolation: Isolation,
+
+    #[arg(last = true)]
+    argv: Vec<String>,
+}
+
+enum Origin {
+    Prepared(PathBuf),
+
+    Source {
+        source: Source,
+        pull_policy: PullPolicy,
+        entrypoint: Option<String>,
+    },
+}
+
+// The launch settings shared by a prepared image and an image or template
+// source, validated before anything is uploaded.
+struct Settings {
+    name: Name,
+    auto_remove: bool,
+    argv: Vec<String>,
+    environment: BTreeMap<String, String>,
+    secret_environment: SecretBindings,
+    working_directory: Option<String>,
+    user: Option<String>,
+    stop_signal: Option<StopSignal>,
+    readiness: Option<ReadinessProbe>,
+    restart: Policy,
+    lifetime_ms: Option<u64>,
+    workspaces: Vec<WorkspaceMountRequest>,
+    mounts: Vec<VolumeMountRequest>,
+    bundles: Vec<bundle::Mount>,
+    published_ports: Vec<PublishedPort>,
+    private_network: Option<Attachment>,
+    egress: EgressPolicy,
+    ledgers: Vec<Binding>,
+    resources: Resources,
+    runtime: Runtime,
+    isolation: Isolation,
+}
+
+pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<ExitCode> {
+    let request_id = args.request.announce("run", json);
+    let detach = args.detach;
+    let worker = args.worker;
+    let origin = origin(&args)?;
+    let settings = settings(client, args, request_id).await?;
+    let auto_remove = settings.auto_remove;
+    let creation = match origin {
+        Origin::Prepared(path) => {
+            let spec = prepared(client, &path, settings).await?;
+            let request = CreateRequest {
+                request_id,
+                spec,
+                worker,
+            };
+            client.post(route::INSTANCES, &request).await?
+        }
+        Origin::Source {
+            source,
+            pull_policy,
+            entrypoint,
+        } => {
+            let request = RunRequest {
+                request_id,
+                run: run_spec(settings, source, pull_policy, entrypoint),
+                worker,
+            };
+            let response: RunResponse = client.post(route::RUNS, &request).await?;
+            wait_run(client, request_id, response).await?
+        }
+    };
+    if !json {
+        eprintln!(
+            "instance {} attempt {} operation {}",
+            creation.instance.id, creation.instance.attempt, creation.operation.id
+        );
+    }
+
+    let attempt = creation
+        .operation
+        .attempt
+        .or(Some(creation.instance.attempt));
+    super::wait_operation(client, creation.operation.clone()).await?;
+    if detach {
+        output::show(json, &creation, |out| {
+            writeln!(out, "{}", creation.instance.spec.name)
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if matches!(creation.instance.observed, ObservedState::Removed)
+        && creation.instance.completion.is_none()
+    {
+        return Err(Error::conflict(
+            "instance was removed; retained logs and application outcome are unavailable",
+        ));
+    }
+
+    let outcome = logs::follow(
+        client,
+        &creation.instance.id.to_string(),
+        Follow {
+            offset: 0,
+            serial: false,
+            stop_on_interrupt: true,
+            attempt,
+        },
+    )
+    .await?;
+    if auto_remove {
+        wait_removed(client, creation.instance.id).await?;
+    }
+    Ok(outcome)
+}
+
+fn origin(args: &RunArgs) -> Result<Origin> {
+    match (&args.prepared, &args.image, &args.template) {
+        (Some(_), _, _) if args.entrypoint.is_some() => {
+            Err(Error::invalid("--entrypoint applies to OCI image sources"))
+        }
+        (Some(path), None, None) => Ok(Origin::Prepared(path.clone())),
+        (None, Some(image), None) => Ok(Origin::Source {
+            source: Source::Image(image.clone()),
+            pull_policy: args.pull_policy,
+            entrypoint: args.entrypoint.clone(),
+        }),
+        (None, None, Some(template)) => Ok(Origin::Source {
+            source: Source::Template(template.clone()),
+            pull_policy: args.pull_policy,
+            entrypoint: args.entrypoint.clone(),
+        }),
+        _ => Err(Error::invalid(
+            "select exactly one image, filesystem template, or --prepared source",
+        )),
+    }
+}
+
+async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Result<Settings> {
+    VolumeMountRequest::validate_all(&args.mounts)?;
+    WorkspaceMountRequest::validate_all(&args.workspaces)?;
+    bundle::Mount::validate_all(&args.bundles)?;
+    let egress = match args.egress_policy {
+        Some(selector) => egress::selection(client, &selector).await?,
+        None => args.egress,
+    };
+    let private_network = private_network::attachment(
+        client,
+        args.network,
+        args.private_services,
+        args.allowed_services,
+    )
+    .await?;
+    let environment = environment(args.environment)?;
+    let secret_environment = secret::parse_bindings(args.secret_environment)?;
+    validate_secret_bindings(&secret_environment, &environment)?;
+    Binding::validate_all(&args.ledgers)?;
+    PublishedPort::validate_all(&args.published_ports)?;
+    args.restart.validate(args.auto_remove)?;
+    let readiness = match (args.readiness_http, args.readiness_file) {
+        (Some(value), _) => Some(ReadinessProbe::http(&value)?),
+        (_, Some(path)) => Some(ReadinessProbe::File { path }),
+        _ => None,
+    };
+    if let Some(probe) = &readiness {
+        probe.validate()?;
+    }
+
+    Ok(Settings {
+        name: match args.name {
+            Some(name) => name,
+            None => Name::create(format!("capsid-{request_id}"))?,
+        },
+        auto_remove: args.auto_remove,
+        argv: args.argv,
+        environment,
+        secret_environment,
+        working_directory: args.working_directory,
+        user: args.user,
+        stop_signal: args.stop_signal,
+        readiness,
+        restart: args.restart,
+        lifetime_ms: args
+            .lifetime_seconds
+            .map(|seconds| seconds.saturating_mul(1000)),
+        workspaces: args.workspaces,
+        mounts: args.mounts,
+        bundles: args.bundles,
+        published_ports: args.published_ports,
+        private_network,
+        egress,
+        ledgers: args.ledgers,
+        resources: Resources {
+            vcpus: args.cpus,
+            memory_mib: args.memory_mib,
+            writable_mib: args.writable_mib,
+            gpus: args.gpus,
+        },
+        runtime: args.runtime,
+        isolation: args.isolation,
+    })
+}
+
+fn run_spec(
+    settings: Settings,
+    source: Source,
+    pull_policy: PullPolicy,
+    entrypoint: Option<String>,
+) -> RunSpec {
+    RunSpec {
+        name: settings.name,
+        auto_remove: settings.auto_remove,
+        launch: Launch {
+            source,
+            pull_policy,
+            entrypoint,
+            argv: settings.argv,
+            environment: settings.environment,
+            secret_environment: settings.secret_environment,
+            working_directory: settings.working_directory,
+            user: settings.user,
+            stop_signal: settings.stop_signal,
+            readiness: settings.readiness,
+            restart: settings.restart,
+            lifetime_ms: settings.lifetime_ms,
+            workspaces: settings.workspaces,
+            mounts: settings.mounts,
+            bundles: settings.bundles,
+            published_ports: settings.published_ports,
+            private_network: settings.private_network,
+            egress: settings.egress,
+            ledgers: settings.ledgers,
+            children: None,
+            resources: settings.resources,
+            runtime: settings.runtime,
+            isolation: settings.isolation,
+        },
+    }
+}
+
+// A prepared image carries its own process defaults; flags override them.
+async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<InstanceSpec> {
+    let (image, prepared) = PreparedImage::import(client, path).await?;
+    let mut process = prepared.process;
+    if settings.readiness.is_some() {
+        process.readiness = settings.readiness;
+    }
+
+    if let Some(path) = settings.working_directory {
+        process.working_directory = path;
+    }
+
+    if let Some(user) = settings.user {
+        process.user = user;
+    }
+
+    if let Some(signal) = settings.stop_signal {
+        process.stop_signal = signal;
+    }
+
+    process.validate()?;
+    let mut environment = prepared.env;
+    environment.retain(|name, _| !settings.secret_environment.contains_key(name));
+    environment.extend(settings.environment);
+    Ok(InstanceSpec {
+        workspaces: resolve_workspaces(client, &settings.workspaces).await?,
+        mounts: resolve_mounts(client, &settings.mounts).await?,
+        bundles: settings.bundles,
+        template: None,
+        private_network: settings.private_network,
+        secret_environment: settings.secret_environment,
+        ledgers: settings.ledgers,
+        children: None,
+        restart: settings.restart,
+        lifetime_ms: settings.lifetime_ms,
+        auto_remove: settings.auto_remove,
+        egress: settings.egress,
+        published_ports: settings.published_ports,
+        name: settings.name,
+        image,
+        argv: if settings.argv.is_empty() {
+            prepared.argv
+        } else {
+            settings.argv
+        },
+        environment,
+        process,
+        resources: settings.resources,
+        runtime: settings.runtime,
+        isolation: settings.isolation,
+    })
+}
+
+pub(crate) fn environment(assignments: Vec<String>) -> Result<BTreeMap<String, String>> {
+    let mut values = BTreeMap::new();
+    for assignment in assignments {
+        let (key, value) = assignment.split_once('=').ok_or_else(|| {
+            Error::invalid("--env expects NAME=VALUE; host environment is never inherited")
+        })?;
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(values)
+}
+
+async fn resolve_mounts(
+    client: &Client,
+    mounts: &[VolumeMountRequest],
+) -> Result<Vec<VolumeMount>> {
+    let mut selected = Vec::new();
+    for mount in mounts {
+        let inspection: volume::Inspection = client
+            .get(&route::volume(route::selector(&mount.volume)?))
+            .await?;
+        selected.push(VolumeMount {
+            volume: inspection.volume.id,
+            target: mount.target.clone(),
+            read_only: mount.read_only,
+        });
+    }
+    Ok(selected)
+}
+
+async fn resolve_workspaces(
+    client: &Client,
+    mounts: &[WorkspaceMountRequest],
+) -> Result<Vec<WorkspaceMount>> {
+    let mut selected = Vec::new();
+    for mount in mounts {
+        let inspection: workspace::Inspection = client
+            .get(&route::workspace(route::selector(&mount.workspace)?))
+            .await?;
+        selected.push(WorkspaceMount {
+            workspace: inspection.workspace.id,
+            target: mount.target.clone(),
+            access: mount.access,
+        });
+    }
+    Ok(selected)
+}
+
+async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {
+    let path = route::run(request);
+    let mut observed = wait::Observed::new(client, path, response);
+    let mut previous = None;
+    wait::until(
+        RUN_TIMEOUT,
+        async || {
+            let intent = match observed.next().await? {
+                RunResponse::Created(creation) => return Ok(Some(*creation)),
+                RunResponse::Pending(intent) => intent,
+            };
+            match intent.state {
+                capsid_model::run::State::Pending { stage } if previous != Some(stage) => {
+                    match (stage, intent.worker) {
+                        (RunStage::Capacity, Some(worker)) => eprintln!(
+                            "run request {request}: waiting for capacity on worker {worker}"
+                        ),
+                        _ => eprintln!("run request {request}: {}", stage_name(stage)),
+                    }
+
+                    previous = Some(stage);
+                    Ok(None)
+                }
+                capsid_model::run::State::Pending { .. } => Ok(None),
+                capsid_model::run::State::Failed { reason } => Err(Error::internal(reason)),
+                capsid_model::run::State::Cancelled => Err(Error::conflict(
+                    "run request was cancelled; use a new request ID for a new launch",
+                )),
+                capsid_model::run::State::Created { .. } => Err(Error::internal(
+                    "run request committed without its creation result",
+                )),
+            }
+        },
+        || format!("run request {request} is still pending; retry with the same --request-id"),
+    )
+    .await
+}
+
+fn stage_name(stage: RunStage) -> &'static str {
+    match stage {
+        RunStage::Capacity => "waiting for local capacity",
+        RunStage::Quota => "waiting for room in the project's quota",
+        RunStage::Queued => "queued",
+        RunStage::Resolving => "resolving",
+        RunStage::Transferring => "transferring",
+        RunStage::Preparing => "preparing",
+    }
+}
+
+async fn wait_removed(client: &Client, instance: InstanceId) -> Result<()> {
+    let path = route::instance(instance);
+    wait::until(
+        REMOVAL_TIMEOUT,
+        async || {
+            let current: Instance = client.get(&path).await?;
+            Ok(matches!(current.observed, ObservedState::Removed).then_some(()))
+        },
+        || {
+            format!(
+                "application ended but automatic cleanup remains pending; inspect instance {instance}"
+            )
+        },
+    )
+    .await
+}

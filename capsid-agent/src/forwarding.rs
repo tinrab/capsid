@@ -1,0 +1,98 @@
+use std::{
+    collections::BTreeSet,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    num::NonZeroU16,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use capsid_guest::{Error, Result, Server, transport::Transport};
+use capsid_protocol::{
+    AttemptId,
+    forwarding::{self, Request, Response},
+    ports, read_frame, write_frame,
+};
+
+pub(crate) struct Forwarding {
+    enabled: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    server: Option<Server>,
+}
+
+impl Forwarding {
+    pub(crate) fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
+        let ports: BTreeSet<NonZeroU16> = ports
+            .iter()
+            .map(|&port| NonZeroU16::new(port).ok_or(Error::Invalid("invalid TCP port")))
+            .collect::<Result<_>>()?;
+        if ports.len() > forwarding::MAX_PORTS {
+            return Err(Error::Invalid("too many declared TCP ports"));
+        }
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut service = Self {
+            enabled: Arc::clone(&enabled),
+            ready: Arc::clone(&ready),
+            server: None,
+        };
+        if ports.is_empty() {
+            return Ok(service);
+        }
+
+        let listener = transport.listen(ports::FORWARDING)?;
+        service.server = Some(Server::start(
+            listener,
+            "tcp-forwarding",
+            move |mut stream, stop| {
+                let open = || {
+                    enabled.load(Ordering::Acquire)
+                        && ready.load(Ordering::Acquire)
+                        && !stop.is_stopped()
+                };
+                let request: Request = read_frame(&mut stream)?;
+                let target = if request.is_for(attempt) && ports.contains(&request.port) && open() {
+                    TcpStream::connect_timeout(
+                        &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
+                        stream.remaining()?,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                let accepted = target.is_some() && open();
+                write_frame(&mut stream, &Response::new(attempt, accepted))?;
+                if let Some(target) = target.filter(|_| accepted) {
+                    target.set_nodelay(true)?;
+                    capsid_relay::relay(target.into(), stream.into_socket(), stop)?;
+                }
+                Ok(())
+            },
+        )?);
+        Ok(service)
+    }
+
+    pub(crate) fn set_active(&self, active: bool) {
+        if self.enabled.swap(active, Ordering::AcqRel)
+            && !active
+            && let Some(server) = &self.server
+        {
+            server.stop();
+        }
+    }
+
+    // Readiness changes gate new handshakes. Only lifecycle stop tears down
+    // the service and existing streams, so recovery can reopen publication.
+    pub(crate) fn set_ready(&self, ready: bool) {
+        self.ready.store(ready, Ordering::Release);
+    }
+
+    pub(crate) fn check(&mut self) -> Result<()> {
+        match &mut self.server {
+            Some(server) => server.check(),
+            None => Ok(()),
+        }
+    }
+}

@@ -69,7 +69,7 @@ fn pressure() -> io::Result<()> {
     socket.connect(DNS)?;
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     for id in 0..64 {
-        socket.send(&query(&format!("pressure-{id}.cell.test"), id))?;
+        socket.send(&query(&format!("pressure-{id}.capsid.test"), id))?;
     }
     let deadline = Instant::now() + TIMEOUT;
     let mut replies = BTreeSet::new();

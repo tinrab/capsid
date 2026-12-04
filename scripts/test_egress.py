@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def lab(args):
-    original = os.environ.get("CELL_EGRESS_HOST_NETNS")
+    original = os.environ.get("CAPSID_EGRESS_HOST_NETNS")
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError(
             "egress acceptance requires its disposable network namespace"
@@ -36,9 +36,9 @@ def lab(args):
         v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
     } == {"lo"}
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-er-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-er-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         True,
@@ -55,7 +55,7 @@ def lab(args):
         "schema_version": 1,
         "result": "failed",
         "checks": [],
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "real_internet_tested": False,
@@ -129,7 +129,7 @@ def lab(args):
             ):
                 response = http.client.HTTPConnection(address, 18080, timeout=2)
                 response.request("GET", "/positive_control")
-                assert response.getresponse().read() == b"CELL_PUBLIC\n"
+                assert response.getresponse().read() == b"CAPSID_PUBLIC\n"
                 response.close()
             for name in ("http.jsonl", "node-http.jsonl"):
                 (args.report_dir / name).unlink()
@@ -181,8 +181,8 @@ def lab(args):
             assert "nameserver 172.30.0.1" in execute(
                 "/bin/busybox", "cat", "/etc/resolv.conf"
             )
-            for address in ("93.184.216.34", "public.cell.test"):
-                assert "CELL_PUBLIC" in execute(
+            for address in ("93.184.216.34", "public.capsid.test"):
+                assert "CAPSID_PUBLIC" in execute(
                     "/bin/busybox",
                     "wget",
                     "-T",
@@ -193,7 +193,7 @@ def lab(args):
                     f"http://{address}:18080/allowed",
                 )
             checks.append("guest_http_works_by_public_address_and_managed_dns")
-            query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x04cell\x04test\x00\x00\x01\x00\x01"
+            query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x04capsid\x04test\x00\x00\x01\x00\x01"
             data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
             output = execute(
                 "/bin/busybox",
@@ -209,18 +209,18 @@ def lab(args):
             ), answer
             checks.append("guest_dns_tcp_frontend_returns_verified_public_answer")
             report["private_dns_answer"] = execute(
-                "/bin/busybox", "nslookup", "private.cell.test", "172.30.0.1"
+                "/bin/busybox", "nslookup", "private.capsid.test", "172.30.0.1"
             )
             assert "10.0.0.1" in report["private_dns_answer"]
             for address in (
-                "private.cell.test",
+                "private.capsid.test",
                 "10.0.0.1",
                 "169.254.169.254",
                 "93.184.216.35",
                 "93.184.216.37",
                 "93.184.216.36",
             ):
-                assert "CELL_PUBLIC" not in execute(
+                assert "CAPSID_PUBLIC" not in execute(
                     "/bin/busybox",
                     "wget",
                     "-T",
@@ -241,7 +241,7 @@ def lab(args):
             session.crash_daemon()
             assert fetch(port) == b"published\n"
             session.start()
-            assert "CELL_PUBLIC" in execute(
+            assert "CAPSID_PUBLIC" in execute(
                 "/bin/busybox",
                 "wget",
                 "-T",
@@ -249,7 +249,7 @@ def lab(args):
                 "-q",
                 "-O",
                 "-",
-                "http://public.cell.test:18080/recovered",
+                "http://public.capsid.test:18080/recovered",
             )
             after = json.loads(status_path.read_bytes())
             assert (
@@ -287,7 +287,7 @@ def lab(args):
                 (root / "attempts" / second["attempt"] / "network.json").read_bytes()
             )
             assert second_lease["slot"] != lease["slot"]
-            assert "CELL_PUBLIC" in session.command(
+            assert "CAPSID_PUBLIC" in session.command(
                 "exec",
                 "second",
                 "--",
@@ -298,7 +298,7 @@ def lab(args):
                 "-q",
                 "-O",
                 "-",
-                "http://public.cell.test:18080/second",
+                "http://public.capsid.test:18080/second",
             )
             checks.append("concurrent_public_instances_reserve_distinct_uplinks")
             session.command(
@@ -406,7 +406,7 @@ def lab(args):
             available(port)
             tables = json.loads(command("nft", "-json", "list", "tables"))
             assert not any(
-                row.get("table", {}).get("name", "").startswith("cell_")
+                row.get("table", {}).get("name", "").startswith("capsid_")
                 for row in tables["nftables"]
             )
             assert not any(
@@ -458,7 +458,7 @@ def main():
         serve_dns("93.184.216.53")
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -468,7 +468,9 @@ def main():
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
     if not args.inside:
-        env = dict(os.environ, CELL_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net"))
+        env = dict(
+            os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")
+        )
         return subprocess.run(
             [
                 "unshare",
@@ -478,8 +480,8 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--inside",
-                "--cell",
-                str(args.cell.resolve()),
+                "--capsid",
+                str(args.capsid.resolve()),
                 "--assets",
                 str(args.assets.resolve()),
                 "--layout",

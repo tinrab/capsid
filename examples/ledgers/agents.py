@@ -20,8 +20,8 @@ import uuid
 
 import anthropic
 
-import cell
-from cell import Ledger
+import capsid
+from capsid import Ledger
 
 NAMESPACE = uuid.UUID("5d0f3c1e-6a43-4c0e-9b7e-0b8f3f2a6c51")
 MODEL = os.environ.get("MODEL", "claude-haiku-5-5")
@@ -38,7 +38,9 @@ def model():
     """
     global _model
     if _model is None:
-        _model = anthropic.Anthropic(base_url=cell.broker("model"), api_key="brokered")
+        _model = anthropic.Anthropic(
+            base_url=capsid.broker("model"), api_key="brokered"
+        )
     return _model
 
 
@@ -59,7 +61,7 @@ def ask(prompt):
 
 
 def answer(count):
-    me = cell.identity()
+    me = capsid.identity()
     ordinal, name = me["ordinal"], me["replica"]
     tasks, answers = Ledger("tasks"), Ledger("answers")
     start = 1
@@ -80,7 +82,7 @@ def answer(count):
                     },
                     request_id=uuid.uuid5(NAMESPACE, f"answer-{entry['index']}"),
                 )
-            except cell.CellError as error:
+            except capsid.CapsidError as error:
                 # A restarted answerer redoes its tasks; the first answer stands.
                 if error.code != "conflict":
                     raise
@@ -91,7 +93,7 @@ def answer(count):
 
 
 def plan(image, count, questions):
-    me = cell.identity()
+    me = capsid.identity()
     started = time.monotonic()
     outline, first, _ = ask("plan: " + " | ".join(questions))
     tasks, answers = Ledger("tasks"), Ledger("answers")
@@ -99,7 +101,7 @@ def plan(image, count, questions):
         tasks.append({"question": question}, request_id=uuid.uuid5(NAMESPACE, question))
         for question in questions
     }
-    answerers = cell.spawn(
+    answerers = capsid.spawn(
         "answerers",
         image=image,
         kind="service",
@@ -131,7 +133,7 @@ def plan(image, count, questions):
                 "answers": sorted(done.values(), key=lambda item: item["task"]),
                 "followed": followed,
                 "probe": probe,
-                "brokers": cell.brokers(),
+                "brokers": capsid.brokers(),
                 "seconds": round(time.monotonic() - started, 2),
                 "environment": sorted(os.environ),
             }

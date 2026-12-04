@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--include-artifacts", action="store_true")
     args = parser.parse_args()
     files = [*REPO.glob("*.md")]
-    files.extend((REPO / "cell-oci-spec").glob("*.md"))
+    files.extend((REPO / "capsid-oci-spec").glob("*.md"))
     files.extend((REPO / "docs").glob("*.md"))
     for name in ("network",):
         files.extend((REPO / name).rglob("*.md"))

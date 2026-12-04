@@ -1,4 +1,4 @@
-"""Reusable driver for real Cell CLI and daemon acceptance tests."""
+"""Reusable driver for real Capsid CLI and daemon acceptance tests."""
 
 import http.client
 import json
@@ -11,7 +11,7 @@ import time
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
-        super().__init__("cell", timeout=5)
+        super().__init__("capsid", timeout=5)
         self.path = path
 
     def connect(self):
@@ -23,7 +23,7 @@ class UnixHTTP(http.client.HTTPConnection):
 class CliSession:
     def __init__(
         self,
-        cell,
+        capsid,
         root,
         report_dir,
         diagnostic_unjailed,
@@ -35,16 +35,16 @@ class CliSession:
     ):
         self.environment = {**os.environ, **(environment or {})}
         if default_egress is None:
-            self.environment.pop("CELL_EGRESS", None)
+            self.environment.pop("CAPSID_EGRESS", None)
         else:
-            self.environment["CELL_EGRESS"] = default_egress
+            self.environment["CAPSID_EGRESS"] = default_egress
         # Keep a rebuild in another terminal from changing executables halfway
         # through a run or invalidating the report's binary checksum.
         directory = root / "test-bin"
         directory.mkdir(mode=0o700)
-        self.cell = directory / "cell"
-        shutil.copyfile(cell, self.cell)
-        self.cell.chmod(0o700)
+        self.capsid = directory / "capsid"
+        shutil.copyfile(capsid, self.capsid)
+        self.capsid.chmod(0o700)
         self.root = root
         self.socket_path = root / "api.sock"
         self.report_dir = report_dir
@@ -68,7 +68,7 @@ class CliSession:
     def execute(self, *argv, expected=0, timeout=60):
         """Retain both output streams when the diagnostic itself is under test."""
         result = subprocess.run(
-            [str(self.cell), "--socket", str(self.socket_path), *map(str, argv)],
+            [str(self.capsid), "--socket", str(self.socket_path), *map(str, argv)],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -77,7 +77,7 @@ class CliSession:
         )
         if expected is not None and result.returncode != expected:
             raise AssertionError(
-                f"cell {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
+                f"capsid {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
             )
         return result
 
@@ -116,7 +116,7 @@ class CliSession:
         path = self.report_dir / f"daemon-{len(self.daemon_logs)}.log"
         self.daemon_logs.append(path)
         argv = [
-            str(self.cell),
+            str(self.capsid),
             "--socket",
             str(self.socket_path),
             "daemon",

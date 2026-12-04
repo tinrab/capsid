@@ -1,0 +1,607 @@
+use capsid_model::{
+    AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
+    ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
+    ProjectId, RequestId, RunSpec, StartupStage,
+    api::Creation,
+    execution::ACTIVE_CAPACITY,
+    restart::Control,
+    run::{RunIntent, RunSource, RunStage},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use super::{
+    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
+    StoreError, bundles, checkpoints, drain, egress, failure, find_creation, find_instance,
+    find_intent, insert_instance, insert_operation, job_groups, ledgers, placement, pools,
+    private_network,
+    projects::{policy, quota},
+    put_instance, records, resolve_mounts, save_intent, templates, validate_placed_mounts,
+    workloads, workspaces,
+};
+use crate::placement::Candidate;
+
+const MAX_PENDING_RUNS: u64 = 128;
+
+pub struct NewInstance<'a> {
+    pub request: RequestId,
+
+    pub spec: InstanceSpec,
+
+    pub run: Option<NamedCreation>,
+
+    pub placement: Placement<'a>,
+
+    pub fork: Option<Uuid>,
+
+    // The instance a relocation replaces; the new instance takes its name.
+    pub replaces: Option<InstanceId>,
+
+    pub project: Option<ProjectId>,
+}
+
+impl<'a> NewInstance<'a> {
+    pub fn new(request: RequestId, spec: InstanceSpec) -> Self {
+        Self {
+            request,
+            spec,
+            run: None,
+            placement: Placement::Local,
+            fork: None,
+            replaces: None,
+            project: None,
+        }
+    }
+
+    pub fn in_project(mut self, project: ProjectId) -> Self {
+        self.project = Some(project);
+        self
+    }
+
+    pub fn replaces(mut self, instance: InstanceId) -> Self {
+        self.replaces = Some(instance);
+        self
+    }
+
+    pub fn fork(mut self, checkpoint: Uuid) -> Self {
+        self.fork = Some(checkpoint);
+        self
+    }
+
+    pub fn run(mut self, input: NamedCreation) -> Self {
+        self.run = Some(input);
+        self
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn on(mut self, worker: NodeId) -> Self {
+        self.placement = Placement::Worker(worker);
+        self
+    }
+
+    pub fn targeted(mut self, worker: NodeId, candidates: &'a [Candidate]) -> Self {
+        self.placement = Placement::Targeted { worker, candidates };
+        self
+    }
+
+    pub fn scheduled(mut self, candidates: &'a [Candidate]) -> Self {
+        self.placement = Placement::Scheduled(candidates);
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Placement<'a> {
+    Local,
+
+    Worker(NodeId),
+
+    Targeted {
+        worker: NodeId,
+        candidates: &'a [Candidate],
+    },
+
+    Scheduled(&'a [Candidate]),
+}
+
+impl Placement<'_> {
+    pub fn from_worker(worker: Option<NodeId>) -> Self {
+        worker.map_or(Self::Local, Self::Worker)
+    }
+
+    pub fn target(self) -> Option<NodeId> {
+        match self {
+            Self::Worker(worker) | Self::Targeted { worker, .. } => Some(worker),
+            Self::Local | Self::Scheduled(_) => None,
+        }
+    }
+
+    fn candidates(&self) -> Option<&[Candidate]> {
+        match *self {
+            Self::Targeted { candidates, .. } | Self::Scheduled(candidates) => Some(candidates),
+            Self::Local | Self::Worker(_) => None,
+        }
+    }
+}
+
+const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
+
+const NAME_IN_USE: &str = "
+    SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)
+        OR EXISTS(SELECT 1 FROM run_intents WHERE name = ?1 AND project = ?2)";
+
+const ACTIVE_ON_WORKER: &str = "
+    SELECT COUNT(*) FROM instances
+    WHERE worker = ?1 AND state <> 'removed'";
+
+const LOCAL_INSTANCES: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM instances
+        WHERE worker IS NULL AND state <> 'removed'
+    )";
+
+impl ControllerStore {
+    pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
+        Ok(find_intent(&self.connection, request)?.filter(|intent| self.sees(intent.project)))
+    }
+
+    pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
+        let tx = self.connection.snapshot()?;
+        let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])?
+            .filter(|instance| self.sees(instance.project))
+        else {
+            return Ok(None);
+        };
+        let operation: String = tx.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
+        Ok(Some(Creation {
+            instance,
+            operation: records::decode(&operation)?,
+        }))
+    }
+
+    pub fn begin_run(
+        &mut self,
+        request: RequestId,
+        run: RunSpec,
+        source: RunSource,
+    ) -> Result<RunIntent, StoreError> {
+        self.begin_run_on(request, run, source, None)
+    }
+
+    pub fn begin_run_on(
+        &mut self,
+        request: RequestId,
+        run: RunSpec,
+        source: RunSource,
+        worker: Option<NodeId>,
+    ) -> Result<RunIntent, StoreError> {
+        let project = self.project();
+        let tx = self.connection.write()?;
+        if let Some(old) = find_intent(&tx, request)? {
+            if old.project != project {
+                return Err(StoreError::conflict(
+                    "request ID was already used with different creation input",
+                ));
+            }
+
+            if old.run != run || old.worker != worker {
+                return Err(StoreError::conflict(
+                    "request ID was already used with different creation input",
+                ));
+            }
+            return Ok(old);
+        }
+
+        egress::validate_selection(&tx, project, run.launch.egress)?;
+        if let Some(accepted) = pools::launch_source(&tx, request)? {
+            if run != accepted.run || source != accepted.source {
+                return Err(StoreError::conflict(
+                    "pool launch does not match its pinned environment",
+                ));
+            }
+        } else {
+            templates::admit_source(&tx, &source)?;
+            policy::check(&tx, project, &run.launch)?;
+            bundles::check(&tx, project, &run.launch.bundles)?;
+            quota::admit(&tx, project, &quota::replicas(&run.launch, 1))?;
+        }
+
+        if let Some(node) = worker {
+            drain::admit(&tx, node)?;
+            failure::admit(&tx, node)?;
+        }
+
+        if records::exists(&tx, OPERATION_EXISTS, [request])? {
+            return Err(StoreError::conflict(
+                "request ID was already used for another action",
+            ));
+        }
+
+        if records::exists(&tx, NAME_IN_USE, params![&run.name, project])? {
+            return Err(StoreError::conflict(format!(
+                "instance name is already in use: {}",
+                run.name
+            )));
+        }
+
+        records::ensure_capacity(
+            &tx,
+            "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL",
+            [],
+            MAX_PENDING_RUNS,
+            StoreError::busy("pending run queue is full"),
+        )?;
+
+        ledgers::check(&tx, project, &run.launch.ledgers)?;
+        let intent = RunIntent {
+            workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,
+            worker,
+            mounts: resolve_mounts(&tx, project, &run.launch.mounts)?,
+            request_id: request,
+            project,
+            run,
+            source,
+            state: capsid_model::run::State::Pending {
+                stage: RunStage::Queued,
+            },
+        };
+        tx.execute(
+            "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)",
+            params![request, project, intent.run.name, records::encode(&intent)?],
+        )?;
+        tx.commit()?;
+        Ok(intent)
+    }
+
+    pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
+        records::list(
+            &self.connection,
+            "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+             ORDER BY rowid",
+            [self.scope],
+        )
+    }
+
+    pub fn advance_run(
+        &mut self,
+        request: RequestId,
+        state: capsid_model::run::State,
+    ) -> Result<RunIntent, StoreError> {
+        let tx = self.connection.write()?;
+        let mut intent = find_intent(&tx, request)?
+            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
+        if !matches!(intent.state, capsid_model::run::State::Pending { .. }) {
+            return Ok(intent);
+        }
+
+        if intent.state != state {
+            intent.state = state;
+            save_intent(&tx, &intent)?;
+        }
+
+        tx.commit()?;
+        Ok(intent)
+    }
+
+    pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
+        let intent = self
+            .get_run_intent(request)?
+            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
+        match intent.state {
+            capsid_model::run::State::Pending { .. } => {
+                self.advance_run(request, capsid_model::run::State::Cancelled)
+            }
+            capsid_model::run::State::Cancelled => Ok(intent),
+            capsid_model::run::State::Created { instance } => Err(StoreError::conflict(format!(
+                "run request already created instance {instance}; use stop on that instance"
+            ))),
+            capsid_model::run::State::Failed { .. } => {
+                Err(StoreError::conflict("run request already failed"))
+            }
+        }
+    }
+
+    pub fn replay_create_instance(
+        &self,
+        request: RequestId,
+        spec: &InstanceSpec,
+    ) -> Result<Option<Creation>, StoreError> {
+        find_creation(&self.connection, request, CreationLookup::Resolved(spec))
+    }
+
+    pub fn replay_create_run(
+        &self,
+        request: RequestId,
+        input: &RunSpec,
+    ) -> Result<Option<Creation>, StoreError> {
+        find_creation(&self.connection, request, CreationLookup::Named(input))
+    }
+
+    pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation, StoreError> {
+        let NewInstance {
+            request,
+            mut spec,
+            run: input,
+            placement,
+            fork,
+            replaces,
+            project,
+        } = new;
+        let status = self.connection.status();
+        let several = status.voters.len() + status.learners.len() > 1;
+        let scope = self.scope;
+        let tx = self.connection.write()?;
+        let project = launch_project(&tx, request, replaces, project, scope)?;
+        ledgers::pin(&tx, project, &mut spec.ledgers)?;
+        let lookup = match &input {
+            Some(input) => CreationLookup::Named(&input.run),
+            None => CreationLookup::Resolved(&spec),
+        };
+        if let Some(creation) = find_creation(&tx, request, lookup)? {
+            let target = placement.target();
+            if (placement.candidates().is_none() || target.is_some())
+                && creation.instance.worker != target
+            {
+                return Err(StoreError::conflict(
+                    "request ID was already used for another worker",
+                ));
+            }
+            return Ok(creation);
+        }
+
+        if input
+            .as_ref()
+            .is_some_and(|input| input.run.launch.egress != spec.egress)
+        {
+            return Err(StoreError::conflict(
+                "resolved egress differs from its creation input",
+            ));
+        }
+
+        egress::validate_selection(&tx, project, spec.egress)?;
+        let publisher = workloads::publisher(&tx, request)?;
+        // A replacement moves an instance the project already pays for and
+        // allowed; only its new worker is checked, in placement.
+        if replaces.is_none() {
+            policy::check(&tx, project, &spec)?;
+            bundles::check(&tx, project, &spec.bundles)?;
+        }
+
+        if replaces.is_none() && !quota::is_child(&tx, request)? {
+            quota::admit_launch(&tx, project, Some(request), &quota::instance(&spec))?;
+        }
+
+        let id = InstanceId::new();
+        if let Some(source) = replaces {
+            let mut source = find_instance(&tx, source)?;
+            if source.spec.name != spec.name || source.replaced_by.is_some() {
+                return Err(StoreError::conflict(
+                    "a replacement takes the name of an instance nothing replaced yet",
+                ));
+            }
+
+            source.replaced_by = Some(id);
+            put_instance(&tx, &source)?;
+        }
+
+        let worker = place(&tx, project, request, &spec, placement, several)?;
+        let intent = admit_creation(&tx, project, request, &spec, placement.target(), worker)?;
+        let mut instance = Instance {
+            created_by: self.actor.clone(),
+            project,
+            startup_workspaces: Vec::new(),
+            job_group: job_groups::group_for_launch(&tx, request)?,
+            worker,
+            publisher,
+            pruned_attempts: 0,
+            restart: Control::new(spec.restart),
+            completion: None,
+            replaced_by: None,
+            id,
+            attempt: AttemptId::new(),
+            previous_attempt: None,
+            spec,
+            creation_input: input,
+            desired: DesiredState::Running,
+            observed: ObservedState::Pending {
+                stage: StartupStage::Admission,
+                reason: None,
+            },
+            operation: OperationId::new(),
+        };
+        let operation = Operation {
+            source: OperationSource::Operator,
+            id: instance.operation,
+            request,
+            instance: instance.id,
+            attempt: Some(instance.attempt),
+            action: OperationKind::Create,
+            state: OperationState::Pending,
+        };
+        insert_instance(&tx, request, &instance)?;
+        insert_operation(&tx, &operation)?;
+        workspaces::declarations::create(&tx, &mut instance)?;
+        put_instance(&tx, &instance)?;
+        if let Some(checkpoint) = fork {
+            checkpoints::admit_fork(&tx, checkpoint, &instance)?;
+        }
+
+        if let Some(mut intent) = intent {
+            intent.state = capsid_model::run::State::Created {
+                instance: instance.id,
+            };
+            save_intent(&tx, &intent)?;
+        }
+
+        tx.commit()?;
+        Ok(Creation {
+            instance,
+            operation,
+        })
+    }
+}
+
+fn place(
+    tx: &Connection,
+    project: ProjectId,
+    request: RequestId,
+    spec: &InstanceSpec,
+    placement: Placement<'_>,
+    several: bool,
+) -> Result<Option<NodeId>, StoreError> {
+    let target = placement.target();
+    if target.is_some() {
+        validate_placed_mounts(tx, project, &spec.mounts, target)?;
+    }
+
+    let worker = match placement.candidates() {
+        Some(candidates) => Some(placement::select(
+            tx,
+            request,
+            spec,
+            policy::placement(tx, project, candidates, target)?
+                .into_iter()
+                .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
+        )?),
+        None => target,
+    };
+    if worker.is_none() {
+        policy::admits_local(tx, project)?;
+    }
+
+    // Local execution belongs to one controller's host, which a new
+    // leader cannot reach; it would launch the instance a second time.
+    if worker.is_none() && several {
+        return Err(StoreError::conflict(
+            "local execution needs a single controller; place the workload on an enrolled worker",
+        ));
+    }
+
+    if let Some(node) = worker {
+        drain::admit(tx, node)?;
+        failure::admit(tx, node)?;
+        records::ensure_capacity(
+            tx,
+            ACTIVE_ON_WORKER,
+            [node],
+            ACTIVE_CAPACITY as u64,
+            StoreError::busy(
+                "worker accepted-instance capacity reached; remove stopped instances before adding work",
+            ),
+        )?;
+    }
+    Ok(worker)
+}
+
+fn admit_creation(
+    tx: &Connection,
+    project: ProjectId,
+    request: RequestId,
+    spec: &InstanceSpec,
+    target: Option<NodeId>,
+    worker: Option<NodeId>,
+) -> Result<Option<RunIntent>, StoreError> {
+    if !workloads::launch_allowed(tx, request)? {
+        return Err(StoreError::conflict(
+            "replica launch was cancelled or superseded",
+        ));
+    }
+
+    private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
+    if target.is_none() {
+        validate_placed_mounts(tx, project, &spec.mounts, worker)?;
+    }
+
+    workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
+    let intent = find_intent(tx, request)?;
+    if intent.as_ref().is_some_and(|intent| {
+        intent.run.launch.egress != spec.egress
+            || intent.mounts != spec.mounts
+            || intent.workspaces != spec.workspaces
+            || intent.worker != worker
+    }) {
+        return Err(StoreError::conflict(
+            "instance storage differs from its pinned run request",
+        ));
+    }
+
+    if intent
+        .as_ref()
+        .is_some_and(|intent| !matches!(intent.state, capsid_model::run::State::Pending { .. }))
+    {
+        return Err(StoreError::conflict("run request is already terminal"));
+    }
+
+    let name_owner: Option<RequestId> = tx
+        .query_row(
+            "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2",
+            params![&spec.name, project],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if name_owner.is_some_and(|owner| owner != request)
+        || records::exists(
+            tx,
+            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)",
+            params![&spec.name, project],
+        )?
+    {
+        return Err(StoreError::conflict(format!(
+            "instance name is already in use: {}",
+            spec.name
+        )));
+    }
+
+    if records::exists(tx, OPERATION_EXISTS, [request])? {
+        return Err(StoreError::conflict(
+            "request ID was already used for another action",
+        ));
+    }
+    Ok(intent)
+}
+
+pub fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {
+    records::exists(connection, LOCAL_INSTANCES, [])
+}
+
+const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
+
+const LAUNCH_PROJECT: &str = "SELECT w.project FROM workload_launches l
+    JOIN workloads w ON w.id = l.workload WHERE l.request = ?1";
+
+const POOL_PROJECT: &str = "SELECT p.project FROM pool_members m
+    JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
+
+// A new instance belongs to the project of what launched it: a run, a
+// workload, a pool, or the instance it replaces. Only an operator's direct
+// creation takes the request's project.
+fn launch_project(
+    tx: &Connection,
+    request: RequestId,
+    replaces: Option<InstanceId>,
+    explicit: Option<ProjectId>,
+    scope: Option<ProjectId>,
+) -> Result<ProjectId, StoreError> {
+    let mut derived = explicit;
+    for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT] {
+        if derived.is_some() {
+            break;
+        }
+
+        derived = records::values::<ProjectId>(tx, query, [request])?.pop();
+    }
+
+    if derived.is_none()
+        && let Some(source) = replaces
+    {
+        derived = Some(find_instance(tx, source)?.project);
+    }
+
+    match (derived, scope) {
+        (Some(derived), Some(scope)) if derived != scope => Err(StoreError::conflict(
+            "the launch belongs to another project",
+        )),
+        (Some(project), _) | (None, Some(project)) => Ok(project),
+        (None, None) => Ok(ProjectId::DEFAULT),
+    }
+}

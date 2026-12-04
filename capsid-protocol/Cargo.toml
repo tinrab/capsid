@@ -1,0 +1,24 @@
+[package]
+name = "capsid-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Versioned, size-bounded messages between the host and the guest agent."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+sql = ["dep:rusqlite"]
+
+[dependencies]
+base64.workspace = true
+capsid-oci-spec.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[lints]
+workspace = true

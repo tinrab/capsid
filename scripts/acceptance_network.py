@@ -91,7 +91,7 @@ def serve_http(log, ipv6=False):
                     )
                     + "\n"
                 )
-            body = b"CELL_PUBLIC\n"
+            body = b"CAPSID_PUBLIC\n"
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -132,8 +132,8 @@ def serve_dns(address="172.30.0.1"):
                     continue
                 name = b".".join(labels).lower()
                 address = {
-                    b"public.cell.test": "93.184.216.34",
-                    b"private.cell.test": "10.0.0.1",
+                    b"public.capsid.test": "93.184.216.34",
+                    b"private.capsid.test": "10.0.0.1",
                 }.get(name)
                 ipv4 = request[cursor + 1 : cursor + 5] == b"\x00\x01\x00\x01"
                 count = 1 if address and ipv4 else 0

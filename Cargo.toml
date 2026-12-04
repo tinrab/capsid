@@ -2,79 +2,79 @@
 resolver = "3"
 
 members = [
-    "cell",
-    "cell-agent",
-    "cell-builder",
-    "cell-cli",
-    "cell-client",
-    "cell-egress",
-    "cell-files",
-    "cell-guest",
-    "cell-host",
-    "cell-identity",
-    "cell-image",
-    "cell-model",
-    "cell-oci-spec",
-    "cell-p2p",
-    "cell-protocol",
-    "cell-raft",
-    "cell-registry",
-    "cell-relay",
-    "cell-store",
-    "cell-vmm",
-    "cell-workspace",
+    "capsid",
+    "capsid-agent",
+    "capsid-builder",
+    "capsid-cli",
+    "capsid-client",
+    "capsid-egress",
+    "capsid-files",
+    "capsid-guest",
+    "capsid-host",
+    "capsid-identity",
+    "capsid-image",
+    "capsid-model",
+    "capsid-oci-spec",
+    "capsid-p2p",
+    "capsid-protocol",
+    "capsid-raft",
+    "capsid-registry",
+    "capsid-relay",
+    "capsid-store",
+    "capsid-vmm",
+    "capsid-workspace",
     "xtask",
 ]
 
 default-members = [
-    "cell",
-    "cell-agent",
-    "cell-builder",
-    "cell-cli",
-    "cell-client",
-    "cell-egress",
-    "cell-files",
-    "cell-guest",
-    "cell-host",
-    "cell-identity",
-    "cell-image",
-    "cell-model",
-    "cell-oci-spec",
-    "cell-p2p",
-    "cell-protocol",
-    "cell-raft",
-    "cell-registry",
-    "cell-relay",
-    "cell-store",
-    "cell-vmm",
-    "cell-workspace",
+    "capsid",
+    "capsid-agent",
+    "capsid-builder",
+    "capsid-cli",
+    "capsid-client",
+    "capsid-egress",
+    "capsid-files",
+    "capsid-guest",
+    "capsid-host",
+    "capsid-identity",
+    "capsid-image",
+    "capsid-model",
+    "capsid-oci-spec",
+    "capsid-p2p",
+    "capsid-protocol",
+    "capsid-raft",
+    "capsid-registry",
+    "capsid-relay",
+    "capsid-store",
+    "capsid-vmm",
+    "capsid-workspace",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-repository = "https://github.com/tinrab/cell"
+repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
-cell = { path = "cell" }
-cell-client = { path = "cell-client" }
-cell-egress = { path = "cell-egress" }
-cell-files = { path = "cell-files" }
-cell-guest = { path = "cell-guest" }
-cell-host = { path = "cell-host" }
-cell-identity = { path = "cell-identity" }
-cell-image = { path = "cell-image" }
-cell-model = { path = "cell-model" }
-cell-oci-spec = { path = "cell-oci-spec", default-features = false }
-cell-p2p = { path = "cell-p2p" }
-cell-protocol = { path = "cell-protocol" }
-cell-raft = { path = "cell-raft" }
-cell-registry = { path = "cell-registry" }
-cell-relay = { path = "cell-relay" }
-cell-store = { path = "cell-store" }
-cell-vmm = { path = "cell-vmm" }
+capsid = { path = "capsid" }
+capsid-client = { path = "capsid-client" }
+capsid-egress = { path = "capsid-egress" }
+capsid-files = { path = "capsid-files" }
+capsid-guest = { path = "capsid-guest" }
+capsid-host = { path = "capsid-host" }
+capsid-identity = { path = "capsid-identity" }
+capsid-image = { path = "capsid-image" }
+capsid-model = { path = "capsid-model" }
+capsid-oci-spec = { path = "capsid-oci-spec", default-features = false }
+capsid-p2p = { path = "capsid-p2p" }
+capsid-protocol = { path = "capsid-protocol" }
+capsid-raft = { path = "capsid-raft" }
+capsid-registry = { path = "capsid-registry" }
+capsid-relay = { path = "capsid-relay" }
+capsid-store = { path = "capsid-store" }
+capsid-vmm = { path = "capsid-vmm" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"

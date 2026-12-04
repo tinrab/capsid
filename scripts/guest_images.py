@@ -18,7 +18,7 @@ STATE_RECORD_VERSION = int(
     re.search(
         r"pub const STATE_RECORD: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-model/src/versions.rs"
+            Path(__file__).resolve().parent.parent / "capsid-model/src/versions.rs"
         ).read_text(),
     )[1]
 )
@@ -26,7 +26,7 @@ PROTOCOL_VERSION = int(
     re.search(
         r"pub const VERSION: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
+            Path(__file__).resolve().parent.parent / "capsid-protocol/src/lib.rs"
         ).read_text(),
     )[1]
 )
@@ -45,14 +45,14 @@ def boot_argument(attempt, *, network="isolated", tcp_ports=()):
     encoded = base64.urlsafe_b64encode(
         json.dumps(config, separators=(",", ":")).encode()
     )
-    return "cell.boot=" + encoded.decode().rstrip("=")
+    return "capsid.boot=" + encoded.decode().rstrip("=")
 
 
 BUILDER_PROTOCOL_VERSION = int(
     re.search(
         r"pub const VERSION: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
+            Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
         ).read_text(),
     )[1]
 )
@@ -60,14 +60,14 @@ BUILDER_BUNDLE_SCHEMA = int(
     re.search(
         r"pub const BUNDLE_SCHEMA_VERSION: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
+            Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
         ).read_text(),
     )[1]
 )
 BUILDER_PREPARER = re.search(
     r'pub const PREPARER: &str = "([^"]+)";',
     (
-        Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
+        Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
     ).read_text(),
 )[1]
 
@@ -106,8 +106,8 @@ def build_guest_packages(
     )
     flags += [
         f"--remap-path-prefix={cargo_home}=/cargo",
-        f"--remap-path-prefix={repo}=/cell",
-        f"--remap-path-prefix={target_dir}=/cell/target",
+        f"--remap-path-prefix={repo}=/capsid",
+        f"--remap-path-prefix={target_dir}=/capsid/target",
     ]
     command = [
         "cargo",
@@ -179,7 +179,7 @@ def make_disk(path, source=None, size_mib=32):
             trusted_archive(source, archive)
         identity = uuid.uuid5(
             uuid.NAMESPACE_URL,
-            f"cell-trusted-ext4-v1:{size_mib}:{digest(TRUSTED_DISK_CONFIG)}:{digest(archive) if source is not None else 'empty'}",
+            f"capsid-trusted-ext4-v1:{size_mib}:{digest(TRUSTED_DISK_CONFIG)}:{digest(archive) if source is not None else 'empty'}",
         )
         capacity = size_mib * 1024 * 1024
         with path.open("xb") as output:
@@ -197,7 +197,7 @@ def make_disk(path, source=None, size_mib=32):
             "-o",
             "Linux",
             "-T",
-            "cell_trusted",
+            "capsid_trusted",
             "-U",
             str(identity),
             "-E",

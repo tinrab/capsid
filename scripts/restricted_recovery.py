@@ -35,7 +35,7 @@ def run(
     def exec_guest(*args):
         return subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "exec",
@@ -196,7 +196,7 @@ def run(
             "--",
             "/bin/sh",
             "-c",
-            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"',
+            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
         )
         assert broker_count() == count + 2
         current_lease = json.loads(grant_path.read_text())
@@ -249,7 +249,7 @@ def run(
 
         def offline():
             # The upstream's own stall deadline is twenty seconds. Earlier EOF
-            # establishes that Cell collected the stream while authority was absent.
+            # establishes that Capsid collected the stream while authority was absent.
             wait_for(lambda: (root / "broker-stall-closed").exists(), timeout=8)
             assert broker_count() == count + 1
 
@@ -320,7 +320,7 @@ def run(
             "--",
             "/bin/sh",
             "-c",
-            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"',
+            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
         )
         assert broker_count() == count + 2
         value = session.inspect(instance["id"])

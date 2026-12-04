@@ -25,7 +25,7 @@ LOOP = "while :; do sleep 1; done"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument(
         "--faults",
@@ -50,12 +50,12 @@ def main():
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-jobs-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-jobs-", default_dir="/var/tmp"))
     registry = RegistryFixture(
         REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
     )
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         args.diagnostic_unjailed,
@@ -70,7 +70,7 @@ def main():
         "result": "failed",
         "checks": checks,
         "runs": results,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "faults_injected": args.faults,

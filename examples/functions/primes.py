@@ -5,9 +5,9 @@ Run it from a checkout against the local daemon:
     PYTHONPATH=sdk/python python3 examples/functions/primes.py
 """
 
-import cell
+import capsid
 
-app = cell.App("primes")
+app = capsid.App("primes")
 
 
 @app.function(memory_mib=256)

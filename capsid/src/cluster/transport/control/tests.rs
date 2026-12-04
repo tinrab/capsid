@@ -1,0 +1,218 @@
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+use capsid_host::StateLayout;
+use capsid_identity::{Certificate, Credentials, SigningRequest};
+use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
+use capsid_store::Authority;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::oneshot,
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use super::{Peer, bridge, serve};
+use crate::{
+    cluster::{
+        self,
+        peers::BindRequest,
+        registry::Registry,
+        testing::{authority, enrollment},
+        transport::{Context, Operations},
+    },
+    error::Error,
+    testing::Result,
+};
+
+fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("controller");
+    capsid_host::private_directory(&directory)?;
+    let identity = authority()?;
+    let controller = Authority::isolated(&directory.controller_db())?;
+    Registry::initialize(&controller, &identity)?;
+    let mut registry = Registry::open(&controller, identity.clone())?;
+    let current = UnixMillis::now();
+    let grant = registry.token(Role::Worker, 900, current)?;
+    let key = SigningRequest::generate()?;
+    let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
+    request.csr = key.csr;
+    let certificate = registry.enroll(&request, current)?;
+    let peer_identity = capsid_p2p::Identity::create(&directory.peer_directory())?;
+    let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
+    registry.bind_peer(
+        &certificate.member.certificate_sha256,
+        Role::Worker,
+        &proof,
+        current,
+    )?;
+    let epoch = registry.next_controller_epoch()?;
+    drop(registry);
+    let context = Context {
+        root: Arc::new(directory),
+        authority: controller,
+        identity: Arc::new(identity),
+        operations: Operations::default(),
+        epoch,
+        execution: Arc::new(OnceLock::new()),
+        attachments: Arc::default(),
+        transport_peer: Some(Peer::new(peer_identity.peer_id())),
+        certificate: None,
+        leading: true,
+        leader: None,
+        transport_protocol: Some(cluster::peers::CONTROL_PROTOCOL),
+    };
+    Ok((root, context, certificate, key.key))
+}
+
+#[tokio::test]
+async fn test_partial_management_request_closes_after_node_revocation() -> Result {
+    let (_root, context, certificate, key) = fixture()?;
+    let acceptor = TlsAcceptor::from(Arc::new(capsid_identity::server(
+        &context.identity,
+        UnixMillis::now(),
+    )?));
+    let config = capsid_identity::client(
+        &context.identity.info,
+        Some(Credentials {
+            certificate: &certificate.certificate,
+            key: &key,
+        }),
+    )?;
+    let name =
+        rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.address().ip().into());
+    let (client, server) = tokio::io::duplex(4096);
+    let serving = serve(server, acceptor, context.clone());
+    let requesting = async {
+        let mut stream = TlsConnector::from(Arc::new(config))
+            .connect(name, client)
+            .await?;
+        stream.write_all(b"POST /worker/v1/connect HTTP/1.1\r\nHost: controller\r\nContent-Length: 4096\r\n\r\n{").await?;
+        stream.flush().await?;
+        let peer = context
+            .transport_peer
+            .as_ref()
+            .ok_or_else(|| Error::internal("missing test transport"))?;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while peer.binding.get().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Registry::open(&context.authority, Arc::clone(&context.identity))?
+            .revoke(certificate.member.node)?;
+        let mut byte = [0];
+        let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
+        assert!(closed.is_err() || matches!(closed, Ok(0)));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, requested) = tokio::join!(serving, requesting);
+    requested?;
+    assert_eq!(
+        served.err().map(|error| error.category()),
+        Some(Category::PermissionDenied)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
+    let (root, context, certificate, _) = fixture()?;
+    let peer = context
+        .transport_peer
+        .as_ref()
+        .ok_or("missing test transport")?;
+    peer.arm(
+        Registry::open(&context.authority, Arc::clone(&context.identity))?
+            .binding_for_peer(peer.id, UnixMillis::now())?,
+    );
+    let replacement = capsid_p2p::Identity::create(&root.path().join("replacement"))?;
+    let proof = BindRequest::sign(&replacement, &certificate.member, RequestId::new())?;
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (upgraded, receiver) = oneshot::channel();
+    let serving = async {
+        tokio::select! {
+            result = bridge(server, |socket| async move {
+                upgraded.send(socket).map_err(|_| Error::internal("upgrade receiver closed"))?;
+                Ok(true)
+            }) => result,
+            result = peer.monitor(&context) => result,
+        }
+    };
+    let requesting = async {
+        // Retain an upgrade without polling its reads or writes. Fencing must
+        // still close the actual peer, rather than wait for this handler.
+        let mut held = receiver.await?;
+        Registry::open(&context.authority, Arc::clone(&context.identity))?.replace_peer(
+            peer.id,
+            &proof,
+            UnixMillis::now(),
+        )?;
+        let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
+        assert!(closed.is_err());
+        assert_eq!(held.read(&mut [0]).await?, 0);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, requested) = tokio::join!(serving, requesting);
+    requested?;
+    assert_eq!(
+        served.err().map(|error| error.category()),
+        Some(Category::PermissionDenied)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result {
+    let (mut client, server) = tokio::io::duplex(32);
+    let serving = bridge(server, |mut socket| async move {
+        socket.write_all(b"completed response").await?;
+        Ok(false)
+    });
+    let receiving = async {
+        let mut bytes = Vec::new();
+        client.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, b"completed response");
+        Ok::<_, Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::try_join!(serving, receiving)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_completion() -> Result {
+    let (mut client, server) = tokio::io::duplex(32);
+    let (upgraded, receiver) = oneshot::channel();
+    let serving = bridge(server, |socket| async move {
+        upgraded
+            .send(socket)
+            .map_err(|_| Error::internal("upgrade receiver closed"))?;
+        Ok(true)
+    });
+    let transferring = async {
+        let mut socket = receiver.await?;
+        client.write_all(&[0, 255, 128]).await?;
+        client.shutdown().await?;
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, [0, 255, 128]);
+        socket.write_all(&[128, 255, 0]).await?;
+        socket.shutdown().await?;
+        bytes.clear();
+        client.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, [128, 255, 0]);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, transferred) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(serving, transferring)
+    })
+    .await?;
+    served?;
+    transferred?;
+    Ok(())
+}

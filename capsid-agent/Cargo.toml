@@ -1,0 +1,44 @@
+[package]
+name = "capsid-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The guest init and application supervisor, which runs as PID 1 in every Capsid guest."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+socket2.workspace = true
+capsid-files.workspace = true
+capsid-guest.workspace = true
+capsid-protocol.workspace = true
+capsid-relay.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+httparse.workspace = true
+nix = { workspace = true, features = [
+    "process",
+    "signal",
+    "fs",
+    "reboot",
+    "user",
+    "mount",
+    "quota",
+] }
+rustix = { workspace = true, features = [
+    "fs",
+    "pty",
+    "termios",
+    "process",
+    "pipe",
+    "event",
+    "mount",
+    "time",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

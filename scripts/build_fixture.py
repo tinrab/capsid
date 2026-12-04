@@ -27,13 +27,13 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/hello")
     args = parser.parse_args()
     if not all(
-        os.environ.get(key) for key in ("CELL_GUEST_KERNEL", "CELL_GUEST_BUSYBOX")
+        os.environ.get(key) for key in ("CAPSID_GUEST_KERNEL", "CAPSID_GUEST_BUSYBOX")
     ):
         parser.error("enter nix develop to use the pinned kernel and static BusyBox")
-    kernel = Path(os.environ["CELL_GUEST_KERNEL"])
-    busybox = Path(os.environ["CELL_GUEST_BUSYBOX"])
-    binaries = build_guest_packages(REPO, ["cell-agent"], TARGET)
-    agent = binaries / "cell-agent"
+    kernel = Path(os.environ["CAPSID_GUEST_KERNEL"])
+    busybox = Path(os.environ["CAPSID_GUEST_BUSYBOX"])
+    binaries = build_guest_packages(REPO, ["capsid-agent"], TARGET)
+    agent = binaries / "capsid-agent"
     sources = {
         "kernel": kernel,
         "busybox": busybox,
@@ -58,7 +58,7 @@ def main():
             print(output / "prepared.json")
             return
     output.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(scratch.mkdtemp(prefix=".cell-fixture-", dir=output.parent))
+    staging = Path(scratch.mkdtemp(prefix=".capsid-fixture-", dir=output.parent))
     try:
         runtime = staging / "runtime-tree"
         app = staging / "application-tree"
@@ -80,8 +80,8 @@ def main():
             (path / "bin/busybox").chmod(0o755)
             for name in ("sh", "echo", "sleep", "mkdir", "cat", "touch"):
                 (path / "bin" / name).symlink_to("busybox")
-        shutil.copyfile(agent, runtime / "sbin/cell-agent")
-        (runtime / "sbin/cell-agent").chmod(0o755)
+        shutil.copyfile(agent, runtime / "sbin/capsid-agent")
+        (runtime / "sbin/capsid-agent").chmod(0o755)
         shutil.copyfile(sources["init"], runtime / "init")
         (runtime / "init").chmod(0o755)
         shutil.copyfile(sources["application"], app / "app/hello")

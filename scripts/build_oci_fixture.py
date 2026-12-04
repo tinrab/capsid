@@ -56,7 +56,7 @@ def main():
         default="hello",
     )
     args = parser.parse_args()
-    if not os.environ.get("CELL_GUEST_BUSYBOX"):
+    if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
         parser.error("enter nix develop to select the pinned static BusyBox")
     output = args.output.resolve()
     blobs = output / "blobs/sha256"
@@ -94,7 +94,7 @@ def main():
         (
             "bin/busybox",
             "file",
-            Path(os.environ["CELL_GUEST_BUSYBOX"]).read_bytes(),
+            Path(os.environ["CAPSID_GUEST_BUSYBOX"]).read_bytes(),
             0o755,
             0,
             0,
@@ -127,7 +127,7 @@ def main():
             "network": "netlimits",
             "private-network": "private-network",
         }[args.mode]
-        with scratch.TemporaryDirectory(prefix=f"cell-{probe}-") as temporary:
+        with scratch.TemporaryDirectory(prefix=f"capsid-{probe}-") as temporary:
             binary = Path(temporary) / probe
             subprocess.run(
                 [
@@ -170,7 +170,7 @@ def main():
         ("state/symlink", "symlink", "hard-source", 0o777, 0, 0),
     ]
     if args.mode == "shellless":
-        with scratch.TemporaryDirectory(prefix="cell-echo-") as temporary:
+        with scratch.TemporaryDirectory(prefix="capsid-echo-") as temporary:
             binary = Path(temporary) / "echo"
             subprocess.run(
                 [

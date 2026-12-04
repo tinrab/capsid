@@ -51,7 +51,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith('/stream/'):
             self.send_response(200)
             self.send_header('Transfer-Encoding', 'chunked')
-            self.send_header('X-Cell-Machine', identity)
+            self.send_header('X-Capsid-Machine', identity)
             self.end_headers()
             self.wfile.write(b'6\\r\\nbegin\\n\\r\\n'); self.wfile.flush()
             while not pathlib.Path('/tmp/release-stream').exists(): time.sleep(0.05)
@@ -79,7 +79,7 @@ server.serve_forever()
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--prepared", type=Path, required=True)
@@ -98,7 +98,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="ha", dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -522,10 +522,10 @@ def main():
             stream_client.request("GET", f"/stream/{index}")
             response = stream_client.getresponse()
             assert response.read(6) == b"begin\n"
-            if response.getheader("X-Cell-Machine") == highest_machine:
+            if response.getheader("X-Capsid-Machine") == highest_machine:
                 break
             stream_client.close()
-        assert response.getheader("X-Cell-Machine") == highest_machine
+        assert response.getheader("X-Capsid-Machine") == highest_machine
         client = http_client()
         status, body = request("/keepalive-1", connection=client)
         assert status == 200
@@ -816,7 +816,7 @@ def main():
         pool.shutdown(wait=True, cancel_futures=True)
         limits.stop()
         report.update(
-            binary_sha256=digest(session.cell),
+            binary_sha256=digest(session.capsid),
             processes=identities,
             forced_cleanup=forced,
             all_processes_terminal=not remaining,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the Python SDK against a fake `cell` binary that runs calls as local processes.
+"""Check the Python SDK against a fake `capsid` binary that runs calls as local processes.
 
-The fake keeps its state in `FAKE_CELL_STATE`, copies pushed bundles there,
+The fake keeps its state in `FAKE_CAPSID_STATE`, copies pushed bundles there,
 maps bundle targets to those copies, and serves `/v1/result` on a Unix socket,
 so the real runner and the real host code run end to end without a daemon.
 """
@@ -27,16 +27,16 @@ REPO = Path(__file__).resolve().parent.parent
 SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
 
-import cell  # noqa: E402
-from cell import app as cell_app  # noqa: E402
+import capsid  # noqa: E402
+from capsid import app as capsid_app  # noqa: E402
 
 TASKS = """
 import os
 import time
 
-import cell
+import capsid
 
-app = cell.App("tests")
+app = capsid.App("tests")
 
 
 class Point:
@@ -85,9 +85,9 @@ def unsent():
 """
 
 WARM = """
-import cell
+import capsid
 
-app = cell.App("warm")
+app = capsid.App("warm")
 
 
 @app.function(warm=2, env={"MODE": "warm"})
@@ -96,9 +96,9 @@ def add(left, right):
 """
 
 PACKAGES = """
-import cell
+import capsid
 
-app = cell.App("packages", packages=["pkg-b==2"])
+app = capsid.App("packages", packages=["pkg-b==2"])
 
 
 @app.function(packages=["pkg-a==1"])
@@ -107,9 +107,9 @@ def version():
 """
 
 SCRIPT = """
-import cell
+import capsid
 
-app = cell.App("script")
+app = capsid.App("script")
 
 
 class Pair:
@@ -131,7 +131,7 @@ if __name__ == "__main__":
 
 
 def fake(argv):
-    state = Path(os.environ["FAKE_CELL_STATE"])
+    state = Path(os.environ["FAKE_CAPSID_STATE"])
     assert argv[0] == "--json", argv
     argv = argv[1:]
     with (state / "calls.jsonl").open("a") as calls:
@@ -158,13 +158,13 @@ def fake(argv):
     if command == "result":
         path = state / "runs" / rest[0] / "result"
         if not path.exists():
-            print("cell: attempt has posted no result", file=sys.stderr)
+            print("capsid: attempt has posted no result", file=sys.stderr)
             return 1
         sys.stdout.buffer.write(path.read_bytes())
         return 0
     if command in ("rm", "stop"):
         return 0
-    print(f"cell: fake has no {command}", file=sys.stderr)
+    print(f"capsid: fake has no {command}", file=sys.stderr)
     return 2
 
 
@@ -228,7 +228,7 @@ def execute(state, directory, values, workdir, command):
             value = value.replace(target, str(targets[target]))
         return value
 
-    environment = {"PATH": os.environ["PATH"], "CELL_SOCKET": str(directory / "s")}
+    environment = {"PATH": os.environ["PATH"], "CAPSID_SOCKET": str(directory / "s")}
     for value in values["--env"]:
         key, _, setting = value.partition("=")
         environment[key] = local(setting)
@@ -262,7 +262,7 @@ def pool(state, argv):
         _, named = parse(rest)
         if os.environ.get("FAKE_POOL_BUSY"):
             print(
-                "cell: claim remains pending; inspect its request ID", file=sys.stderr
+                "capsid: claim remains pending; inspect its request ID", file=sys.stderr
             )
             return 1
         instance = str(uuid.uuid4())
@@ -313,19 +313,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Sdk(unittest.TestCase):
     def setUp(self):
-        self.directory = Path(tempfile.mkdtemp(prefix="cell-sdk-"))
+        self.directory = Path(tempfile.mkdtemp(prefix="capsid-sdk-"))
         self.state = self.directory / "state"
         self.state.mkdir()
-        binary = self.directory / "cell"
+        binary = self.directory / "capsid"
         binary.write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" '
-            'fake-cell "$@"\n'
+            'fake-capsid "$@"\n'
         )
         binary.chmod(0o755)
         self.project = self.directory / "project"
         self.project.mkdir()
-        self.environment = {**os.environ, "CELL": str(binary)}
-        self.environment["FAKE_CELL_STATE"] = str(self.state)
+        self.environment = {**os.environ, "CAPSID": str(binary)}
+        self.environment["FAKE_CAPSID_STATE"] = str(self.state)
         self.saved = dict(os.environ)
         os.environ.update(self.environment)
         sys.path.insert(0, str(self.project))
@@ -355,7 +355,7 @@ class Sdk(unittest.TestCase):
         self.assertEqual(commands, ["bundle", "run", "result", "rm"])
         run = self.calls()[1]
         self.assertIn("docker.io/library/python:", " ".join(run))
-        self.assertIn("CELL_FUNCTION=tasks:add", run)
+        self.assertIn("CAPSID_FUNCTION=tasks:add", run)
 
     def test_a_remote_exception_is_raised_with_its_remote_traceback(self):
         tasks = self.module("tasks", TASKS)
@@ -394,20 +394,20 @@ class Sdk(unittest.TestCase):
 
     def test_a_call_that_posts_nothing_reports_its_exit(self):
         tasks = self.module("tasks", TASKS)
-        with tasks.app.run(), self.assertRaises(cell.RemoteError) as raised:
+        with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
             tasks.unsent.remote()
-        self.assertEqual(raised.exception.kind, "cell.NoResult")
+        self.assertEqual(raised.exception.kind, "capsid.NoResult")
 
     def test_a_different_python_minor_version_is_refused_without_retries(self):
         tasks = self.module("tasks", TASKS)
-        saved = cell_app.PYTHON
-        cell_app.PYTHON = "3.0"
+        saved = capsid_app.PYTHON
+        capsid_app.PYTHON = "3.0"
         try:
-            with tasks.app.run(), self.assertRaises(cell.RemoteError) as raised:
+            with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
                 tasks.flaky.remote(str(self.directory / "counter"), 0)
         finally:
-            cell_app.PYTHON = saved
-        self.assertEqual(raised.exception.kind, "cell.VersionMismatch")
+            capsid_app.PYTHON = saved
+        self.assertEqual(raised.exception.kind, "capsid.VersionMismatch")
         self.assertIn("same minor version", str(raised.exception))
         self.assertEqual([call[0] for call in self.calls()].count("run"), 1)
 
@@ -433,7 +433,7 @@ class Sdk(unittest.TestCase):
         commands = [call[0] for call in calls]
         self.assertEqual(commands.count("exec"), 2)
         self.assertNotIn(
-            "CELL_FUNCTION=tasks:add",
+            "CAPSID_FUNCTION=tasks:add",
             [part for c in calls if c[0] == "run" for part in c],
         )
         released = [call for call in calls if call[:2] == ["pool", "release"]]
@@ -454,11 +454,11 @@ class Sdk(unittest.TestCase):
         cold = [
             call
             for call in calls
-            if call[0] == "run" and "CELL_FUNCTION=tasks:add" in call
+            if call[0] == "run" and "CAPSID_FUNCTION=tasks:add" in call
         ]
         self.assertEqual(len(cold), 1)
         self.assertNotIn("--template", cold[0])
-        self.assertIn(cell_app.DEFAULT_IMAGE, cold[0])
+        self.assertIn(capsid_app.DEFAULT_IMAGE, cold[0])
 
     def test_calls_outside_app_run_are_refused(self):
         tasks = self.module("tasks", TASKS)
@@ -467,10 +467,10 @@ class Sdk(unittest.TestCase):
 
     def test_cluster_apps_refuse_what_stays_on_one_host(self):
         with self.assertRaises(ValueError):
-            cell.App("labels", labels={"pool": "a"})
-        app = cell.App("cluster", cluster=True, packages=["six==1.17.0"])
+            capsid.App("labels", labels={"pool": "a"})
+        app = capsid.App("cluster", cluster=True, packages=["six==1.17.0"])
         app.function(egress="none")(len)
-        app = cell.App("cluster", cluster=True)
+        app = capsid.App("cluster", cluster=True)
         for options in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
             with self.assertRaises(ValueError):
                 app.function(**options)(len)
@@ -486,7 +486,7 @@ class Sdk(unittest.TestCase):
                     definitions.append(tomllib.loads(Path(argv[3]).read_text()))
                 return {}
 
-        app = cell.App(
+        app = capsid.App(
             "cluster",
             cluster=True,
             labels={"pool": "batch"},
@@ -495,18 +495,18 @@ class Sdk(unittest.TestCase):
         )
         declared = app.function(retries=2, timeout=30)(len)
         app._templates[declared.options.source] = "py-0123456789abcdef"
-        group = cell_app._Group(declared, 4)
+        group = capsid_app._Group(declared, 4)
         code = "sha256:" + "a" * 64
-        group.submit([f"{code}:/srv/cell"], {"CELL_FUNCTION": "tasks:size"})
+        group.submit([f"{code}:/srv/capsid"], {"CAPSID_FUNCTION": "tasks:size"})
         [definition] = definitions
         self.assertEqual(definition["kind"], "job")
         self.assertEqual(definition["template"], "py-0123456789abcdef")
         self.assertNotIn("image", definition)
-        self.assertEqual(definition["argv"], cell_app.RUNNER)
+        self.assertEqual(definition["argv"], capsid_app.RUNNER)
         self.assertEqual(
-            definition["bundles"], [{"bundle": code, "target": "/srv/cell"}]
+            definition["bundles"], [{"bundle": code, "target": "/srv/capsid"}]
         )
-        self.assertEqual(definition["environment"]["CELL_FUNCTION"], "tasks:size")
+        self.assertEqual(definition["environment"]["CAPSID_FUNCTION"], "tasks:size")
         self.assertEqual(
             definition["placement"], {"mode": "cluster", "labels": {"pool": "batch"}}
         )
@@ -526,7 +526,7 @@ class Sdk(unittest.TestCase):
             self.assertEqual(tasks.app._code, first)
         stored = self.state / "bundles" / first.removeprefix("sha256:")
         self.assertTrue((stored / "tasks.py").exists())
-        self.assertTrue((stored / ".cell-sdk/cell/runner.py").exists())
+        self.assertTrue((stored / ".capsid-sdk/capsid/runner.py").exists())
         self.assertFalse((stored / ".venv").exists())
         self.assertFalse((stored / "data.bin").exists())
 
@@ -562,10 +562,10 @@ class Sdk(unittest.TestCase):
 
 
 def bundle_limit():
-    return cell.bundle.MAX_FILE_BYTES
+    return capsid.bundle.MAX_FILE_BYTES
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["fake-cell"]:
+    if sys.argv[1:2] == ["fake-capsid"]:
         sys.exit(fake(sys.argv[2:]))
     unittest.main()

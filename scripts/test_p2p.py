@@ -375,7 +375,7 @@ def run(fixture):
         "a",
         "request",
         fixture.identities["b"],
-        "cell-control-v1",
+        "capsid-control-v1",
         "--input",
         fixture.root / "input.bin",
         "--output",
@@ -397,7 +397,7 @@ def run(fixture):
         "nft",
         "-f",
         "-",
-        input="""table inet cell_p2p {
+        input="""table inet capsid_p2p {
             counter direct_denied { }
             chain forward {
                 type filter hook forward priority filter; policy drop;
@@ -454,7 +454,7 @@ def run(fixture):
     assert result.returncode != 0 and not (fixture.root / "revoked.bin").exists()
     fixture.checked("revoked_peer_denied")
     (fixture.report / "firewall.json").write_text(
-        command("nft", "-j", "list", "table", "inet", "cell_p2p")
+        command("nft", "-j", "list", "table", "inet", "capsid_p2p")
     )
     counters = json.loads((fixture.report / "firewall.json").read_text())["nftables"]
     assert any(
@@ -466,12 +466,12 @@ def run(fixture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--binary", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    original = os.environ.get("CELL_P2P_HOST_NETNS")
+    original = os.environ.get("CAPSID_P2P_HOST_NETNS")
     if not original:
-        env = {**os.environ, "CELL_P2P_HOST_NETNS": os.readlink("/proc/self/ns/net")}
+        env = {**os.environ, "CAPSID_P2P_HOST_NETNS": os.readlink("/proc/self/ns/net")}
         os.execvpe(
             "unshare",
             [
@@ -491,7 +491,7 @@ def main():
     }
     report = args.report.resolve()
     report.mkdir(parents=True, exist_ok=False)
-    binary = report / "cell"
+    binary = report / "capsid"
     shutil.copy2(args.binary.resolve(strict=True), binary)
     summary = {
         "status": "failed",
@@ -507,8 +507,8 @@ def main():
             for path in [
                 REPO / "Cargo.toml",
                 REPO / "Cargo.lock",
-                *sorted(REPO.glob("cell*/Cargo.toml")),
-                *sorted(REPO.glob("cell*/src/**/*.rs")),
+                *sorted(REPO.glob("capsid*/Cargo.toml")),
+                *sorted(REPO.glob("capsid*/src/**/*.rs")),
                 REPO / "scripts/acceptance_network.py",
                 REPO / "scripts/acceptance_process.py",
                 Path(__file__).resolve(),
@@ -516,7 +516,7 @@ def main():
         },
         "scope": "Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
     }
-    with tempfile.TemporaryDirectory(prefix="cell-p2p-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="capsid-p2p-") as temporary:
         fixture = Fixture(binary, Path(temporary), report)
         try:
             run(fixture)

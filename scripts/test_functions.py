@@ -32,10 +32,10 @@ TASKS = """
 import os
 import time
 
-import cell
+import capsid
 
 # The sandbox imports this module too, where neither variable is set.
-app = cell.App("accept", cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")))
+app = capsid.App("accept", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 
 
@@ -57,12 +57,12 @@ def size(data):
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def where():
-    return {"cwd": os.getcwd(), "instance": cell.identity()["name"]}
+    return {"cwd": os.getcwd(), "instance": capsid.identity()["name"]}
 
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, warm=2)
 def warm_add(left, right):
-    return {"sum": left + right, "instance": cell.identity()["instance"]}
+    return {"sum": left + right, "instance": capsid.identity()["instance"]}
 
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, retries=1)
@@ -94,7 +94,7 @@ import os
 import sys
 import time
 
-import cell
+import capsid
 import tasks
 
 
@@ -151,7 +151,7 @@ if __name__ == "__main__":
         )
         try:
             tasks.crash.remote()
-        except cell.RemoteError as error:
+        except capsid.RemoteError as error:
             seen["crash"] = [error.kind, streams.count("run")]
         tasks.app.cli.stream = stream
         seen["data"] = tasks.read_data.remote()
@@ -175,22 +175,22 @@ import json
 import os
 import time
 
-import cell
+import capsid
 
-app = cell.App(
+app = capsid.App(
     "accept-cluster",
     cluster=True,
     labels={"pool": "functions"},
-    cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")),
+    cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")),
 )
 IMAGE = os.environ.get("TEST_IMAGE", "")
 
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def where(n):
-    print(f"where {n} on {cell.identity()['instance']}", flush=True)
+    print(f"where {n} on {capsid.identity()['instance']}", flush=True)
     time.sleep(1)
-    return {"n": n, "cwd": os.getcwd(), "instance": cell.identity()["instance"]}
+    return {"n": n, "cwd": os.getcwd(), "instance": capsid.identity()["instance"]}
 
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
@@ -212,7 +212,7 @@ def size(data):
 def packaged():
     import six
 
-    return {"version": six.__version__, "instance": cell.identity()["instance"]}
+    return {"version": six.__version__, "instance": capsid.identity()["instance"]}
 
 
 if __name__ == "__main__":
@@ -266,7 +266,7 @@ def start_cluster(session, root, output, assets, workers, ingress=False):
         # `node join` acts on the invoking host and refuses a daemon socket.
         joined = subprocess.run(
             [
-                str(session.cell),
+                str(session.capsid),
                 "--json",
                 "node",
                 "join",
@@ -286,7 +286,7 @@ def start_cluster(session, root, output, assets, workers, ingress=False):
             workers.append(
                 subprocess.Popen(
                     [
-                        str(session.cell),
+                        str(session.capsid),
                         "worker",
                         "--state-dir",
                         str(state),
@@ -428,7 +428,7 @@ def cluster_templates(session, root, output, image, check, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
@@ -443,7 +443,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="cfn", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -461,9 +461,9 @@ def main():
     def project(packages):
         environment = {
             **os.environ,
-            "CELL": str(session.cell),
+            "CAPSID": str(session.capsid),
             "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CELL_SOCKET": str(session.socket_path),
+            "TEST_CAPSID_SOCKET": str(session.socket_path),
             "TEST_IMAGE": args.image,
         }
         if packages:
@@ -511,7 +511,7 @@ def main():
             )
             check(
                 "a cluster call runs from the code bundle on a worker",
-                seen["where"]["cwd"] == "/srv/cell" and len(seen["workers"]) >= 1,
+                seen["where"]["cwd"] == "/srv/capsid" and len(seen["workers"]) >= 1,
             )
             check(
                 "a remote exception crosses the cluster", seen["fail"] == "broken input"
@@ -572,7 +572,7 @@ def main():
             check("large arguments arrive intact", seen["size"] == 256 * 1024)
             check(
                 "the call runs in its own sandbox from the code bundle",
-                seen["where"]["cwd"] == "/srv/cell"
+                seen["where"]["cwd"] == "/srv/capsid"
                 and seen["where"]["instance"].startswith("accept-where-"),
             )
             check(
@@ -593,7 +593,7 @@ def main():
             )
             check(
                 "a crashed call is retried in a new sandbox, then reported",
-                seen["crash"] == ["cell.NoResult", 2],
+                seen["crash"] == ["capsid.NoResult", 2],
             )
             check("map runs 100 calls in input order", seen["map100"])
             warm = seen["warm"]

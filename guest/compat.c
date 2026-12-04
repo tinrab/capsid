@@ -17,13 +17,13 @@ static void stop(int signal_number) { stopped = signal_number; }
 static int metadata(void) {
   struct stat source, copy, link;
   char value[128];
-  const char *path = "/cell-compat-metadata";
-  if (stat(path, &source) || stat("/cell-compat-hardlink", &copy) ||
-      lstat("/cell-compat-symlink", &link)) {
+  const char *path = "/capsid-compat-metadata";
+  if (stat(path, &source) || stat("/capsid-compat-hardlink", &copy) ||
+      lstat("/capsid-compat-symlink", &link)) {
     perror("metadata stat");
     return 31;
   }
-  ssize_t length = getxattr(path, "user.cell", value, sizeof(value));
+  ssize_t length = getxattr(path, "user.capsid", value, sizeof(value));
   if (length < 0) {
     perror("metadata xattr");
     return 32;
@@ -53,14 +53,14 @@ int main(int argc, char **argv) {
   printf("libc=glibc-%s\nuid=%lu\ngid=%lu\ncwd=%s\nshell=%s\nagent=%s\n",
          gnu_get_libc_version(), (unsigned long)getuid(), (unsigned long)getgid(),
          directory, access("/bin/sh", F_OK) == 0 ? "present" : "absent",
-         access("/sbin/cell-agent", F_OK) == 0 ? "present" : "absent");
+         access("/sbin/capsid-agent", F_OK) == 0 ? "present" : "absent");
   if (!strcmp(mode, "finite")) {
     puts("COMPAT_WORKS");
     return 0;
   }
   if (!strcmp(mode, "metadata")) return metadata();
   if (!strcmp(mode, "read")) {
-    FILE *file = fopen("cell-compat-state", "r");
+    FILE *file = fopen("capsid-compat-state", "r");
     char value[128];
     if (!file || !fgets(value, sizeof(value), file)) {
       perror("read private state");
@@ -77,9 +77,9 @@ int main(int argc, char **argv) {
     action.sa_handler = stop;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGTERM, &action, NULL)) return 35;
-    FILE *file = fopen("cell-compat-state", "w");
+    FILE *file = fopen("capsid-compat-state", "w");
     if (!file) { perror("write private state"); return 36; }
-    const char *label = getenv("CELL_COMPAT_LABEL");
+    const char *label = getenv("CAPSID_COMPAT_LABEL");
     if (fprintf(file, "%s\n", label ? label : "initial") < 0 || fflush(file) ||
         fsync(fileno(file)) || fclose(file)) return 37;
     puts("COMPAT_STARTED");

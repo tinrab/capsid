@@ -1,0 +1,75 @@
+use std::{os::unix::process::CommandExt, path::Path, process::Command};
+
+use capsid_model::AttemptId;
+use capsid_protocol::network;
+use rustix::process::Resource;
+
+use crate::{
+    error::Result,
+    netns::{self, Budget},
+};
+
+const MIB: u64 = 1024 * 1024;
+
+pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
+    let lease = netns::owned_lease(root, attempt)?;
+    // Debug mode processes TCP synchronously and lets a stalled client block UDP.
+    // PID 1 death kills every TCP worker; --kill-child ties it to our owner.
+    let budget = Budget::load()?;
+    netns::limit_resources(&[
+        (Resource::As, u64::from(budget.dns_address_space_mib) * MIB),
+        (Resource::Nofile, u64::from(budget.dns_descriptors)),
+        (Resource::Core, 0),
+    ])?;
+    let mut command = Command::new("unshare");
+    command
+        .args([
+            "--pid",
+            "--fork",
+            "--kill-child=SIGKILL",
+            "--",
+            "dnsmasq",
+            "--keep-in-foreground",
+            "--pid-file=",
+            // Keep the helper's execution identity, including rootless nodes
+            // with only one mapped UID. Never consult ambient user/group names.
+            "--user=",
+            "--group=",
+            "--conf-file=/dev/null",
+            "--no-hosts",
+            "--no-resolv",
+            "--no-poll",
+            "--no-ident",
+            "--bind-interfaces",
+            "--cache-size=256",
+            "--dns-forward-max=16",
+            "--edns-packet-max=1232",
+            "--fast-dns-retry=1000,3000",
+            "--log-facility=-",
+        ])
+        .arg(format!("--listen-address={}", network::HOST_ADDRESS))
+        .arg(format!("--max-tcp-connections={}", budget.dns_tcp_workers));
+    if lease.uplink.public() {
+        command.arg(format!("--server={}#53", lease.options.dns_upstream));
+    } else {
+        command.arg("--local=/#/");
+    }
+
+    if let Some(context) = &lease.private_context {
+        for service in &context.network.services {
+            command.arg(format!("--local=/{}/", service.name));
+            if context
+                .attachment
+                .allow
+                .iter()
+                .any(|permission| permission.service == service.name)
+            {
+                command.arg(format!(
+                    "--host-record={},{}",
+                    service.name, service.address
+                ));
+            }
+        }
+    }
+    Err(command.exec().into())
+}

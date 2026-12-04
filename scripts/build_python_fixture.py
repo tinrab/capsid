@@ -15,7 +15,7 @@ REFERENCE = "docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reference", default=REFERENCE)
@@ -30,7 +30,7 @@ def main():
     logs = root / "logs"
     logs.mkdir()
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         logs,
         args.diagnostic_unjailed,

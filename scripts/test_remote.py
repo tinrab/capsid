@@ -32,7 +32,7 @@ def transport_processes(root=None):
     for path in Path("/proc").glob("[0-9]*/cmdline"):
         try:
             command = path.read_bytes()
-            if b"cell-ssh-" not in command and (
+            if b"capsid-ssh-" not in command and (
                 root is None or str(root).encode() not in command
             ):
                 continue
@@ -47,7 +47,7 @@ def transport_processes(root=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
@@ -63,14 +63,18 @@ def main():
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-remote-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-remote-", default_dir="/var/tmp"))
     for name in ["node", "decoy", "client-bin", "config"]:
         (root / name).mkdir(mode=0o700)
     node = CliSession(
-        args.cell, root / "node", args.report_dir, args.diagnostic_unjailed, args.assets
+        args.capsid,
+        root / "node",
+        args.report_dir,
+        args.diagnostic_unjailed,
+        args.assets,
     )
     decoy = CliSession(
-        args.cell,
+        args.capsid,
         root / "decoy",
         args.report_dir,
         args.diagnostic_unjailed,
@@ -79,13 +83,15 @@ def main():
     # Keep the two daemon log sequences separate.
     decoy.report_dir = args.report_dir / "decoy"
     decoy.report_dir.mkdir(mode=0o700)
-    client = root / "client-bin/cell"
-    shutil.copyfile(args.cell, client)
+    client = root / "client-bin/capsid"
+    shutil.copyfile(args.capsid, client)
     client.chmod(0o700)
     (root / "client-bin/ssh").symlink_to(shutil.which("ssh"))
     fixture = SshFixture(root / "ssh")
     env = dict(
-        os.environ, CELL_CONFIG_DIR=str(root / "config"), PATH=str(root / "client-bin")
+        os.environ,
+        CAPSID_CONFIG_DIR=str(root / "config"),
+        PATH=str(root / "client-bin"),
     )
     checks, identities, clients = [], {}, []
     preexisting_transports = transport_processes()
@@ -93,7 +99,7 @@ def main():
     report = {
         "result": "failed",
         "checks": checks,
-        "cell_sha256": digest(client),
+        "capsid_sha256": digest(client),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "topology": "real loopback SSH server and two separate daemon stores on one host",
@@ -151,11 +157,11 @@ def main():
             "add",
             "server",
             "--endpoint",
-            "ssh://cell-test",
+            "ssh://capsid-test",
             "--remote-socket",
             node.socket_path,
-            "--remote-cell",
-            node.cell,
+            "--remote-capsid",
+            node.capsid,
             "--ssh-config",
             fixture.client_config,
         )
@@ -171,16 +177,16 @@ def main():
         )
 
         quoted = root / "remote ' executable"
-        quoted.symlink_to(node.cell)
+        quoted.symlink_to(node.capsid)
         command(
             "context",
             "add",
             "quoted",
             "--endpoint",
-            "ssh://cell-test",
+            "ssh://capsid-test",
             "--remote-socket",
             node.socket_path,
-            "--remote-cell",
+            "--remote-capsid",
             quoted,
             "--ssh-config",
             fixture.client_config,
@@ -471,7 +477,7 @@ def main():
             connection.request(
                 "GET",
                 f"/v1/instances/{old_http['id']}/tcp/2222",
-                headers={"Connection": "upgrade", "Upgrade": "cell-tcp-v1"},
+                headers={"Connection": "upgrade", "Upgrade": "capsid-tcp-v1"},
             )
             response = connection.getresponse()
             assert response.status == 403 and b"not declared" in response.read()

@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
     )
@@ -36,9 +36,9 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-vol-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-vol-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
+        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     checks, identities = [], []
     clean = False
@@ -46,7 +46,7 @@ def main():
         "schema_version": 1,
         "result": "failed",
         "checks": checks,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "prepared": json.loads(args.prepared.read_bytes()),
         "guest_assets": json.loads(args.assets.read_bytes()),

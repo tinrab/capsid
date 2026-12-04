@@ -1,0 +1,313 @@
+mod routes;
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use capsid_client::Client;
+use capsid_host::diagnostic;
+use capsid_model::{
+    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
+    cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
+};
+use capsid_protocol::{ErrorReport, ports};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, watch},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
+use crate::{
+    cluster::guest_calls,
+    error::{Error, Result},
+    workspace::storage,
+};
+
+const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+
+pub(crate) const LEASE_HEADER: &str = "x-capsid-lease";
+
+const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
+
+const MAX_COMMAND_BYTES: usize = 64 * 1024;
+const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+// One ledger entry plus room for the request line and headers around it.
+const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + 16 * 1024;
+
+const GLOBAL_CONNECTIONS: usize = 256;
+
+const MAX_LISTENERS: usize = 256;
+
+const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
+
+#[derive(Clone)]
+pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
+
+impl Handle {
+    pub(crate) fn update(&self, instances: &[Instance], node: NodeId) {
+        let selected = instances
+            .iter()
+            .filter(|instance| {
+                instance.desired == DesiredState::Running
+                    && instance.worker.is_none_or(|owner| owner == node)
+            })
+            .cloned()
+            .collect();
+        self.0.send_replace(selected);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Endpoint {
+    Local(PathBuf),
+
+    Worker,
+}
+
+pub(crate) struct Service {
+    handle: Handle,
+    session: watch::Sender<Option<WorkerSession>>,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+struct Listener {
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        self.task.abort();
+    }
+}
+
+#[derive(Clone)]
+struct Context {
+    root: PathBuf,
+    endpoint: Endpoint,
+    session: watch::Receiver<Option<WorkerSession>>,
+    instance: Instance,
+    process: ProcessIdentity,
+
+    peer_uid: Option<u32>,
+}
+
+impl Service {
+    pub(crate) fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+        let (instances, mut updates) = watch::channel(Vec::<Instance>::new());
+        let (session, current) = watch::channel(None);
+        let stop = CancellationToken::new();
+        let stopping = stop.clone();
+        let task = tokio::spawn(async move {
+            let mut listeners = BTreeMap::<AttemptId, Listener>::new();
+            let permits = Arc::new(Semaphore::new(GLOBAL_CONNECTIONS));
+            loop {
+                tokio::select! {
+                    _ = stopping.cancelled() => break,
+                    result = updates.changed() => if result.is_err() { break },
+                }
+                let selected = updates.borrow_and_update().clone();
+                listeners.retain(|attempt, _| {
+                    selected.iter().any(|instance| instance.attempt == *attempt)
+                });
+                for instance in selected {
+                    if listeners.contains_key(&instance.attempt) || listeners.len() >= MAX_LISTENERS
+                    {
+                        continue;
+                    }
+
+                    let directory = root.clone();
+                    let value = instance.clone();
+                    let located = tokio::task::spawn_blocking(move || {
+                        storage::execution_endpoint(&directory, &value)
+                    })
+                    .await;
+                    // The VM may not be live yet; the next reconcile retries.
+                    let Ok(Ok((channel, process))) = located else {
+                        continue;
+                    };
+                    let path = channel.listener(ports::GUEST_API);
+                    let uid = if mode == RuntimeMode::Jailed {
+                        capsid_host::NOBODY
+                    } else {
+                        rustix::process::geteuid().as_raw()
+                    };
+                    let listener = match bind(&path, uid) {
+                        Ok(listener) => listener,
+                        Err(error) => {
+                            diagnostic::error!(
+                                "guest gateway {}: {}",
+                                instance.attempt,
+                                error.report()
+                            );
+                            continue;
+                        }
+                    };
+                    let token = stopping.child_token();
+                    let attempt = instance.attempt;
+                    let context = Arc::new(Context {
+                        root: root.clone(),
+                        endpoint: endpoint.clone(),
+                        session: current.clone(),
+                        peer_uid: match instance.spec.runtime {
+                            Runtime::Firecracker => Some(uid),
+                            Runtime::Docker => None,
+                        },
+                        instance,
+                        process,
+                    });
+                    let task = tokio::spawn(accept(
+                        listener,
+                        path,
+                        context,
+                        Arc::clone(&permits),
+                        token.clone(),
+                    ));
+                    listeners.insert(attempt, Listener { stop: token, task });
+                }
+            }
+        });
+        Self {
+            handle: Handle(instances),
+            session,
+            stop,
+            task,
+        }
+    }
+
+    pub(crate) fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+        self.session.send_replace(session);
+    }
+
+    pub(crate) async fn shutdown(mut self) {
+        self.stop.cancel();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        self.task.abort();
+    }
+}
+
+fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
+    if path.try_exists()? {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.file_type().is_socket() || metadata.uid() != uid {
+            return Err(Error::internal("guest gateway path is not an owned socket"));
+        }
+
+        fs::remove_file(path)?;
+    }
+
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    if uid != rustix::process::geteuid().as_raw() {
+        chown(path, Some(uid), Some(uid))?;
+    }
+    Ok(listener)
+}
+
+async fn accept(
+    listener: UnixListener,
+    path: PathBuf,
+    context: Arc<Context>,
+    permits: Arc<Semaphore>,
+    stop: CancellationToken,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            result = listener.accept() => {
+                let Ok((stream, _)) = result else { break };
+                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                    diagnostic::warning!("guest gateway: connection limit reached");
+                    continue;
+                };
+                let context = Arc::clone(&context);
+                connections.spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = serve(context, stream).await {
+                        diagnostic::error!("guest gateway: {}", error.report());
+                    }
+                });
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+
+    connections.abort_all();
+    while connections.join_next().await.is_some() {}
+    let _ = fs::remove_file(path);
+}
+
+async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
+    let peer = stream.peer_cred()?;
+    if context.peer_uid.is_some_and(|uid| peer.uid() != uid)
+        || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
+        || !capsid_host::process_is_live(&context.process)?
+    {
+        return Err(Error::denied("guest connection is not the owned VMM"));
+    }
+    // One request per connection. A guest's close does not reach this side
+    // through the VMM's vsock, so a kept-alive connection would never end and
+    // would hold its guest and host connection slots forever.
+    http1::Builder::new()
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(MAX_BUFFER_BYTES)
+        .serve_connection(
+            TokioIo::new(stream),
+            TowerToHyperService::new(routes::router(context)),
+        )
+        .await
+        .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
+}
+
+async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {
+    // A ledger read may wait there for an append before it replies.
+    let timeout = AUTHORITY_TIMEOUT + operation.wait();
+    let call = GuestCall {
+        instance: context.instance.id,
+        attempt: context.instance.attempt,
+        operation,
+    };
+    let decided = async {
+        match &context.endpoint {
+            Endpoint::Local(socket) => Ok(Client::new(socket.clone())
+                .post(route::GUEST, &call)
+                .await?),
+            Endpoint::Worker => {
+                let session = (*context.session.borrow())
+                    .ok_or_else(|| Error::internal("worker is disconnected"))?;
+                Ok(guest_calls::call(&context.root, session, call).await?)
+            }
+        }
+    };
+    capsid_host::with_deadline(timeout, "guest authority", decided).await?
+}

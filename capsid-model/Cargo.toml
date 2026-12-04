@@ -1,0 +1,25 @@
+[package]
+name = "capsid-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "IDs, instance specs, error categories, and validation shared by the Capsid CLI, daemon, and manifests."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+sql = ["dep:rusqlite", "capsid-protocol/sql"]
+
+[dependencies]
+capsid-oci-spec = { workspace = true, features = ["distribution"] }
+capsid-protocol.workspace = true
+croner.workspace = true
+jiff.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[lints]
+workspace = true

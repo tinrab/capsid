@@ -379,7 +379,7 @@ def inside(report):
     report.mkdir(parents=True, exist_ok=False)
     proxy = fixture_process = stalled = None
     checks = []
-    with tempfile.TemporaryDirectory(prefix="cell-proxy-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="capsid-proxy-", dir="/tmp") as temporary:
         root = Path(temporary)
         root.chmod(0o700)
         certificate, key = root / "fixture.pem", root / "fixture.key"

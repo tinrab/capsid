@@ -23,15 +23,15 @@ import sys
 import time
 import uuid
 
-import cell
-from cell import Ledger
+import capsid
+from capsid import Ledger
 
 NAMESPACE = uuid.UUID("0f6c8b1e-7f0a-4a52-9b8e-3b4f7d1c2a90")
 TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 def render(url, timeout):
-    # A container sandbox reaches websites only through Cell's egress proxy.
+    # A container sandbox reaches websites only through Capsid's egress proxy.
     proxy = os.environ.get("HTTPS_PROXY")
     page = subprocess.run(
         [
@@ -104,7 +104,7 @@ def crawl(name):
                     },
                     request_id=uuid.uuid5(NAMESPACE, f"report-{task}"),
                 )
-            except cell.CellError as error:
+            except capsid.CapsidError as error:
                 # A restarted worker redoes the tasks it won; the first report stands.
                 if error.code != "conflict":
                     raise
@@ -117,8 +117,8 @@ CRAWLER = {"vcpus": 1, "memory_mib": 1024, "writable_mib": 256}
 
 def start_crawlers(image, count):
     """Start `count` crawlers as this sandbox's children, once across retries."""
-    me = cell.identity()
-    return cell.spawn(
+    me = capsid.identity()
+    return capsid.spawn(
         "crawlers",
         image=image,
         kind="service",
@@ -142,8 +142,8 @@ def lead(image, count):
 
 
 def start_leads(image, leads, count):
-    me = cell.identity()
-    return cell.spawn(
+    me = capsid.identity()
+    return capsid.spawn(
         "leads",
         image=image,
         kind="service",
@@ -188,7 +188,7 @@ def report_failures(child, current, reported):
         reported.add(ended)
         try:
             output = child.logs(replica=ordinal, attempt=ended)["text"][-1000:]
-        except cell.CellError as error:
+        except capsid.CapsidError as error:
             output = f"(output unavailable: {error.message})"
         print(
             json.dumps(
@@ -245,7 +245,7 @@ def main():
     elif sys.argv[1:2] == ["lead"]:
         lead(sys.argv[2], int(sys.argv[3]))
     elif sys.argv[1:2] == ["crawl"]:
-        crawl(os.environ.get("CELL_REPLICA", "crawler"))
+        crawl(os.environ.get("CAPSID_REPLICA", "crawler"))
     else:
         raise SystemExit(
             "usage: crawler.py coordinate IMAGE WORKERS URL... | "

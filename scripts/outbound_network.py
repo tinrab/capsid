@@ -13,7 +13,7 @@ class OutboundNetwork:
     controller = "10.46.0.1"
 
     def __init__(self, control_port):
-        original = os.environ.get("CELL_OUTBOUND_HOST_NETNS")
+        original = os.environ.get("CAPSID_OUTBOUND_HOST_NETNS")
         if not original or original == os.readlink("/proc/self/ns/net"):
             raise RuntimeError(
                 "outbound fixture requires a disposable router namespace"
@@ -76,7 +76,7 @@ class OutboundNetwork:
         return f"10.45.{index + 1}.2"
 
     def worker_policy(self):
-        return f"""table inet cell_outbound {{
+        return f"""table inet capsid_outbound {{
             counter inbound_denied {{ }}
             counter outbound_denied {{ }}
             chain input {{
@@ -92,7 +92,7 @@ class OutboundNetwork:
         }}"""
 
     def router_policy(self):
-        return f"""table inet cell_outbound {{
+        return f"""table inet capsid_outbound {{
             counter inbound_denied {{ }}
             counter direct_denied {{ }}
             counter unsolicited_denied {{ }}
@@ -124,14 +124,14 @@ class OutboundNetwork:
                     "address": self.worker_address(index),
                     "rules": json.loads(
                         worker.run(
-                            "nft", "-json", "list", "table", "inet", "cell_outbound"
+                            "nft", "-json", "list", "table", "inet", "capsid_outbound"
                         )
                     ),
                 }
                 for index, worker in enumerate(self.workers)
             ],
             "router_rules": json.loads(
-                command("nft", "-json", "list", "table", "inet", "cell_outbound")
+                command("nft", "-json", "list", "table", "inet", "capsid_outbound")
             ),
         }
 
@@ -143,7 +143,7 @@ class OutboundNetwork:
             "nft",
             "-f",
             "-",
-            input="""table inet cell_worker_fault {
+            input="""table inet capsid_worker_fault {
             chain input {
                 type filter hook input priority -10; policy accept;
                 iifname "uplink" counter drop
@@ -157,7 +157,7 @@ class OutboundNetwork:
         try:
             yield
         finally:
-            worker.run("nft", "delete", "table", "inet", "cell_worker_fault")
+            worker.run("nft", "delete", "table", "inet", "capsid_worker_fault")
 
     @contextmanager
     def control_partition(self, index):
@@ -173,7 +173,7 @@ class OutboundNetwork:
             "nft",
             "-f",
             "-",
-            input=f"""table inet cell_control_fault {{
+            input=f"""table inet capsid_control_fault {{
             counter established_allowed {{ }}
             counter new_denied {{ }}
             chain output {{
@@ -189,11 +189,11 @@ class OutboundNetwork:
             try:
                 evidence["rules"] = json.loads(
                     worker.run(
-                        "nft", "-json", "list", "table", "inet", "cell_control_fault"
+                        "nft", "-json", "list", "table", "inet", "capsid_control_fault"
                     )
                 )
             finally:
-                worker.run("nft", "delete", "table", "inet", "cell_control_fault")
+                worker.run("nft", "delete", "table", "inet", "capsid_control_fault")
 
     @contextmanager
     def relay_partition(self, index):
@@ -203,7 +203,7 @@ class OutboundNetwork:
             "nft",
             "-f",
             "-",
-            input=f"""table inet cell_relay_fault {{
+            input=f"""table inet capsid_relay_fault {{
             chain input {{
                 type filter hook input priority -10; policy accept;
                 ip saddr {self.relay} tcp sport {self.relay_port} counter drop
@@ -217,7 +217,7 @@ class OutboundNetwork:
         try:
             yield
         finally:
-            worker.run("nft", "delete", "table", "inet", "cell_relay_fault")
+            worker.run("nft", "delete", "table", "inet", "capsid_relay_fault")
 
     def close(self):
         for worker in reversed(self.workers):

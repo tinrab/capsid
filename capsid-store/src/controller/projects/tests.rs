@@ -1,0 +1,340 @@
+use capsid_model::{
+    DesiredState, ObservedState, OperationKind, ProjectId, RequestId, Valid,
+    project::{CreateRequest, Limit, Quota, UpdateRequest},
+    time::UnixMillis,
+};
+
+use crate::{
+    NewInstance, StoreError,
+    testing::{self, Result},
+};
+
+fn request(name: &str) -> CreateRequest {
+    CreateRequest {
+        request_id: RequestId::new(),
+        name: name.into(),
+        quota: Quota::default(),
+        policy: None,
+    }
+}
+
+#[test]
+fn test_projects_are_created_once_and_default_is_fixed() -> Result {
+    let mut store = testing::store()?;
+    let create = request("team-a");
+    let project = store.create_project(&create, UnixMillis::from_ms(1))?;
+    assert_eq!(
+        store.create_project(&create, UnixMillis::from_ms(2))?,
+        project
+    );
+    assert!(matches!(
+        store.create_project(&request("team-a"), UnixMillis::from_ms(3)),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(
+        store
+            .create_project(&request("default"), UnixMillis::from_ms(3))
+            .is_err()
+    );
+    assert!(
+        store
+            .create_project(&request("Team"), UnixMillis::from_ms(3))
+            .is_err()
+    );
+    assert_eq!(store.find_project("default")?.id, ProjectId::DEFAULT);
+    assert_eq!(store.find_project(&project.id.to_string())?, project);
+    let names: Vec<_> = store
+        .list_projects()?
+        .into_iter()
+        .map(|project| project.name)
+        .collect();
+    assert_eq!(names, ["default", "team-a"]);
+    assert!(
+        store
+            .update_project("default", &UpdateRequest::default())
+            .is_err()
+    );
+    assert!(store.remove_project("default").is_err());
+    Ok(())
+}
+
+#[test]
+fn test_quota_updates_and_removal_of_an_empty_project() -> Result {
+    let mut store = testing::store()?;
+    store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let update = UpdateRequest {
+        limits: vec![(Limit::Vcpus, Some(8))],
+        gpus: Some(true),
+        ..UpdateRequest::default()
+    };
+    let project = store.update_project("team-a", &update)?;
+    assert_eq!(project.quota.vcpus, Some(8));
+    assert!(project.policy.gpus);
+    store.remove_project("team-a")?;
+    assert!(store.find_project("team-a").is_err());
+    Ok(())
+}
+
+#[test]
+fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let spec = capsid_model::volume::Spec {
+        runtime: Default::default(),
+        filesystem: capsid_model::volume::Filesystem::Ext4,
+        name: testing::valid_name("data"),
+        size_mib: 32,
+        uid: 0,
+        gid: 0,
+    };
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let default = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
+    store.set_scope(Some(team.id));
+    let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?)?;
+    assert!(matches!(
+        store.create_volume(RequestId::new(), Valid::create(spec)?),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(store.find_volume("data")?.id, owned.id);
+    assert!(store.find_volume(default.id).is_err());
+    assert_eq!(store.list_volumes()?.len(), 1);
+    assert!(store.remove_project("team-a").is_err());
+    store.set_scope(None);
+    assert!(matches!(
+        store.find_volume("data"),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(store.find_volume(default.id)?.project, ProjectId::DEFAULT);
+    assert_eq!(store.list_volumes()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let spec = capsid_model::volume::Spec {
+        runtime: Default::default(),
+        filesystem: capsid_model::volume::Filesystem::Ext4,
+        name: testing::valid_name("data"),
+        size_mib: 32,
+        uid: 0,
+        gid: 0,
+    };
+    let reused = RequestId::new();
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let created = store.create_volume(reused, Valid::create(spec.clone())?)?;
+    assert_eq!(
+        store
+            .create_volume(reused, Valid::create(spec.clone())?)?
+            .id,
+        created.id
+    );
+    let mut other = spec.clone();
+    other.name = testing::valid_name("other");
+    let Err(StoreError::Conflict(different)) = store.create_volume(reused, Valid::create(other)?)
+    else {
+        return Err("a different request under a used ID was accepted".into());
+    };
+
+    store.set_scope(Some(team.id));
+    let Err(StoreError::Conflict(foreign)) = store.create_volume(reused, Valid::create(spec)?)
+    else {
+        return Err("another project's request ID was replayed".into());
+    };
+    assert_eq!(foreign, different);
+    assert!(store.list_volumes()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let volume = store.create_volume(
+        RequestId::new(),
+        Valid::create(capsid_model::volume::Spec {
+            runtime: Default::default(),
+            filesystem: capsid_model::volume::Filesystem::Ext4,
+            name: testing::valid_name("data"),
+            size_mib: 32,
+            uid: 0,
+            gid: 0,
+        })?,
+    )?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(capsid_model::private_network::NetworkSpec {
+            name: "app".parse()?,
+            services: vec!["db:5432".parse()?],
+        })?,
+    )?;
+
+    store.set_scope(Some(team.id));
+    let mounted = capsid_model::InstanceSpec {
+        mounts: vec![capsid_model::VolumeMount {
+            volume: volume.id,
+            target: "/data".into(),
+            read_only: false,
+        }],
+        ..testing::spec("mounted")
+    };
+    let attached = capsid_model::InstanceSpec {
+        private_network: Some(capsid_model::private_network::Attachment {
+            network: network.id,
+            provide: Vec::new(),
+            allow: vec!["db:5432".parse()?],
+        }),
+        ..testing::spec("attached")
+    };
+    for spec in [mounted, attached] {
+        assert!(matches!(
+            store.create_instance(NewInstance::new(RequestId::new(), spec)),
+            Err(StoreError::NotFound { .. })
+        ));
+    }
+    assert!(store.list_instances()?.is_empty());
+    Ok(())
+}
+
+fn limited(
+    store: &mut crate::ControllerStore,
+    name: &str,
+    limits: Vec<(Limit, Option<u64>)>,
+) -> Result<capsid_model::project::Project> {
+    store.create_project(&request(name), UnixMillis::from_ms(1))?;
+    Ok(store.update_project(
+        name,
+        &UpdateRequest {
+            limits,
+            ..UpdateRequest::default()
+        },
+    )?)
+}
+
+fn refused<T>(result: std::result::Result<T, StoreError>) -> Result<String> {
+    match result {
+        Err(StoreError::QuotaExceeded(message)) => Ok(message.into_owned()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err("the quota admitted a change past its limit".into()),
+    }
+}
+
+#[test]
+fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(
+        &mut store,
+        "team-a",
+        vec![(Limit::Instances, Some(2)), (Limit::Vcpus, Some(2))],
+    )?;
+    store.set_scope(Some(team.id));
+    for name in ["a", "b"] {
+        store.create_instance(NewInstance::new(
+            RequestId::new(),
+            testing::small_spec(name),
+        ))?;
+    }
+    let message = refused(
+        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
+    )?;
+    assert_eq!(message, "project team-a uses 2 of 2 vCPUs; this needs 1");
+    assert_eq!(store.project_usage(team.id)?.vcpus, 2);
+
+    // Another project's instances do not count.
+    store.set_scope(Some(ProjectId::DEFAULT));
+    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c")))?;
+
+    store.set_scope(None);
+    store.update_project(
+        "team-a",
+        &UpdateRequest {
+            limits: vec![(Limit::Vcpus, Some(1))],
+            ..UpdateRequest::default()
+        },
+    )?;
+    store.set_scope(Some(team.id));
+    let a = store.find_instance("a")?;
+    assert_eq!(a.desired, DesiredState::Running);
+    store.observe_instance(a.id, a.attempt, ObservedState::Stopped { outcome: None })?;
+    // The instance still holds its slot and disk, but no compute while stopped.
+    assert_eq!(store.project_usage(team.id)?.vcpus, 1);
+    refused(store.request_operation(a.id, RequestId::new(), OperationKind::Start))?;
+    store.request_operation(a.id, RequestId::new(), OperationKind::Stop)?;
+    Ok(())
+}
+
+#[test]
+fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(
+        &mut store,
+        "team-a",
+        vec![(Limit::DiskMib, Some(100)), (Limit::SnapshotMib, Some(60))],
+    )?;
+    store.set_scope(Some(team.id));
+    let spec = |name: &str, size_mib| capsid_model::volume::Spec {
+        runtime: Default::default(),
+        filesystem: capsid_model::volume::Filesystem::Ext4,
+        name: testing::valid_name(name),
+        size_mib,
+        uid: 0,
+        gid: 0,
+    };
+    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?)?;
+    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?))?;
+    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?)?;
+    assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
+
+    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
+    let backup = capsid_model::volume::backup::CreateRequest {
+        request_id: RequestId::new(),
+        name: None,
+    };
+    refused(store.create_backup("data", &backup, UnixMillis::from_ms(2)))?;
+    Ok(())
+}
+
+#[test]
+fn test_deploys_and_scales_count_their_added_replicas() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(2))])?;
+    store.set_scope(Some(team.id));
+    let mut spec = testing::children::child("crawl")?;
+    spec.template.kind = capsid_model::workload::Kind::Service;
+    spec.replicas = 3;
+    refused(store.deploy_workload(RequestId::new(), Valid::create(spec.clone())?))?;
+    spec.replicas = 2;
+    store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    refused(store.scale_workload("crawl", RequestId::new(), 3))?;
+    store.scale_workload("crawl", RequestId::new(), 1)?;
+    Ok(())
+}
+
+#[test]
+fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(1))])?;
+    store.set_scope(Some(team.id));
+    let run = |name: &str| -> Result<capsid_model::RunSpec> {
+        let mut run = testing::children::child(name)?
+            .template
+            .run(capsid_model::RevisionId::new());
+        run.name = testing::valid_name(name);
+        Ok(run)
+    };
+    let source = |name: &str| -> Result<capsid_model::run::RunSource> {
+        Ok(capsid_model::run::RunSource::Registry {
+            reference: format!("{name}:1").parse()?,
+            pull_request: RequestId::new(),
+        })
+    };
+    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?)?;
+    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?))?;
+    assert_eq!(store.project_usage(team.id)?.instances, 1);
+    store.cancel_run(first.request_id)?;
+    assert_eq!(store.project_usage(team.id)?.instances, 0);
+    store.begin_run(RequestId::new(), run("b")?, source("b")?)?;
+    Ok(())
+}

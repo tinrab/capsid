@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-CELL = "target/debug/cell"
+CAPSID = "target/debug/capsid"
 ASSETS = "fixtures/builder/builder.json"
 HELLO = "fixtures/hello/prepared.json"
 PYTHON_FIXTURE = "fixtures/python/prepared.json"
@@ -32,7 +32,7 @@ PRIVATE = [
     "fixtures/oci/postgres",
 ]
 UNJAILED = "--diagnostic-unjailed"
-BUILT = ["--cell", CELL, "--assets", ASSETS]
+BUILT = ["--capsid", CAPSID, "--assets", ASSETS]
 TEMPLATE = [*BUILT, "--wheel", WHEEL, "--prepared", PYTHON_FIXTURE, UNJAILED]
 
 # (name, group, script, arguments); "{report}" is the suite's report directory.
@@ -59,15 +59,15 @@ HOST = [
     ("ha", "cluster", "test_ha.py", ["--assets", ASSETS, UNJAILED]),
     ("p2p-network", "cluster", "test_p2p.py", []),
     (
-        "p2p-cell-proxy",
+        "p2p-capsid-proxy",
         "cluster",
-        "test_p2p_cell.py",
+        "test_p2p_capsid.py",
         ["--assets", ASSETS, UNJAILED, "--proxy", "--files"],
     ),
     (
-        "p2p-cell-relay",
+        "p2p-capsid-relay",
         "cluster",
-        "test_p2p_cell.py",
+        "test_p2p_capsid.py",
         ["--assets", ASSETS, UNJAILED, "--relay"],
     ),
     ("autoscale", "cluster", "test_autoscale.py", [UNJAILED]),
@@ -138,25 +138,25 @@ HOST = [
         "private-network",
         "network",
         "test_private_network.py",
-        ["--cell", CELL, *PRIVATE],
+        ["--capsid", CAPSID, *PRIVATE],
     ),
     (
         "private-network-faults",
         "network",
         "test_private_network.py",
-        ["--cell", CELL, *PRIVATE, "--fault-injection"],
+        ["--capsid", CAPSID, *PRIVATE, "--fault-injection"],
     ),
     (
         "private-workers",
         "network",
         "test_private_workers.py",
-        ["--cell", CELL, *PRIVATE],
+        ["--capsid", CAPSID, *PRIVATE],
     ),
     (
         "capabilities",
         "network",
         "test_private_network_capabilities.py",
-        ["--cell", CELL],
+        ["--capsid", CAPSID],
     ),
     ("egress", "network", "test_egress.py", BUILT),
     ("egress-faults", "network", "test_egress_faults.py", [*BUILT, "--layout", LAYOUT]),
@@ -200,7 +200,7 @@ ROOT = [
         ],
     ),
     # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
-    ("ha-jailed", "jailed", "test_ha.py", ["--assets", ASSETS, "--cell", CELL]),
+    ("ha-jailed", "jailed", "test_ha.py", ["--assets", ASSETS, "--capsid", CAPSID]),
     ("jobs-jailed", "jailed", "test_jobs.py", ["--assets", ASSETS]),
     ("autoscale-jailed", "jailed", "test_autoscale.py", []),
     ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
@@ -209,12 +209,12 @@ ROOT = [
         "private-network-jailed",
         "jailed",
         "test_private_network.py",
-        ["--cell", CELL, *PRIVATE, "--jailed"],
+        ["--capsid", CAPSID, *PRIVATE, "--jailed"],
     ),
 ]
 
 # These suites name their report directory `--report`; the rest use `--report-dir`.
-REPORT_FLAG = {"test_p2p.py": "--report", "test_p2p_cell.py": "--report"}
+REPORT_FLAG = {"test_p2p.py": "--report", "test_p2p_capsid.py": "--report"}
 
 
 def firecrackers():
@@ -232,18 +232,18 @@ def build():
             "--workspace",
             "--locked",
             "--features",
-            "cell-cli/fault-injection",
+            "capsid-cli/fault-injection",
         ],
         [
             "cargo",
             "build",
             "--locked",
             "-p",
-            "cell",
+            "capsid",
             "--example",
             "worker_intent_probe",
         ],
-        [sys.executable, "scripts/build_fixtures.py", "--cell", CELL],
+        [sys.executable, "scripts/build_fixtures.py", "--capsid", CAPSID],
     ):
         print("+", " ".join(command), flush=True)
         subprocess.run(command, cwd=REPO, check=True)
@@ -287,13 +287,13 @@ def main():
     if not (args.root or args.no_build):
         build()
     # The fault suites need a fault-injection build; a plain cargo build or
-    # cargo test of cell-cli replaces target/debug/cell with one without it.
+    # cargo test of capsid-cli replaces target/debug/capsid with one without it.
     version = json.loads(
-        subprocess.check_output([str(REPO / CELL), "version", "--json"], text=True)
+        subprocess.check_output([str(REPO / CAPSID), "version", "--json"], text=True)
     )
     if not version.get("fault_injection"):
         parser.error(
-            f"{CELL} lacks fault injection; build with --features cell-cli/fault-injection"
+            f"{CAPSID} lacks fault injection; build with --features capsid-cli/fault-injection"
         )
     summary = output / "summary.json"
     results = []

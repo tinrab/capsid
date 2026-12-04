@@ -1,4 +1,4 @@
-Cell runs ordinary Linux applications in Firecracker microVMs, or in Docker containers under `runc` or gVisor, through one CLI.
+Capsid runs ordinary Linux applications in Firecracker microVMs, or in Docker containers under `runc` or gVisor, through one CLI.
 
 This is a greenfield project with no users to keep compatible with:
 
@@ -40,42 +40,42 @@ Run Python through `uv`; the justfile does this for every script.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
 - Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature.
-- Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/cell-test-vm.nix` and `scripts/vm.py`.
+- Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/capsid-test-vm.nix` and `scripts/vm.py`.
   It mounts the checkout read-only and writes results to `.artifacts/vm/results`; build on the host first.
 - Do not run several cargo commands at once against the shared `target/` directory; concurrent builds delete each other's artifacts.
 - Batch changes before compiling or testing; builds and acceptance runs are slow.
 
 ## Repository layout
 
-- `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking, volumes, images, and the supervision of instances through `cell-vmm`.
-  It keeps its records in `cell-store`.
-- `cell-cli`: the `cell` binary: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks, which call into `cell`.
-- `cell-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
-  The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `cell::cluster::Delegator` implements.
-- `cell-host`: the host primitives below `cell`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
-  Its `Error` carries a `Category`, which `cell::error` keeps when it converts or classifies one.
-- `cell-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
-  `cell` uses it for every certificate and does not depend on `rcgen` or `x509-parser` itself; its `Error` carries a `Category`, which `cell::error` keeps when it converts one.
-- `cell-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
-  The gateway reaches its accounting authority through the `Authority` trait, which `cell` implements; `cell-store` keeps the grants, and `cell` converts `cell_egress::Error` with its category.
-- `cell-vmm`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
-  Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status; `cell::error` keeps the category when it converts or classifies one.
-- `cell-store`: the SQLite databases: the controller store with its replicated authority over `cell-raft`, the worker journal, request receipts, and the image, pull, prune, and recovery databases.
+- `capsid`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking, volumes, images, and the supervision of instances through `capsid-vmm`.
+  It keeps its records in `capsid-store`.
+- `capsid-cli`: the `capsid` binary: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks, which call into `capsid`.
+- `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
+  The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid::cluster::Delegator` implements.
+- `capsid-host`: the host primitives below `capsid`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+  Its `Error` carries a `Category`, which `capsid::error` keeps when it converts or classifies one.
+- `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
+  `capsid` uses it for every certificate and does not depend on `rcgen` or `x509-parser` itself; its `Error` carries a `Category`, which `capsid::error` keeps when it converts one.
+- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
+  The gateway reaches its accounting authority through the `Authority` trait, which `capsid` implements; `capsid-store` keeps the grants, and `capsid` converts `capsid_egress::Error` with its category.
+- `capsid-vmm`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
+  Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status; `capsid::error` keeps the category when it converts or classifies one.
+- `capsid-store`: the SQLite databases: the controller store with its replicated authority over `capsid-raft`, the worker journal, request receipts, and the image, pull, prune, and recovery databases.
   It also holds the node reports, placement, and the memory reservations that placement and worker admission share.
-  Its `StoreError` carries a `Category`, which `cell::error` keeps when it converts one.
-  The `testing` feature exposes the store fixtures that `cell`'s tests use.
-- `cell-agent`: the guest init and supervisor, PID 1 in every guest.
-- `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
-- `cell-workspace`: the guest service behind shared workspaces.
-- `cell-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
-- `cell-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `cell-protocol`.
-- `cell-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
-- `cell-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
-- `cell-image`, `cell-registry`, `cell-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
-  `cell-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
-- `cell-files`: file snapshots and publication for `cell cp`.
-- `cell-raft`: the replicated command log behind several controllers.
-- `cell-p2p`: peer networking between hosts over libp2p.
+  Its `StoreError` carries a `Category`, which `capsid::error` keeps when it converts one.
+  The `testing` feature exposes the store fixtures that `capsid`'s tests use.
+- `capsid-agent`: the guest init and supervisor, PID 1 in every guest.
+- `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
+- `capsid-workspace`: the guest service behind shared workspaces.
+- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
+- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
+- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
+- `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
+- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
+  `capsid-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
+- `capsid-files`: file snapshots and publication for `capsid cp`.
+- `capsid-raft`: the replicated command log behind several controllers.
+- `capsid-p2p`: peer networking between hosts over libp2p.
 - `guest/`: guest-side scripts and probes that the fixtures install.
 - `network/`: the nftables rules and limits for guest networking and egress; its README describes them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
@@ -88,7 +88,7 @@ Run Python through `uv`; the justfile does this for every script.
 ## Tests
 
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
-  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `cell/src/worker/enrolled/management/tests/`.
+  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid/src/worker/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
   `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
 - Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.
@@ -135,7 +135,7 @@ Keep these out of commits:
 - secrets, tokens, registry passwords, and the contents of credential and key files;
 - anything from the development machine's filesystem: real paths, mount points, user and group names, machine names, and hostnames.
   Write repo-relative paths, and use made-up names, such as `operator@server.example`, in docs, tests, and fixtures;
-- addresses of real servers, SSH targets, and the output of `cell doctor`, `nvidia-smi`, or `ip` that carries device UUIDs, PCI bus IDs, MAC addresses, or host addresses;
+- addresses of real servers, SSH targets, and the output of `capsid doctor`, `nvidia-smi`, or `ip` that carries device UUIDs, PCI bus IDs, MAC addresses, or host addresses;
 - session IDs, chat or issue-tracker links, and quotes from private sessions, chats, or calls;
 - people's names attached to their plans, opinions, or private discussions, and private repos or branches;
 - agent handoff notes, plans, research notes, raw evidence, logs, acceptance reports, and other temporary files.
@@ -151,7 +151,7 @@ Keep these out of commits:
 - **Inline comments:** write an inline `//` comment only where the code cannot say something itself, such as a workaround, a non-obvious invariant, or an ordering that would otherwise look wrong, and say why.
   Don't write comments that restate the next statement.
 - **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
-  The few exceptions, such as the `pre_exec` hooks in `cell-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
+  The few exceptions, such as the `pre_exec` hooks in `capsid-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
 - **One sentence per line:** write new Markdown prose with each sentence on its own line.
 - **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo and uv manage lock files.
 - **Work files:** temporary work files, notes, and todo lists go in `wip/`.

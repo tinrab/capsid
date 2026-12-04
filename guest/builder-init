@@ -11,13 +11,13 @@ set -- --archive /input/image.tar
 if test -f /input/reference; then
     set -- "$@" --reference "$(/bin/busybox cat /input/reference)"
 fi
-if /sbin/cell-builder "$@"; then
+if /sbin/capsid-builder "$@"; then
     $B sync
     $B umount /work
     $B umount /input
-    echo CELL_BUILDER_COMMITTED
+    echo CAPSID_BUILDER_COMMITTED
 else
-    echo CELL_BUILDER_FAILED
+    echo CAPSID_BUILDER_FAILED
     $B sync
 fi
 $B reboot -f

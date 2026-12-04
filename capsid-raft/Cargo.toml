@@ -1,0 +1,25 @@
+[package]
+name = "capsid-raft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A replicated command log for Capsid controllers, on openraft and SQLite."
+repository.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+capsid-protocol.workspace = true
+openraft = { workspace = true, features = ["serde", "storage-v2"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "fs", "io-util"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
+
+[lints]
+workspace = true

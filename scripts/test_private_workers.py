@@ -74,7 +74,7 @@ def start_database_query(stream):
         del pending[: size + 1]
         return kind
 
-    startup = struct.pack("!I", 196608) + b"user\0cell\0database\0cell\0\0"
+    startup = struct.pack("!I", 196608) + b"user\0capsid\0database\0capsid\0\0"
     send(struct.pack("!I", len(startup) + 4) + startup)
     while (kind := message()) != ord("Z"):
         assert kind != ord("E"), "database rejected startup"
@@ -83,15 +83,15 @@ def start_database_query(stream):
 
 
 def lab(args):
-    original = os.environ.get("CELL_PRIVATE_HOST_NETNS")
+    original = os.environ.get("CAPSID_PRIVATE_HOST_NETNS")
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("worker acceptance requires a disposable namespace")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-pw-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-pw-", default_dir="/var/tmp"))
     state = root / "controller"
     state.mkdir(mode=0o700)
-    session = CliSession(args.cell, state, args.report_dir, True, args.assets)
+    session = CliSession(args.capsid, state, args.report_dir, True, args.assets)
     workers = [SimpleNamespace(root=root / f"worker{i}", daemon=None) for i in range(2)]
     holders, agents, terminals = [], [], []
     observers = [NodeObserver(owner) for owner in [session, *workers]]
@@ -103,7 +103,7 @@ def lab(args):
         "result": "failed",
         "checks": [],
         "scope": "two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; diagnostic unjailed",
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "probe_sha256": digest(REPO / "guest/private-network.rs"),
         "guest_assets": json.loads(args.assets.read_bytes()),
@@ -169,7 +169,7 @@ def lab(args):
                     "taskset",
                     "-c",
                     ",".join(map(str, sorted(os.sched_getaffinity(0))[:2])),
-                    str(session.cell),
+                    str(session.capsid),
                     "worker",
                     "--state-dir",
                     str(worker.root),
@@ -284,7 +284,7 @@ def lab(args):
                 (backend_host, ingress_port), timeout=5
             ) as raw:
                 with contexts[index].wrap_socket(
-                    raw, server_hostname=f"worker-{ids[1]}.cell.invalid"
+                    raw, server_hostname=f"worker-{ids[1]}.capsid.invalid"
                 ) as stream:
                     frame(stream, plan)
                     assert not receive(stream)["accepted"], (
@@ -353,7 +353,7 @@ def lab(args):
             session.command("cluster", "token", "--output", grant)
             joined = json.loads(
                 command(
-                    str(session.cell),
+                    str(session.capsid),
                     "--json",
                     "node",
                     "join",
@@ -379,7 +379,7 @@ def lab(args):
                 path.chmod(0o600)
             context = ssl.create_default_context(cafile=str(ca))
             context.load_cert_chain(certificate, key)
-            context.set_alpn_protocols(["cell-private-service-v1"])
+            context.set_alpn_protocols(["capsid-private-service-v1"])
             contexts.append(context)
         report["worker_namespaces"] = [os.readlink(p) for p in namespaces]
         assert len(set(report["worker_namespaces"])) == 2
@@ -408,11 +408,11 @@ def lab(args):
             "--private-service",
             "db:5432",
             "--readiness-file",
-            "/var/lib/postgresql/data/.cell-ready",
+            "/var/lib/postgresql/data/.capsid-ready",
             "-e",
-            "POSTGRES_USER=cell",
+            "POSTGRES_USER=capsid",
             "-e",
-            "POSTGRES_DB=cell",
+            "POSTGRES_DB=capsid",
             "-e",
             "POSTGRES_HOST_AUTH_METHOD=trust",
             "--entrypoint",
@@ -442,9 +442,9 @@ def lab(args):
         )
         wait(lambda: fetch(api)[0] == 503)
         session.command(
-            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert probe("api", "resolve").strip() == vip
         assert session.inspect("db")["spec"].get("published_ports", []) == []
         checked(
@@ -458,7 +458,7 @@ def lab(args):
             capture_path,
         )
         try:
-            assert probe("api") == "cell-private\n"
+            assert probe("api") == "capsid-private\n"
         finally:
             report["traffic_capture"] = capture.close()
         assert report["traffic_capture"]["packets"] > 0
@@ -486,7 +486,7 @@ def lab(args):
         checked(
             "worker_certificate_expired_permission_and_destination_attempt_mismatches_are_denied"
         )
-        assert probe("api", "query", f"{vip}:5432") == "cell-private\n"
+        assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
         outsider = run(
             "outsider", 0, "api", "--entrypoint", "/bin/sleep", argv=("3600",)
@@ -501,21 +501,21 @@ def lab(args):
             "direct_addresses_unauthorized_ports_membership_and_foreign_worker_callers_cannot_bypass_policy"
         )
         session.command(
-            "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
         )
         wait(lambda: not session.inspect("db")["observed"].get("application_ready"))
         assert fetch(api)[0] == 503
         session.command(
-            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         checked("remote_readiness_changes_withdraw_and_restore_private_connections")
 
         session.stop_daemon()
         assert fetch(api)[0] == 503
         assert all(worker.daemon.poll() is None for worker in workers)
         session.start()
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         denied_plan(plan)
         checked(
             "controller_loss_denies_new_connections_and_old_epoch_plans_after_recovery"
@@ -524,7 +524,7 @@ def lab(args):
         workers[1].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
         start_agent(1)
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert session.inspect("db")["attempt"] == backend["attempt"]
         checked(
             "destination_worker_restart_recovers_live_backend_and_rejects_stale_sessions"
@@ -545,7 +545,7 @@ def lab(args):
             assert fetch(api)[0] == 503
         finally:
             command("ip", "link", "set", "control1", "up")
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert session.inspect("db")["attempt"] == backend["attempt"]
         checked(
             "worker_network_partition_denies_new_connections_and_recovers_without_restarting_the_vm"
@@ -556,14 +556,15 @@ def lab(args):
         session.command("start", "db")
         backend2 = ready("db")
         assert backend2["attempt"] != backend["attempt"]
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         assert probe("api", "resolve").strip() == vip
         denied_plan({**plan, "expires_ms": int(time.time() * 1000) + 5000})
         checked(
             "remote_backend_replacement_preserves_dns_and_cannot_restore_old_routes"
         )
         assert (
-            probe("api", "saturate").strip() == "saturated-and-recovered: cell-private"
+            probe("api", "saturate").strip()
+            == "saturated-and-recovered: capsid-private"
         )
         checked("remote_connection_saturation_recovers_without_leaked_capacity")
 
@@ -571,7 +572,7 @@ def lab(args):
         workers[0].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
         start_agent(0)
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         session.command("stop", "api")
         session.command("start", "api")
         restarted_api = ready("api")
@@ -585,7 +586,7 @@ def lab(args):
             expected=None,
         )
         api = restarted_api
-        wait(lambda: fetch(api) == (200, "cell-private\n"))
+        wait(lambda: fetch(api) == (200, "capsid-private\n"))
         checked(
             "source_worker_recovery_and_retained_restart_deny_obsolete_caller_attempts"
         )
@@ -636,7 +637,7 @@ def lab(args):
                     for instance in instances:
                         diagnostic = subprocess.run(
                             [
-                                str(session.cell),
+                                str(session.capsid),
                                 "--socket",
                                 str(session.socket_path),
                                 "logs",
@@ -705,7 +706,7 @@ def lab(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets",
         type=Path,
@@ -724,7 +725,7 @@ def main():
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    for field in ("cell", "assets", "layout", "postgres_layout", "report_dir"):
+    for field in ("capsid", "assets", "layout", "postgres_layout", "report_dir"):
         setattr(args, field, getattr(args, field).resolve())
     if not args.inside:
         return subprocess.run(
@@ -736,8 +737,8 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--inside",
-                "--cell",
-                str(args.cell),
+                "--capsid",
+                str(args.capsid),
                 "--assets",
                 str(args.assets),
                 "--layout",
@@ -749,7 +750,7 @@ def main():
             ],
             env={
                 **os.environ,
-                "CELL_PRIVATE_HOST_NETNS": os.readlink("/proc/self/ns/net"),
+                "CAPSID_PRIVATE_HOST_NETNS": os.readlink("/proc/self/ns/net"),
             },
         ).returncode
     lab(args)

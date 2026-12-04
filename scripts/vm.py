@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Start, reach, and stop the root-capable test VM (`nix/cell-test-vm.nix`).
+"""Start, reach, and stop the root-capable test VM (`nix/capsid-test-vm.nix`).
 
 Build it first with `just vm-build`. The VM shares this repository at /work
 and `.artifacts/vm/results` at /results, and its disk lives in `.artifacts/vm`.
-Delete `.artifacts/vm/cell-test.qcow2` to start from a clean disk.
+Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk.
 """
 
 import argparse
@@ -63,7 +63,7 @@ def reachable():
 
 
 def up(args):
-    launcher = STATE / "result/bin/run-cell-test-vm"
+    launcher = STATE / "result/bin/run-capsid-test-vm"
     if not launcher.exists():
         sys.exit("the VM is not built; run `just vm-build`")
     if running():
@@ -79,9 +79,9 @@ def up(args):
     (RESULTS / "ssh/authorized_keys").write_text(KEY.with_suffix(".pub").read_text())
     environment = dict(
         os.environ,
-        CELL_REPO=str(REPO),
-        CELL_RESULTS=str(RESULTS),
-        NIX_DISK_IMAGE=str(STATE / "cell-test.qcow2"),
+        CAPSID_REPO=str(REPO),
+        CAPSID_RESULTS=str(RESULTS),
+        NIX_DISK_IMAGE=str(STATE / "capsid-test.qcow2"),
     )
     with CONSOLE.open("wb") as console:
         process = subprocess.Popen(

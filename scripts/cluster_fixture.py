@@ -33,7 +33,7 @@ def enroll(
     session.command("cluster", "token", "--output", enrollment)
     joined = subprocess.run(
         [
-            session.cell,
+            session.capsid,
             "--json",
             "node",
             "join",
@@ -49,7 +49,7 @@ def enroll(
     )
     node = json.loads(joined.stdout)["node"]
     arguments = [
-        session.cell,
+        session.capsid,
         "worker",
         "--state-dir",
         execution,

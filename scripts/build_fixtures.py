@@ -78,9 +78,9 @@ def replace(output, build):
     staging.rename(output)
 
 
-def fixtures(cell):
+def fixtures(capsid):
     agent = digest(
-        build_guest_packages(REPO, ["cell-agent", "cell-builder"]) / "cell-agent"
+        build_guest_packages(REPO, ["capsid-agent", "capsid-builder"]) / "capsid-agent"
     )
     builder = FIXTURES / "builder/builder.json"
     hello = FIXTURES / "hello/prepared.json"
@@ -195,7 +195,7 @@ def fixtures(cell):
                     "--quiet",
                     "--locked",
                     "-p",
-                    "cell-registry",
+                    "capsid-registry",
                     "--example",
                     "fetch",
                     "--",
@@ -216,8 +216,8 @@ def fixtures(cell):
                 [
                     *PYTHON,
                     "scripts/build_python_fixture.py",
-                    "--cell",
-                    cell,
+                    "--capsid",
+                    capsid,
                     "--assets",
                     builder,
                     "--output",
@@ -241,17 +241,17 @@ def fixtures(cell):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--force", action="append", default=[], help="rebuild this fixture by name"
     )
     parser.add_argument("--list", action="store_true", help="list fixture names")
     args = parser.parse_args()
-    if not os.environ.get("CELL_GUEST_BUSYBOX"):
+    if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
         parser.error("enter nix develop to select the pinned guest tools")
-    if not args.cell.is_file():
-        parser.error(f"{args.cell} is missing; run just build first")
-    every = fixtures(args.cell.resolve())
+    if not args.capsid.is_file():
+        parser.error(f"{args.capsid} is missing; run just build first")
+    every = fixtures(args.capsid.resolve())
     names = {fixture.name for fixture in every}
     if args.list:
         print("\n".join(sorted(names)))

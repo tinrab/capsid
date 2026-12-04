@@ -13,9 +13,11 @@ import scratch
 class ScratchPlacement(unittest.TestCase):
     def test_explicit_staging_stays_on_its_publication_filesystem(self):
         with (
-            tempfile.TemporaryDirectory(prefix="cell-stage-") as selected,
-            tempfile.TemporaryDirectory(prefix="cell-other-", dir="/dev/shm") as shared,
-            patch.dict(os.environ, CELL_TEST_SCRATCH_ROOT=shared),
+            tempfile.TemporaryDirectory(prefix="capsid-stage-") as selected,
+            tempfile.TemporaryDirectory(
+                prefix="capsid-other-", dir="/dev/shm"
+            ) as shared,
+            patch.dict(os.environ, CAPSID_TEST_SCRATCH_ROOT=shared),
             scratch.TemporaryDirectory(dir=selected) as stage,
         ):
             self.assertEqual(Path(stage).parent, Path(selected).resolve())
@@ -27,9 +29,9 @@ class ScratchPlacement(unittest.TestCase):
 
     def test_shared_setting_overrides_a_workspace_default(self):
         with (
-            tempfile.TemporaryDirectory(prefix="cell-selected-") as selected,
-            tempfile.TemporaryDirectory(prefix="cell-default-") as fallback,
-            patch.dict(os.environ, CELL_TEST_SCRATCH_ROOT=selected),
+            tempfile.TemporaryDirectory(prefix="capsid-selected-") as selected,
+            tempfile.TemporaryDirectory(prefix="capsid-default-") as fallback,
+            patch.dict(os.environ, CAPSID_TEST_SCRATCH_ROOT=selected),
         ):
             created = Path(scratch.mkdtemp(default_dir=fallback))
             try:
@@ -39,9 +41,9 @@ class ScratchPlacement(unittest.TestCase):
 
     def test_explicit_test_root_overrides_the_shared_setting(self):
         with (
-            tempfile.TemporaryDirectory(prefix="cell-selected-") as selected,
-            tempfile.TemporaryDirectory(prefix="cell-shared-") as shared,
-            patch.dict(os.environ, CELL_TEST_SCRATCH_ROOT=shared),
+            tempfile.TemporaryDirectory(prefix="capsid-selected-") as selected,
+            tempfile.TemporaryDirectory(prefix="capsid-shared-") as shared,
+            patch.dict(os.environ, CAPSID_TEST_SCRATCH_ROOT=shared),
             scratch.TemporaryDirectory(root=selected) as created,
         ):
             self.assertEqual(Path(created).parent, Path(selected).resolve())

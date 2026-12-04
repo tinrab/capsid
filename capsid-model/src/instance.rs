@@ -1,0 +1,307 @@
+use std::fmt;
+
+use capsid_protocol::ExitOutcome;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AttemptId, Category, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
+    WorkloadId, is_default, restart::Control,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesiredState {
+    Running,
+
+    Stopped,
+
+    Absent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupStage {
+    Admission,
+
+    Preparation,
+
+    Boot,
+
+    Workspaces,
+
+    Application,
+}
+
+impl fmt::Display for StartupStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Admission => "resource admission",
+            Self::Preparation => "disk preparation",
+            Self::Boot => "guest boot",
+            Self::Workspaces => "required workspace mounts",
+            Self::Application => "application launch",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingReason {
+    #[error("worker CPU capacity is unavailable")]
+    CpuCapacity,
+
+    #[error("worker memory capacity is unavailable")]
+    MemoryCapacity,
+
+    #[error("worker GPU capacity is unavailable")]
+    GpuCapacity,
+
+    #[error("worker writable disk capacity is unavailable")]
+    DiskCapacity,
+
+    #[error("shared resource reservations are unavailable")]
+    ReservationsUnavailable,
+
+    #[error("worker resource capacity is unavailable")]
+    ResourceCapacity,
+
+    #[error("authenticated controller authority is unavailable")]
+    AuthorityUnavailable,
+
+    #[error("managed secret delivery is unavailable")]
+    SecretDeliveryUnavailable,
+
+    #[error("instance preparation is temporarily unavailable")]
+    PreparationUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ObservedState {
+    Pending {
+        stage: StartupStage,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<PendingReason>,
+    },
+
+    Running {
+        application_ready: bool,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readiness: Option<capsid_protocol::readiness::Status>,
+    },
+
+    Stopped {
+        outcome: Option<ExitOutcome>,
+    },
+
+    Failed {
+        stage: StartupStage,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<Category>,
+
+        reason: String,
+    },
+
+    Unknown {
+        reason: String,
+    },
+
+    Deleting,
+
+    Removed,
+}
+
+impl fmt::Display for ObservedState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending { stage, reason } => {
+                write!(f, "waiting for {stage}")?;
+                if let Some(reason) = reason {
+                    write!(f, ": {reason}")?;
+                }
+                Ok(())
+            }
+            Self::Running {
+                application_ready: true,
+                ..
+            } => f.write_str("application is ready"),
+            Self::Running {
+                readiness: Some(status),
+                ..
+            } => match &status.last_result {
+                Some(capsid_protocol::readiness::CheckResult::Success) => {
+                    f.write_str("application is running; readiness threshold is not yet met")
+                }
+                Some(result) => write!(f, "application is running; {result}"),
+                None => f.write_str("application is running; waiting for a readiness result"),
+            },
+            Self::Running { .. } => f.write_str("application is running"),
+            Self::Stopped {
+                outcome: Some(ExitOutcome::Code(code)),
+            } => write!(f, "application exited with status {code}"),
+            Self::Stopped {
+                outcome: Some(ExitOutcome::Signal(signal)),
+            } => write!(f, "application terminated by signal {signal}"),
+            Self::Stopped { outcome: None } => {
+                f.write_str("application stopped; exit status is unknown")
+            }
+            Self::Failed { stage, reason, .. } => write!(f, "{stage} failed: {reason}"),
+            Self::Unknown { reason } => write!(f, "execution outcome is unknown: {reason}"),
+            Self::Deleting => f.write_str("removal is waiting for resource cleanup"),
+            Self::Removed => f.write_str("resources removed"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Instance {
+    // Who asked for it; `None` for what the controller creates on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::access::Principal>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup_workspaces: Vec<capsid_protocol::workspace::RequiredMount>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_group: Option<JobGroupId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<WorkloadId>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pruned_attempts: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub restart: Control,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<Completion>,
+
+    // A replacement on another worker holds this instance's name while the
+    // move that started it removes this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<InstanceId>,
+
+    pub id: InstanceId,
+
+    pub project: crate::ProjectId,
+
+    pub attempt: AttemptId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_attempt: Option<AttemptId>,
+
+    pub spec: InstanceSpec,
+
+    #[serde(default)]
+    pub creation_input: Option<NamedCreation>,
+
+    pub desired: DesiredState,
+
+    pub observed: ObservedState,
+
+    pub operation: OperationId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attempt {
+    pub id: AttemptId,
+
+    pub instance: InstanceId,
+
+    pub observed: ObservedState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Completion {
+    pub attempt: Attempt,
+
+    pub application_end: u64,
+
+    pub serial_end: u64,
+}
+
+impl ObservedState {
+    pub fn serves_traffic(&self, probed: bool) -> bool {
+        match self {
+            Self::Running {
+                application_ready, ..
+            } => *application_ready || !probed,
+            _ => false,
+        }
+    }
+}
+
+impl Instance {
+    pub fn serves_traffic(&self) -> bool {
+        self.desired == DesiredState::Running
+            && self
+                .observed
+                .serves_traffic(self.spec.process.readiness.is_some())
+    }
+}
+
+pub fn accepts_observation(
+    instance: &Instance,
+    attempt: AttemptId,
+    observed: &ObservedState,
+) -> bool {
+    if instance.attempt != attempt || matches!(instance.observed, ObservedState::Removed) {
+        return false;
+    }
+
+    if *observed == ObservedState::Removed && instance.desired != DesiredState::Absent {
+        return false;
+    }
+
+    if matches!(instance.observed, ObservedState::Stopped { .. })
+        && !matches!(
+            observed,
+            ObservedState::Stopped { .. } | ObservedState::Removed
+        )
+    {
+        return false;
+    }
+
+    match (&instance.observed, observed) {
+        (
+            ObservedState::Stopped {
+                outcome: Some(known),
+            },
+            ObservedState::Stopped { outcome },
+        ) if outcome.as_ref() != Some(known) => return false,
+        (ObservedState::Failed { .. }, _)
+            if *observed != ObservedState::Removed && *observed != instance.observed =>
+        {
+            return false;
+        }
+        (ObservedState::Pending { stage: old, .. }, ObservedState::Pending { stage: new, .. })
+            if new < old =>
+        {
+            return false;
+        }
+        (ObservedState::Running { .. }, ObservedState::Pending { .. }) => return false,
+        _ => {}
+    }
+
+    if matches!(
+        instance.observed,
+        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+    ) && matches!(
+        observed,
+        ObservedState::Pending { .. } | ObservedState::Running { .. }
+    ) {
+        return false;
+    }
+
+    if instance.desired == DesiredState::Absent && *observed != ObservedState::Removed {
+        return false;
+    }
+    true
+}

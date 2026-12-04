@@ -23,7 +23,7 @@ POST = (
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -36,7 +36,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="cbu", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -106,7 +106,7 @@ def main():
         result = run("--bundle", f"{first['id']}:/app", *SHELL, "true", expected=None)
         check(
             "a run that names an absent bundle is refused",
-            result.returncode != 0 and "cell bundle push" in result.stderr,
+            result.returncode != 0 and "capsid bundle push" in result.stderr,
         )
         check(
             "removed bundles leave the list",

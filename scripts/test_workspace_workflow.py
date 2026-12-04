@@ -120,7 +120,7 @@ class Budget:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
@@ -143,16 +143,16 @@ def main():
         )
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-workspace-cli-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-workspace-cli-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, True, guest_assets=guest_assets
+        args.capsid, root, args.report_dir, True, guest_assets=guest_assets
     )
     observer = NodeObserver(session)
     budget = Budget([observer], root, args.report_dir)
     report = {
         "result": "failed",
         "scope": "CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "prepared_sha256": digest(args.prepared),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets_sha256": digest(guest_assets),
@@ -235,7 +235,7 @@ def main():
 
             metadata = json.loads(
                 subprocess.check_output(
-                    [str(session.cell), "version", "--json"],
+                    [str(session.capsid), "version", "--json"],
                     env=session.environment,
                     text=True,
                     timeout=10,
@@ -269,13 +269,13 @@ def main():
                 [
                     "/bin/sh",
                     "-c",
-                    "while :; do /bin/cell-workspace serve /storage /dev/vdd /bin/sftp-server & "
+                    "while :; do /bin/capsid-workspace serve /storage /dev/vdd /bin/sftp-server & "
                     "server=$!; echo $server > /state/workspace-service.pid; "
                     "wait $server || :; /bin/busybox sleep 1; done",
                 ]
                 if args.fault_cases
                 else [
-                    "/bin/cell-workspace",
+                    "/bin/capsid-workspace",
                     "serve",
                     "/storage",
                     "/dev/vdd",

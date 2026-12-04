@@ -58,7 +58,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
         if lease.get(key)
     ]
     owned.append(snapshot["runtime"]["process"])
-    table = "cell_" + instance["attempt"].replace("-", "")
+    table = "capsid_" + instance["attempt"].replace("-", "")
     for name in ("broker-stall-open", "broker-stall-closed"):
         (root / name).unlink(missing_ok=True)
     before_count = count()
@@ -192,7 +192,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
     assert acknowledgement == closed
     replay = subprocess.run(
         [
-            session.cell,
+            session.capsid,
             "internal",
             "network-proxy",
             "--state-dir",
@@ -217,7 +217,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
         "--",
         "/bin/sh",
         "-c",
-        '/bin/busybox wget -T 3 -Y off -O /state/after-owner-failure --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"',
+        '/bin/busybox wget -T 3 -Y off -O /state/after-owner-failure --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
     )
     assert count() == before_count + 3
     evidence.update(

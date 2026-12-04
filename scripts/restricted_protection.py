@@ -93,7 +93,7 @@ def run(session, root, report, instance, definition):
     assert target not in before["addresses"]
     initialized = subprocess.run(
         [
-            session.cell,
+            session.capsid,
             "--json",
             "peer",
             "init",
@@ -139,7 +139,7 @@ def run(session, root, report, instance, definition):
     after = json.loads((session.root / "network-protected.json").read_text())
     assert target in after["addresses"]
     attempt = instance["attempt"]
-    table = "cell_" + attempt.replace("-", "")
+    table = "capsid_" + attempt.replace("-", "")
     kernel = json.loads(
         subprocess.run(
             ["nft", "-json", "list", "table", "inet", table],
@@ -192,7 +192,7 @@ def run(session, root, report, instance, definition):
         "--",
         "/bin/sh",
         "-c",
-        '/bin/busybox wget -T 3 -Y off -O /dev/null --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"',
+        '/bin/busybox wget -T 3 -Y off -O /dev/null --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
         expected=1,
     )
     assert "403" in broker_denied.stderr, broker_denied.stderr

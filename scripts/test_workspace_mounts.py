@@ -161,7 +161,7 @@ def main():
         return 77
     args.report_dir.mkdir(parents=True, exist_ok=False)
     work = Path(
-        scratch.mkdtemp(prefix="cell-workspace-mounts-", default_dir="/var/tmp")
+        scratch.mkdtemp(prefix="capsid-workspace-mounts-", default_dir="/var/tmp")
     )
     guests, routes = [], []
     observer = Observer(guests, work)
@@ -175,10 +175,10 @@ def main():
             str(path.relative_to(REPO)): digest(path)
             for path in sorted(
                 [
-                    *(REPO / "cell-agent/src").rglob("*.rs"),
-                    REPO / "cell-agent/Cargo.toml",
-                    REPO / "cell-protocol/src/lib.rs",
-                    REPO / "cell-protocol/src/workspace.rs",
+                    *(REPO / "capsid-agent/src").rglob("*.rs"),
+                    REPO / "capsid-agent/Cargo.toml",
+                    REPO / "capsid-protocol/src/lib.rs",
+                    REPO / "capsid-protocol/src/workspace.rs",
                     REPO / "Cargo.lock",
                     REPO / "scripts/build_workspace_fixture.py",
                 ]
@@ -269,7 +269,7 @@ def main():
         for target in [
             "/workspaces/alpha/hidden",
             "/workspaces/a/../b",
-            "/workspaces/.cell/hidden",
+            "/workspaces/.capsid/hidden",
         ]:
             bad = {
                 **writer_mount,

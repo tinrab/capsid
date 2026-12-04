@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -39,7 +39,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="qs", dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -289,7 +289,7 @@ def main():
         identities = observer.stop()
         forced, remaining = terminate_owned(identities)
         result.update(
-            binary_sha256=hashlib.sha256(session.cell.read_bytes()).hexdigest(),
+            binary_sha256=hashlib.sha256(session.capsid.read_bytes()).hexdigest(),
             peak_observed_application_vms=coordinator.peak_vms,
             completed_tasks=coordinator.completed,
             processes=identities,

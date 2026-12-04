@@ -2,9 +2,9 @@
 # as its children, gathers one report per page through ledgers, and removes them.
 #
 # just build-crawler-image crawler.tar
-# cell image import --name crawler crawler.tar
-# cell ledger create tasks; cell ledger create claims; cell ledger create reports
-# cell deploy coordinator.toml
+# capsid image import --name crawler crawler.tar
+# capsid ledger create tasks; capsid ledger create claims; capsid ledger create reports
+# capsid deploy coordinator.toml
 name = "coordinator"
 kind = "job"
 image = "crawler"

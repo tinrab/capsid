@@ -1,7 +1,7 @@
 # just build-ledger-image ledger-examples.tar
-# cell image import --name ledger-examples ledger-examples.tar
-# cell ledger create tasks; cell ledger create claims; cell ledger create results
-# cell deploy swarm-coordinator.toml
+# capsid image import --name ledger-examples ledger-examples.tar
+# capsid ledger create tasks; capsid ledger create claims; capsid ledger create results
+# capsid deploy swarm-coordinator.toml
 #
 # The coordinator starts three workers as its children, within its budget, and
 # lends them its ledgers. They are removed when it finishes.

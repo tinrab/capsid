@@ -2,7 +2,7 @@
 # while guest0 is down.
 # The runtime must populate protected4 before enabling the TAP.
 # Each VM gets its own namespace, so interface names and guest addresses repeat.
-table netdev cell_guest {
+table netdev capsid_guest {
     counter source_ip { }
     counter source_mac { }
     counter ipv6 { }
@@ -18,21 +18,21 @@ table netdev cell_guest {
         ether type ip6 counter name ipv6 drop
         ether type ip ip saddr != 172.30.0.2 counter name source_ip drop
         ether type != { arp, ip } drop
-        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets counter name guest_packets_limited drop
-        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes counter name guest_bytes_limited drop
+        limit rate over @CAPSID_PACKETS_PER_SECOND@/second burst @CAPSID_PACKET_BURST@ packets counter name guest_packets_limited drop
+        limit rate over @CAPSID_BYTES_PER_SECOND@ bytes/second burst @CAPSID_BYTE_BURST_EXTRA@ bytes counter name guest_bytes_limited drop
         counter name guest_admitted
     }
     chain replies {
         type filter hook ingress device "uplink0" priority -500; policy accept;
-        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets counter name uplink_packets_limited drop
-        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes counter name uplink_bytes_limited drop
+        limit rate over @CAPSID_PACKETS_PER_SECOND@/second burst @CAPSID_PACKET_BURST@ packets counter name uplink_packets_limited drop
+        limit rate over @CAPSID_BYTES_PER_SECOND@ bytes/second burst @CAPSID_BYTE_BURST_EXTRA@ bytes counter name uplink_bytes_limited drop
         counter name uplink_admitted
     }
 }
-table inet cell_egress {
+table inet capsid_egress {
     set blocked4 {
         type ipv4_addr; flags interval;
-        elements = $CELL_BLOCKED4;
+        elements = $CAPSID_BLOCKED4;
     }
     set protected4 { type ipv4_addr; flags interval; }
     counter denied_destination { }
@@ -46,8 +46,8 @@ table inet cell_egress {
         policy = { time_wait: 120, close: 10 };
     }
     chain new_connections {
-        limit rate over @CELL_NEW_CONNECTIONS_PER_SECOND@/second burst @CELL_NEW_CONNECTION_BURST@ packets counter name connection_rate_limit drop
-        ct count over @CELL_MAX_CONNECTIONS@ counter name connection_limit drop
+        limit rate over @CAPSID_NEW_CONNECTIONS_PER_SECOND@/second burst @CAPSID_NEW_CONNECTION_BURST@ packets counter name connection_rate_limit drop
+        ct count over @CAPSID_MAX_CONNECTIONS@ counter name connection_limit drop
         counter name new_connections
     }
     chain track {

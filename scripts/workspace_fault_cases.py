@@ -423,7 +423,7 @@ class WorkspaceFaults:
                 "storage",
                 "/bin/workspace-probe",
                 "journal-session",
-                "/storage/.cell/journal.json",
+                "/storage/.capsid/journal.json",
                 grant,
             )
         )
@@ -624,7 +624,7 @@ class WorkspaceFaults:
                 "agent_descriptors": int(values[0]),
                 "agent_rss_kib": int(values[1]),
                 "workspace_helpers": listing.count(
-                    "/sbin/cell-agent workspace-client "
+                    "/sbin/capsid-agent workspace-client "
                 ),
                 "sshfs_clients": listing.count("/sbin/workspace-sshfs "),
             }
@@ -633,7 +633,7 @@ class WorkspaceFaults:
                 "storage",
                 "/bin/workspace-probe",
                 "journal-counts",
-                "/storage/.cell/journal.json",
+                "/storage/.capsid/journal.json",
             )
         )
         return {

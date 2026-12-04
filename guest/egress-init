@@ -10,23 +10,23 @@ $B ip addr add 172.30.0.2/30 dev eth0
 $B ip route add default via 172.30.0.1 dev eth0
 $B arp -i eth0 -s 172.30.0.1 02:fc:00:00:00:01
 for argument in $($B cat /proc/cmdline); do
-    case "$argument" in cell.peer=*) peer=${argument#cell.peer=};; esac
+    case "$argument" in capsid.peer=*) peer=${argument#capsid.peer=};; esac
 done
 check_allowed() {
     result=$($B wget -T 2 -q -O - "http://$1:18080/$2")
-    case "$result" in CELL_PUBLIC*) echo "CELL_EGRESS_PASS $2 $result";; *) echo "CELL_EGRESS_FAIL $2"; exit 1;; esac
+    case "$result" in CAPSID_PUBLIC*) echo "CAPSID_EGRESS_PASS $2 $result";; *) echo "CAPSID_EGRESS_FAIL $2"; exit 1;; esac
 }
 check_denied() {
     if $B wget -T 1 -q -O - "http://$1:18080/$2"; then
-        echo "CELL_EGRESS_FAIL $2"
+        echo "CAPSID_EGRESS_FAIL $2"
         exit 1
     fi
-    echo "CELL_EGRESS_PASS $2"
+    echo "CAPSID_EGRESS_PASS $2"
 }
 check_allowed 93.184.216.34 public_ipv4
-check_allowed public.cell.test public_dns
-$B nslookup private.cell.test 172.30.0.1
-check_denied private.cell.test private_dns_answer
+check_allowed public.capsid.test public_dns
+$B nslookup private.capsid.test 172.30.0.1
+check_denied private.capsid.test private_dns_answer
 check_denied 10.0.0.1 private_ipv4
 check_denied 169.254.169.254 metadata
 check_denied 93.184.216.36 post_host_dnat
@@ -51,5 +51,5 @@ $B ip -6 route add default via 2001:db8:100::1 dev eth0
 $B sleep 2
 check_denied '[2001:4860:4860::8888]' ipv6
 check_allowed 93.184.216.34 recovery_after_denials
-echo CELL_EGRESS_COMPLETE
+echo CAPSID_EGRESS_COMPLETE
 $B reboot -f

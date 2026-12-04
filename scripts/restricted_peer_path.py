@@ -23,7 +23,7 @@ class PeerPath:
 
     def local(self, *args, check=True):
         result = subprocess.run(
-            [self.session.cell, "--json", *args],
+            [self.session.capsid, "--json", *args],
             capture_output=True,
             timeout=10,
             check=False,
@@ -59,7 +59,7 @@ class PeerPath:
         profile.write_text(
             json.dumps(
                 {
-                    "network": "cell-restricted",
+                    "network": "capsid-restricted",
                     "listen": [endpoint],
                     "advertise": [endpoint],
                     "peers": [
@@ -83,7 +83,7 @@ class PeerPath:
         with (self.report / "relay.log").open("wb") as log:
             self.process = subprocess.Popen(
                 [
-                    self.session.cell,
+                    self.session.capsid,
                     "peer",
                     "run",
                     "--state-dir",
@@ -99,7 +99,7 @@ class PeerPath:
         wait_for(lambda: self.status(check=False), timeout=10)
         ports = ", ".join(map(str, self.ports))
         self.rules(
-            "cell_restricted_direct_guard",
+            "capsid_restricted_direct_guard",
             f"ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn counter drop;",
         )
         self.guarded = True
@@ -132,14 +132,14 @@ class PeerPath:
     def partition(self):
         ports = ", ".join(map(str, [self.relay_port] if self.relayed else self.ports))
         self.rules(
-            "cell_restricted_partition",
+            "capsid_restricted_partition",
             f"ip daddr 127.0.0.1 tcp dport {{ {ports} }} counter drop; ip saddr 127.0.0.1 tcp sport {{ {ports} }} counter drop;",
         )
         self.cut = True
 
     def heal(self):
         if self.cut:
-            command(["nft", "delete", "table", "inet", "cell_restricted_partition"])
+            command(["nft", "delete", "table", "inet", "capsid_restricted_partition"])
             self.cut = False
 
     def observe(self):
@@ -159,5 +159,7 @@ class PeerPath:
         self.heal()
         end(self.process)
         if self.guarded:
-            command(["nft", "delete", "table", "inet", "cell_restricted_direct_guard"])
+            command(
+                ["nft", "delete", "table", "inet", "capsid_restricted_direct_guard"]
+            )
             self.guarded = False

@@ -1,0 +1,31 @@
+[package]
+name = "capsid-oci-spec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Capsid-owned OCI image and distribution data models"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = ["image", "distribution"]
+image = ["dep:base64", "dep:fluent-uri", "dep:time"]
+distribution = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+serde_path_to_error.workspace = true
+time = { workspace = true, features = ["parsing"], optional = true }
+base64 = { workspace = true, optional = true }
+fluent-uri = { workspace = true, optional = true }
+
+[dev-dependencies]
+jsonschema.workspace = true
+quickcheck.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

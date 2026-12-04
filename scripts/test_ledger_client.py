@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the guest client and examples against an in-memory local Cell socket."""
+"""Check the guest client and examples against an in-memory local Capsid socket."""
 
 import http.server
 import json
@@ -20,7 +20,7 @@ sys.path.insert(0, str(REPO / "sdk/python"))
 import session  # noqa: E402
 import swarm  # noqa: E402
 
-import cell  # noqa: E402
+import capsid  # noqa: E402
 
 
 class FakeLedgers:
@@ -58,8 +58,8 @@ class FakeLedgers:
             ledger = self.ledgers.get(name)
             if ledger is None:
                 return self.error(404, "not_found", "this sandbox binds no such ledger")
-            request = headers.get("x-cell-request-id") or str(uuid.uuid4())
-            token = headers.get("x-cell-lease")
+            request = headers.get("x-capsid-request-id") or str(uuid.uuid4())
+            token = headers.get("x-capsid-lease")
             if method == "POST" and action == "entries":
                 key = (name, request)
                 if key in self.receipts:
@@ -125,13 +125,13 @@ class FakeLedgers:
                     "expires": time.monotonic() + ttl,
                 }
                 return 200, {"token": ledger["lease"]["token"]}
-            return self.error(404, "not_found", "unknown local Cell endpoint")
+            return self.error(404, "not_found", "unknown local Capsid endpoint")
 
     def child(self, method, path, headers, body):
         """Children as the host reports them: a spawned job finishes at once."""
         with self.lock:
             if method == "POST" and not path:
-                request = headers.get("x-cell-request-id")
+                request = headers.get("x-capsid-request-id")
                 existing = self.children.get(body["name"])
                 if existing and existing["request"] != request:
                     return self.error(409, "conflict", "child already exists")
@@ -204,7 +204,7 @@ def serve(state, path):
 class LedgerClientTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.socket = Path(self.directory.name) / "cell.sock"
+        self.socket = Path(self.directory.name) / "capsid.sock"
         self.state = FakeLedgers(["tasks", "claims", "results", "session"])
         self.server = serve(self.state, self.socket)
 
@@ -214,7 +214,7 @@ class LedgerClientTest(unittest.TestCase):
         self.directory.cleanup()
 
     def ledger(self, name):
-        return cell.Ledger(name, socket_path=str(self.socket))
+        return capsid.Ledger(name, socket_path=str(self.socket))
 
     def test_append_is_idempotent_ordered_and_categorized(self):
         tasks = self.ledger("tasks")
@@ -222,10 +222,10 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(tasks.append({"a": 1}, request_id=request), 1)
         self.assertEqual(tasks.append({"a": 1}, request_id=request), 1)
         self.assertEqual(tasks.append({"b": 2}, expect_next=2), 2)
-        with self.assertRaises(cell.CellError) as error:
+        with self.assertRaises(capsid.CapsidError) as error:
             tasks.append({"c": 3}, expect_next=2)
         self.assertEqual(error.exception.code, "conflict")
-        with self.assertRaises(cell.CellError) as error:
+        with self.assertRaises(capsid.CapsidError) as error:
             self.ledger("unbound").read()
         self.assertEqual(error.exception.status, 404)
         page = tasks.read()
@@ -287,7 +287,7 @@ class LedgerClientTest(unittest.TestCase):
         holder.acquire(10_000)
         holder.append({"by": "holder"})
         other = self.ledger("session")
-        with self.assertRaises(cell.CellError):
+        with self.assertRaises(capsid.CapsidError):
             other.append({"by": "other"})
         holder.release()
         other.append({"by": "other"})
@@ -297,23 +297,23 @@ class LedgerClientTest(unittest.TestCase):
         with holder.hold(ttl_ms=300):
             time.sleep(1)
             holder.append({"by": "holder"})
-            with self.assertRaises(cell.CellError):
+            with self.assertRaises(capsid.CapsidError):
                 self.ledger("session").append({"by": "other"})
         self.assertIsNone(holder.lease_token)
         self.ledger("session").append({"by": "other"})
 
     def test_identity_and_children_use_the_versioned_protocol(self):
-        client = cell.Client(str(self.socket))
-        self.assertEqual(cell.identity(client)["instance"], "parent")
+        client = capsid.Client(str(self.socket))
+        self.assertEqual(capsid.identity(client)["instance"], "parent")
         self.assertEqual(
-            cell.broker("anthropic", client),
+            capsid.broker("anthropic", client),
             "http://172.30.0.1:3128/broker/anthropic",
         )
-        with self.assertRaises(cell.CellError) as error:
-            cell.broker("missing", client)
+        with self.assertRaises(capsid.CapsidError) as error:
+            capsid.broker("missing", client)
         self.assertEqual(error.exception.code, "not_found")
         request = uuid.uuid4()
-        child = cell.spawn(
+        child = capsid.spawn(
             "crawler",
             image="crawler:1",
             argv=["python", "crawl.py"],
@@ -322,17 +322,17 @@ class LedgerClientTest(unittest.TestCase):
             client=client,
         )
         # A retry with the same request ID returns the same child.
-        cell.spawn("crawler", image="crawler:1", request_id=request, client=client)
+        capsid.spawn("crawler", image="crawler:1", request_id=request, client=client)
         definition = self.state.children["crawler"]["definition"]
         self.assertEqual(
             definition["ledgers"], [{"name": "results", "access": "append"}]
         )
         self.assertEqual(child.wait()["job"]["state"]["kind"], "finished")
         self.assertEqual(child.logs()["text"], "crawled\n")
-        self.assertEqual(len(cell.children(client)), 1)
+        self.assertEqual(len(capsid.children(client)), 1)
         child.remove()
-        self.assertEqual(cell.children(client), [])
-        with self.assertRaises(cell.CellError) as error:
+        self.assertEqual(capsid.children(client), [])
+        with self.assertRaises(capsid.CapsidError) as error:
             child.inspect()
         self.assertEqual(error.exception.status, 404)
 

@@ -30,7 +30,7 @@ SERVER = 'echo "release=$VALUE"; echo once >> /tmp/starts; ' + PROGRAM.replace(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--faults", action="store_true")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
@@ -40,12 +40,12 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-updates-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-updates-", default_dir="/var/tmp"))
     registry = RegistryFixture(
         REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
     )
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         args.diagnostic_unjailed,
@@ -53,7 +53,7 @@ def main():
         daemon_args=("--registry-http-loopback", registry.authority),
     )
     current = root / "test-bin/current"
-    shutil.copyfile(args.cell, current)
+    shutil.copyfile(args.capsid, current)
     current.chmod(0o700)
     faults = root / "faults"
     faults.mkdir(mode=0o700)
@@ -62,7 +62,7 @@ def main():
     report = {
         "result": "failed",
         "checks": checks,
-        "cell_sha256": digest(current),
+        "capsid_sha256": digest(current),
         "driver_sha256": digest(Path(__file__)),
         "faults_injected": args.faults,
         "guest_assets": json.loads(args.assets.read_bytes()),
@@ -181,7 +181,7 @@ def main():
     try:
         session.start()
         session.stop_daemon()
-        session.cell = current
+        session.capsid = current
         session.start()
 
         port = unused_port()
@@ -715,7 +715,7 @@ def main():
                 flag.unlink()
         try:
             if session.daemon is None or session.daemon.poll() is not None:
-                session.cell = current
+                session.capsid = current
                 session.start()
             remember()
             for workload in session.json("workload", "ls"):

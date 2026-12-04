@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run hostile code in Cell instances and check that the host stays out of reach.
+"""Run hostile code in Capsid instances and check that the host stays out of reach.
 
 With `--isolation gvisor` (the default), every containment check must pass.
 With `--isolation standard`, the run documents what a plain `runc` container
@@ -22,7 +22,7 @@ UNBOUNDED = 42
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -33,11 +33,11 @@ def main():
     args = parser.parse_args()
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     gvisor = args.isolation == "gvisor"
-    base = Path(scratch.mkdtemp(prefix="cell-gvisor-", default_dir="/var/tmp"))
+    base = Path(scratch.mkdtemp(prefix="capsid-gvisor-", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         diagnostic_unjailed=True,

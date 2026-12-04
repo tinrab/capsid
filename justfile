@@ -11,12 +11,12 @@ default:
 format:
     cargo fmt --all
     oxfmt .
-    {{ ruff }} format --no-cache scripts examples sdk cell-oci-spec/tools
+    {{ ruff }} format --no-cache scripts examples sdk capsid-oci-spec/tools
 
 # Check formatting without changing files.
 format-check:
     cargo fmt --all -- --check
-    {{ ruff }} format --no-cache --check scripts examples sdk cell-oci-spec/tools
+    {{ ruff }} format --no-cache --check scripts examples sdk capsid-oci-spec/tools
 
 # Check style and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
@@ -106,13 +106,13 @@ test-all report_dir *args:
 
 # Deploy an enrolled worker service over direct or relayed peer connections.
 [positional-arguments]
-test-p2p-cell *args:
-    {{ python }} scripts/test_p2p_cell.py "$@"
+test-p2p-capsid *args:
+    {{ python }} scripts/test_p2p_capsid.py "$@"
 
-# Run the cell CLI; accepts CLI arguments, such as --help or doctor.
+# Run the capsid CLI; accepts CLI arguments, such as --help or doctor.
 [positional-arguments]
 run *args:
-    cargo run --package cell-cli --locked -- "$@"
+    cargo run --package capsid-cli --locked -- "$@"
 
 # Time cold, template, and pool starts of a prepared image.
 [positional-arguments]
@@ -214,7 +214,7 @@ test-guest-protocol *args:
 
 # Build the root-capable test VM (NixOS with nested KVM, Docker, and gVisor).
 vm-build:
-    nix build .#nixosConfigurations.cell-test.config.system.build.vm -o .artifacts/vm/result
+    nix build .#nixosConfigurations.capsid-test.config.system.build.vm -o .artifacts/vm/result
 
 # Drive the test VM: up, down, ssh [-- command], or run <recipe> [args] as root in /work.
 [positional-arguments]
@@ -278,7 +278,7 @@ test-network report_dir *args:
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]
 test-egress-proxy *args:
-    cargo build --locked --package cell --example egress_proxy --jobs 4
+    cargo build --locked --package capsid --example egress_proxy --jobs 4
     {{ python }} scripts/test_egress_proxy.py "$@"
 
 # Exercise restricted networking and broker lifecycles; preparation faults need a fault-injection build.
@@ -319,7 +319,7 @@ test-volumes *args:
 # Drain a worker and move services, sandboxes, and volumes to another.
 [positional-arguments]
 test-node-drain *args:
-    {{ python }} scripts/test_node_drain.py --cell target/debug/cell --assets fixtures/builder/builder.json --layout fixtures/oci/hello --diagnostic-unjailed "$@"
+    {{ python }} scripts/test_node_drain.py --capsid target/debug/capsid --assets fixtures/builder/builder.json --layout fixtures/oci/hello --diagnostic-unjailed "$@"
 
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]

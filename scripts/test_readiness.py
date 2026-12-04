@@ -32,7 +32,7 @@ exec /bin/busybox httpd -f -p 8080 -h /tmp/www
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
@@ -42,16 +42,16 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-health-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-health-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
+        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     checks, identities, children = [], {}, []
     clean, held = False, None
     report = {
         "result": "failed",
         "checks": checks,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "prepared": json.loads(args.prepared.read_bytes()),
         "guest_assets": json.loads(args.assets.read_bytes()),
@@ -296,7 +296,7 @@ def main():
         )
         child = subprocess.Popen(
             [
-                str(session.cell),
+                str(session.capsid),
                 "--socket",
                 str(session.socket_path),
                 "deploy",

@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -38,15 +38,15 @@ def main():
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, output / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-drain-", default_dir="/var/tmp"))
-    cell = root / "cell"
-    shutil.copyfile(args.cell.resolve(), cell)
-    cell.chmod(0o700)
-    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
+    root = Path(scratch.mkdtemp(prefix="capsid-drain-", default_dir="/var/tmp"))
+    capsid = root / "capsid"
+    shutil.copyfile(args.capsid.resolve(), capsid)
+    capsid.chmod(0o700)
+    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
     session = CliSession(
-        cell,
+        capsid,
         state,
         output,
         True,
@@ -62,7 +62,7 @@ def main():
         "checks": [],
         "state_root": str(root),
         "guest_assets": json.loads(session.guest_assets.read_bytes()),
-        "cell_sha256": digest(cell),
+        "capsid_sha256": digest(capsid),
         "driver_sha256": digest(Path(__file__)),
         "actual_separate_machine": False,
         "scope": "one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
@@ -92,7 +92,7 @@ def main():
                     "taskset",
                     "-c",
                     ",".join(map(str, cpus)),
-                    str(cell),
+                    str(capsid),
                     "worker",
                     "--state-dir",
                     str(worker.root),
@@ -190,7 +190,7 @@ def main():
             session.command("cluster", "token", "--output", grant)
             joined = subprocess.run(
                 [
-                    str(cell),
+                    str(capsid),
                     "--json",
                     "node",
                     "join",
@@ -411,7 +411,7 @@ def main():
         session.command("volume", "rm", "data")
         session.command("workload", "rm", "web")
         checked(
-            "cell_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
+            "capsid_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
         )
 
         # A single-replica service with a volume moves with it: a drain stops

@@ -6,7 +6,7 @@ deploys it with `app.deploy()` against a disposable daemon, and watches the
 controller start runs: a job due every few seconds runs again and again, a
 slow job with `concurrency = "skip"` drops the slots that come while it runs,
 an endless one with `replace` is stopped at each slot,
-`cell workload retry` starts a run at once, and a redeploy replaces the job
+`capsid workload retry` starts a run at once, and a redeploy replaces the job
 and runs the new code.
 """
 
@@ -31,10 +31,10 @@ JOBS = """
 import os
 import time
 
-import cell
+import capsid
 
 # The sandbox imports this module too, where neither variable is set.
-app = cell.App("timer", cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")))
+app = capsid.App("timer", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
 
@@ -71,7 +71,7 @@ print("{}")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
@@ -84,7 +84,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="csc", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -104,9 +104,9 @@ def main():
         (project / "deploy.py").write_text(DEPLOY)
         environment = {
             **os.environ,
-            "CELL": str(session.cell),
+            "CAPSID": str(session.capsid),
             "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CELL_SOCKET": str(session.socket_path),
+            "TEST_CAPSID_SOCKET": str(session.socket_path),
             "TEST_IMAGE": args.image,
         }
         result = subprocess.run(
@@ -187,7 +187,7 @@ def main():
         before = len(runs("timer-tick"))
         session.command("workload", "retry", "timer-tick", "--detach", timeout=60)
         check(
-            "cell workload retry starts a run at once",
+            "capsid workload retry starts a run at once",
             len(runs("timer-tick")) == before + 1,
         )
 

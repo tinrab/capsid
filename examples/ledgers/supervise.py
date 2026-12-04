@@ -1,5 +1,5 @@
 """A parent that watches a running child: it follows the child's output and
-runs a command in it, through its local Cell socket.
+runs a command in it, through its local Capsid socket.
 
     python supervise.py IMAGE
 """
@@ -9,15 +9,15 @@ import sys
 import time
 import uuid
 
-import cell
+import capsid
 
 TICKER = "import time\nfor tick in range(100000):\n    print('tick', tick, flush=True)\n    time.sleep(0.2)\n"
 
 
 def main():
     image = sys.argv[1]
-    me = cell.identity()
-    child = cell.spawn(
+    me = capsid.identity()
+    child = capsid.spawn(
         "ticker",
         image=image,
         kind="service",
@@ -32,7 +32,7 @@ def main():
             raise TimeoutError(f"no output from the running child: {output!r}")
         try:
             page = child.logs(offset=offset, wait_ms=5_000)
-        except cell.CellError as error:
+        except capsid.CapsidError as error:
             # The replica may not have started yet.
             if error.code not in ("not_found", "conflict"):
                 raise
@@ -41,7 +41,7 @@ def main():
         output += page["text"]
         offset = page["next_offset"]
     request = uuid.uuid4()
-    argv = ["sh", "-c", "echo hello from $CELL_REPLICA; echo oops >&2; exit 3"]
+    argv = ["sh", "-c", "echo hello from $CAPSID_REPLICA; echo oops >&2; exit 3"]
     result = child.exec(argv, request_id=request)
     retried = child.exec(argv, request_id=request)
     status = child.command(result["request"], result["attempt"])

@@ -30,8 +30,8 @@ REGISTRY_LOGIN = ("alpha-user", "alpha-password")
 
 SDK_FLOW = """
 import sys
-from cell import Sandbox
-from cell.host import Cli
+from capsid import Sandbox
+from capsid.host import Cli
 
 cli = Cli(binary=sys.argv[1], credentials=sys.argv[2])
 sandbox = Sandbox.attach("web", cli=cli)
@@ -44,11 +44,14 @@ class Token:
 
     def __init__(self, session, credentials):
         self.session = session
-        self.environment = {**session.environment, "CELL_CREDENTIALS": str(credentials)}
+        self.environment = {
+            **session.environment,
+            "CAPSID_CREDENTIALS": str(credentials),
+        }
 
     def execute(self, *argv, expected=0, timeout=60, input=None):
         result = subprocess.run(
-            [str(self.session.cell), *map(str, argv)],
+            [str(self.session.capsid), *map(str, argv)],
             input=input,
             capture_output=True,
             text=True,
@@ -58,7 +61,7 @@ class Token:
         )
         if expected is not None and result.returncode != expected:
             raise AssertionError(
-                f"cell {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
+                f"capsid {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
             )
         return result
 
@@ -70,7 +73,7 @@ class Token:
 
     def refused(self, *argv, contains):
         result = self.execute(*argv, expected=None)
-        assert result.returncode != 0, f"cell {' '.join(map(str, argv))} succeeded"
+        assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
         assert contains in result.stderr, result.stderr
         return result.stderr
 
@@ -112,7 +115,7 @@ def listening(endpoint):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
     )
@@ -123,8 +126,8 @@ def main():
     args = parser.parse_args()
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-projects-", default_dir="/var/tmp"))
-    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
+    root = Path(scratch.mkdtemp(prefix="capsid-projects-", default_dir="/var/tmp"))
+    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
     api = free_endpoint()
@@ -132,13 +135,13 @@ def main():
     registry.login = ":".join(REGISTRY_LOGIN)
     key = root / "secret.key"
     subprocess.run(
-        [args.cell, "secret", "keygen", "--output", key],
+        [args.capsid, "secret", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,
     )
     session = CliSession(
-        args.cell,
+        args.capsid,
         state,
         output,
         True,
@@ -344,7 +347,7 @@ def main():
         assert alpha_member.command("exec", "web", "--", "echo", "delegated") == (
             "delegated\n"
         )
-        assert "CELL_APP_READY" in alpha_member.command("logs", "web")
+        assert "CAPSID_APP_READY" in alpha_member.command("logs", "web")
         checked("exec_and_logs_reach_a_worker_sandbox_through_the_network_endpoint")
 
         # Forwarded TCP and `cp` reach a published sandbox over the network
@@ -377,7 +380,7 @@ def main():
         forward_log = output / "forward.err"
         with forward_log.open("wb") as error:
             forwarding = subprocess.Popen(
-                [str(session.cell), "forward", "http", "0:8080"],
+                [str(session.capsid), "forward", "http", "0:8080"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=error,
@@ -410,7 +413,7 @@ def main():
                 sys.executable,
                 "-c",
                 SDK_FLOW,
-                str(session.cell),
+                str(session.capsid),
                 str(root / "alpha-alpha-member.json"),
             ],
             capture_output=True,

@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     caps = next(
@@ -28,11 +28,11 @@ def main():
     if int(caps, 16) & ((1 << 12) | (1 << 21)) == (1 << 12) | (1 << 21):
         parser.error("run this check without CAP_NET_ADMIN and CAP_SYS_ADMIN")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-pnc-", default_dir="/var/tmp"))
-    session = CliSession(args.cell, root, args.report_dir, True)
+    root = Path(scratch.mkdtemp(prefix="capsid-pnc-", default_dir="/var/tmp"))
+    session = CliSession(args.capsid, root, args.report_dir, True)
     report = {
         "result": "failed",
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "checks": [],
     }

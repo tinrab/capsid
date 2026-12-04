@@ -1,6 +1,6 @@
 # Uses the "ledger-examples" image from swarm-coordinator.toml.
-# cell ledger create session; cell deploy session.toml
-# cell workload retry session resumes from the ledger and appends five more steps.
+# capsid ledger create session; capsid deploy session.toml
+# capsid workload retry session resumes from the ledger and appends five more steps.
 name = "session"
 kind = "job"
 image = "ledger-examples"

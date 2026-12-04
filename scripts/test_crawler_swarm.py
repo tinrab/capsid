@@ -45,7 +45,7 @@ URLS = [
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4)
@@ -105,8 +105,8 @@ def main():
             sys.executable,
             str(Path(__file__).resolve()),
             "--inside",
-            "--cell",
-            str(args.cell.resolve()),
+            "--capsid",
+            str(args.capsid.resolve()),
             "--assets",
             str(args.assets.resolve()),
             "--image",
@@ -131,7 +131,7 @@ def main():
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
-        env=dict(os.environ, CELL_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")),
+        env=dict(os.environ, CAPSID_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")),
     )
     # Give the namespace the host's internet through a user-mode network stack.
     time.sleep(1)
@@ -163,7 +163,7 @@ def swarm(args):
             raise TimeoutError("the namespace has no route to the internet")
         time.sleep(0.2)
     Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
-    root = Path(scratch.mkdtemp(prefix="cell-swarm-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-swarm-", default_dir="/var/tmp"))
     docker = args.runtime == "docker"
     docker_args = [
         "--docker-socket",
@@ -175,7 +175,7 @@ def swarm(args):
         ),
     ]
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         not args.jailed,
@@ -193,7 +193,7 @@ def swarm(args):
     # A worker loss needs enough pages that the swarm is still working.
     pages = max(args.pages, 3) if args.kill_worker else args.pages
     urls = (
-        [f"{url}/?cell={n}" for n in range(pages) for url in URLS]
+        [f"{url}/?capsid={n}" for n in range(pages) for url in URLS]
         if pages > 1
         else URLS
     )
@@ -206,7 +206,7 @@ def swarm(args):
         "isolation": args.isolation,
         "leads": args.leads,
         "timings": timings,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "image_sha256": digest(args.image),
     }
 
@@ -248,7 +248,7 @@ def swarm(args):
                 replica = (
                     config.get("spec", {})
                     .get("environment", {})
-                    .get("CELL_REPLICA", "")
+                    .get("CAPSID_REPLICA", "")
                 )
                 if replica.startswith("crawlers-"):
                     timelines[replica] = timeline
@@ -429,12 +429,12 @@ def kill_crawler(root, replica, docker):
         config = json.loads((path.parent / "supervisor.json").read_bytes())
         environment = config.get("spec", {}).get("environment", {})
         if (
-            environment.get("CELL_REPLICA") == replica
+            environment.get("CAPSID_REPLICA") == replica
             and status.get("runtime", {}).get("kind") == "running"
         ):
             if docker:
                 subprocess.run(
-                    ["docker", "kill", f"cell-{config['instance']}"],
+                    ["docker", "kill", f"capsid-{config['instance']}"],
                     capture_output=True,
                     check=True,
                     timeout=30,

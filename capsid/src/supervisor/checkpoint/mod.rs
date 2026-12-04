@@ -1,0 +1,242 @@
+mod capture;
+pub(crate) mod quota;
+pub(crate) mod restore;
+
+use std::{
+    env::consts::ARCH,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use capsid_model::{
+    AttemptId, InstanceId,
+    checkpoint::{Artifact, Compatibility, Manifest},
+    versions,
+};
+use capsid_protocol::{ContentDigest, Hasher};
+use capsid_vmm::Purpose;
+pub(crate) use capture::{cancel_capture, capture, guest};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    error::{Error, Result},
+    image::PreparedImage,
+    supervisor::SupervisorConfig,
+};
+
+pub(crate) const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
+
+pub(crate) const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
+
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureFailure {
+    pub version: u32,
+    pub checkpoint: Uuid,
+    pub source_resumed: bool,
+    pub error: String,
+}
+
+pub(crate) fn inspect_artifact(path: &Path) -> Result<Artifact> {
+    inspect_file(open_file(path)?)
+}
+
+fn inspect_file(mut file: File) -> Result<Artifact> {
+    let size_bytes = file.metadata()?.len();
+    let mut hasher = Hasher::default();
+    let mut buffer = [0; 64 * 1024];
+    let mut read = 0;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+
+        read += count as u64;
+        if read > size_bytes {
+            return Err(Error::invalid("checkpoint file grew during verification"));
+        }
+
+        hasher.update(&buffer[..count]);
+    }
+
+    if read != size_bytes {
+        return Err(Error::invalid(
+            "checkpoint file changed during verification",
+        ));
+    }
+    Ok(Artifact {
+        size_bytes,
+        digest: hasher.digest(),
+    })
+}
+
+pub(crate) fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
+    let file = open_file(path)?;
+    if file.metadata()?.len() != expected.size_bytes {
+        return Err(Error::invalid(
+            "checkpoint file digest or size does not match",
+        ));
+    }
+
+    if inspect_file(file)? != *expected {
+        return Err(Error::invalid(
+            "checkpoint file digest or size does not match",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureIntent {
+    pub version: u32,
+    pub id: Uuid,
+    pub instance: InstanceId,
+    pub source_attempt: AttemptId,
+}
+
+pub(crate) fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> Result<()> {
+    if manifest.version != versions::STATE_RECORD
+        || manifest.compatibility != compatibility(firecracker)?
+    {
+        return Err(Error::invalid(
+            "checkpoint format, host, or VMM is incompatible",
+        ));
+    }
+
+    let directory = directory(root, manifest.id);
+    for (file, expected) in [
+        ("memory", &manifest.memory),
+        ("machine", &manifest.machine_state),
+        ("private.ext4", &manifest.private_disk),
+    ] {
+        verify_artifact(expected, &directory.join(file))?;
+    }
+
+    let prepared = PreparedImage::open(root, &manifest.spec.image)?;
+    verify_artifact(&manifest.kernel, &prepared.kernel.path)?;
+    verify_artifact(&manifest.runtime, &prepared.runtime.path)?;
+    verify_artifact(&manifest.application, &prepared.application.path)?;
+    Ok(())
+}
+
+pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
+    root.join("checkpoints").join(id.to_string())
+}
+
+pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
+    if !matches!(config.purpose, Purpose::Application) || config.publisher.is_some() {
+        return Err(Error::unsupported(
+            "checkpoints require a standalone application instance",
+        ));
+    }
+
+    if !config.spec.mounts.is_empty() {
+        return Err(Error::unsupported(
+            "checkpoints with named volumes are not supported",
+        ));
+    }
+
+    if !config.startup_workspaces.is_empty() || !config.spec.workspaces.is_empty() {
+        return Err(Error::unsupported(
+            "checkpoints with shared workspaces are not supported",
+        ));
+    }
+
+    if config.private_context.is_some() || config.spec.private_network.is_some() {
+        return Err(Error::unsupported(
+            "checkpoints with private-network attachments are not supported",
+        ));
+    }
+
+    if !config.spec.secret_environment.is_empty() {
+        return Err(Error::unsupported(
+            "checkpoints with managed-secret references are not supported",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn compatibility(firecracker: &Path) -> Result<Compatibility> {
+    let cpu = fs::read_to_string("/proc/cpuinfo")?;
+    let cpu: String = cpu
+        .lines()
+        .filter(|line| {
+            [
+                "vendor_id",
+                "cpu family",
+                "model\t",
+                "model name",
+                "stepping",
+                "flags",
+                "Features",
+                "CPU implementer",
+                "CPU architecture",
+                "CPU part",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Compatibility {
+        uid: rustix::process::geteuid().as_raw(),
+        architecture: ARCH.into(),
+        kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
+            .trim()
+            .into(),
+        cpu_digest: ContentDigest::of(cpu.as_bytes()),
+        firecracker: inspect_artifact(firecracker)?,
+    })
+}
+
+pub(crate) fn open_file(path: &Path) -> Result<File> {
+    let file = File::from(rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(Error::invalid("checkpoint input is not a regular file"));
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use capsid_model::Category;
+
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_checkpoint_artifact_rejects_mutation_and_symlink() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("memory");
+        fs::write(&path, b"original session memory")?;
+        let artifact = inspect_artifact(&path)?;
+        verify_artifact(&artifact, &path)?;
+        fs::write(&path, b"modified session memory")?;
+        assert_eq!(
+            verify_artifact(&artifact, &path)
+                .err()
+                .map(|error| error.category()),
+            Some(Category::InvalidInput)
+        );
+        let link = directory.path().join("link");
+        symlink(&path, &link)?;
+        assert!(verify_artifact(&artifact, &link).is_err());
+        Ok(())
+    }
+}

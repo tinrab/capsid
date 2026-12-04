@@ -1,3 +1,3 @@
 # Replaces the protected node addresses in one instance's node table.
-flush set inet @CELL_TABLE@ protected4
-add element inet @CELL_TABLE@ protected4 { @CELL_PROTECTED@ }
+flush set inet @CAPSID_TABLE@ protected4
+add element inet @CAPSID_TABLE@ protected4 { @CAPSID_PROTECTED@ }

@@ -1,7 +1,7 @@
 # A planner and three answerers calling Anthropic's API through a broker.
 # Publish the broker and policy first with ./anthropic.sh, then:
 #
-#   cell deploy agents.toml --egress-policy brokered:agents
+#   capsid deploy agents.toml --egress-policy brokered:agents
 name = "planner"
 kind = "job"
 image = "ledger-examples"

@@ -1,5 +1,5 @@
 # Private service addresses terminate at the supervisor's local TCP gateway.
-table netdev cell_guest {
+table netdev capsid_guest {
     counter source_ip { }
     counter source_mac { }
     counter ipv6 { }
@@ -10,18 +10,18 @@ table netdev cell_guest {
         ether type ip ip saddr != 172.30.0.2 counter name source_ip drop
         ether type arp arp saddr ip != 172.30.0.2 drop
         ether type != { arp, ip } drop
-        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets drop
-        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes drop
+        limit rate over @CAPSID_PACKETS_PER_SECOND@/second burst @CAPSID_PACKET_BURST@ packets drop
+        limit rate over @CAPSID_BYTES_PER_SECOND@ bytes/second burst @CAPSID_BYTE_BURST_EXTRA@ bytes drop
     }
 }
-table inet cell_private {
+table inet capsid_private {
     ct timeout tcp_lifetime {
         protocol tcp; l3proto ip;
         policy = { time_wait: 120, close: 10 };
     }
     chain new_connections {
-        limit rate over @CELL_NEW_CONNECTIONS_PER_SECOND@/second burst @CELL_NEW_CONNECTION_BURST@ packets drop
-        ct count over @CELL_MAX_CONNECTIONS@ drop
+        limit rate over @CAPSID_NEW_CONNECTIONS_PER_SECOND@/second burst @CAPSID_NEW_CONNECTION_BURST@ packets drop
+        ct count over @CAPSID_MAX_CONNECTIONS@ drop
     }
     chain track {
         type filter hook prerouting priority -150; policy accept;

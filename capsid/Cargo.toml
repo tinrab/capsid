@@ -1,0 +1,74 @@
+[package]
+name = "capsid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The Capsid host service: its API, controllers, workers, and the Firecracker and Docker runtimes."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+capsid-protocol.workspace = true
+capsid-client.workspace = true
+capsid-egress.workspace = true
+capsid-vmm.workspace = true
+capsid-files.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-image.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-registry.workspace = true
+capsid-raft.workspace = true
+capsid-store.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+url.workspace = true
+axum.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+http-body-util.workspace = true
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+futures-util.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+capsid-p2p.workspace = true
+aws-lc-rs.workspace = true
+zeroize.workspace = true
+yamux.workspace = true
+kvm-ioctls.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+goblin.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+nix = { workspace = true, features = ["sched", "net"] }
+ipnet.workspace = true
+hickory-resolver.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+rustls-native-certs.workspace = true
+
+[dev-dependencies]
+capsid-relay.workspace = true
+capsid-store = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

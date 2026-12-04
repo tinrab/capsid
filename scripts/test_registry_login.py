@@ -19,7 +19,7 @@ PASSWORD = "fixture-password-must-not-be-persisted"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -29,12 +29,12 @@ def main():
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     registry.login = f"{USERNAME}:{PASSWORD}"
-    base = Path(scratch.mkdtemp(prefix="cell-login-", default_dir="/var/tmp"))
+    base = Path(scratch.mkdtemp(prefix="capsid-login-", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
     key = base / "secret.key"
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         diagnostic_unjailed=True,
@@ -49,7 +49,7 @@ def main():
         ],
     )
     subprocess.run(
-        [session.cell, "secret", "keygen", "--output", key],
+        [session.capsid, "secret", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,
@@ -71,7 +71,7 @@ def main():
 
         subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "secret",

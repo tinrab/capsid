@@ -33,7 +33,7 @@ assert data.stat().st_ino == pathlib.Path('/work/project/hard').stat().st_ino
 assert stat.S_IMODE(data.stat().st_mode) == 0o640
 assert (data.stat().st_uid, data.stat().st_gid) == (123, 456)
 assert os.environ.get('SOURCE_TOKEN') is None
-journal = pathlib.Path('/proc/1/root/run/data/.cell-copy/journal')
+journal = pathlib.Path('/proc/1/root/run/data/.capsid-copy/journal')
 assert not journal.exists() or not list(journal.iterdir())
 print(json.dumps({'dependency': six.__version__, 'result': sum(six.moves.range(10)),
     'content': data.read_text(), 'machine_id': pathlib.Path('/etc/machine-id').read_text().strip(),
@@ -44,7 +44,7 @@ print(json.dumps({'dependency': six.__version__, 'result': sum(six.moves.range(1
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/release/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/release/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--image", default="docker.io/library/python:3.13-alpine")
@@ -62,7 +62,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="tp", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -173,7 +173,7 @@ def main():
             source,
             "/usr/local/bin/python3",
             "-c",
-            "import os,pathlib; p=pathlib.Path('/work/project'); os.chmod(p/'data',0o640); os.chown(p/'data',123,456); os.link(p/'data',p/'hard'); os.symlink('data',p/'link'); pathlib.Path('/usr/local/bin/pip3').unlink(); pathlib.Path('/etc/machine-id').write_text('SOURCE-MACHINE-ID'); assert len(list(pathlib.Path('/proc/1/root/run/data/.cell-copy/journal').iterdir())) >= 1",
+            "import os,pathlib; p=pathlib.Path('/work/project'); os.chmod(p/'data',0o640); os.chown(p/'data',123,456); os.link(p/'data',p/'hard'); os.symlink('data',p/'link'); pathlib.Path('/usr/local/bin/pip3').unlink(); pathlib.Path('/etc/machine-id').write_text('SOURCE-MACHINE-ID'); assert len(list(pathlib.Path('/proc/1/root/run/data/.capsid-copy/journal').iterdir())) >= 1",
         )
         fixture.request(
             "POST",
@@ -490,7 +490,7 @@ def main():
         limits.stop()
         forced, remaining = terminate_owned(identities)
         report.update(
-            binary_sha256=digest(session.cell),
+            binary_sha256=digest(session.capsid),
             processes=identities,
             all_processes_terminal=not remaining,
             forced_cleanup=forced,

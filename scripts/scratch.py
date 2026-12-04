@@ -10,7 +10,7 @@ def _directory(directory, root, default_dir):
         raise ValueError("select either dir or root, not both")
     selected = directory if directory is not None else root
     if selected is None:
-        selected = os.environ.get("CELL_TEST_SCRATCH_ROOT", default_dir)
+        selected = os.environ.get("CAPSID_TEST_SCRATCH_ROOT", default_dir)
     if selected is not None:
         selected = Path(selected).resolve(strict=True)
         if not selected.is_dir():

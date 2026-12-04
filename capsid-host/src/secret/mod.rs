@@ -1,0 +1,196 @@
+mod launch;
+mod value;
+
+use std::{
+    ffi::OsString,
+    fmt,
+    fs::File,
+    io::{Read, Write},
+    os::{fd::OwnedFd, unix::fs::MetadataExt},
+    path::Path,
+};
+
+use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
+pub use launch::{
+    LaunchEnvironment, decode_launch_environment, encode_launch_environment,
+    receive_launch_environment, send_launch_environment,
+};
+use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub use value::{MAX_SECRET_BYTES, Value};
+
+use crate::error::{Error, Result};
+
+const HEADER: &[u8; 8] = b"CAPSIDS1";
+const NONCE_BYTES: usize = 12;
+const TAG_BYTES: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Context {
+    authority: Uuid,
+    secret: Uuid,
+    revision: u64,
+}
+
+impl Context {
+    pub fn create(authority: Uuid, secret: Uuid, revision: u64) -> Result<Self> {
+        if authority.is_nil() || secret.is_nil() || revision == 0 {
+            return Err(Error::invalid("invalid secret context"));
+        }
+        Ok(Self {
+            authority,
+            secret,
+            revision,
+        })
+    }
+
+    fn aad(self) -> [u8; 48] {
+        let mut aad = [0; 48];
+        aad[..8].copy_from_slice(HEADER);
+        aad[8..24].copy_from_slice(self.authority.as_bytes());
+        aad[24..40].copy_from_slice(self.secret.as_bytes());
+        aad[40..].copy_from_slice(&self.revision.to_be_bytes());
+        aad
+    }
+}
+
+pub struct HostKey(RandomizedNonceKey);
+
+impl fmt::Debug for HostKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HostKey([redacted])")
+    }
+}
+
+impl HostKey {
+    pub fn create(path: &Path) -> Result<()> {
+        let (directory, name) = key_parent(path)?;
+        let temporary = format!(".capsid-secret-key-{}.tmp", Uuid::new_v4());
+        let mut file = File::from(openat(
+            &directory,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let result = (|| {
+            let mut bytes = Zeroizing::new([0; 32]);
+            aws_lc_rs::rand::fill(bytes.as_mut())
+                .map_err(|_| Error::internal("host key generation failed"))?;
+            file.write_all(bytes.as_ref())?;
+            file.sync_all()?;
+            linkat(
+                &directory,
+                temporary.as_str(),
+                &directory,
+                &name,
+                AtFlags::empty(),
+            )?;
+            unlinkat(&directory, temporary.as_str(), AtFlags::empty())?;
+            Ok(File::from(directory.try_clone()?).sync_all()?)
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
+        }
+        result
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let (directory, name) = key_parent(path)?;
+        let uid = rustix::process::geteuid().as_raw();
+        let mut file = File::from(openat(
+            &directory,
+            &name,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?);
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o7077 != 0
+            || metadata.nlink() != 1
+            || metadata.len() != 32
+        {
+            return Err(Error::invalid(
+                "secret key must be a protected 32-byte regular file",
+            ));
+        }
+
+        let mut bytes = Zeroizing::new([0; 32]);
+        file.read_exact(bytes.as_mut())?;
+        let mut extra = [0];
+        if file.read(&mut extra)? != 0 {
+            return Err(Error::invalid("secret key changed while reading"));
+        }
+        Self::from_bytes(bytes.as_ref())
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        RandomizedNonceKey::new(&AES_256_GCM, bytes)
+            .map(Self)
+            .map_err(|_| Error::invalid("invalid secret encryption key"))
+    }
+
+    pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
+        if plaintext.len() > MAX_SECRET_BYTES {
+            return Err(Error::invalid("secret exceeds 64 KiB"));
+        }
+
+        let mut ciphertext = Zeroizing::new(plaintext.to_vec());
+        let nonce = self
+            .0
+            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
+            .map_err(|_| Error::internal("secret encryption failed"))?;
+        let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
+        envelope.extend_from_slice(HEADER);
+        envelope.extend_from_slice(nonce.as_ref());
+        envelope.extend_from_slice(&ciphertext);
+        Ok(envelope)
+    }
+
+    pub fn open(&self, context: Context, envelope: &[u8]) -> Result<Value> {
+        let overhead = HEADER.len() + NONCE_BYTES + TAG_BYTES;
+        if !(overhead..=overhead + MAX_SECRET_BYTES).contains(&envelope.len())
+            || &envelope[..HEADER.len()] != HEADER
+        {
+            return Err(Error::invalid("invalid secret envelope"));
+        }
+
+        let nonce =
+            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
+                .map_err(|_| Error::invalid("invalid secret envelope"))?;
+        let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
+        let length = self
+            .0
+            .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
+            .map_err(|_| Error::invalid("secret authentication failed"))?
+            .len();
+        plaintext.truncate(length);
+        Ok(Value::new(plaintext))
+    }
+}
+
+fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::invalid("secret key needs an explicit parent directory"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::invalid("invalid secret key path"))?
+        .to_owned();
+    let directory = open(
+        parent,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    let metadata = File::from(directory.try_clone()?).metadata()?;
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+        return Err(Error::invalid("secret key directory is not protected"));
+    }
+    Ok((directory, name))
+}
+
+#[cfg(test)]
+mod tests;

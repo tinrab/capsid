@@ -36,7 +36,7 @@ fn message(stream: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
 fn query(address: &str) -> io::Result<String> {
     let mut stream = connect(address)?;
     let mut startup = 196608_u32.to_be_bytes().to_vec();
-    startup.extend_from_slice(b"user\0cell\0database\0cell\0\0");
+    startup.extend_from_slice(b"user\0capsid\0database\0capsid\0\0");
     stream.write_all(&((startup.len() + 4) as u32).to_be_bytes())?;
     stream.write_all(&startup)?;
     loop {
@@ -44,7 +44,7 @@ fn query(address: &str) -> io::Result<String> {
             break;
         }
     }
-    let sql = b"CREATE TABLE IF NOT EXISTS records (id text PRIMARY KEY); INSERT INTO records VALUES ('cell-private') ON CONFLICT DO NOTHING; SELECT id FROM records WHERE id='cell-private'\0";
+    let sql = b"CREATE TABLE IF NOT EXISTS records (id text PRIMARY KEY); INSERT INTO records VALUES ('capsid-private') ON CONFLICT DO NOTHING; SELECT id FROM records WHERE id='capsid-private'\0";
     stream.write_all(b"Q")?;
     stream.write_all(&((sql.len() + 4) as u32).to_be_bytes())?;
     stream.write_all(sql)?;

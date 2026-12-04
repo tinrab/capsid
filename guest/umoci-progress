@@ -12,7 +12,7 @@ while kill -0 "$unpacker" 2>/dev/null; do
             case "$state" in
                 Z|X) ;;
                 *)
-                    printf 'CELL_UNPACKER_WRITES_CONFIRMED:%s\n' "$actual_pid" > /dev/console
+                    printf 'CAPSID_UNPACKER_WRITES_CONFIRMED:%s\n' "$actual_pid" > /dev/console
                     reported=1
                     ;;
             esac

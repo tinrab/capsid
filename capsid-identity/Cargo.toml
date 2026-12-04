@@ -1,0 +1,29 @@
+[package]
+name = "capsid-identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Cluster identity for Capsid: the certificate authority, member certificates, scoped grants, and the identity records nodes keep."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+sql = ["dep:rusqlite"]
+
+[dependencies]
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+rcgen = { workspace = true, features = ["aws_lc_rs", "pem", "x509-parser"] }
+rusqlite = { workspace = true, optional = true }
+rustix = { workspace = true, features = ["fs", "process"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+x509-parser.workspace = true
+
+[lints]
+workspace = true

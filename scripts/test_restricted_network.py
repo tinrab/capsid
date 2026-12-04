@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 @contextlib.contextmanager
 def state_directory(directory="/tmp"):
-    root = Path(tempfile.mkdtemp(prefix="cell-rn-", dir=directory))
+    root = Path(tempfile.mkdtemp(prefix="capsid-rn-", dir=directory))
     try:
         yield root
     except BaseException:
@@ -139,7 +139,14 @@ def peer_profiles(session, root, directories, peer_path):
     addresses = {}
     for role, directory in directories.items():
         initialized = subprocess.run(
-            [session.cell, "--json", "peer", "init", "--state-dir", directory / "peer"],
+            [
+                session.capsid,
+                "--json",
+                "peer",
+                "init",
+                "--state-dir",
+                directory / "peer",
+            ],
             capture_output=True,
             check=True,
             timeout=10,
@@ -158,7 +165,7 @@ def peer_profiles(session, root, directories, peer_path):
         path.write_text(
             json.dumps(
                 {
-                    "network": "cell-restricted",
+                    "network": "capsid-restricted",
                     "listen": [addresses[role]],
                     "advertise": [],
                     "relays": peer_path.relays,
@@ -170,9 +177,9 @@ def peer_profiles(session, root, directories, peer_path):
                             if role == "worker"
                             else [],
                             "protocols": [
-                                "cell-control-v1",
-                                "cell-bulk-v1",
-                                "cell-data-v1",
+                                "capsid-control-v1",
+                                "capsid-bulk-v1",
+                                "capsid-data-v1",
                             ],
                             "gossip": False,
                         }
@@ -213,7 +220,7 @@ def native_guest(root, report, options):
     mode = "jailed" if options.jailed else "diagnostic"
     # The proxy address an application uses, by runtime.
     proxy = "127.0.0.1:3128" if docker else "172.30.0.1:3128"
-    state = root / "cell"
+    state = root / "capsid"
     state.mkdir(mode=0o700)
     key_path = root / "authority.key"
     daemon_args = ["--dns-upstream", "1.2.3.53"]
@@ -224,7 +231,7 @@ def native_guest(root, report, options):
     if broker:
         daemon_args += ["--secret-key-file", str(key_path)]
     session = CliSession(
-        REPO / "target/debug/cell",
+        REPO / "target/debug/capsid",
         state,
         report,
         not options.jailed,
@@ -245,7 +252,7 @@ def native_guest(root, report, options):
             session.daemon_args += ("--registry-http-loopback", registry.authority)
         if broker:
             subprocess.run(
-                [session.cell, "secret", "keygen", "--output", key_path],
+                [session.capsid, "secret", "keygen", "--output", key_path],
                 capture_output=True,
                 check=True,
                 timeout=10,
@@ -311,7 +318,7 @@ def native_guest(root, report, options):
             session.command("cluster", "token", "--output", enrollment)
             joined = subprocess.run(
                 [
-                    session.cell,
+                    session.capsid,
                     "--json",
                     "node",
                     "join",
@@ -333,7 +340,7 @@ def native_guest(root, report, options):
             with (report / "worker.log").open("wb") as output:
                 worker = subprocess.Popen(
                     [
-                        session.cell,
+                        session.capsid,
                         "worker",
                         "--state-dir",
                         execution_state,
@@ -373,7 +380,7 @@ def native_guest(root, report, options):
             token = (root / "broker.token").read_bytes()
             secret = subprocess.run(
                 [
-                    session.cell,
+                    session.capsid,
                     "--socket",
                     session.socket_path,
                     "secret",
@@ -560,7 +567,9 @@ def native_guest(root, report, options):
                     "credentials_absent_from_retained_metadata_and_results",
                 ],
                 "all_processes_ended": True,
-                "binary_sha256": hashlib.sha256(session.cell.read_bytes()).hexdigest(),
+                "binary_sha256": hashlib.sha256(
+                    session.capsid.read_bytes()
+                ).hexdigest(),
                 "builder_assets_sha256": hashlib.sha256(
                     session.guest_assets.read_bytes()
                 ).hexdigest(),
@@ -573,11 +582,11 @@ def native_guest(root, report, options):
             }
         if brokered:
             # Public egress sets no proxy; the broker URL is the only gateway hint.
-            application = 'set -e; mkdir -p /state; test -z "$HTTP_PROXY$http_proxy$HTTPS_PROXY"; test -n "$CELL_BROKER_URL"; echo allowed-page > /state/result; echo FETCHED; '
+            application = 'set -e; mkdir -p /state; test -z "$HTTP_PROXY$http_proxy$HTTPS_PROXY"; test -n "$CAPSID_BROKER_URL"; echo allowed-page > /state/result; echo FETCHED; '
         else:
             application = "set -e; mkdir -p /state; /bin/busybox wget -Y on -O /state/result http://page.fixture.test/; echo FETCHED; "
         if broker:
-            application += '/bin/busybox wget -Y off -S -O /state/stream --post-data=fixture --header="Authorization: caller" --header="X-API-Key: caller" --header="Cookie: session=caller" --header="X-Original-URL: http://metadata.invalid/" "$CELL_BROKER_URL/api/v1/stream"; echo STREAMED; '
+            application += '/bin/busybox wget -Y off -S -O /state/stream --post-data=fixture --header="Authorization: caller" --header="X-API-Key: caller" --header="Cookie: session=caller" --header="X-Original-URL: http://metadata.invalid/" "$CAPSID_BROKER_URL/api/v1/stream"; echo STREAMED; '
         application += "sleep 120"
         argv = (
             ["/bin/python3", "-B", "-u", "/app/restricted_agent.py"]
@@ -588,7 +597,7 @@ def native_guest(root, report, options):
         request_id = str(uuid.uuid4())
         launch = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "run",
@@ -759,7 +768,7 @@ def native_guest(root, report, options):
                 ("api/v1/stream", True, "429"),
             ]:
                 arguments = [
-                    session.cell,
+                    session.capsid,
                     "--socket",
                     session.socket_path,
                     "exec",
@@ -801,9 +810,9 @@ def native_guest(root, report, options):
                             "import json, urllib.request, urllib.error\n"
                             "try:\n"
                             f"    response = urllib.request.urlopen(urllib.request.Request('http://{proxy}/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
-                            "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-cell-egress-error')}))\n"
+                            "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-capsid-egress-error')}))\n"
                             "except urllib.error.HTTPError as response:\n"
-                            "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-cell-egress-error')}))\n",
+                            "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-capsid-egress-error')}))\n",
                         )
                         quota = json.loads(quota)
                         (report / "quota-response.json").write_text(
@@ -828,7 +837,7 @@ def native_guest(root, report, options):
             ]
         denied = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "exec",
@@ -891,7 +900,7 @@ def native_guest(root, report, options):
         if lifecycle:
             stalled = subprocess.Popen(
                 [
-                    session.cell,
+                    session.capsid,
                     "--socket",
                     session.socket_path,
                     "exec",
@@ -997,7 +1006,7 @@ def native_guest(root, report, options):
             )
         revoked = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "exec",
@@ -1088,7 +1097,7 @@ def native_guest(root, report, options):
             assert fields[0] == "Z" or int(fields[19]) != process["start_ticks"], (
                 process
             )
-        table = "cell_" + attempt.replace("-", "")
+        table = "capsid_" + attempt.replace("-", "")
         assert (
             table
             not in fixture.command(["nft", "-j", "list", "tables"]).stdout.decode()
@@ -1151,7 +1160,7 @@ def native_guest(root, report, options):
             ],
             "all_processes_ended": session.daemon.poll() is not None
             and (worker is None or worker.poll() is not None),
-            "binary_sha256": hashlib.sha256(session.cell.read_bytes()).hexdigest(),
+            "binary_sha256": hashlib.sha256(session.capsid.read_bytes()).hexdigest(),
             "guest_manifest_sha256": hashlib.sha256(prepared.read_bytes()).hexdigest(),
             "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         }
@@ -1512,7 +1521,7 @@ def inside(report, options):
                 assert authority.wait(timeout=5) == 0
                 fixture.end(upstream)
                 assert upstream.returncode == 0
-                table = "cell_" + grant["scope"]["attempt"].replace("-", "")
+                table = "capsid_" + grant["scope"]["attempt"].replace("-", "")
                 tables = fixture.command(
                     ["nft", "-j", "list", "tables"]
                 ).stdout.decode()

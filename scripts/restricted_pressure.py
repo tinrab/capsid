@@ -16,7 +16,7 @@ def run(session, root, report, instance, execution_state, replace):
     def active(directory):
         result = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--json",
                 "peer",
                 "inspect",
@@ -39,7 +39,7 @@ def run(session, root, report, instance, execution_state, replace):
         if not directory.exists():
             return None
         result = subprocess.run(
-            [session.cell, "--json", "peer", "inspect", "--state-dir", directory],
+            [session.capsid, "--json", "peer", "inspect", "--state-dir", directory],
             capture_output=True,
             timeout=10,
             env=session.environment,
@@ -52,7 +52,7 @@ def run(session, root, report, instance, execution_state, replace):
     limits = json.loads(
         subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--json",
                 "peer",
                 "inspect",
@@ -81,7 +81,7 @@ def run(session, root, report, instance, execution_state, replace):
             stalled.append(
                 subprocess.Popen(
                     [
-                        session.cell,
+                        session.capsid,
                         "--socket",
                         session.socket_path,
                         "exec",
@@ -145,7 +145,7 @@ def run(session, root, report, instance, execution_state, replace):
             status = json.loads(
                 subprocess.run(
                     [
-                        session.cell,
+                        session.capsid,
                         "--json",
                         "peer",
                         "inspect",

@@ -33,21 +33,21 @@ def main():
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument("--probe", type=Path, required=True)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-wi-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-wi-", default_dir="/var/tmp"))
     node, state, worker, source = (root / name for name in ("node", "s", "w", "source"))
     state.mkdir(mode=0o700)
-    os.environ["CELL_CONFIG_DIR"] = str(root / "config")
-    cell = args.cell.resolve()
+    os.environ["CAPSID_CONFIG_DIR"] = str(root / "config")
+    capsid = args.capsid.resolve()
     assets = args.assets.resolve()
     probe = args.probe.resolve()
-    session = CliSession(cell, state, report_dir, True, assets)
+    session = CliSession(capsid, state, report_dir, True, assets)
     worker_session = SimpleNamespace(root=worker, daemon=None)
     observers = [NodeObserver(session), NodeObserver(worker_session)]
     agents, commands = [], []
@@ -56,7 +56,7 @@ def main():
         "result": "failed",
         "checks": [],
         "guest_assets": json.loads(assets.read_bytes()),
-        "cell_sha256": digest(cell),
+        "capsid_sha256": digest(capsid),
         "probe_sha256": digest(probe),
         "driver_sha256": digest(Path(__file__)),
         "state_root": str(root),
@@ -79,7 +79,7 @@ def main():
 
     def run(*arguments, expected=0):
         result = subprocess.run(
-            [str(cell), "--json", *map(str, arguments)],
+            [str(capsid), "--json", *map(str, arguments)],
             text=True,
             capture_output=True,
             timeout=35,
@@ -109,7 +109,7 @@ def main():
         with (report_dir / f"{label}.log").open("wb") as output:
             child = subprocess.Popen(
                 [
-                    str(cell),
+                    str(capsid),
                     "worker",
                     "--state-dir",
                     str(worker),

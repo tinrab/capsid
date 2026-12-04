@@ -1,0 +1,35 @@
+[package]
+name = "capsid-workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The guest service behind shared workspaces: storage, quotas, and confined SFTP sessions."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-guest.workspace = true
+capsid-protocol.workspace = true
+capsid-relay.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+nix = { workspace = true, features = [
+    "fs",
+    "process",
+    "signal",
+    "user",
+    "quota",
+    "resource",
+    "mount",
+    "sched",
+] }
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+vsock.workspace = true
+
+[lints]
+workspace = true

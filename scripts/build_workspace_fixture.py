@@ -108,10 +108,10 @@ def main():
     extra = (
         {name: package(name) for name in ("nfs", "transport")} if args.with_nfs else {}
     )
-    binaries = build_guest_packages(REPO, ["cell-agent", "cell-workspace"])
-    build_guest_packages(REPO, ["cell-workspace"], examples=["workspace-sftp-probe"])
+    binaries = build_guest_packages(REPO, ["capsid-agent", "capsid-workspace"])
+    build_guest_packages(REPO, ["capsid-workspace"], examples=["workspace-sftp-probe"])
     probe = binaries / "examples/workspace-sftp-probe"
-    service = binaries / "cell-workspace"
+    service = binaries / "capsid-workspace"
     kernel = args.kernel or package("kernel") / "vmlinux"
     closure = subprocess.run(
         ["nix-store", "--query", "--requisites", str(sshfs), *map(str, extra.values())],
@@ -133,7 +133,7 @@ def main():
     manifest = json.loads(args.prepared.read_text())
     # Only extract the known source tree we construct here. Existing application
     # disks remain opaque and are never inspected with a host filesystem parser.
-    busybox = Path(os.environ["CELL_GUEST_BUSYBOX"])
+    busybox = Path(os.environ["CAPSID_GUEST_BUSYBOX"])
     for directory in ("bin", "app", "dev", "proc", "sys", "tmp", "state", "etc"):
         (tree / directory).mkdir(exist_ok=True)
     for source, name in (
@@ -141,7 +141,7 @@ def main():
         (REPO / "guest/hello", "hello"),
         (sftp / "libexec/sftp-server", "sftp-server"),
         (probe, "workspace-probe"),
-        (service, "cell-workspace"),
+        (service, "capsid-workspace"),
     ):
         target = tree / ("app" if name == "hello" else "bin") / name
         shutil.copyfile(source, target)
@@ -168,7 +168,7 @@ def main():
     shutil.rmtree(tree)
     for key in ("kernel", "runtime"):
         if key == "runtime" and args.agent_mounts:
-            agent = binaries / "cell-agent"
+            agent = binaries / "capsid-agent"
             runtime = args.output / "runtime-tree"
             for directory in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp"):
                 (runtime / directory).mkdir(parents=True)
@@ -181,7 +181,7 @@ def main():
                     Path(directory).chmod(0o755)
             for source, name in (
                 (busybox, "bin/busybox"),
-                (agent, "sbin/cell-agent"),
+                (agent, "sbin/capsid-agent"),
                 (REPO / "guest/init", "init"),
             ):
                 shutil.copyfile(source, runtime / name)
@@ -218,7 +218,7 @@ def main():
     if args.builder_assets:
         bundle = json.loads(args.builder_assets.read_text())
         copied = {}
-        for name in ("builder.ext4", "cell-agent"):
+        for name in ("builder.ext4", "capsid-agent"):
             artifact = bundle["artifacts"][name]
             source = (args.builder_assets.parent / artifact["path"]).resolve(
                 strict=True

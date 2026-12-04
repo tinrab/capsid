@@ -40,7 +40,7 @@ class SshFixture:
         )
         self.client_config = self.root / "ssh_config"
         self.client_config.write_text(
-            f"Host cell-test\n  HostName 127.0.0.1\n  Port {self.port}\n"
+            f"Host capsid-test\n  HostName 127.0.0.1\n  Port {self.port}\n"
             f"  User {pwd.getpwuid(os.getuid()).pw_name}\n  IdentityFile {self.key}\n"
             f"  UserKnownHostsFile {self.known_hosts}\n  GlobalKnownHostsFile /dev/null\n"
             "  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  BatchMode yes\n  LogLevel ERROR\n"
@@ -125,7 +125,7 @@ class SshFixture:
 
 
 if __name__ == "__main__":
-    with scratch.TemporaryDirectory(prefix="cell-ssh-fixture-") as root:
+    with scratch.TemporaryDirectory(prefix="capsid-ssh-fixture-") as root:
         fixture = SshFixture(Path(root) / "ssh")
         try:
             fixture.start()
@@ -134,7 +134,7 @@ if __name__ == "__main__":
                     "ssh",
                     "-F",
                     str(fixture.client_config),
-                    "cell-test",
+                    "capsid-test",
                     "printf fixture-ready",
                 ],
                 capture_output=True,

@@ -149,7 +149,7 @@ path = "/tmp/ready"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--image", default=REFERENCE)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -170,7 +170,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="cb", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -178,7 +178,7 @@ def main():
     )
     bench = Bench(session)
     report = {
-        "cell": str(args.cell),
+        "capsid": str(args.capsid),
         "commit": subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=REPO,

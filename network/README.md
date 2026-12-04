@@ -6,7 +6,7 @@ This directory contains the shared destination ranges, compiled numeric budget, 
 
 ```sh
 nix develop
-uv run --no-project scripts/test_egress_network.py --report-dir /tmp/cell-egress-network
+uv run --no-project scripts/test_egress_network.py --report-dir /tmp/capsid-egress-network
 ```
 
 Choose a fresh report directory. The driver creates a new user and network namespace automatically. It requires working unprivileged namespaces and access to `/dev/kvm` and `/dev/net/tun`. It never requests root on the host. Network setup refuses to run unless the new namespace initially contains only loopback. The caller's network namespace and interface identities are checked again after the run.

@@ -21,7 +21,7 @@ $B mkdir -p /run/app/dev /run/app/proc /run/app/sys /run/app/tmp
 $B mount --rbind /dev /run/app/dev
 $B mount -t proc proc /run/app/proc
 $B mount --bind /sys /run/app/sys
-network=$(/sbin/cell-agent boot-network)
+network=$(/sbin/capsid-agent boot-network)
 case "$network" in
     egress|private)
         $B ip link set eth0 up
@@ -33,4 +33,4 @@ case "$network" in
         $B arp -i eth0 -s 172.30.0.1 02:fc:00:00:00:01
         ;;
 esac
-exec /sbin/cell-agent
+exec /sbin/capsid-agent

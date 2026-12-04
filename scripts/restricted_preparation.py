@@ -74,7 +74,7 @@ def run(
             with diagnostic_path.open(mode) as diagnostics:
                 return subprocess.Popen(
                     [
-                        str(session.cell),
+                        str(session.capsid),
                         "--socket",
                         str(session.socket_path),
                         "workload",

@@ -410,7 +410,7 @@ def main():
     args.report_dir.mkdir(parents=True, exist_ok=False)
     guests, bridges = [], []
     work = Path(
-        scratch.mkdtemp(prefix="cell-workspace-backend-", default_dir="/var/tmp")
+        scratch.mkdtemp(prefix="capsid-workspace-backend-", default_dir="/var/tmp")
     )
     report = {
         "result": "failed",

@@ -25,17 +25,19 @@ POSTGRES = "sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb79134168692856026
 
 
 def lab(args):
-    original = os.environ.get("CELL_PRIVATE_HOST_NETNS")
+    original = os.environ.get("CAPSID_PRIVATE_HOST_NETNS")
     if not original or original == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("private-network acceptance requires a disposable namespace")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-pn-", default_dir="/var/tmp"))
-    session = CliSession(args.cell, root, args.report_dir, not args.jailed, args.assets)
+    root = Path(scratch.mkdtemp(prefix="capsid-pn-", default_dir="/var/tmp"))
+    session = CliSession(
+        args.capsid, root, args.report_dir, not args.jailed, args.assets
+    )
     report = {
         "schema_version": 1,
         "result": "failed",
         "checks": [],
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "probe_sha256": digest(REPO / "guest/private-network.rs"),
         "guest_assets": json.loads(args.assets.read_bytes()),
@@ -51,14 +53,19 @@ def lab(args):
 
     def cli(*argv):
         result = subprocess.run(
-            [str(session.cell), "--socket", str(session.socket_path), *map(str, argv)],
+            [
+                str(session.capsid),
+                "--socket",
+                str(session.socket_path),
+                *map(str, argv),
+            ],
             capture_output=True,
             text=True,
             timeout=300,
             env=session.environment,
         )
         if result.returncode:
-            raise AssertionError(f"cell {argv}: {result.stdout}\n{result.stderr}")
+            raise AssertionError(f"capsid {argv}: {result.stdout}\n{result.stderr}")
         return result.stdout
 
     def ready(name):
@@ -181,7 +188,7 @@ def lab(args):
                 with (args.report_dir / f"{name}.log").open("wb") as log:
                     client = subprocess.Popen(
                         [
-                            str(session.cell),
+                            str(session.capsid),
                             "--socket",
                             str(session.socket_path),
                             "run",
@@ -227,7 +234,9 @@ def lab(args):
                             lambda: all(not process(identity) for identity in owned)
                         )
                         with socket.socket(socket.AF_UNIX) as reservation:
-                            reservation.bind("\0" + f"cell-egress-slot-{lease['slot']}")
+                            reservation.bind(
+                                "\0" + f"capsid-egress-slot-{lease['slot']}"
+                            )
                         report.setdefault("failed_setup", []).append(
                             {"checkpoint": point, "snapshot": snapshot, "lease": lease}
                         )
@@ -257,11 +266,11 @@ def lab(args):
             "--private-service",
             "db:5432",
             "--readiness-file",
-            "/var/lib/postgresql/data/.cell-ready",
+            "/var/lib/postgresql/data/.capsid-ready",
             "-e",
-            "POSTGRES_USER=cell",
+            "POSTGRES_USER=capsid",
             "-e",
-            "POSTGRES_DB=cell",
+            "POSTGRES_DB=capsid",
             "-e",
             "POSTGRES_HOST_AUTH_METHOD=trust",
             "--entrypoint",
@@ -297,22 +306,22 @@ def lab(args):
         assert probe("api", "resolve", "db:5432").strip() == vip
         probe("api", "query", f"{vip}:5432", expected=1)
         session.command(
-            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
         session.wait(lambda: session.inspect("db")["observed"].get("application_ready"))
-        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         rows = session.command(
             "exec",
             "db",
             "--",
             "psql",
             "-U",
-            "cell",
+            "capsid",
             "-At",
             "-c",
             "SELECT id FROM records",
         )
-        assert rows == "cell-private\n"
+        assert rows == "capsid-private\n"
         report["http_response"] = fetch_api(port)
         report["sql_rows"] = rows
         assert db["spec"].get("published_ports", []) == []
@@ -322,19 +331,19 @@ def lab(args):
             "http_api_writes_and_reads_postgres_by_service_name_without_internet_or_db_publication"
         )
         session.command(
-            "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
         )
         session.wait(
             lambda: not session.inspect("db")["observed"].get("application_ready")
         )
         probe("api", "query", f"{vip}:5432", expected=1)
         session.command(
-            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.cell-ready"
+            "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
         session.wait(lambda: session.inspect("db")["observed"].get("application_ready"))
-        assert fetch_api(port) == (200, "cell-private\n")
+        assert fetch_api(port) == (200, "capsid-private\n")
         checked("configured_readiness_withdraws_and_restores_new_private_connections")
-        assert probe("api", "query", f"{vip}:5432") == "cell-private\n"
+        assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
         connection = session.send(
             "/v1/private/connect",
@@ -418,7 +427,7 @@ def lab(args):
             "address",
             "02:fc:00:00:00:02",
         )
-        assert fetch_api(port) == (200, "cell-private\n")
+        assert fetch_api(port) == (200, "capsid-private\n")
         checked("spoofed_source_mac_is_blocked_and_management_still_works")
         session.command(
             "exec",
@@ -522,7 +531,7 @@ def lab(args):
                     "list",
                     "counter",
                     "netdev",
-                    "cell_guest",
+                    "capsid_guest",
                     counter,
                 )
             )
@@ -530,7 +539,7 @@ def lab(args):
             assert any(
                 v.get("counter", {}).get("packets", 0) > 0 for v in result["nftables"]
             ), result
-        assert fetch_api(port) == (200, "cell-private\n")
+        assert fetch_api(port) == (200, "capsid-private\n")
         checked("source_ip_and_mac_drops_have_packet_counter_evidence")
         session.command("network", "rm", "app", expected=1)
         session.command("stop", "db")
@@ -552,7 +561,7 @@ def lab(args):
                 new_lease["gateway"],
             ]
         )
-        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         assert probe("api", "resolve", "db:5432").strip() == vip
         checked(
             "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
@@ -573,7 +582,7 @@ def lab(args):
         assert all(process(identity) for identity in identities[-4:])
         assert fetch_api(port)[0] == 503
         session.start()
-        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         assert session.inspect("api")["attempt"] == api["attempt"]
         assert session.inspect("db")["attempt"] == restarted["attempt"]
         assert probe("api", "resolve", "db:5432").strip() == vip
@@ -600,12 +609,12 @@ def lab(args):
             assert response.status == 409, response.read()
         finally:
             connection.close()
-        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         checked(
             "retained_caller_restart_preserves_permissions_and_rejects_the_old_attempt"
         )
         assert probe("api", "saturate", "db:5432").strip() == (
-            "saturated-and-recovered: cell-private"
+            "saturated-and-recovered: capsid-private"
         )
         checked("saturated_private_connections_recover_after_clients_close")
 
@@ -638,8 +647,8 @@ def lab(args):
             )
 
         client = session.wait(declared, timeout=30)
-        assert probe(client["id"], "query", "db:5432") == "cell-private\n"
-        assert probe("api", "http", "web:8080") == "cell-private\n"
+        assert probe(client["id"], "query", "db:5432") == "capsid-private\n"
+        assert probe("api", "http", "web:8080") == "capsid-private\n"
         # Change the template to replace a replica through normal reconciliation.
         manifest.write_text(definition.replace("memory_mib = 256", "memory_mib = 257"))
         cli("deploy", manifest, "--json")
@@ -651,8 +660,8 @@ def lab(args):
             ),
             timeout=30,
         )
-        assert probe(replacement_client["id"], "query", "db:5432") == "cell-private\n"
-        assert probe("api", "http", "web:8080") == "cell-private\n"
+        assert probe(replacement_client["id"], "query", "db:5432") == "capsid-private\n"
+        assert probe("api", "http", "web:8080") == "capsid-private\n"
         session.command("workload", "rm", "private-client")
         manifest.write_text(
             definition.replace('kind = "service"', 'kind = "job"')
@@ -689,7 +698,7 @@ def lab(args):
             argv=("3600",),
             egress="public",
         )
-        assert probe("public-private", "query", "db:5432") == "cell-private\n"
+        assert probe("public-private", "query", "db:5432") == "capsid-private\n"
         checked("private_services_also_work_with_explicit_public_egress")
         session.command("stop", "public-private")
         session.command("rm", "public-private")
@@ -732,7 +741,7 @@ def lab(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets",
         type=Path,
@@ -771,8 +780,8 @@ def main():
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--inside",
-                "--cell",
-                str(args.cell.resolve()),
+                "--capsid",
+                str(args.capsid.resolve()),
                 "--assets",
                 str(args.assets.resolve()),
                 "--layout",
@@ -785,7 +794,7 @@ def main():
                 *(["--jailed"] if args.jailed else []),
             ],
             env=dict(
-                os.environ, CELL_PRIVATE_HOST_NETNS=os.readlink("/proc/self/ns/net")
+                os.environ, CAPSID_PRIVATE_HOST_NETNS=os.readlink("/proc/self/ns/net")
             ),
         ).returncode
     lab(args)

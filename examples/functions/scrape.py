@@ -8,9 +8,9 @@ later runs start from that template. Run it from a checkout:
 
 import sys
 
-import cell
+import capsid
 
-app = cell.App("scrape", packages=["httpx==0.28.1"])
+app = capsid.App("scrape", packages=["httpx==0.28.1"])
 
 
 @app.function(memory_mib=512, egress="public", timeout=120, retries=2)

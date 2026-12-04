@@ -1,0 +1,214 @@
+use capsid_model::{
+    JobGroupId, ProjectId, RequestId, Valid,
+    job::group::{self, Group, State},
+    run::RunSource,
+    workload::{Kind, Spec, Workload},
+};
+use rusqlite::{Connection, params};
+
+use super::{
+    INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
+    workloads,
+};
+use crate::{ControllerStore, StoreError, receipts::RequestKind};
+
+const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
+
+fn submitted(
+    connection: &Connection,
+    project: Option<ProjectId>,
+    target: &str,
+    id: RequestId,
+    spec: &Spec,
+) -> Result<Option<Workload>, StoreError> {
+    receipts::replay(
+        connection,
+        project,
+        RequestKind::JobGroup,
+        id,
+        |old: Request| match old {
+            Request::Submit {
+                target: accepted,
+                group,
+                spec: original,
+                workload,
+            } if (target == accepted || target == group.to_string()) && *original == *spec => {
+                Some(workload)
+            }
+            _ => None,
+        },
+    )?
+    .map(|workload| workloads::find_by_id(connection, workload))
+    .transpose()
+}
+
+impl ControllerStore {
+    pub fn replay_job_group_submission(
+        &self,
+        target: &str,
+        id: RequestId,
+        spec: &Spec,
+    ) -> Result<Option<Workload>, StoreError> {
+        submitted(&self.connection, self.scope, target, id, spec)
+    }
+
+    pub fn create_job_group(
+        &mut self,
+        id: RequestId,
+        spec: Valid<group::Spec>,
+    ) -> Result<Group, StoreError> {
+        let spec = spec.into_inner();
+        let tx = self.connection.write()?;
+        if let Some(group) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::JobGroup,
+            id,
+            |old: Request| match old {
+                Request::Create {
+                    spec: accepted,
+                    group,
+                } if accepted == spec => Some(group),
+                _ => None,
+            },
+        )? {
+            return find_by_id(&tx, group);
+        }
+
+        records::ensure_capacity(
+            &tx,
+            "SELECT COUNT(*) FROM job_groups",
+            [],
+            group::MAX_GROUPS as u64,
+            StoreError::busy("retained job-group history is full"),
+        )?;
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",
+            params![&spec.name, self.scope.unwrap_or(ProjectId::DEFAULT)],
+        )? {
+            return Err(StoreError::conflict("job-group name is already in use"));
+        }
+
+        let group = Group {
+            id: JobGroupId::new(),
+            project: self.scope.unwrap_or(ProjectId::DEFAULT),
+            spec: spec.clone(),
+            state: State::Active,
+            last_dispatch: 0,
+        };
+        tx.execute(
+            "INSERT INTO job_groups (id, name, record, project)
+             VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
+            params![group.id, group.spec.name, records::encode(&group)?],
+        )?;
+        insert_receipt(
+            &tx,
+            self.scope,
+            id,
+            &Request::Create {
+                spec,
+                group: group.id,
+            },
+        )?;
+        tx.commit()?;
+        Ok(group)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn submit_group_job(
+        &mut self,
+        target: &str,
+        id: RequestId,
+        spec: Valid<Spec>,
+    ) -> Result<Workload, StoreError> {
+        self.submit_group_job_with_source(target, id, spec, None)
+    }
+
+    pub fn submit_group_job_with_source(
+        &mut self,
+        target: &str,
+        id: RequestId,
+        spec: Valid<Spec>,
+        source: Option<RunSource>,
+    ) -> Result<Workload, StoreError> {
+        if spec.template.kind != Kind::Job {
+            return Err(StoreError::conflict("job groups accept finite jobs only"));
+        }
+
+        if serde_json::to_vec(&*spec)?.len() > MAX_SUBMISSION_BYTES {
+            return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
+        }
+
+        let tx = self.connection.write()?;
+        if let Some(workload) = submitted(&tx, self.scope, target, id, &spec)? {
+            return Ok(workload);
+        }
+
+        let group = find(&tx, self.scope, target)?;
+        if group.state != State::Active {
+            return Err(StoreError::conflict(
+                "job group no longer accepts submissions",
+            ));
+        }
+
+        records::ensure_capacity(
+            &tx,
+            "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1",
+            [group.id],
+            group::MAX_MEMBERS as u64,
+            StoreError::busy("retained job-group membership is full"),
+        )?;
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1 AND project = ?2)",
+            params![&spec.template.name, group.project],
+        )? {
+            return Err(StoreError::conflict(
+                "group submission requires a new job name",
+            ));
+        }
+
+        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, id)?
+            .is_some()
+        {
+            return Err(StoreError::conflict(
+                "submission ID already belongs to an ordinary workload request",
+            ));
+        }
+
+        let workload = workloads::deploy_with_source(
+            &tx,
+            group.project,
+            id,
+            spec.clone(),
+            source.as_ref(),
+            self.actor.clone(),
+        )?;
+        let order = next_order(&tx)?;
+        tx.execute(
+            INSERT_MEMBER,
+            params![
+                workload.id,
+                group.id,
+                id,
+                order,
+                RequestId::internal(),
+                RequestId::internal()
+            ],
+        )?;
+        insert_receipt(
+            &tx,
+            self.scope,
+            id,
+            &Request::Submit {
+                target: target.into(),
+                group: group.id,
+                spec: Box::new(spec.into_inner()),
+                workload: workload.id,
+            },
+        )?;
+        tx.commit()?;
+        Ok(workload)
+    }
+}

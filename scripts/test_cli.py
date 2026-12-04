@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
     )
@@ -37,8 +37,8 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    root = Path(scratch.mkdtemp(prefix="cell-cli-", default_dir="/var/tmp"))
-    session = CliSession(args.cell, root, args.report_dir, args.diagnostic_unjailed)
+    root = Path(scratch.mkdtemp(prefix="capsid-cli-", default_dir="/var/tmp"))
+    session = CliSession(args.capsid, root, args.report_dir, args.diagnostic_unjailed)
     socket_path = session.socket_path
     command, wait, inspect = session.command, session.wait, session.inspect
     start, stop_daemon = session.start, session.stop_daemon
@@ -70,12 +70,12 @@ def main():
         first = inspect("hello")
         wait(lambda: inspect("hello")["observed"].get("application_ready", False))
         assert command("exec", "hello", "--", "echo", "works") == "works\n"
-        assert "CELL_APP_READY" in command("logs", "hello")
-        wait(lambda: "CELL_AGENT_READY" in command("logs", "hello", "--serial"))
+        assert "CAPSID_APP_READY" in command("logs", "hello")
+        wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
         checks += ["prepared_import", "run", "inspect", "exec", "logs"]
 
         follower = subprocess.Popen(
-            [str(session.cell), "--socket", str(socket_path), "logs", "-f", "hello"],
+            [str(session.capsid), "--socket", str(socket_path), "logs", "-f", "hello"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -85,7 +85,7 @@ def main():
             assert select.select([follower.stdout], [], [], 5)[0], (
                 "log follower produced no output"
             )
-            assert "CELL_APP_READY" in follower.stdout.readline()
+            assert "CAPSID_APP_READY" in follower.stdout.readline()
             follower.send_signal(signal.SIGINT)
             assert follower.wait(timeout=5) == 0
         finally:
@@ -229,7 +229,7 @@ def main():
             command("stop", name)
             stopped = inspect(name)
             assert stopped["observed"]["kind"] == "stopped", stopped
-            assert "CELL_APP_READY" in command("logs", name)
+            assert "CAPSID_APP_READY" in command("logs", name)
             command("rm", name)
         assert json.loads(command("ps", "--json")) == []
         assert not list((root / "attempts").iterdir())
@@ -303,7 +303,7 @@ def main():
             else "failed",
             "checks": checks,
             "host_kernel": os.uname().release,
-            "cell_sha256": digest(session.cell),
+            "capsid_sha256": digest(session.capsid),
             "prepared_sha256": digest(args.prepared),
             "driver_sha256": digest(Path(__file__)),
             "observer_sha256": digest(REPO / "scripts/node_observer.py"),

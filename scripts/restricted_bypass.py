@@ -145,7 +145,7 @@ def run(session, root, report, instance, definition):
                     "counters",
                     "table",
                     "netdev",
-                    "cell_guest",
+                    "capsid_guest",
                 ],
                 capture_output=True,
                 check=True,

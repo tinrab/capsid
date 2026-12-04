@@ -1,10 +1,10 @@
-# Rust standards for cell
+# Rust standards for capsid
 
-Follow these standards when writing or reviewing first-party Rust in this repository, including tests, guest programs, and examples. Cell runs Linux applications in Firecracker microVMs. Code must preserve the boundaries between the CLI, host controller, workers, supervisors, and guests.
+Follow these standards when writing or reviewing first-party Rust in this repository, including tests, guest programs, and examples. Capsid runs Linux applications in Firecracker microVMs. Code must preserve the boundaries between the CLI, host controller, workers, supervisors, and guests.
 
 Use direct, conventional Rust. Make the meaning of a value, the ownership of data, and the possible outcomes of an operation apparent at the point of use. Add an abstraction when it expresses a real concept or removes meaningful duplication.
 
-The style rules follow the [Rust Style Guide][style] and [Rust API Guidelines][api], with organization informed by the [Google Rust Style Guide][google]. The development, lifecycle, and safety rules below are specific to cell. Keep changes focused on the requested behavior.
+The style rules follow the [Rust Style Guide][style] and [Rust API Guidelines][api], with organization informed by the [Google Rust Style Guide][google]. The development, lifecycle, and safety rules below are specific to capsid. Keep changes focused on the requested behavior.
 
 ## How to apply this guide
 
@@ -16,39 +16,39 @@ Use the libraries and runtime model established by the component you are changin
 
 These choices apply across the workspace. Where older code differs, change it to match when you touch it.
 
-- **Platform.** Cell builds for Linux only. Do not gate individual items on `target_os`.
-- **Errors.** Each library crate has one `thiserror` `Error` enum and `pub type Result<T, E = Error>`. In `cell`, a failure that reaches the API carries an `error::Category`; subsystems with real structure define their own enum that converts into it. `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts. An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `cell_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
-  Error text sent across a boundary is cut with `cell_protocol::truncate` or `Report::truncated`, with the limit that boundary owns.
+- **Platform.** Capsid builds for Linux only. Do not gate individual items on `target_os`.
+- **Errors.** Each library crate has one `thiserror` `Error` enum and `pub type Result<T, E = Error>`. In `capsid`, a failure that reaches the API carries an `error::Category`; subsystems with real structure define their own enum that converts into it. `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts. An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
+  Error text sent across a boundary is cut with `capsid_protocol::truncate` or `Report::truncated`, with the limit that boundary owns.
 - **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection. Upserts are `put_*`. Fallible constructors are `create`.
 - **Time.** Use `Duration` and `Instant` inside a process.
-  A wall-clock instant in a record, a wire message, or an SQL column is a `cell_model::time::UnixMillis`, which serializes as milliseconds since the epoch.
+  A wall-clock instant in a record, a wire message, or an SQL column is a `capsid_model::time::UnixMillis`, which serializes as milliseconds since the epoch.
   A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots.
   Any other millisecond value in a record or wire message is a `u64` field ending in `_ms`, and retry delays come from `Backoff { initial_ms, max_ms }`.
   Pass the current time into code that needs it instead of reading the clock inside store methods; a controller request reads `now`, `wall`, and `boot` from its `controller::Context`.
-- **IDs and names.** Typed IDs are UUID newtypes in `cell_protocol::ids`, re-exported from `cell-model`; their SQL conversions are behind `cell-protocol`'s `sql` feature.
+- **IDs and names.** Typed IDs are UUID newtypes in `capsid_protocol::ids`, re-exported from `capsid-model`; their SQL conversions are behind `capsid-protocol`'s `sql` feature.
   Pass an ID as its type; do not turn it into a string to look a record up or to bind it in SQL.
-  A user-chosen name is a `cell_model::Name`, which validates when it is created.
+  A user-chosen name is a `capsid_model::Name`, which validates when it is created.
   A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
   The store looks a record up by ID or name through `store::Target<Id>`.
-- **Validation.** A spec that implements `cell_model::Validate` is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
+- **Validation.** A spec that implements `capsid_model::Validate` is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
   Control messages and store methods take `Valid<T>` and do not validate it again.
   The store still validates what reaches it from outside the API: records read back from the database, worker reports, and guest input.
 - **Idempotency.** A mutation that carries a `RequestId` replays through `store::receipts::replay`, which returns the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
-- **API routes.** Each daemon API path is declared once in `cell_model::api::route`: the axum router uses its pattern constants and `cell-client` uses its builders.
+- **API routes.** Each daemon API path is declared once in `capsid_model::api::route`: the axum router uses its pattern constants and `capsid-client` uses its builders.
   Do not write `"/v1/…"` literals.
 - **Controller.** The control actor runs each `controller::Request` against one `controller::Context`, which holds the store, the worker, the image, pull, pruning, and management controllers, and the request's time.
   Other tasks reach the actor only through `controller::Channel` or the `ExecutionHandle` it hands out.
-- **State paths.** Paths under the state root come from `cell_host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **State paths.** Paths under the state root come from `capsid_host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
   Do not join literal file or directory names onto the root.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.
-  Byte fields in JSON are base64 strings, serialized with the `cell_protocol::encoding` module.
+  Byte fields in JSON are base64 strings, serialized with the `capsid_protocol::encoding` module.
 - **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests. Shared fixtures and the test `Result` alias live in the crate's `testing` module.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
-  On the host, a long-running process waits for SIGTERM or SIGINT with `cell_host::Shutdown`, an await whose timeout is an error goes through `cell_host::with_deadline`, and an exclusive lock file is taken with `cell_host::try_lock_file`.
-- **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `cell_host::lock`, the guest programs through `cell_guest::lock`, and `cell-raft`, `cell-client`, and `cell-p2p` call `unwrap_or_else(PoisonError::into_inner)`.
+  On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, an await whose timeout is an error goes through `capsid_host::with_deadline`, and an exclusive lock file is taken with `capsid_host::try_lock_file`.
+- **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `capsid_host::lock`, the guest programs through `capsid_guest::lock`, and `capsid-raft`, `capsid-client`, and `capsid-p2p` call `unwrap_or_else(PoisonError::into_inner)`.
   Tokio catches a task's panic and the process keeps serving, so an error on every later lock would fail each request until a restart; holders keep the guarded data consistent between statements instead.
 
 ## Contents
@@ -97,7 +97,7 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 | `just build --release`                     | Build the workspace in release mode.                                                                                                     |
 | `just test`                                | Run workspace tests and doctests with all features and the lockfile.                                                                     |
 | `just test private_network`                | Run Rust tests matching a filter.                                                                                                        |
-| `just run --help`                          | Run the `cell-cli` package's `cell` executable.                                                                                          |
+| `just run --help`                          | Run the `capsid-cli` package's `capsid` executable.                                                                                      |
 | `just fixtures`                            | Build the fixtures the acceptance suites read; each rebuilds only when its inputs change.                                                |
 | `just test-all REPORT_DIR`                 | Build with fault injection, refresh fixtures, and run every host acceptance suite.                                                       |
 | `just vm run test-all /results/all --root` | Run the acceptance suites that need root in the test VM.                                                                                 |
@@ -124,33 +124,33 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 Keep responsibilities in the existing workspace packages:
 
-| Package          | Responsibility                                                                                                          |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                       |
-| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                         |
-| `cell-host`      | Host primitives below `cell`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.    |
-| `cell-identity`  | The cluster certificate authority, member and grant certificates, TLS configurations, and the cluster identity records. |
-| `cell-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; `cell-store` keeps the records.               |
-| `cell-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.  |
-| `cell-store`     | The controller store, worker journal, receipts, placement, and the image, pull, prune, and recovery databases.          |
-| `cell`           | Host control API, reconciliation, workers, supervision, storage, networking, and cluster coordination.                  |
-| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.              |
-| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.          |
-| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                     |
-| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                    |
-| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.        |
-| `cell-builder`   | Guest-side OCI materialization.                                                                                         |
-| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                      |
-| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                                 |
-| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                          |
-| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                      |
-| `cell-raft`      | The replicated, durable command log behind the controllers.                                                             |
-| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                     |
-| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                         |
+| Package            | Responsibility                                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `capsid-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                       |
+| `capsid-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                         |
+| `capsid-host`      | Host primitives below `capsid`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.  |
+| `capsid-identity`  | The cluster certificate authority, member and grant certificates, TLS configurations, and the cluster identity records. |
+| `capsid-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; `capsid-store` keeps the records.             |
+| `capsid-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.  |
+| `capsid-store`     | The controller store, worker journal, receipts, placement, and the image, pull, prune, and recovery databases.          |
+| `capsid`           | Host control API, reconciliation, workers, supervision, storage, networking, and cluster coordination.                  |
+| `capsid-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.              |
+| `capsid-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.          |
+| `capsid-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                     |
+| `capsid-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                    |
+| `capsid-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.        |
+| `capsid-builder`   | Guest-side OCI materialization.                                                                                         |
+| `capsid-image`     | OCI image selection and validation shared by the host and builder.                                                      |
+| `capsid-registry`  | Bounded registry acquisition, without layer extraction.                                                                 |
+| `capsid-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                          |
+| `capsid-oci-spec`  | Capsid-owned OCI image and distribution data models.                                                                    |
+| `capsid-raft`      | The replicated, durable command log behind the controllers.                                                             |
+| `capsid-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                     |
+| `capsid-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                         |
 
-Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `cell-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
+Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `capsid-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
-`cell-oci-spec` is maintained here. Follow its [crate guidance](../cell-oci-spec/README.md) for wire models, semantic validation, generated coverage, and pinned specification fixtures. Change generated models through their bindings and generator. Keep Cell's execution, registry routing, and platform policies in their callers.
+`capsid-oci-spec` is maintained here. Follow its [crate guidance](../capsid-oci-spec/README.md) for wire models, semantic validation, generated coverage, and pinned specification fixtures. Change generated models through their bindings and generator. Keep Capsid's execution, registry routing, and platform policies in their callers.
 
 ## Formatting
 
@@ -241,13 +241,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cell_model::{AttemptId, InstanceId};
+use capsid_model::{AttemptId, InstanceId};
 use tokio::task::JoinHandle;
 
 use crate::worker::Worker;
 ```
 
-The last import is an excerpt from code inside the `cell` crate.
+The last import is an excerpt from code inside the `capsid` crate.
 
 Prefer explicit imports. Existing split implementation modules may use `super::*` when their parent defines the shared context. Inline test modules may also use `use super::*`. Keep enum-variant imports narrowly scoped. Do not introduce a project-wide prelude or reorganize unrelated imports. Public re-exports must enumerate their intended items.
 
@@ -291,14 +291,14 @@ Keep tightly related types together. Do not require one file per type. Conversel
 
 Use the existing module layout. These paths show how responsibilities are divided in this workspace:
 
-| Path                           | Responsibility                                      |
-| ------------------------------ | --------------------------------------------------- |
-| `cell/src/lib.rs`              | Host crate module declarations                      |
-| `cell-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
-| `cell/src/worker/mod.rs`       | Worker implementation and child-module declarations |
-| `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
-| `cell-cli/src/main.rs`         | CLI entry point and startup coordination            |
-| `cell-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
+| Path                             | Responsibility                                      |
+| -------------------------------- | --------------------------------------------------- |
+| `capsid/src/lib.rs`              | Host crate module declarations                      |
+| `capsid-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
+| `capsid/src/worker/mod.rs`       | Worker implementation and child-module declarations |
+| `capsid/src/worker/retention.rs` | Retention behavior owned by the worker module       |
+| `capsid-cli/src/main.rs`         | CLI entry point and startup coordination            |
+| `capsid-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
 
 Keep small private helpers near their callers. A small crate may keep its implementation in `lib.rs`. Introduce a crate or shared module when it establishes a useful boundary or removes real duplication.
 
@@ -414,7 +414,7 @@ Keep required inputs explicit. Use an options struct or builder when the caller 
 
 ### Represent distinct meanings with distinct types
 
-Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell-protocol/src/ids.rs](../cell-protocol/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
+Reuse capsid's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [capsid-protocol/src/ids.rs](../capsid-protocol/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
 
 Use a newtype when two values have different meanings, when an invariant deserves enforcement, or when a representation should be hidden. A type alias creates another name for the same type; it does not prevent values from being mixed.
 
@@ -746,7 +746,7 @@ Validate CLI arguments, configuration, API input, protocol messages, persisted d
 
 Check external lengths, offsets, and resource limits with checked conversions and arithmetic. Enforce protocol and content-size limits before allocating or reading a declared payload. Keep limits explicit when decoding guest frames, acquiring registry content, and buffering file transfers.
 
-For editable OCI wire models, use `cell_oci_spec::json::from_slice` for decoding with semantic validation and call `validate` after editing. Runtime models require explicit target-platform and lifecycle-stage validation. A valid OCI document does not establish that Cell supports every requested feature.
+For editable OCI wire models, use `capsid_oci_spec::json::from_slice` for decoding with semantic validation and call `validate` after editing. Runtime models require explicit target-platform and lifecycle-stage validation. A valid OCI document does not establish that Capsid supports every requested feature.
 
 ### Choose the error type for the caller
 
@@ -826,7 +826,7 @@ Use `?` when the right behavior is propagation. Use `match` to recover or distin
 
 Add operation or resource context where the code knows what the failed operation means. Preserve the original source and actionable category. Do not attach "operation failed" repeatedly or expose credentials, secret values, or sensitive request bodies.
 
-Use the existing [boundary error types](../cell/src/error.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
+Use the existing [boundary error types](../capsid/src/error.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
 
 ### Handle a failure or return it
 
@@ -961,7 +961,7 @@ When replacing an internal API, migrate its callers and delete the old API in th
 
 Preserve guest-side image materialization. Do not run extraction, mount, inspection, or repair tools on the host against untrusted image filesystems or guest-modified filesystems. Registry acquisition may verify bounded opaque content on the host. Layer extraction belongs in the builder guest.
 
-Use the existing validated, descriptor-rooted operations in `cell-files` for file copy and publication. A string-prefix check or a prior path validation does not prevent symlink traversal or path replacement during use. Keep digest verification, size limits, and publication rules with their owning components.
+Use the existing validated, descriptor-rooted operations in `capsid-files` for file copy and publication. A string-prefix check or a prior path validation does not prevent symlink traversal or path replacement during use. Keep digest verification, size limits, and publication rules with their owning components.
 
 Pass subprocess arguments separately instead of constructing shell commands from user input. Preserve authentication, service permissions, explicit endpoint selection, and fail-closed behavior when authority cannot be checked. Keep secret values out of derived `Debug` output, errors, and logs.
 
@@ -973,7 +973,7 @@ Reuse workspace dependencies and centralize shared versions in the root manifest
 
 Keep guest executables small. Check host and guest target implications before adding dependencies to shared crates. Preserve existing conditional-compilation boundaries rather than pulling host-only dependencies into guest contracts.
 
-Preserve `cell-oci-spec`'s independent feature combinations. `cell-oci-spec/tools/check.py` runs the OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so check one with `just build`.
+Preserve `capsid-oci-spec`'s independent feature combinations. `capsid-oci-spec/tools/check.py` runs the OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so check one with `just build`.
 
 ## Text paths and numbers
 
@@ -1100,7 +1100,7 @@ Treat the safe code that maintains an unsafe abstraction's invariants as part of
 
 ## Verification before handoff
 
-For Rust changes, run `just lint`, the relevant tests, and `just build` before handoff, and `cell-oci-spec/tools/check.py` after changing `cell-oci-spec`. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
+For Rust changes, run `just lint`, the relevant tests, and `just build` before handoff, and `capsid-oci-spec/tools/check.py` after changing `capsid-oci-spec`. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
 
 For runtime changes, run the relevant acceptance driver against the rebuilt executable and guest assets. Rebuild affected fixtures instead of testing a stale binary or guest bundle. Keep source, binary, fixture, and report identities consistent.
 
@@ -1112,7 +1112,7 @@ Two worker namespaces on one host establish local cluster behavior. Diagnostic u
 
 These sources describe the language and crate behavior used in this guide. The coding rules above are the project's own policy; a reference does not make every recommendation a language requirement.
 
-- [Cell OCI models](../cell-oci-spec/README.md) describes wire models, validation, and generation.
+- [Capsid OCI models](../capsid-oci-spec/README.md) describes wire models, validation, and generation.
 - [Google Rust Style Guide][google] informs the organization of focused style rules.
 - [Rust Style Guide][style] and [Rust API Guidelines][api] describe formatting, naming, and API conventions.
 - [Rust Reference][reference] and [standard library documentation][std] define language rules and type contracts.

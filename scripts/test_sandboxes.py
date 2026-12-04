@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive long-lived sandboxes from the Python SDK in real Firecracker guests.
 
-The suite imports `cell.Sandbox` from `sdk/python` and runs it against a
+The suite imports `capsid.Sandbox` from `sdk/python` and runs it against a
 disposable daemon: commands that share files and a working directory, separate
 output streams and exit statuses, standard input, timeouts, background
 processes, file copies, more commands than the guest retains, reattaching by
@@ -29,7 +29,7 @@ from test_templates import terminal
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "sdk/python"))
 
-import cell  # noqa: E402
+import capsid  # noqa: E402
 
 SERVER_PROBE = (
     "import urllib.request;"
@@ -51,7 +51,7 @@ def cluster(
     cli, nodes, image, check, report, *, workers, wait_online, root, output, environment
 ):
     """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
-    box = cell.Sandbox.create(
+    box = capsid.Sandbox.create(
         image,
         memory_mib=256,
         writable_mib=256,
@@ -149,7 +149,7 @@ def cluster(
         and cli.json("checkpoint", "ls") == [],
     )
     # The command's session lives in the guest, which the moves carried along.
-    with contextlib.suppress(cell.SandboxError, cell.ExecError, cell.CliError):
+    with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CliError):
         ticker.kill()
 
     checkpoint = box.checkpoint()
@@ -198,7 +198,7 @@ def cluster(
         "removing the checkpoint removes the copy on the controller", not copy.exists()
     )
 
-    drained = cell.Sandbox.create(
+    drained = capsid.Sandbox.create(
         image,
         memory_mib=256,
         writable_mib=256,
@@ -218,7 +218,7 @@ def cluster(
     cli.output("cluster", "resume", nodes[1])
     drained.remove()
 
-    short = cell.Sandbox.create(
+    short = capsid.Sandbox.create(
         image,
         memory_mib=256,
         writable_mib=256,
@@ -240,7 +240,7 @@ def cluster(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default="docker.io/library/python:3.13-slim")
@@ -258,7 +258,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="csb", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -276,7 +276,7 @@ def main():
     try:
         session.start()
         session.command("pull", args.image, timeout=900)
-        cli = cell.Cli(binary=str(session.cell), socket=str(session.socket_path))
+        cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         if args.cluster:
             nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
 
@@ -308,7 +308,7 @@ def main():
             return 0
 
         def create(**options):
-            return cell.Sandbox.create(
+            return capsid.Sandbox.create(
                 args.image,
                 memory_mib=256,
                 writable_mib=256,
@@ -339,7 +339,7 @@ def main():
         try:
             box.exec("false", check=True)
             raise AssertionError("check=True did not raise")
-        except cell.ExecError as error:
+        except capsid.ExecError as error:
             check(
                 "check=True raises on a failure status", error.process.returncode == 1
             )
@@ -423,7 +423,7 @@ def main():
         report["many_commands_seconds"] = round(time.monotonic() - started, 3)
         check("a sandbox runs more commands than the guest retains")
 
-        again = cell.Sandbox.attach("main", workdir="/root", cli=cli)
+        again = capsid.Sandbox.attach("main", workdir="/root", cli=cli)
         check(
             "a sandbox reopens by name",
             again.exec("cat", "note.txt").text == "first\n",

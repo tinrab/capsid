@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
@@ -43,16 +43,16 @@ def main():
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-ri-", default_dir="/var/tmp"))
-    cell = root / "candidate-cell"
-    shutil.copyfile(args.cell.resolve(), cell)
-    cell.chmod(0o700)
-    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
+    root = Path(scratch.mkdtemp(prefix="capsid-ri-", default_dir="/var/tmp"))
+    capsid = root / "candidate-capsid"
+    shutil.copyfile(args.capsid.resolve(), capsid)
+    capsid.chmod(0o700)
+    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
     guest_assets = args.assets.resolve()
     session = CliSession(
-        cell,
+        capsid,
         state,
         report_dir,
         args.diagnostic_unjailed,
@@ -71,7 +71,7 @@ def main():
     report = {
         "result": "failed",
         "checks": [],
-        "cell_sha256": digest(cell),
+        "capsid_sha256": digest(capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(guest_assets.read_bytes()),
         "state_root": str(root),
@@ -97,7 +97,7 @@ def main():
 
     def run(*argv):
         result = subprocess.run(
-            [str(cell), "--json", *map(str, argv)],
+            [str(capsid), "--json", *map(str, argv)],
             capture_output=True,
             text=True,
             timeout=90,
@@ -126,7 +126,7 @@ def main():
                     "taskset",
                     "-c",
                     ",".join(map(str, cpus[:2])),
-                    str(cell),
+                    str(capsid),
                     "worker",
                     "--state-dir",
                     str(worker.root),
@@ -204,7 +204,7 @@ def main():
 
     def context(config, credential):
         context = ssl.create_default_context(cadata=config["cluster"]["ca_certificate"])
-        context.set_alpn_protocols(["cell-service-ingress-v1"])
+        context.set_alpn_protocols(["capsid-service-ingress-v1"])
         certificate, key = root / "client.pem", root / "key.pem"
         certificate.write_text(credential["certificate"])
         certificate.chmod(0o600)
@@ -217,7 +217,7 @@ def main():
         address, number = config["ingress"]["endpoint"].rsplit(":", 1)
         return context(config, credential).wrap_socket(
             socket.create_connection((address, int(number)), timeout=3),
-            server_hostname=f"worker-{config['node']}.cell.invalid",
+            server_hostname=f"worker-{config['node']}.capsid.invalid",
         )
 
     def exact(stream, count):
@@ -294,7 +294,7 @@ def main():
             root / "extensions",
         )
         target = config["target"]
-        uri = f"spiffe://cell/{config['cluster']['id']}/ingress/{config['node']}/{config['workload']}/{target['revision']}/{target['instance']}/{attempt or target['attempt']}/{guest_port}"
+        uri = f"spiffe://capsid/{config['cluster']['id']}/ingress/{config['node']}/{config['workload']}/{target['revision']}/{target['instance']}/{attempt or target['attempt']}/{guest_port}"
         extensions.write_text(
             f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=URI:{uri}\n"
         )
@@ -400,7 +400,7 @@ def main():
         with (report_dir / "proxy.log").open("wb") as log:
             proxy.daemon = subprocess.Popen(
                 [
-                    str(cell),
+                    str(capsid),
                     "proxy",
                     "serve",
                     "--state-dir",

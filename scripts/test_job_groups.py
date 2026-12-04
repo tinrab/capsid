@@ -78,11 +78,11 @@ class Lab:
         self.args = args
         self.output = args.report_dir
         self.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-        self.root = Path(scratch.mkdtemp(prefix="cell-jg-", default_dir="/var/tmp"))
-        os.environ["CELL_CONFIG_DIR"] = str(self.root / "client")
+        self.root = Path(scratch.mkdtemp(prefix="capsid-jg-", default_dir="/var/tmp"))
+        os.environ["CAPSID_CONFIG_DIR"] = str(self.root / "client")
         state = self.root / "controller"
         state.mkdir(mode=0o700)
-        self.session = CliSession(args.cell, state, self.output, True, args.assets)
+        self.session = CliSession(args.capsid, state, self.output, True, args.assets)
         self.workers = [
             SimpleNamespace(root=self.root / f"worker{i}", daemon=None)
             for i in range(2)
@@ -99,7 +99,7 @@ class Lab:
             "checks": [],
             "state_root": str(self.root),
             "scope": "two outbound-only worker namespaces on one Linux kernel; real KVM; diagnostic unjailed",
-            "cell_sha256": digest(self.session.cell),
+            "capsid_sha256": digest(self.session.capsid),
             "source_sha256": source_identity(),
             "driver_sha256": digest(Path(__file__)),
             "observer_sha256": digest(REPO / "scripts/job_group_observer.py"),
@@ -146,7 +146,7 @@ class Lab:
                 "taskset",
                 "-c",
                 ",".join(map(str, cpus)),
-                self.session.cell,
+                self.session.capsid,
                 "worker",
                 "--state-dir",
                 owner.root,
@@ -170,7 +170,7 @@ class Lab:
             self.session.command("cluster", "token", "--output", grant)
             owner.node = json.loads(
                 self.network.workers[index].run(
-                    self.session.cell,
+                    self.session.capsid,
                     "--json",
                     "node",
                     "join",
@@ -604,7 +604,7 @@ def lab(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--layout", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -634,7 +634,7 @@ def main():
         )
     if args.inject_failure and args.case not in {"all", "core"}:
         parser.error("--inject-failure requires --case core or all")
-    for name in ("cell", "assets", "layout"):
+    for name in ("capsid", "assets", "layout"):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     args.report_dir = args.report_dir.resolve()
     if args.inside:
@@ -649,8 +649,8 @@ def main():
             sys.executable,
             str(Path(__file__).resolve()),
             "--inside",
-            "--cell",
-            str(args.cell),
+            "--capsid",
+            str(args.capsid),
             "--assets",
             str(args.assets),
             "--layout",
@@ -661,7 +661,7 @@ def main():
             args.case,
             *(["--inject-failure"] if args.inject_failure else []),
         ],
-        env=dict(os.environ, CELL_OUTBOUND_HOST_NETNS=original),
+        env=dict(os.environ, CAPSID_OUTBOUND_HOST_NETNS=original),
         check=False,
     )
     assert os.readlink("/proc/self/ns/net") == original

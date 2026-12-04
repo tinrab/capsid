@@ -26,7 +26,7 @@
         };
         guestBusybox = pkgs.pkgsStatic.busybox;
         workspaceKernelConfig =
-          pkgs.runCommand "cell-workspace-kernel.config"
+          pkgs.runCommand "capsid-workspace-kernel.config"
             {
               nativeBuildInputs = [ pkgs.python3 ];
             }
@@ -45,7 +45,7 @@
               PY
             '';
         workspaceKernel = pkgs.gcc14Stdenv.mkDerivation {
-          pname = "cell-workspace-kernel";
+          pname = "capsid-workspace-kernel";
           version = "6.1.188";
           src = pkgs.fetchurl {
             url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.188.tar.xz";
@@ -65,7 +65,7 @@
             runHook preConfigure
             cp ${workspaceKernelConfig} .config
             chmod u+w .config
-            scripts/config --set-str LOCALVERSION "-cell-workspaces"
+            scripts/config --set-str LOCALVERSION "-capsid-workspaces"
             scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
             scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
             make olddefconfig
@@ -76,7 +76,7 @@
             runHook preBuild
             make -j"$NIX_BUILD_CORES" vmlinux \
               KBUILD_BUILD_TIMESTAMP=@1700000000 \
-              KBUILD_BUILD_USER=cell KBUILD_BUILD_HOST=cell KBUILD_BUILD_VERSION=1
+              KBUILD_BUILD_USER=capsid KBUILD_BUILD_HOST=capsid KBUILD_BUILD_VERSION=1
             runHook postBuild
           '';
           installPhase = ''
@@ -91,7 +91,7 @@
         # Keep mke2fs -d timestamps in the extended inode, including nanoseconds.
         guestE2fsprogs = pkgs.pkgsStatic.e2fsprogs.overrideAttrs (old: {
           patches = (old.patches or [ ]) ++ [
-            (pkgs.writeText "cell-e2fsprogs-preserve-times.patch" ''
+            (pkgs.writeText "capsid-e2fsprogs-preserve-times.patch" ''
               --- a/misc/create_inode.c
               +++ b/misc/create_inode.c
               @@ -127,3 +127,5 @@
@@ -241,13 +241,13 @@
 
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
           CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
-          CELL_GUEST_KERNEL = "${guestKernel}";
-          CELL_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
-          CELL_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
-          CELL_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
+          CAPSID_GUEST_KERNEL = "${guestKernel}";
+          CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
+          CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
+          CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
           # C dependencies for the portable CLI; Rust still comes from the host.
-          CELL_RELEASE_CC = "${releaseCompiler}/bin/${releaseCompiler.targetPrefix}cc";
-          CELL_RELEASE_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+          CAPSID_RELEASE_CC = "${releaseCompiler}/bin/${releaseCompiler.targetPrefix}cc";
+          CAPSID_RELEASE_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
 
           shellHook = ''
             # Keep GCC as the default despite also including Clang.
@@ -278,7 +278,7 @@
     )
     // {
       # Root-capable test VM: `just vm-build`, then `just vm-up`.
-      nixosConfigurations.cell-test = nixpkgs.lib.nixosSystem {
+      nixosConfigurations.capsid-test = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         specialArgs = {
           firecracker = self.packages.x86_64-linux.firecracker;
@@ -289,7 +289,7 @@
             mke2fs = "${guest-e2fsprogs}/bin/mke2fs";
           };
         };
-        modules = [ ./nix/cell-test-vm.nix ];
+        modules = [ ./nix/capsid-test-vm.nix ];
       };
     };
 }

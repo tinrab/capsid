@@ -45,7 +45,7 @@ def run(session, report, definition, policy):
     def watch(args, path, mode="w"):
         with path.open(mode) as diagnostics:
             process = subprocess.Popen(
-                [session.cell, "--socket", session.socket_path, *args],
+                [session.capsid, "--socket", session.socket_path, *args],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=diagnostics,

@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
@@ -34,16 +34,16 @@ def main():
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(
-        scratch.mkdtemp(prefix="cell-workspace-control-", default_dir="/var/tmp")
+        scratch.mkdtemp(prefix="capsid-workspace-control-", default_dir="/var/tmp")
     )
     session = CliSession(
-        args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
+        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     observer = NodeObserver(session)
     report = {
         "result": "failed",
         "scope": "controller/CLI storage RPCs on one local worker; client mounts and remote worker routing remain separate",
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "prepared_sha256": digest(args.prepared),
         "checks": [],
@@ -84,7 +84,7 @@ def main():
             "--mount",
             "volume=data,target=/storage",
             "--",
-            "/bin/cell-workspace",
+            "/bin/capsid-workspace",
             "serve",
             "/storage",
             "/dev/vdd",

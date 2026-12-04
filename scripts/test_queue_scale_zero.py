@@ -51,7 +51,7 @@ class Queue(PreparedQueue):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--prepared", type=Path)
@@ -70,7 +70,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="qz", dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -646,7 +646,7 @@ def main():
         forced, remaining = terminate_owned(identities)
         limits.stop()
         report.update(
-            binary_sha256=digest(session.cell),
+            binary_sha256=digest(session.capsid),
             processes=identities,
             forced_cleanup=forced,
             all_processes_terminal=not remaining,

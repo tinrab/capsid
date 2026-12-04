@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -35,14 +35,14 @@ def main():
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, output / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-loss-", default_dir="/var/tmp"))
-    cell = root / "cell"
-    shutil.copyfile(args.cell.resolve(), cell)
-    cell.chmod(0o700)
-    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
+    root = Path(scratch.mkdtemp(prefix="capsid-loss-", default_dir="/var/tmp"))
+    capsid = root / "capsid"
+    shutil.copyfile(args.capsid.resolve(), capsid)
+    capsid.chmod(0o700)
+    os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
     state = root / "s"
     state.mkdir(mode=0o700)
-    session = CliSession(cell, state, output, True, args.assets.resolve())
+    session = CliSession(capsid, state, output, True, args.assets.resolve())
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     observers = [NodeObserver(session), *[NodeObserver(worker) for worker in workers]]
     available = sorted(os.sched_getaffinity(0))
@@ -75,7 +75,7 @@ def main():
                     "taskset",
                     "-c",
                     ",".join(map(str, cpus[index])),
-                    str(cell),
+                    str(capsid),
                     "worker",
                     "--state-dir",
                     str(worker.root),
@@ -161,7 +161,7 @@ def main():
             session.command("cluster", "token", "--output", grant)
             joined = subprocess.run(
                 [
-                    str(cell),
+                    str(capsid),
                     "--json",
                     "node",
                     "join",
@@ -306,7 +306,7 @@ def main():
         status = json.loads(
             subprocess.run(
                 [
-                    str(cell),
+                    str(capsid),
                     "--json",
                     "node",
                     "status",

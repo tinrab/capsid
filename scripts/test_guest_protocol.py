@@ -27,7 +27,7 @@ ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--enrolled", action="store_true")
@@ -61,9 +61,9 @@ def main():
         else []
     )
     header = f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
-    root = Path(scratch.mkdtemp(prefix="cell-gp-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-gp-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         args.diagnostic_unjailed,
@@ -81,7 +81,7 @@ def main():
         "execution": "enrolled_tcp" if args.enrolled else "local",
         "runtime": args.runtime,
         "isolation": args.isolation,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "image_sha256": digest(args.image),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
@@ -182,7 +182,7 @@ def main():
             header
             + 'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'argv = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
-            "import cell\\nfor _ in range(150): cell.identity()\\nprint('done')\"]\n"
+            "import capsid\\nfor _ in range(150): capsid.identity()\\nprint('done')\"]\n"
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         session.command("deploy", chatty, timeout=300)

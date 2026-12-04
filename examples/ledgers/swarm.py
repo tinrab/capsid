@@ -17,8 +17,8 @@ import sys
 import time
 import uuid
 
-import cell
-from cell import Ledger
+import capsid
+from capsid import Ledger
 
 NAMESPACE = uuid.UUID("5b0b8e64-6f4e-4f39-9a8e-6b3c1f2d7a10")
 
@@ -86,7 +86,7 @@ def fetch_length(url):
 def start_workers(image, count):
     """Start the worker service as this sandbox's child, once even across retries."""
     offline = os.environ.get("SWARM_OFFLINE")
-    return cell.spawn(
+    return capsid.spawn(
         "workers",
         image=image,
         kind="service",
@@ -96,7 +96,7 @@ def start_workers(image, count):
         egress="none" if offline else "public",
         resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         ledgers={"tasks": "read", "claims": "append", "results": "append"},
-        request_id=uuid.uuid5(NAMESPACE, f"workers-{cell.identity()['instance']}"),
+        request_id=uuid.uuid5(NAMESPACE, f"workers-{capsid.identity()['instance']}"),
     )
 
 
@@ -111,7 +111,7 @@ def main():
     elif sys.argv[1:2] == ["work"]:
         # Offline workers measure each item instead of fetching it.
         handle = len if os.environ.get("SWARM_OFFLINE") else fetch_length
-        work(tasks, claims, results, handle, name=os.environ.get("CELL_REPLICA"))
+        work(tasks, claims, results, handle, name=os.environ.get("CAPSID_REPLICA"))
     else:
         raise SystemExit("usage: swarm.py coordinate IMAGE WORKERS URL... | work")
 

@@ -33,7 +33,7 @@ def assert_pending_replay(actual, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
@@ -46,15 +46,15 @@ def main():
         return 77
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-catalogue-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-catalogue-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
+        args.capsid, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )
     observer = NodeObserver(session)
     report = {
         "result": "failed",
         "scope": "local real-KVM quota volume and controller catalogue only; no workspace service or mount routing",
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "prepared": json.loads(args.prepared.read_bytes()),
         "checks": [],

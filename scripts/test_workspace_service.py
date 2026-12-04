@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def constant(source, name):
-    contract = (REPO / "cell-protocol/src" / source).read_text()
+    contract = (REPO / "capsid-protocol/src" / source).read_text()
     return int(re.search(rf"pub const {name}: u32 = (\d+);", contract)[1])
 
 
@@ -238,7 +238,7 @@ def start_service(storage, number):
         {
             "kind": "exec",
             "argv": [
-                "/bin/cell-workspace",
+                "/bin/capsid-workspace",
                 "serve",
                 "/storage",
                 "/dev/vdd",
@@ -313,7 +313,7 @@ def checks(storage, parent, child, routes, report):
     assert ready["state"] == "ready" and ready["uid"] == 1_000_000, ready
     execute(
         storage,
-        "/bin/cell-workspace serve /storage /dev/vdd /bin/sftp-server",
+        "/bin/capsid-workspace serve /storage /dev/vdd /bin/sftp-server",
         success=False,
     )
     rpc(storage, {**create, "uid": 1_000_001}, error=True)
@@ -422,7 +422,7 @@ def checks(storage, parent, child, routes, report):
     report["checks"].append(
         "confirmed writer revocation precedes replacement while old client stays mounted and fenced"
     )
-    service_pid = execute(storage, "/bin/busybox pidof cell-workspace").strip()
+    service_pid = execute(storage, "/bin/busybox pidof capsid-workspace").strip()
     assert service_pid.isdecimal(), service_pid
     execute(storage, f"/bin/busybox kill -KILL {service_pid}")
     storage.wait(
@@ -468,21 +468,21 @@ def main():
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(parents=True, exist_ok=False)
     work = Path(
-        scratch.mkdtemp(prefix="cell-workspace-service-", default_dir="/var/tmp")
+        scratch.mkdtemp(prefix="capsid-workspace-service-", default_dir="/var/tmp")
     )
     guests, routes = [], []
     storage = None
     observer = Observer(guests, work)
     sources = [
         Path("Cargo.lock"),
-        Path("cell-workspace/Cargo.toml"),
-        Path("cell-protocol/src/lib.rs"),
-        Path("cell-protocol/src/ports.rs"),
-        Path("cell-protocol/src/workspace.rs"),
+        Path("capsid-workspace/Cargo.toml"),
+        Path("capsid-protocol/src/lib.rs"),
+        Path("capsid-protocol/src/ports.rs"),
+        Path("capsid-protocol/src/workspace.rs"),
         Path("scripts/test_guest.py"),
         Path("scripts/test_workspace_backend.py"),
         Path("scripts/build_workspace_fixture.py"),
-        *Path("cell-workspace/src").rglob("*.rs"),
+        *Path("capsid-workspace/src").rglob("*.rs"),
     ]
     report = {
         "result": "failed",
@@ -542,7 +542,7 @@ def main():
         report["error"] = repr(error)
         if storage is not None and storage.process.poll() is None:
             try:
-                execute(storage, "/bin/busybox killall -TERM cell-workspace")
+                execute(storage, "/bin/busybox killall -TERM capsid-workspace")
                 diagnostics = []
                 for number in (1, 2):
                     result = storage.request(

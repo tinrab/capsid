@@ -32,11 +32,11 @@ Policy in the root `Cargo.toml`:
   It found 974 runs and has no fix, so satisfying it would mean blank lines chosen by a script.
 - `no-inline-crate-paths` is `error`.
 
-`no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `cell_protocol::ErrorReport::report`, which joins the source chain as `a: b: c`.
+`no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `capsid_protocol::ErrorReport::report`, which joins the source chain as `a: b: c`.
 
 Local deviations to keep:
 
-- `capitalized` in `rules/error_messages.rs` accepts a message that opens with an acronym or a constant name, such as `HTTP`, `SSH`, or `CELL_NATIVE_CELL`, since lowercasing them makes the message wrong.
+- `capitalized` in `rules/error_messages.rs` accepts a message that opens with an acronym or a constant name, such as `HTTP`, `SSH`, or `CAPSID_NATIVE_CAPSID`, since lowercasing them makes the message wrong.
 - The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.
 - `super::super::` paths in the rule modules are written from `crate::no_slop::` instead, which `no-super-super-paths` requires.
 - Local rules, one module each with unit tests that run through `testing::findings`:

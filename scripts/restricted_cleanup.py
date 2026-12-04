@@ -68,7 +68,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
     peer_path.partition()
     try:
         client = subprocess.Popen(
-            [session.cell, "--socket", session.socket_path, *arguments],
+            [session.capsid, "--socket", session.socket_path, *arguments],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -161,7 +161,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
     assert after["grant"]["usage"]["requests"] == before["grant"]["usage"]["requests"]
     assert after["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
     assert count() == before_count + 1
-    table = "cell_" + instance["attempt"].replace("-", "")
+    table = "capsid_" + instance["attempt"].replace("-", "")
     assert (
         table
         not in subprocess.run(
@@ -180,7 +180,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
         "--",
         "/bin/sh",
         "-c",
-        '/bin/busybox wget -T 3 -Y off -O /state/after-cleanup --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"',
+        '/bin/busybox wget -T 3 -Y off -O /state/after-cleanup --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
     )
     assert count() == before_count + 3
     evidence.update(

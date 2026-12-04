@@ -2,8 +2,8 @@
 set -eu
 /sbin/umoci.real "$@"
 if /bin/busybox test -e /work/rootfs/meta/text; then
-    printf 'CELL_METADATA_SOURCE_FILE_MTIME:'
+    printf 'CAPSID_METADATA_SOURCE_FILE_MTIME:'
     /bin/busybox stat -c '%y' /work/rootfs/meta/text
-    printf 'CELL_METADATA_SOURCE_SYMLINK_MTIME:'
+    printf 'CAPSID_METADATA_SOURCE_SYMLINK_MTIME:'
     /bin/busybox stat -c '%y' /work/rootfs/meta/symlink
 fi

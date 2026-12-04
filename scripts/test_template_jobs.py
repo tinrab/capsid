@@ -22,7 +22,7 @@ import six
 assert six.__version__ == '1.17.0'
 assert os.environ.get('SOURCE_TOKEN') is None
 assert pathlib.Path('/work/project/base').read_text() == 'prepared once'
-journal = pathlib.Path('/proc/1/root/run/data/.cell-copy/journal')
+journal = pathlib.Path('/proc/1/root/run/data/.capsid-copy/journal')
 assert not journal.exists() or not list(journal.iterdir())
 identity = pathlib.Path('/etc/machine-id').read_text().strip()
 marker = pathlib.Path('/work/counter')
@@ -139,7 +139,7 @@ class Jobs(Fixture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--prepared", type=Path)
@@ -156,7 +156,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="tj", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -629,7 +629,7 @@ def main():
         limits.stop()
         forced, remaining = terminate_owned(identities)
         report.update(
-            binary_sha256=digest(session.cell),
+            binary_sha256=digest(session.capsid),
             processes=identities,
             all_processes_terminal=not remaining,
             forced_cleanup=forced,

@@ -38,15 +38,15 @@ import http.server
 import json
 import os
 
-import cell
+import capsid
 
 # The sandbox imports this module too, where none of the variables is set.
 CLUSTER = bool(os.environ.get("TEST_CLUSTER"))
-app = cell.App(
+app = capsid.App(
     "site",
     cluster=CLUSTER,
     labels={{"pool": "functions"}} if CLUSTER else None,
-    cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")),
+    cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")),
 )
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
@@ -57,7 +57,7 @@ PACKAGES = os.path.exists(os.path.join(os.path.dirname(__file__), "packages.flag
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def square(x):
-    return {{"value": x * x, "instance": cell.identity()["instance"]}}
+    return {{"value": x * x, "instance": capsid.identity()["instance"]}}
 
 
 if PACKAGES:
@@ -68,7 +68,7 @@ if PACKAGES:
     def packaged():
         import six
 
-        return {{"version": six.__version__, "instance": cell.identity()["instance"]}}
+        return {{"version": six.__version__, "instance": capsid.identity()["instance"]}}
 
 
 @app.web(
@@ -81,7 +81,7 @@ if PACKAGES:
     children=2,
 )
 def serve():
-    instance = cell.identity()["instance"]
+    instance = capsid.identity()["instance"]
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -182,10 +182,10 @@ LOOKUP = """
 import json
 import os
 
-import cell
+import capsid
 
-cli = cell.Cli(socket=os.environ["TEST_CELL_SOCKET"])
-print(json.dumps(cell.App.lookup("site", cli=cli)))
+cli = capsid.Cli(socket=os.environ["TEST_CAPSID_SOCKET"])
+print(json.dumps(capsid.App.lookup("site", cli=cli)))
 """
 
 
@@ -196,7 +196,7 @@ def get(url):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--capsid", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
@@ -219,7 +219,7 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(tempfile.mkdtemp(prefix="cwb", dir="/var/tmp"))
     session = CliSession(
-        args.cell.resolve(),
+        args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
@@ -242,9 +242,9 @@ def main():
         (project / f"{name}.py").write_text(source)
         environment = {
             **os.environ,
-            "CELL": str(session.cell),
+            "CAPSID": str(session.capsid),
             "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CELL_SOCKET": str(session.socket_path),
+            "TEST_CAPSID_SOCKET": str(session.socket_path),
             "TEST_IMAGE": args.image,
             **({"TEST_CLUSTER": "1"} if args.cluster else {}),
         }

@@ -38,7 +38,7 @@ def main():
     }
     guests = []
     work = Path(
-        scratch.mkdtemp(prefix="cell-workspace-kernel-", default_dir="/var/tmp")
+        scratch.mkdtemp(prefix="capsid-workspace-kernel-", default_dir="/var/tmp")
     )
     try:
         guest = Guest(work, args.prepared, args.diagnostic_unjailed, guests)

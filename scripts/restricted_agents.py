@@ -30,7 +30,9 @@ def replica_configs(execution, ordinal):
             config = json.loads(path.read_bytes())
         except (FileNotFoundError, json.JSONDecodeError):
             continue
-        replica = config.get("spec", {}).get("environment", {}).get("CELL_REPLICA", "")
+        replica = (
+            config.get("spec", {}).get("environment", {}).get("CAPSID_REPLICA", "")
+        )
         if replica.startswith("answerers-") and replica.endswith(f"-{ordinal}"):
             yield path
 
@@ -49,11 +51,11 @@ def answerer_vm(execution, ordinal):
 
 
 def run(root, report, image, assets, enrolled):
-    state = root / "cell"
+    state = root / "capsid"
     state.mkdir(mode=0o700)
     key_path = root / "authority.key"
     session = CliSession(
-        REPO / "target/debug/cell",
+        REPO / "target/debug/capsid",
         state,
         report,
         True,
@@ -72,7 +74,7 @@ def run(root, report, image, assets, enrolled):
     identities = {}
     token = (root / "broker.token").read_bytes()
     subprocess.run(
-        [session.cell, "secret", "keygen", "--output", key_path],
+        [session.capsid, "secret", "keygen", "--output", key_path],
         capture_output=True,
         check=True,
         timeout=10,
@@ -112,7 +114,7 @@ def run(root, report, image, assets, enrolled):
             )
         secret = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "secret",
@@ -232,7 +234,7 @@ def run(root, report, image, assets, enrolled):
         [model] = summary["brokers"]
         assert model["name"] == "model" and model["paths"] == ["/v1/messages"]
         # Brokered egress keeps public access; no proxy settings reach the guest.
-        assert "CELL_BROKER_URL" in summary["environment"], summary
+        assert "CAPSID_BROKER_URL" in summary["environment"], summary
         assert "HTTP_PROXY" not in summary["environment"], summary
         observed = json.loads((root / "broker-observed.json").read_text())
         # The restarted answerer may ask again for a task it had started.

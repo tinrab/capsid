@@ -40,7 +40,7 @@ PROGRAM = PROGRAM.replace(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -49,12 +49,12 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="cell-scaling-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-scaling-", default_dir="/var/tmp"))
     registry = RegistryFixture(
         REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
     )
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         args.diagnostic_unjailed,
@@ -66,7 +66,7 @@ def main():
     report = {
         "result": "failed",
         "checks": checks,
-        "cell_sha256": digest(session.cell),
+        "capsid_sha256": digest(session.capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
     }

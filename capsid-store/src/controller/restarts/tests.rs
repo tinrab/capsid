@@ -1,0 +1,296 @@
+use std::collections::BTreeSet;
+
+use capsid_host::StateLayout;
+use capsid_model::{
+    Instance, InstanceSpec, ObservedState, RequestId, Runtime,
+    restart::{Policy, delay_ms},
+};
+
+use super::*;
+use crate::{
+    Authority, NewInstance,
+    testing::{self, Result, image_id, spec},
+};
+
+fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
+    let spec = InstanceSpec {
+        image: image_id('a'),
+        argv: vec!["/bin/true".to_owned()],
+        restart: policy,
+        ..spec("retry")
+    };
+    Ok(store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance)
+}
+
+fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, StoreError> {
+    let mut control = instance.restart.clone();
+    control.consecutive = control.consecutive.saturating_add(1);
+    let delay_ms = delay_ms(control.consecutive);
+    let plan = Plan {
+        attempt: instance.attempt,
+        previous: instance.observed.clone(),
+        start_request: RequestId::new(),
+        stop_request: RequestId::new(),
+        delay_ms,
+        not_before: BootTime {
+            boot_id: "test".into(),
+            ms: delay_ms,
+        },
+    };
+    control.phase = Phase::Backoff {
+        plan: Box::new(plan.clone()),
+        waiting: None,
+    };
+    assert!(store.observe_restart(instance.id, instance.attempt, &instance.restart, control)?);
+    Ok(plan)
+}
+
+#[test]
+fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt() -> Result {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().controller_db();
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    let first = instance(&mut store, Policy::OnFailure)?;
+    store.observe_instance(
+        first.id,
+        first.attempt,
+        ObservedState::Stopped {
+            outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
+        },
+    )?;
+    let current = store.find_instance("retry")?;
+    let plan = schedule(&mut store, &current)?;
+    drop(store);
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    assert!(!store.start_restart(
+        first.id,
+        &plan,
+        &BootTime {
+            boot_id: "test".into(),
+            ms: 999
+        },
+        &[]
+    )?);
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[])?);
+    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[])?);
+    let next = store.find_instance("retry")?;
+    assert_ne!(next.attempt, first.attempt);
+    assert_eq!(next.restart.restarts, 1);
+    assert_eq!(next.restart.consecutive, 1);
+    assert_eq!(store.list_attempts("retry")?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
+-> Result {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().controller_db();
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    let first = instance(&mut store, Policy::UnlessStopped)?;
+    store.observe_instance(
+        first.id,
+        first.attempt,
+        ObservedState::Stopped {
+            outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
+        },
+    )?;
+    let current = store.find_instance("retry")?;
+    let plan = schedule(&mut store, &current)?;
+    let stop = RequestId::new();
+    store.request_operation(first.id, stop, OperationKind::Stop)?;
+    drop(store);
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    assert_eq!(
+        store.find_instance("retry")?.restart.phase,
+        Phase::Suspended
+    );
+    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[])?);
+    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(first.id, stop, OperationKind::Stop)?;
+    let current = store.find_instance("retry")?;
+    assert!(matches!(current.restart.phase, Phase::Watching { .. }));
+    assert_eq!(current.restart.consecutive, 0);
+    Ok(())
+}
+
+#[test]
+fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -> Result {
+    let mut store = testing::store()?;
+    let first = instance(&mut store, Policy::UnlessStopped)?;
+    let unknown = ObservedState::Unknown {
+        reason: "lost supervisor".into(),
+    };
+    store.observe_instance(first.id, first.attempt, unknown.clone())?;
+    let current = store.find_instance("retry")?;
+    let plan = schedule(&mut store, &current)?;
+    store.quiesce_restart(first.id, &plan)?;
+    assert_eq!(store.find_instance("retry")?.desired, DesiredState::Stopped);
+    assert_eq!(
+        store
+            .find_operation(store.find_instance("retry")?.operation)?
+            .state,
+        capsid_model::OperationState::Pending
+    );
+    assert!(matches!(
+        store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.get_operation_for_request(plan.stop_request, first.id, OperationKind::Stop),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.find_instance("retry")?.restart.phase,
+        Phase::Backoff { .. }
+    ));
+    store.observe_instance(
+        first.id,
+        first.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[])?);
+    assert_eq!(store.list_attempts("retry")?[0].observed, unknown);
+    Ok(())
+}
+
+fn worker(node: capsid_model::NodeId) -> Candidate {
+    use crate::node::{Capability, Capacity, Report, Scheduling};
+    Candidate {
+        node,
+        report: Report {
+            restore: None,
+            peer_network: None,
+            ingress: None,
+            capabilities: [Capability::Execution].into(),
+            id: node,
+            execution_error: None,
+            boot_id: "test".into(),
+            architecture: "x86_64".into(),
+            operating_system: "linux".into(),
+            runtimes: BTreeSet::from([Runtime::Firecracker]),
+            diagnostic_unjailed: true,
+            minimum_isolation: Default::default(),
+            scheduling: Some(Scheduling {
+                labels: Default::default(),
+                public_egress: false,
+                overhead_mib: 128,
+                public_egress_mib: 256,
+            }),
+            capacity: Capacity {
+                logical_cpus: 4,
+                memory_total_mib: 4096,
+                memory_available_mib: 4096,
+                storage_total_bytes: 8 << 30,
+                storage_available_bytes: 8 << 30,
+                gpus: Default::default(),
+            },
+        },
+    }
+}
+
+#[test]
+fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination() -> Result {
+    use std::num::NonZeroU64;
+
+    use capsid_model::{
+        NodeId,
+        execution::{Observation, command_receipt},
+        worker::{CleanupState, WorkerRecord},
+    };
+
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
+    }))?;
+    let first = store
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+        .instance;
+    let command = store.worker_command(node, None)?.ok_or("no command")?;
+    store.worker_command(node, Some(&command_receipt(&command)?))?;
+    let failed = ObservedState::Stopped {
+        outcome: Some(capsid_protocol::ExitOutcome::Code(1)),
+    };
+    let mut previous = first.clone();
+    previous.observed = failed.clone();
+    let plan = schedule(&mut store, &previous)?;
+    // The worker has not reported that the failed VM ended.
+    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    let mut observed = command.instance.clone();
+    observed.observed = failed.clone();
+    store.worker_observation(
+        node,
+        &Observation {
+            checkpoints: Vec::new(),
+            management: Vec::new(),
+            collected: Vec::new(),
+            sequence: NonZeroU64::MIN,
+            command_sequence: command.sequence,
+            instance: observed,
+            ownership: Some(WorkerRecord {
+                instance: first.id,
+                attempt: first.attempt,
+                host_boot_id: "boot".into(),
+                supervisor: None,
+                observed: failed,
+                cleanup: CleanupState::TerminationConfirmed,
+            }),
+            completion: None,
+        },
+    )?;
+    // Only its own worker, and only while that worker is available.
+    assert!(
+        store
+            .start_restart(first.id, &plan, &plan.not_before, &[])
+            .is_err()
+    );
+    assert!(
+        store
+            .start_restart(first.id, &plan, &plan.not_before, &[worker(NodeId::new())])
+            .is_err()
+    );
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
+    let next = store.find_instance("remote")?;
+    assert_ne!(next.attempt, first.attempt);
+    assert_eq!(next.worker, Some(node));
+    assert_eq!(next.desired, DesiredState::Running);
+    Ok(())
+}
+
+#[test]
+fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
+    use capsid_model::{NodeId, time::UnixMillis};
+
+    let mut store = testing::store()?;
+    let (lost, other) = (NodeId::new(), NodeId::new());
+    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
+    }))?;
+    let first = store
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(lost))?
+        .instance;
+    store.worker_command(lost, None)?;
+    store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(1))?;
+    let failed = store.find_instance("remote")?;
+    assert!(matches!(failed.observed, ObservedState::Failed { .. }));
+    let plan = schedule(&mut store, &failed)?;
+    assert!(
+        store
+            .start_restart(first.id, &plan, &plan.not_before, &[worker(lost)])
+            .is_err()
+    );
+    assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(other)])?);
+    let next = store.find_instance("remote")?;
+    assert_eq!(next.worker, Some(other));
+    assert_ne!(next.attempt, first.attempt);
+    assert_eq!(next.previous_attempt, None);
+    let command = store.worker_command(other, None)?.ok_or("no command")?;
+    assert_eq!(command.attempts.len(), 1);
+    Ok(())
+}

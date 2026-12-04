@@ -34,26 +34,26 @@ def main():
     )
     args = parser.parse_args()
     keys = (
-        "CELL_GUEST_KERNEL",
-        "CELL_GUEST_BUSYBOX",
-        "CELL_GUEST_UMOCI",
-        "CELL_GUEST_MKE2FS",
+        "CAPSID_GUEST_KERNEL",
+        "CAPSID_GUEST_BUSYBOX",
+        "CAPSID_GUEST_UMOCI",
+        "CAPSID_GUEST_MKE2FS",
     )
     if not all(os.environ.get(key) for key in keys):
         parser.error("enter nix develop to select the pinned guest tools")
-    binaries = build_guest_packages(REPO, ["cell-builder", "cell-agent"], TARGET)
+    binaries = build_guest_packages(REPO, ["capsid-builder", "capsid-agent"], TARGET)
     sources = {
-        "kernel": Path(os.environ["CELL_GUEST_KERNEL"]),
-        "busybox": Path(os.environ["CELL_GUEST_BUSYBOX"]),
-        "umoci": Path(os.environ["CELL_GUEST_UMOCI"]),
-        "mke2fs": Path(os.environ["CELL_GUEST_MKE2FS"]),
-        "builder": binaries / "cell-builder",
+        "kernel": Path(os.environ["CAPSID_GUEST_KERNEL"]),
+        "busybox": Path(os.environ["CAPSID_GUEST_BUSYBOX"]),
+        "umoci": Path(os.environ["CAPSID_GUEST_UMOCI"]),
+        "mke2fs": Path(os.environ["CAPSID_GUEST_MKE2FS"]),
+        "builder": binaries / "capsid-builder",
         "init": REPO / "guest/builder-init",
         "recipe": Path(__file__),
         "image_helpers": REPO / "scripts/guest_images.py",
     }
     sources.update(
-        agent=binaries / "cell-agent",
+        agent=binaries / "capsid-agent",
         runtime_init=REPO / "guest/init",
     )
     sources.update(
@@ -95,7 +95,7 @@ def main():
             ("busybox", "bin/busybox"),
             ("umoci", "sbin/umoci"),
             ("mke2fs", "sbin/mke2fs"),
-            ("builder", "sbin/cell-builder"),
+            ("builder", "sbin/capsid-builder"),
             ("init", "init"),
         ]:
             shutil.copyfile(sources[key], tree / name)
@@ -112,7 +112,7 @@ def main():
             (runtime / name).chmod(0o755)
         for source, name in [
             (sources["busybox"], "bin/busybox"),
-            (sources["agent"], "sbin/cell-agent"),
+            (sources["agent"], "sbin/capsid-agent"),
             (sources["runtime_init"], "init"),
         ]:
             shutil.copyfile(source, runtime / name)
@@ -120,14 +120,14 @@ def main():
         (runtime / "bin/sh").symlink_to("busybox")
         make_disk(staging / "runtime.ext4", runtime, size_mib=64)
         shutil.copyfile(sources["kernel"], staging / "vmlinux")
-        shutil.copyfile(sources["agent"], staging / "cell-agent")
-        (staging / "cell-agent").chmod(0o755)
+        shutil.copyfile(sources["agent"], staging / "capsid-agent")
+        (staging / "capsid-agent").chmod(0o755)
         artifacts = {}
-        for name in ("vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"):
+        for name in ("vmlinux", "builder.ext4", "runtime.ext4", "capsid-agent"):
             path = staging / name
             checksum = digest(path)
             immutable = f"{checksum}-{name}"
-            path.chmod(0o555 if name == "cell-agent" else 0o444)
+            path.chmod(0o555 if name == "capsid-agent" else 0o444)
             with path.open("rb") as source:
                 os.fsync(source.fileno())
             try:

@@ -47,7 +47,7 @@ def listening(endpoint):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -57,7 +57,7 @@ def main():
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
-    root = Path(scratch.mkdtemp(prefix="cell-ha-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-ha-", default_dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     controllers = []
     for index in range(3):
@@ -68,7 +68,7 @@ def main():
         report.mkdir(mode=0o700)
         api = free_endpoint()
         controller = CliSession(
-            args.cell,
+            args.capsid,
             state,
             report,
             args.diagnostic_unjailed,
@@ -89,7 +89,7 @@ def main():
         "result": "failed",
         "checks": checks,
         "failovers": failovers,
-        "cell_sha256": digest(controllers[0].cell),
+        "capsid_sha256": digest(controllers[0].capsid),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
     }
@@ -230,7 +230,7 @@ def main():
             )
             subprocess.run(
                 [
-                    controller.cell,
+                    controller.capsid,
                     "node",
                     "join-controller",
                     "--state-dir",
@@ -279,12 +279,12 @@ def main():
 
         def with_token(*argv):
             return subprocess.run(
-                [current.cell, *map(str, argv)],
+                [current.capsid, *map(str, argv)],
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=60,
-                env={**current.environment, "CELL_CREDENTIALS": str(credentials)},
+                env={**current.environment, "CAPSID_CREDENTIALS": str(credentials)},
             ).stdout
 
         def projects(controller):
@@ -308,12 +308,12 @@ def main():
         )
         config = root / "client-config"
         config.mkdir(mode=0o700)
-        context_env = {**current.environment, "CELL_CONFIG_DIR": str(config)}
-        context_env.pop("CELL_CREDENTIALS", None)
+        context_env = {**current.environment, "CAPSID_CONFIG_DIR": str(config)}
+        context_env.pop("CAPSID_CREDENTIALS", None)
 
         def in_context(*argv):
             return subprocess.run(
-                [current.cell, "--context", "ha", *map(str, argv)],
+                [current.capsid, "--context", "ha", *map(str, argv)],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -322,7 +322,7 @@ def main():
             )
 
         subprocess.run(
-            [current.cell, "context", "add", "ha", "--credentials", single],
+            [current.capsid, "context", "add", "ha", "--credentials", single],
             capture_output=True,
             check=True,
             timeout=30,
@@ -409,7 +409,7 @@ def main():
         pause("workload_deleting")
         removal = subprocess.Popen(
             [
-                str(current.cell),
+                str(current.capsid),
                 "--socket",
                 str(current.socket_path),
                 "workload",
@@ -760,7 +760,7 @@ def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
     controller.command("cluster", "token", "--output", enrollment)
     joined = subprocess.run(
         [
-            controller.cell,
+            controller.capsid,
             "--json",
             "node",
             "join",
@@ -778,7 +778,7 @@ def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
     with (report_dir / "worker.log").open("wb") as output:
         worker = subprocess.Popen(
             [
-                controller.cell,
+                controller.capsid,
                 "worker",
                 "--state-dir",
                 execution,
@@ -801,7 +801,7 @@ def serve_proxy(controller, root, report_dir, public):
     controller.command("cluster", "token", "--role", "proxy", "--output", grant)
     subprocess.run(
         [
-            controller.cell,
+            controller.capsid,
             "--json",
             "proxy",
             "join",
@@ -818,7 +818,7 @@ def serve_proxy(controller, root, report_dir, public):
     with (report_dir / "proxy.log").open("wb") as output:
         return subprocess.Popen(
             [
-                controller.cell,
+                controller.capsid,
                 "proxy",
                 "serve",
                 "--state-dir",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run instances in Docker containers through the Cell CLI and daemon.
+"""Run instances in Docker containers through the Capsid CLI and daemon.
 
 With `--isolation gvisor`, every instance runs under the daemon's gVisor
 runtime, which must pass its startup probe.
@@ -29,14 +29,14 @@ GPU_IMAGE = "docker.io/library/debian:13-slim"
 
 
 def containers():
-    """Names of Cell containers on this Docker host."""
+    """Names of Capsid containers on this Docker host."""
     output = subprocess.run(
         [
             "docker",
             "ps",
             "--all",
             "--filter",
-            "label=cell.instance",
+            "label=capsid.instance",
             "--format",
             "{{.Names}}",
         ],
@@ -58,13 +58,13 @@ def volumes():
 
 
 def container_volumes(root):
-    """Volumes mounted by the containers of the Cell node at `root`.
+    """Volumes mounted by the containers of the Capsid node at `root`.
 
     Other software on the Docker host may create volumes at any time, so the
     leak check follows only these.
     """
     ids = subprocess.run(
-        ["docker", "ps", "--all", "--quiet", "--filter", f"label=cell.root={root}"],
+        ["docker", "ps", "--all", "--quiet", "--filter", f"label=capsid.root={root}"],
         capture_output=True,
         text=True,
         check=True,
@@ -103,7 +103,7 @@ def launch(session, *argv, expected=0, timeout=300, isolation="standard"):
 
 def running(name, session):
     """Whether the instance's container is running."""
-    container = f"cell-{session.inspect(name)['id']}"
+    container = f"capsid-{session.inspect(name)['id']}"
     output = subprocess.run(
         ["docker", "inspect", "--format", "{{.State.Running}}", container],
         capture_output=True,
@@ -119,7 +119,7 @@ def interactive(session, name, command):
     fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     process = subprocess.Popen(
         [
-            str(session.cell),
+            str(session.capsid),
             "--socket",
             str(session.socket_path),
             "exec",
@@ -172,7 +172,7 @@ def fetch(endpoint):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--capsid", type=Path, default=REPO / "target/debug/capsid")
     parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
@@ -183,7 +183,7 @@ def main():
     parser.add_argument(
         "--gvisor-runtime",
         default="runsc",
-        help="the Docker runtime for gVisor; runc checks only Cell's plumbing",
+        help="the Docker runtime for gVisor; runc checks only Capsid's plumbing",
     )
     parser.add_argument("--gvisor-gpu-runtime", default="runsc-nvidia")
     parser.add_argument(
@@ -197,12 +197,12 @@ def main():
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    base = Path(scratch.mkdtemp(prefix="cell-docker-", default_dir="/var/tmp"))
+    base = Path(scratch.mkdtemp(prefix="capsid-docker-", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
     key = base / "secret.key"
     session = CliSession(
-        args.cell,
+        args.capsid,
         root,
         args.report_dir,
         diagnostic_unjailed=True,
@@ -221,7 +221,7 @@ def main():
         ],
     )
     subprocess.run(
-        [session.cell, "secret", "keygen", "--output", key],
+        [session.capsid, "secret", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,
@@ -285,7 +285,7 @@ def main():
                 )
             waiter = subprocess.Popen(
                 [
-                    session.cell,
+                    session.capsid,
                     "--socket",
                     session.socket_path,
                     "run",
@@ -346,7 +346,7 @@ def main():
 
         stored = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "secret",

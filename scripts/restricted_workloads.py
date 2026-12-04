@@ -118,7 +118,7 @@ def run(
             "egress": egress,
             "published_ports": list(publish),
             "resources": {"vcpus": cpu, "memory_mib": 512, "writable_mib": 128},
-            "environment": {"CELL_FIXTURE_VERSION": version},
+            "environment": {"CAPSID_FIXTURE_VERSION": version},
         }
         if worker is not None:
             value["placement"] = {"mode": "cluster"}
@@ -188,9 +188,9 @@ def run(
     fetch = (
         "set -e; mkdir -p /state; "
         "/bin/busybox wget -Y on -O /state/page http://page.fixture.test/; "
-        '/bin/busybox wget -Y off -O /state/stream --post-data=fixture "$CELL_BROKER_URL/api/v1/stream"; '
+        '/bin/busybox wget -Y off -O /state/stream --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"; '
         "cat /state/page /state/stream > /state/result; "
-        'echo "$CELL_FIXTURE_VERSION" >> /state/result; '
+        'echo "$CAPSID_FIXTURE_VERSION" >> /state/result; '
     )
     try:
         original_route = command("egress", "inspect", "mock-api")["definition"]
@@ -224,7 +224,7 @@ def run(
 
         def first_ready():
             result = subprocess.run(
-                [session.cell, "--socket", session.socket_path, "logs", first["id"]],
+                [session.capsid, "--socket", session.socket_path, "logs", first["id"]],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -242,7 +242,7 @@ def run(
 
         rotated = subprocess.run(
             [
-                session.cell,
+                session.capsid,
                 "--socket",
                 session.socket_path,
                 "secret",
@@ -315,7 +315,7 @@ def run(
         service_program = fetch + (
             "touch /state/ready; while :; do "
             "if [ -e /state/stall-request ]; then rm /state/stall-request; "
-            'if /bin/busybox wget -Y off -O /state/stalled --post-data=fixture "$CELL_BROKER_URL/live/v1/stall"; '
+            'if /bin/busybox wget -Y off -O /state/stalled --post-data=fixture "$CAPSID_BROKER_URL/live/v1/stall"; '
             "then echo 0 > /state/stall-status; else echo $? > /state/stall-status; fi; "
             + probes
             + "fi; sleep 1; done"
