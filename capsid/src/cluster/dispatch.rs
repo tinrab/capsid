@@ -186,8 +186,8 @@ pub(crate) struct Caller {
 
 pub(crate) enum Call {
     Egress {
-        request: Box<egress_authority::AuthorityRequest>,
-        channel: egress_authority::Channel,
+        request: Box<capsid_egress_authority::AuthorityRequest>,
+        channel: capsid_egress_authority::Channel,
     },
     WorkspaceData(workspaces::WorkspaceDataRequest),
     PrivateServices(private_services::PrivateServiceRequest),
@@ -209,7 +209,7 @@ impl Call {
     pub(crate) fn termination(&self) -> Option<AttemptId> {
         match self {
             Self::Egress { request, .. } => match &request.action {
-                egress_authority::Action::Terminated { owner, .. } => Some(owner.attempt),
+                capsid_egress_authority::Action::Terminated { owner, .. } => Some(owner.attempt),
                 _ => None,
             },
             _ => None,

@@ -6,7 +6,8 @@ use capsid_model::{
 
 use super::*;
 use capsid_error::{self as error, retained_category};
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error::find::<PendingReason>(error).copied()

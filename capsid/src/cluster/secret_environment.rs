@@ -184,7 +184,7 @@ impl Source {
         let (command, membership) = tokio::task::spawn_blocking(move || {
             let command =
                 WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)?;
-            let membership = super::membership::load_membership(&root, Role::Worker)?;
+            let membership = capsid_membership::load_membership(&root, Role::Worker)?;
             Ok::<_, Error>((command, membership))
         })
         .await??;

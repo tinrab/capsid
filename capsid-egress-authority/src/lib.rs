@@ -28,7 +28,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use super::{Action, AuthorityRequest, Termination};
 use capsid_error::retained_category;
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
@@ -43,9 +42,58 @@ use capsid_model::{
 };
 
 use capsid_membership::load_membership;
-use crate::cluster::transport;
 use capsid_cluster_protocol::Route;
+use capsid_egress::grants::{self as wire, Scope};
+use capsid_model::{
+    AttemptId, InstanceId, ProcessIdentity, cluster::WorkerSession, time::BootId,
+    worker::CleanupState,
+};
+use serde::{Deserialize, Serialize};
 use capsid_error::{Error, Result};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRequest {
+    pub version: u32,
+    pub session: WorkerSession,
+    pub action: Action,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Termination {
+    pub instance: InstanceId,
+    pub attempt: AttemptId,
+    pub host_boot_id: BootId,
+    pub supervisor: Option<ProcessIdentity>,
+    pub cleanup: CleanupState,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Launch {
+        instance: InstanceId,
+        attempt: AttemptId,
+        command: NonZeroU64,
+    },
+    Account {
+        request: wire::Request,
+    },
+    Credential {
+        request: wire::CredentialRequest,
+    },
+    Terminated {
+        owner: Scope,
+        proof: Termination,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Grant,
+    Credential,
+}
 
 const SOCKET: &str = "egress.sock";
 
@@ -136,7 +184,7 @@ struct Job {
 }
 
 #[derive(Clone)]
-pub(crate) struct Source {
+pub struct Source {
     root: PathBuf,
     shared: Arc<Mutex<State>>,
     sender: mpsc::Sender<Job>,
@@ -147,11 +195,11 @@ fn unavailable() -> Error {
 }
 
 impl Source {
-    pub(crate) fn socket(&self) -> PathBuf {
+    pub fn socket(&self) -> PathBuf {
         self.root.join(SOCKET)
     }
 
-    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+    pub fn update(&self, session: Option<WorkerSession>) {
         {
             let mut state = capsid_host::lock(&self.shared);
             if state.session != session {
@@ -164,7 +212,7 @@ impl Source {
         }
     }
 
-    pub(crate) fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
+    pub fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
         let bytes = self.poll(Work::Launch {
             instance: instance.id,
             attempt: instance.attempt,
@@ -180,7 +228,7 @@ impl Source {
         Ok(handle)
     }
 
-    pub(crate) fn finish(&self, owner: Scope, proof: WorkerRecord) -> Result<()> {
+    pub fn finish(&self, owner: Scope, proof: WorkerRecord) -> Result<()> {
         if proof.instance != owner.instance
             || proof.attempt != owner.attempt
             || proof.cleanup != CleanupState::TerminationConfirmed
@@ -381,7 +429,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     }
 
     let path = request.uri().path().to_owned();
-    let bytes = Limited::new(request.into_body(), super::BODY_LIMIT)
+    let bytes = Limited::new(request.into_body(), capsid_cluster_protocol::EGRESS_BODY_LIMIT)
         .collect()
         .await
         .map_err(|_| unavailable())?
@@ -443,7 +491,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     Ok(response)
 }
 
-pub(crate) struct Authority {
+pub struct Authority {
     task: ServiceTask<Error>,
     source: Detached,
 }
@@ -458,7 +506,7 @@ impl Drop for Detached {
 }
 
 impl Authority {
-    pub(crate) fn start(root: PathBuf) -> Result<Self> {
+    pub fn start(root: PathBuf) -> Result<Self> {
         let path = root.join(SOCKET);
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
@@ -498,15 +546,15 @@ impl Authority {
         })
     }
 
-    pub(crate) fn source(&self) -> Source {
+    pub fn source(&self) -> Source {
         self.source.0.clone()
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         Ok(self.task.check()?)
     }
 
-    pub(crate) async fn shutdown(self) -> Result<()> {
+    pub async fn shutdown(self) -> Result<()> {
         self.source.0.update(None);
         self.task.shutdown().await
     }

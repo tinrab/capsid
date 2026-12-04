@@ -140,7 +140,7 @@ impl Service {
                 let upgraded =
                     capsid_host::with_deadline(PEER_UPGRADE_TIMEOUT, "peer upgrade", upgrade)
                         .await?
-                        .map_err(super::HttpError::from)?;
+                        .map_err(capsid_cluster_protocol::HttpError::from)?;
                 let mut local = TokioIo::new(upgraded);
                 net::copy(&mut local, &mut remote).await?;
                 Ok(())

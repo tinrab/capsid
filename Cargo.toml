@@ -14,6 +14,7 @@ members = [
     "capsid-cluster-protocol",
     "capsid-disk",
     "capsid-egress",
+    "capsid-egress-authority",
     "capsid-error",
     "capsid-fault",
     "capsid-files",
@@ -56,6 +57,7 @@ default-members = [
     "capsid-cluster-protocol",
     "capsid-disk",
     "capsid-egress",
+    "capsid-egress-authority",
     "capsid-error",
     "capsid-fault",
     "capsid-files",
@@ -92,6 +94,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-egress-authority = { path = "capsid-egress-authority" }
 capsid-membership = { path = "capsid-membership" }
 capsid-cluster-protocol = { path = "capsid-cluster-protocol" }
 capsid-preparation = { path = "capsid-preparation" }

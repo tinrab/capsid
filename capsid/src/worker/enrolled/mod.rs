@@ -36,7 +36,7 @@ const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone, Default)]
 pub(crate) struct Authority {
     pub secrets: Option<secret_environment::Source>,
-    pub egress: Option<egress_authority::Source>,
+    pub egress: Option<capsid_egress_authority::Source>,
 }
 
 struct Journal<'a> {

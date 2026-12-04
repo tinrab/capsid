@@ -179,9 +179,9 @@ async fn execute(
                     .map_err(|_| Error::denied("enrolled network authority denied"))?,
             ),
             channel: if route == Route::EgressCredential {
-                egress_authority::Channel::Credential
+                capsid_egress_authority::Channel::Credential
             } else {
-                egress_authority::Channel::Grant
+                capsid_egress_authority::Channel::Grant
             },
         },
         Route::Private => Call::PrivateServices(

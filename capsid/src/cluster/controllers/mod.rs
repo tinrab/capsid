@@ -130,7 +130,7 @@ pub async fn join_controller(
     address: SocketAddr,
     api: Option<SocketAddr>,
 ) -> Result<u64> {
-    let grant: super::Grant = private_read(enrollment_file)?;
+    let grant: capsid_cluster_protocol::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
     let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
     join_cluster(root, &grant, node, address, api).await
@@ -138,7 +138,7 @@ pub async fn join_controller(
 
 async fn join_cluster(
     root: &Path,
-    grant: &super::Grant,
+    grant: &capsid_cluster_protocol::Grant,
     node: NodeId,
     address: SocketAddr,
     api: Option<SocketAddr>,

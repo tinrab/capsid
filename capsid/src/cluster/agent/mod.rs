@@ -488,7 +488,7 @@ impl Agent {
 struct Services {
     worker: Enrolled,
     secrets: secret_environment::Source,
-    egress: egress_authority::Authority,
+    egress: capsid_egress_authority::Authority,
     workspace_gateway: workspace::gateway::Service,
     guest_gateway: guest::gateway::Service,
     delivery: Delivery,
@@ -508,7 +508,7 @@ impl Services {
         connectivity: Connectivity,
     ) -> Result<Self> {
         let secrets = secret_environment::Source::create(root.to_owned())?;
-        let egress = egress_authority::Authority::start(root.to_owned())?;
+        let egress = capsid_egress_authority::Authority::start(root.to_owned())?;
         let workspace_gateway = workspace::gateway::Service::start(
             root.to_owned(),
             mode,

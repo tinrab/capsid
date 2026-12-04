@@ -13,9 +13,8 @@ use super::dispatch::{Reply, Worker};
 use capsid_error::{Error, Result};
 
 
-mod worker;
 
-pub(crate) use worker::{Authority, Source};
+use capsid_egress_authority::{Action, AuthorityRequest, Channel, Termination};
 
 pub(crate) fn require(
     store: &ControllerStore,
@@ -33,50 +32,6 @@ pub(crate) fn require(
             Error::denied("selected worker does not support restricted network authority")
                 .with_source(error)
         })
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AuthorityRequest {
-    pub(crate) version: u32,
-    pub(crate) session: WorkerSession,
-    pub(crate) action: Action,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Termination {
-    pub(crate) instance: InstanceId,
-    pub(crate) attempt: AttemptId,
-    pub(crate) host_boot_id: BootId,
-    pub(crate) supervisor: Option<ProcessIdentity>,
-    pub(crate) cleanup: CleanupState,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Action {
-    Launch {
-        instance: InstanceId,
-        attempt: AttemptId,
-        command: NonZeroU64,
-    },
-    Account {
-        request: grants::Request,
-    },
-    Credential {
-        request: grants::CredentialRequest,
-    },
-    Terminated {
-        owner: Scope,
-        proof: Termination,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Channel {
-    Grant,
-    Credential,
 }
 
 // Every refusal reads the same, so a worker learns nothing about other scopes.

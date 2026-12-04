@@ -1,0 +1,44 @@
+[package]
+name = "capsid-egress-authority"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The egress authority client a Capsid worker's gateway uses: the requests it sends the controller for grants, accounting, and credentials."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+capsid-cluster-protocol.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-membership.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true
