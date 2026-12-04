@@ -1,11 +1,16 @@
 [package]
 name = "capsid-task"
+description = "The command line of Capsid's internal helper tasks, with which the binary re-executes itself."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The command line of Capsid's internal helper tasks: how a process re-executes itself as a supervisor, a preparer, or a network helper."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-task"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "subprocess"]
+categories = ["command-line-interface"]
+include.workspace = true
 
 [dependencies]
 capsid-model = { workspace = true, features = ["sql"] }

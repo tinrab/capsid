@@ -1,11 +1,16 @@
 [package]
 name = "capsid-recovery"
+description = "Checks a Capsid node's state after a restart and inventories what a lost worker left behind."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Checks a Capsid node's state directory after a restart and inventories what a lost worker left behind."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-recovery"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "recovery"]
+categories = ["filesystem"]
+include.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

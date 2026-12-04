@@ -1,5 +1,3 @@
-#![doc = include_str!("../README.md")]
-
 mod digest;
 mod error;
 pub mod json;

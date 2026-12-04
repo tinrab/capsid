@@ -1,11 +1,16 @@
 [package]
 name = "capsid-p2p"
+description = "Peer networking between Capsid hosts over libp2p, with relays for hosts behind firewalls."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Peer networking between Capsid hosts over libp2p, with relays for hosts behind firewalls."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-p2p"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "libp2p", "p2p", "relay", "networking"]
+categories = ["network-programming"]
+include.workspace = true
 
 [dependencies]
 libp2p = { workspace = true, features = [

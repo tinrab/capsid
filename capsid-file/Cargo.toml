@@ -1,11 +1,16 @@
 [package]
 name = "capsid-file"
+description = "Bounded file snapshots and descriptor-rooted publication behind capsid cp."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Bounded file snapshots and descriptor-rooted publication for `capsid cp`."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-file"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "copy", "filesystem", "snapshot"]
+categories = ["filesystem"]
+include.workspace = true
 
 [dependencies]
 capsid-protocol.workspace = true

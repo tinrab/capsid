@@ -1,11 +1,16 @@
 [package]
 name = "capsid-cluster-protocol"
+description = "The wire protocol between Capsid nodes: the route table, requests, enrollment, and session messages."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The wire protocol between Capsid nodes: the cluster route table, the request client, enrollment and session messages, and their limits."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-cluster-protocol"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "protocol", "cluster", "rpc"]
+categories = ["network-programming"]
+include.workspace = true
 
 [dependencies]
 capsid-placement.workspace = true

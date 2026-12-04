@@ -1,11 +1,16 @@
 [package]
 name = "capsid-artifact"
+description = "The content-addressed artifact cache of a Capsid host, and the prepared images stored in it."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's content-addressed artifact cache and the prepared images stored in it."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-artifact"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "cache", "content-addressed", "artifact"]
+categories = ["caching", "filesystem"]
+include.workspace = true
 
 [features]
 testing = []

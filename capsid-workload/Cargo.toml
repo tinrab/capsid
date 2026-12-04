@@ -1,11 +1,16 @@
 [package]
 name = "capsid-workload"
+description = "Capsid workloads and sandbox pools: revisions, rolling updates, autoscaling, and service publication."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid workloads and sandbox pools: definitions, revisions, rolling updates, autoscaling, and service publication."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-workload"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "workload", "autoscaling", "deployment"]
+categories = ["virtualization"]
+include.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

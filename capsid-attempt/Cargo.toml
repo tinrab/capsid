@@ -1,11 +1,16 @@
 [package]
 name = "capsid-attempt"
+description = "The records of one Capsid instance attempt that the worker and the VM supervisor share."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The records that describe one Capsid instance attempt: its launch configuration, network options, private network context, and status."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-attempt"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "supervisor", "microvm"]
+categories = ["virtualization"]
+include = ["src/**", "rules/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]
 capsid-egress.workspace = true

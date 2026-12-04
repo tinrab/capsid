@@ -1,11 +1,16 @@
 [package]
 name = "capsid-model"
+description = "The types Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, API messages, and their validation."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "IDs, instance specs, error categories, and validation shared by the Capsid CLI, daemon, and manifests."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-model"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "model", "validation", "api"]
+categories = ["data-structures"]
+include.workspace = true
 
 [features]
 sql = ["dep:rusqlite", "capsid-protocol/sql"]

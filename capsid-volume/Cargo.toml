@@ -1,11 +1,16 @@
 [package]
 name = "capsid-volume"
+description = "Named volumes for Capsid: provisioning, backups, and moves between hosts."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's named volumes: provisioning their disks, backing them up, and moving them between hosts."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-volume"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "volume", "backup", "storage"]
+categories = ["filesystem"]
+include.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

@@ -1,11 +1,16 @@
 [package]
 name = "capsid-worker-journal"
+description = "A Capsid worker's journal: its membership, the attempts it runs and their history, and deliveries from controllers."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "A Capsid worker's journal: its cluster membership, the attempts it runs and their history, deliveries from controllers, and management helpers."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-worker-journal"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "worker", "journal", "sqlite"]
+categories = ["database"]
+include.workspace = true
 
 [dependencies]
 capsid-database.workspace = true

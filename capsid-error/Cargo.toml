@@ -1,11 +1,16 @@
 [package]
 name = "capsid-error"
+description = "The error type of the Capsid host crates, with its categories and conversions."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The error type shared by the Capsid host crates, with its categories and conversions."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-error"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "error"]
+categories = ["rust-patterns"]
+include.workspace = true
 
 [dependencies]
 capsid-database.workspace = true

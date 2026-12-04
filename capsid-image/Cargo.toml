@@ -1,11 +1,16 @@
 [package]
 name = "capsid-image"
+description = "OCI image selection and validation, shared by the Capsid host and its image builder."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "OCI image selection and validation shared by the host and the builder."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-image"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "oci", "image", "container"]
+categories = ["encoding"]
+include.workspace = true
 
 [dependencies]
 capsid-protocol.workspace = true

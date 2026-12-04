@@ -212,6 +212,11 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
+# List the crates whose version crates.io does not have; --publish publishes them.
+[positional-arguments]
+publish *args:
+    {{ python }} scripts/publish.py "$@"
+
 # Build the root-capable test VM (NixOS with nested KVM, Docker, and gVisor).
 vm-build:
     nix build .#nixosConfigurations.capsid-test.config.system.build.vm -o .artifacts/vm/result

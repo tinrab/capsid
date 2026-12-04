@@ -1,11 +1,16 @@
 [package]
 name = "capsid-controller"
+description = "The request framework of Capsid's control actor, without domain logic."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The control actor's request framework: the core it owns, the context it lends to requests, and the channel that queues them."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-controller"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "actor", "controller"]
+categories = ["concurrency"]
+include.workspace = true
 
 [features]
 testing = ["capsid-runtime/testing", "capsid-worker/testing"]

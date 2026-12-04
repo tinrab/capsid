@@ -65,3 +65,12 @@ changes, update the pinned sources and checksums, record binding/schema
 disagreements, regenerate the models and field audits, and add regressions.
 Run the feature matrix, workspace source checks, and local registry smoke tests.
 No automatic upstream Rust-crate update is required.
+
+## Regenerating
+
+```sh
+uv run --no-project --python 3.13 python capsid-oci-spec/tools/generate_models.py
+uv run --no-project --python 3.13 python capsid-oci-spec/tools/check.py --offline
+```
+
+`generate_models.py --check` reports drift without writing files, and `check.py` runs the tests under every feature combination.

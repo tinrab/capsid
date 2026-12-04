@@ -1,11 +1,16 @@
 [package]
 name = "capsid-daemon"
+description = "The Capsid host service: the daemon, the control actor's periodic work, helper processes, and doctor checks."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The wiring of the Capsid host service: the control actor's periodic work, the daemon, helper processes, internal tasks, and doctor checks."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-daemon"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "daemon", "firecracker", "microvm"]
+categories = ["virtualization"]
+include.workspace = true
 
 [features]
 fault-injection = [

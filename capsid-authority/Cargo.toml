@@ -1,11 +1,16 @@
 [package]
 name = "capsid-authority"
+description = "The Capsid controller's SQLite database, replicated between controllers over Raft."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The controller's replicated SQLite authority: the database every controller shares through Raft, its leadership, joins, and commit notifications."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-authority"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "raft", "sqlite", "replication", "consensus"]
+categories = ["database"]
+include.workspace = true
 
 [features]
 testing = []

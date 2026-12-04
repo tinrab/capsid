@@ -1,11 +1,16 @@
 [package]
 name = "capsid-fault"
+description = "Fault-injection points for Capsid's acceptance suites."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Fault-injection points for Capsid's acceptance suites, compiled out unless the fault-injection feature is on."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-fault"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "fault-injection", "testing"]
+categories = ["development-tools::testing"]
+include.workspace = true
 
 [features]
 fault-injection = []

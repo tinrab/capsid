@@ -1,11 +1,16 @@
 [package]
 name = "capsid-transfer"
+description = "Extent staging for moving Capsid disk images between hosts, and the checkpoint transfers built on it."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's extent staging for moving disk images between hosts, and the checkpoint transfers built on it."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-transfer"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "transfer", "disk-image"]
+categories = ["network-programming"]
+include.workspace = true
 
 [dependencies]
 capsid-checkpoint.workspace = true

@@ -1,11 +1,16 @@
 [package]
 name = "capsid-guest"
+description = "Support code that the Capsid guest programs share."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Support shared by the Capsid guest programs: boot configuration, host channels, accept loops, atomic files, and the guest error type."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-guest"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "guest", "vsock", "microvm"]
+categories = ["virtualization", "os::linux-apis"]
+include.workspace = true
 
 [dependencies]
 capsid-file.workspace = true

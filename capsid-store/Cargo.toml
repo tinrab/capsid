@@ -1,11 +1,16 @@
 [package]
 name = "capsid-store"
+description = "The Capsid controller's records over its replicated authority, with request receipts and the recovery database."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The Capsid controller store: the controller's records over the replicated authority, request receipts, and the recovery database."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-store"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "controller", "sqlite", "store"]
+categories = ["database"]
+include.workspace = true
 
 [features]
 testing = ["capsid-authority/testing", "capsid-database/testing"]

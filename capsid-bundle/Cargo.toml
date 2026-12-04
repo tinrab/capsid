@@ -1,11 +1,16 @@
 [package]
 name = "capsid-bundle"
+description = "Content-addressed code bundles that Capsid stages into guests before launch."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's code bundles: content-addressed archives of application files staged into guests before launch."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-bundle"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "bundle", "content-addressed"]
+categories = ["filesystem"]
+include.workspace = true
 
 [dependencies]
 capsid-error.workspace = true

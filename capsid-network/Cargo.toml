@@ -1,11 +1,16 @@
 [package]
 name = "capsid-network"
+description = "Guest networking for Capsid on Linux: network namespaces, uplinks, and nftables egress and protection rules."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's guest networking on a Linux host: network namespaces, uplinks, nftables egress and protection rules, and their leases."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-network"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "netns", "nftables", "networking", "linux"]
+categories = ["network-programming", "os::linux-apis"]
+include = ["src/**", "rules/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]
 capsid-attempt.workspace = true

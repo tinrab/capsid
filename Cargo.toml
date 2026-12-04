@@ -127,6 +127,7 @@ edition = "2024"
 rust-version = "1.98"
 repository = "https://github.com/tinrab/capsid"
 license = "Apache-2.0"
+include = ["src/**", "/Cargo.toml", "/README.md"]
 
 [workspace.dependencies]
 capsid-authority = { version = "0.1.0-alpha.1", path = "capsid-authority" }

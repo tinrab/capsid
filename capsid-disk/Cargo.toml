@@ -1,11 +1,16 @@
 [package]
 name = "capsid-disk"
+description = "Instance and volume disks for Capsid: claims, leases, backing files, and the ext4 formatter."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's instance and volume disks: claims, leases, backing files, and the ext4 formatter."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-disk"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "disk", "ext4", "microvm"]
+categories = ["filesystem", "virtualization"]
+include.workspace = true
 
 [dependencies]
 capsid-attempt.workspace = true

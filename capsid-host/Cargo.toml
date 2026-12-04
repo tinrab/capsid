@@ -1,11 +1,16 @@
 [package]
 name = "capsid-host"
+description = "Host primitives that the Capsid crates share: files, the state layout, processes, deadlines, and stream relays."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Host primitives shared by the Capsid crates: durable files, the state layout, processes, deadlines, diagnostics, and stream relays."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-host"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "linux", "systemd", "files"]
+categories = ["os::linux-apis"]
+include.workspace = true
 
 [features]
 testing = []

@@ -1,11 +1,16 @@
 [package]
 name = "capsid-raft"
+description = "A replicated command log on openraft and SQLite, for Capsid controllers."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "A replicated command log for Capsid controllers, on openraft and SQLite."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-raft"
 license.workspace = true
+readme = "README.md"
+keywords = ["raft", "openraft", "sqlite", "consensus", "replication"]
+categories = ["database"]
+include.workspace = true
 
 [dependencies]
 capsid-protocol.workspace = true

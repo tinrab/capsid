@@ -1,11 +1,16 @@
 [package]
 name = "capsid-placement"
+description = "Placement for Capsid: node capacity, memory and disk reservations, and the choice of a worker."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's placement: node capacity reports, the memory and disk reservations of instances and helpers, and the choice of a worker for an instance."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-placement"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "placement", "scheduling"]
+categories = ["algorithms"]
+include.workspace = true
 
 [dependencies]
 capsid-egress.workspace = true

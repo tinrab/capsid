@@ -1,11 +1,16 @@
 [package]
 name = "capsid-publication"
+description = "Published ports for Capsid: the host listeners and the HTTP and TCP forwarders into guests."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's published ports: the host listeners and the HTTP and TCP forwarders that carry connections into guests."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-publication"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "port-forwarding", "proxy", "tcp", "http"]
+categories = ["network-programming"]
+include.workspace = true
 
 [dependencies]
 capsid-attempt.workspace = true

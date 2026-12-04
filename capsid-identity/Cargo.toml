@@ -1,11 +1,16 @@
 [package]
 name = "capsid-identity"
+description = "Cluster identity for Capsid: the certificate authority, member certificates, scoped grants, and TLS configurations."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Cluster identity for Capsid: the certificate authority, member certificates, scoped grants, and the identity records nodes keep."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-identity"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "tls", "x509", "certificate", "spiffe"]
+categories = ["cryptography", "authentication"]
+include.workspace = true
 
 [features]
 sql = ["dep:rusqlite"]

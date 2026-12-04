@@ -1,11 +1,16 @@
 [package]
 name = "capsid-registry"
+description = "A read-only OCI registry client for Capsid, anonymous or with credentials."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Read-only OCI registry pulls, anonymous or with credentials."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-registry"
 license.workspace = true
+readme = "README.md"
+keywords = ["oci", "registry", "docker", "container", "image"]
+categories = ["web-programming::http-client"]
+include.workspace = true
 
 [dependencies]
 capsid-image.workspace = true

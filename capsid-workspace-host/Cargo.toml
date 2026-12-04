@@ -1,11 +1,16 @@
 [package]
 name = "capsid-workspace-host"
+description = "The host side of Capsid's shared workspaces: storage, mounts, data streams, and their gateway."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The host side of Capsid's shared workspaces: their storage, mounts, data streams, and the gateway that guests reach them through."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-workspace-host"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "workspace", "sftp", "storage"]
+categories = ["filesystem"]
+include.workspace = true
 
 [dependencies]
 capsid-placement.workspace = true

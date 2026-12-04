@@ -1,11 +1,16 @@
 [package]
 name = "capsid-membership"
+description = "A Capsid node's membership in a cluster: enrollment, certificate renewal and recovery, and the libp2p runtime."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid node membership: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime a member runs."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-membership"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "cluster", "enrollment", "libp2p"]
+categories = ["network-programming"]
+include.workspace = true
 
 [features]
 testing = []

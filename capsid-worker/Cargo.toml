@@ -1,11 +1,16 @@
 [package]
 name = "capsid-worker"
+description = "A Capsid worker: admission against host capacity, launch through VM supervisors, reconciliation, and file management."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "A Capsid worker: admission of instances against the host's capacity, their launch through VM supervisors, reconciliation, and file management helpers."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-worker"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "worker", "microvm", "scheduler"]
+categories = ["virtualization"]
+include.workspace = true
 
 [features]
 testing = ["capsid-runtime/testing"]

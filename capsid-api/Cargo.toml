@@ -1,11 +1,16 @@
 [package]
 name = "capsid-api"
+description = "The Capsid daemon's HTTP API, on its Unix socket and its TLS network listener."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's HTTP API: the routes on the daemon's Unix socket and the TLS network listener, with API tokens, roles, and request authentication."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-api"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "api", "http", "axum"]
+categories = ["web-programming::http-server"]
+include.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

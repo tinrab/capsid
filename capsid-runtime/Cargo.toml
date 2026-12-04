@@ -1,11 +1,16 @@
 [package]
 name = "capsid-runtime"
+description = "Instance runtimes for Capsid: Firecracker microVMs, and Docker containers under runc or gVisor."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Instance runtimes for Capsid: Firecracker command building and snapshots, the Docker engine, guest channels, and boot artifacts."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-runtime"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "firecracker", "docker", "gvisor", "microvm"]
+categories = ["virtualization"]
+include.workspace = true
 
 [features]
 testing = []

@@ -1,11 +1,16 @@
 [package]
 name = "capsid-template"
+description = "Instance templates for Capsid: capturing disks as templates, copying them, and moving them between hosts."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's instance templates: capturing an instance's disks as a template, copying them, and moving them between hosts."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-template"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "template", "disk", "microvm"]
+categories = ["virtualization"]
+include.workspace = true
 
 [dependencies]
 capsid-placement.workspace = true

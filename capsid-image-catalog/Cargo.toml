@@ -1,11 +1,16 @@
 [package]
 name = "capsid-image-catalog"
+description = "Capsid's image databases: prepared images, their names, and the journals of pulls and prunes."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's image databases: the catalog of prepared images and their names, and the journals of registry pulls and cache prunes."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-image-catalog"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "oci", "image", "catalog", "sqlite"]
+categories = ["database"]
+include.workspace = true
 
 [dependencies]
 capsid-database.workspace = true

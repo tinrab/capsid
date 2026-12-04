@@ -1,11 +1,16 @@
 [package]
 name = "capsid-proxy"
+description = "Capsid's service proxies: the routes a controller assigns, the proxy and relay runtimes, and connections to guest ports."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's service proxies: the routes a controller assigns to proxies, the proxy and relay processes, the service ingress credentials, and connections to a guest port on a worker."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-proxy"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "proxy", "ingress", "load-balancer"]
+categories = ["network-programming", "web-programming::http-server"]
+include.workspace = true
 
 [dependencies]
 capsid-worker-journal.workspace = true

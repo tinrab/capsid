@@ -1,11 +1,16 @@
 [package]
 name = "capsid-oci-spec"
+description = "OCI image and distribution data models, with validation."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Capsid-owned OCI image and distribution data models"
+documentation = "https://docs.rs/capsid-oci-spec"
 license = "Apache-2.0"
+readme = "README.md"
+keywords = ["oci", "container", "image", "distribution", "spec"]
+categories = ["encoding", "data-structures"]
+include = ["src/**", "/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/PROVENANCE.md"]
 
 [features]
 default = ["image", "distribution"]

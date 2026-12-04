@@ -1,11 +1,16 @@
 [package]
 name = "capsid-client"
+description = "The HTTP client for the Capsid daemon API, over its Unix socket, HTTPS, or SSH."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The HTTP client for the Capsid daemon API over its Unix socket or SSH."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-client"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "client", "http", "ssh"]
+categories = ["web-programming::http-client"]
+include.workspace = true
 
 [dependencies]
 capsid-file.workspace = true

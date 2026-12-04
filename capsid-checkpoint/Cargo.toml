@@ -1,11 +1,16 @@
 [package]
 name = "capsid-checkpoint"
+description = "Capture and restore of Firecracker VM state for Capsid checkpoints."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's instance checkpoints: capturing and restoring Firecracker VM state, verifying checkpoint artifacts, and their storage quota."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-checkpoint"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "firecracker", "checkpoint", "snapshot", "microvm"]
+categories = ["virtualization"]
+include.workspace = true
 
 [dependencies]
 capsid-artifact.workspace = true

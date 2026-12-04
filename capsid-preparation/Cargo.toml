@@ -1,11 +1,16 @@
 [package]
 name = "capsid-preparation"
+description = "Capsid's image pipeline: registry pulls, the builder VM that turns layers into disks, and cache pruning."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Capsid's image pipeline: registry pulls, the builder VM that turns pulled layers into disks, the prepared image catalog, and cache pruning."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-preparation"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "oci", "image", "builder", "microvm"]
+categories = ["virtualization"]
+include.workspace = true
 
 [dependencies]
 capsid-image-catalog.workspace = true

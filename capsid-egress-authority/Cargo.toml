@@ -1,11 +1,16 @@
 [package]
 name = "capsid-egress-authority"
+description = "The egress authority each Capsid worker runs, which forwards its gateway's requests to the controller."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "The egress authority client a Capsid worker's gateway uses: the requests it sends the controller for grants, accounting, and credentials."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-egress-authority"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "egress", "authority"]
+categories = ["network-programming"]
+include.workspace = true
 
 [features]
 fault-injection = ["capsid-fault/fault-injection"]

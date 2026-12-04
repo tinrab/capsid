@@ -1,11 +1,16 @@
 [package]
 name = "capsid-protocol"
+description = "Versioned, size-bounded messages between the Capsid host and its guest agent."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "Versioned, size-bounded messages between the host and the guest agent."
 repository.workspace = true
+documentation = "https://docs.rs/capsid-protocol"
 license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "protocol", "vsock", "guest"]
+categories = ["encoding", "virtualization"]
+include.workspace = true
 
 [features]
 sql = ["dep:rusqlite"]
