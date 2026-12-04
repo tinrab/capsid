@@ -13,10 +13,8 @@ use capsid_store::NewInstance;
 use capsid_vmm::Drivers;
 
 use super::*;
-use crate::{
-    testing::{self, Result},
-    worker::{Enrolled, WorkerConfig},
-};
+use crate::{testing::{self, Result}, cluster::enrolled::Enrolled};
+use capsid_worker::WorkerConfig;
 
 fn drivers() -> Drivers {
     capsid_vmm::testing::drivers()

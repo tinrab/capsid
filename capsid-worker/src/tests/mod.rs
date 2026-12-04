@@ -1,7 +1,6 @@
 mod admission;
 mod reconcile;
 mod remote_history;
-mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
@@ -19,7 +18,7 @@ use capsid_store::{NewInstance, reservation::Reservations, testing::valid_name};
 
 use capsid_host::host_memory;
 use super::{admission::reserved_memory_mib, *};
-use crate::{cluster, recovery, testing::Result};
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 

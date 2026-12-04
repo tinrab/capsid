@@ -1,0 +1,64 @@
+[package]
+name = "capsid-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A Capsid worker: admission of instances against the host's capacity, their launch through VM supervisors, reconciliation, and file management helpers."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+testing = ["capsid-vmm/testing"]
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attempt.workspace = true
+capsid-bundle.workspace = true
+capsid-checkpoint.workspace = true
+capsid-disk.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-files.workspace = true
+capsid-host.workspace = true
+capsid-membership.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-network.workspace = true
+capsid-p2p.workspace = true
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-supervisor.workspace = true
+capsid-task.workspace = true
+capsid-template.workspace = true
+capsid-transfer.workspace = true
+capsid-vmm.workspace = true
+capsid-volume.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-membership = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-vmm = { workspace = true, features = ["testing"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+
+[lints]
+workspace = true

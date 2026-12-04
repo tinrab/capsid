@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-worker.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-attachment.workspace = true
 capsid-egress-authority.workspace = true
@@ -91,6 +92,7 @@ capsid-host = { workspace = true, features = ["testing"] }
 capsid-relay.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-vmm = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

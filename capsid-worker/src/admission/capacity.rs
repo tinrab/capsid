@@ -9,7 +9,7 @@ use capsid_model::{
 use capsid_store::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use rustix::fs::MetadataExt;
 
-use crate::{cluster, worker::{self, Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}}};
+use crate::{Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}};
 use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
 use capsid_network::protection;
 use capsid_fault as fault;
@@ -26,11 +26,11 @@ impl AcquisitionAdmission for Worker {
 }
 
 impl Worker {
-    pub(crate) fn admission_mut(&mut self) -> &mut Admission {
+    pub fn admission_mut(&mut self) -> &mut Admission {
         &mut self.admission
     }
 
-    pub(crate) fn auxiliary(&self) -> Option<Reservations> {
+    pub fn auxiliary(&self) -> Option<Reservations> {
         Some(
             self.admission.auxiliary?
                 + self.admission.volumes?
@@ -49,7 +49,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn reserve_peer_network(
+    pub fn reserve_peer_network(
         &mut self,
         reservation: Option<capsid_p2p::MemoryReservation>,
     ) -> Result<()> {
@@ -74,7 +74,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn configure_peer_profile(
+    pub fn configure_peer_profile(
         &mut self,
         config: &capsid_p2p::Config,
         all: &[Instance],
@@ -103,7 +103,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
+    pub fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
         let Some(auxiliary) = self.auxiliary() else {
             return Ok(Some(PendingReason::ReservationsUnavailable));
         };
@@ -135,12 +135,12 @@ impl Worker {
         )
     }
 
-    pub(crate) fn admit_replacement(
+    pub fn admit_replacement(
         &self,
         footprint: Footprint<'_>,
         all: &[Instance],
     ) -> Result<()> {
-        worker::admit_metadata(&self.root)?;
+        crate::admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
@@ -150,7 +150,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn admit_publication(&self, all: &[Instance], additional_mib: u64) -> Result<()> {
+    pub fn admit_publication(&self, all: &[Instance], additional_mib: u64) -> Result<()> {
         self.admit_capacity(
             reservation::PUBLISHER_MEMORY_MIB + additional_mib,
             self.reservations(all, None)?,
@@ -158,7 +158,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
+    pub fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
         if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id || record.attempt != instance.attempt {
                 return Err(Error::internal(
@@ -187,7 +187,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
+    pub fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
         if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id
                 || record.attempt != instance.attempt
@@ -214,7 +214,7 @@ impl Worker {
             .map_err(Error::from)
     }
 
-    pub(crate) fn reservations(
+    pub fn reservations(
         &self,
         instances: &[Instance],
         exclude: Option<InstanceId>,
@@ -256,7 +256,7 @@ impl Worker {
         Ok(resources)
     }
 
-    pub(crate) fn reserve_upload(
+    pub fn reserve_upload(
         &mut self,
         bytes: u64,
         all: &[Instance],
@@ -280,7 +280,7 @@ impl Worker {
         self.admission.uploads.claim(bytes, reserved)
     }
 
-    pub(crate) fn reserved_cpus(
+    pub fn reserved_cpus(
         &self,
         all: &[Instance],
         exclude: Option<InstanceId>,
@@ -304,7 +304,7 @@ impl Worker {
         Ok(cpus)
     }
 
-    pub(crate) fn admit_cpus(
+    pub fn admit_cpus(
         &self,
         resources: &Resources,
         all: &[Instance],
@@ -319,7 +319,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn admit_gpus(
+    pub fn admit_gpus(
         &self,
         resources: &Resources,
         all: &[Instance],
@@ -345,7 +345,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn admit(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
+    pub fn admit(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_gpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
@@ -360,7 +360,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn admit_management(
+    pub fn admit_management(
         &self,
         spec: &InstanceSpec,
         all: &[Instance],
@@ -369,7 +369,7 @@ impl Worker {
         self.admit_resources(spec, self.reservations(all, None)?, temporary_mib)
     }
 
-    pub(crate) fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
+    pub fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
         Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
             record.instance == instance.id
                 && record.attempt == instance.attempt
@@ -377,7 +377,7 @@ impl Worker {
         }))
     }
 
-    pub(crate) fn restart_ready(&self, instance: &Instance) -> Result<bool> {
+    pub fn restart_ready(&self, instance: &Instance) -> Result<bool> {
         if !self.instance_terminated(instance)? {
             return Ok(false);
         }
@@ -422,8 +422,8 @@ impl Worker {
         Ok(true)
     }
 
-    pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
-        worker::admit_metadata(&self.root)?;
+    pub fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
+        crate::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(
@@ -437,7 +437,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn admit_resources(
+    pub fn admit_resources(
         &self,
         spec: &InstanceSpec,
         reserved: Reservations,
@@ -446,7 +446,7 @@ impl Worker {
         self.admit_capacity(reserved_memory_mib(spec)?, reserved, disk_mib)
     }
 
-    pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
+    pub fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
             reservation::VOLUME_PROVISIONING_MEMORY_MIB,
             self.reservations(all, None)?,
@@ -454,7 +454,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn admit_capacity(
+    pub fn admit_capacity(
         &self,
         needed: u64,
         reserved: Reservations,

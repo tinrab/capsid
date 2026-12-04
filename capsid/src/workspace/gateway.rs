@@ -27,28 +27,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use capsid_attachment::workspace::Source;
+use capsid_worker::InstanceFeed;
 use capsid_error::{Error, Result};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
 const MAX_LISTENERS: usize = 128;
 
-#[derive(Clone)]
-pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
-
-impl Handle {
-    pub(crate) fn update(&self, instances: &[Instance], node: NodeId) {
-        let selected: Vec<_> = instances
-            .iter()
-            .filter(|value| {
-                value.desired == DesiredState::Running
-                    && value.worker.is_none_or(|owner| owner == node)
-            })
-            .cloned()
-            .collect();
-        self.0.send_replace(selected);
-    }
-}
 
 pub(crate) type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
@@ -62,7 +47,7 @@ pub(crate) enum Endpoint {
 }
 
 pub(crate) struct Service {
-    handle: Handle,
+    handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
@@ -97,14 +82,14 @@ impl Service {
             .run(updates),
         );
         Self {
-            handle: Handle(instances),
+            handle: InstanceFeed::new(instances),
             session,
             stop,
             task,
         }
     }
 
-    pub(crate) fn handle(&self) -> Handle {
+    pub(crate) fn handle(&self) -> InstanceFeed {
         self.handle.clone()
     }
 

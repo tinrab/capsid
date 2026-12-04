@@ -14,9 +14,9 @@ use capsid_attempt::{ProcessState, Snapshot};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
+pub const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
-pub(crate) fn admit_metadata(root: &Path) -> Result<()> {
+pub fn admit_metadata(root: &Path) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
         let space = rustix::fs::statvfs(path.as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
@@ -29,7 +29,7 @@ pub(crate) fn admit_metadata(root: &Path) -> Result<()> {
 }
 
 impl Worker {
-    pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> Result<()> {
+    pub fn collect_history(&mut self, store: &mut ControllerStore) -> Result<()> {
         // Finish a crash between the controller commit and journal deletion.
         for record in self.journal.list()? {
             if record.cleanup == CleanupState::ResourcesRemoved
@@ -64,7 +64,7 @@ impl Worker {
         self.journal.forget_removed(attempt.id).map_err(Error::from)
     }
 
-    pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> Result<()> {
+    pub fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> Result<()> {
         for attempt in intents.list_execution_collections(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
             match self
@@ -145,7 +145,9 @@ mod tests {
 
     use super::*;
     use capsid_supervisor as supervisor;
-    use crate::{testing::Result, worker::WorkerConfig};
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::WorkerConfig;
 
     #[test]
     fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()

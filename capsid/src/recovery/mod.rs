@@ -26,7 +26,8 @@ use capsid_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use crate::{cluster::proxy::routes, management};
+use crate::cluster::proxy::routes;
+use capsid_worker::management;
 use capsid_preparation::{self as preparation, Preparation};
 use capsid_volume as volume;
 use capsid_publication as publication;
@@ -452,3 +453,6 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod worker_retention;

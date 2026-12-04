@@ -195,7 +195,7 @@ impl Source {
             command,
         };
         let bytes = Zeroizing::new(
-            super::transport::request_bytes(
+            capsid_cluster_protocol::request_bytes(
                 &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),

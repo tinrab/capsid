@@ -27,7 +27,8 @@ use super::{
 };
 use capsid_error::{self as error, Error};
 use capsid_artifact::image::PreparedImage;
-use crate::{testing::Result, worker::{Enrolled, WorkerConfig}};
+use crate::{testing::Result, cluster::enrolled::Enrolled};
+use capsid_worker::WorkerConfig;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 struct Owned {

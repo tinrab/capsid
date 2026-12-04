@@ -8,7 +8,7 @@ use capsid_vmm::ManagementRuntime;
 use capsid_error::{Error, Result};
 use capsid_artifact::{image::{self, PreparedImage}, ArtifactCache, ManifestSpec, WriterKind};
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     pub image: Option<ContentDigest>,
     pub temporary_bytes: u64,
     pin: Option<(ArtifactCache, TransferId)>,
@@ -30,7 +30,7 @@ impl Drop for Prepared {
     }
 }
 
-pub(crate) fn prepare(
+pub fn prepare(
     root: &Path,
     original: &ContentDigest,
     runtime: Option<ManagementRuntime>,

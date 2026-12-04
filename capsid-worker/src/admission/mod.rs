@@ -16,7 +16,7 @@ use capsid_error::{Error, Result};
 use capsid_network as netns;
 
 // What the worker holds back from new admissions besides the instances it already runs.
-pub(crate) struct Admission {
+pub struct Admission {
     pub auxiliary: Option<Reservations>,
     pub volumes: Option<Reservations>,
     pub publication_memory_mib: u64,
@@ -39,19 +39,19 @@ impl Default for Admission {
 }
 
 #[derive(Default)]
-pub(crate) struct UploadBudget {
+pub struct UploadBudget {
     pending: Arc<AtomicU64>,
 }
 
 impl UploadBudget {
-    pub(crate) fn reservations(&self) -> Reservations {
+    pub fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: 0,
             disk_bytes: self.pending.load(Ordering::Acquire),
         }
     }
 
-    pub(crate) fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
+    pub fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
         let mut current = self.pending.load(Ordering::Acquire);
         loop {
             let updated = current
@@ -75,14 +75,14 @@ impl UploadBudget {
     }
 }
 
-pub(crate) struct UploadAllocation {
+pub struct UploadAllocation {
     pending: Arc<AtomicU64>,
     bytes: u64,
     reserved: u64,
 }
 
 impl UploadAllocation {
-    pub(crate) fn preallocate(self, file: &File) -> Result<()> {
+    pub fn preallocate(self, file: &File) -> Result<()> {
         rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, self.bytes)?;
         file.sync_all()?;
         let metadata = file.metadata()?;
@@ -103,21 +103,22 @@ impl Drop for UploadAllocation {
     }
 }
 
-pub(crate) fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
+pub fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
     Ok(footprint.memory_mib(
         footprint.supervisor_memory_mib(),
         netns::Budget::load()?.memory_mib(),
     ))
 }
 
-pub(crate) fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
+pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
     footprint_memory_mib(&Footprint::from(spec))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result {

@@ -3,6 +3,7 @@ pub(crate) mod attachments;
 mod backend;
 pub(crate) mod controllers;
 mod delivery;
+pub(crate) mod enrolled;
 mod dispatch;
 pub(crate) mod egress_authority;
 pub(crate) mod guest_calls;

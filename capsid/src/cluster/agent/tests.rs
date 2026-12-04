@@ -162,7 +162,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         sequence: NonZeroU64::new(2).ok_or("zero")?,
         report,
     };
-    let error = transport::request::<Ack>(
+    let error = capsid_cluster_protocol::request::<Ack>(
         &worker,
         &after.cluster,
         Some(after.credentials()),
@@ -197,7 +197,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         &worker.renewal_pending(),
         &serde_json::json!({"request":request,"key":key.key}),
     )?;
-    let accepted: Certificate = transport::request(
+    let accepted: Certificate = capsid_cluster_protocol::request(
         &worker,
         &before.cluster,
         Some(before.credentials()),

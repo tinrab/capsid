@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{cluster::guest_calls, workspace::storage};
+use capsid_worker::InstanceFeed;
 use capsid_error::{Error, Result};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
@@ -52,22 +53,6 @@ const MAX_LISTENERS: usize = 256;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
-#[derive(Clone)]
-pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
-
-impl Handle {
-    pub(crate) fn update(&self, instances: &[Instance], node: NodeId) {
-        let selected = instances
-            .iter()
-            .filter(|instance| {
-                instance.desired == DesiredState::Running
-                    && instance.worker.is_none_or(|owner| owner == node)
-            })
-            .cloned()
-            .collect();
-        self.0.send_replace(selected);
-    }
-}
 
 #[derive(Clone)]
 pub(crate) enum Endpoint {
@@ -77,7 +62,7 @@ pub(crate) enum Endpoint {
 }
 
 pub(crate) struct Service {
-    handle: Handle,
+    handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
     task: JoinHandle<()>,
@@ -182,14 +167,14 @@ impl Service {
             }
         });
         Self {
-            handle: Handle(instances),
+            handle: InstanceFeed::new(instances),
             session,
             stop,
             task,
         }
     }
 
-    pub(crate) fn handle(&self) -> Handle {
+    pub(crate) fn handle(&self) -> InstanceFeed {
         self.handle.clone()
     }
 

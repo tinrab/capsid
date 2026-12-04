@@ -1,11 +1,17 @@
-use super::*;
+use capsid_host::StateLayout;
+use capsid_model::{
+    InstanceSpec, ObservedState, OperationKind, RequestId, Resources, worker::CleanupState,
+};
+use capsid_store::{ControllerStore, NewInstance};
+
+use crate::{recovery, testing::Result};
 
 #[test]
 fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks() -> Result
 {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let mut worker = crate::testing::worker(&root)?;
+    let mut worker = capsid_worker::testing::worker(&root)?;
     let mut store =
         ControllerStore::open(&capsid_store::Authority::isolated(&root.controller_db())?)?;
     let spec: InstanceSpec = serde_json::from_value(

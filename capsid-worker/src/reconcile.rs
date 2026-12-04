@@ -19,7 +19,7 @@ use super::Worker;
 use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_network as netns;
 use capsid_template::transfer;
-use crate::worker::IntentStore;
+use crate::IntentStore;
 use capsid_transfer::checkpoint as checkpoints;
 use capsid_checkpoint::restore;
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
@@ -91,7 +91,7 @@ impl Worker {
         Ok(engine.collect_images(&self.root)?)
     }
 
-    pub(crate) fn reconcile_one(
+    pub fn reconcile_one(
         &mut self,
         instance: &Instance,
         all: &[Instance],
@@ -322,7 +322,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn adopt(
+    pub fn adopt(
         &mut self,
         instance: &Instance,
         directory: &AttemptDir,
@@ -617,7 +617,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn live(&self, snapshot: &Option<Snapshot>) -> Result<bool> {
+    pub fn live(&self, snapshot: &Option<Snapshot>) -> Result<bool> {
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
@@ -634,7 +634,7 @@ impl Worker {
         }
     }
 
-    pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
+    pub fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
         if self.mode != RuntimeMode::Jailed
             || matches!(snapshot.runtime, ProcessState::Exited { .. })
         {
@@ -677,7 +677,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub(crate) fn finish_egress(
+    pub fn finish_egress(
         &self,
         instance: &Instance,
         store: &mut impl IntentStore,
@@ -695,7 +695,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn confirm_stopped(
+    pub fn confirm_stopped(
         &mut self,
         instance: &Instance,
         snapshot: &Option<Snapshot>,
@@ -779,7 +779,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
+    pub fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
         if !directory.stop().exists() {
             capsid_host::atomic_json(
                 &directory.stop(),

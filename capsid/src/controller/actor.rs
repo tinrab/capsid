@@ -9,7 +9,8 @@ use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
-use crate::{checkpoint, guest::children, job, management, pool, relocation, restart, runs, workload, workspace};
+use crate::{checkpoint, guest::children, job, pool, relocation, restart, runs, workload, workspace};
+use capsid_worker::management;
 use capsid_preparation::{pruning, pull};
 use capsid_template as template;
 use capsid_volume as volume;
@@ -185,7 +186,7 @@ fn reconcile_controllers(
         "remote management expiry",
         context.store.expire_management(context.wall),
     );
-    report("file management", management::poll(context));
+    report("file management", context.management.poll(context.worker));
     report("volume provisioning", volumes.poll_admitted(context.store, |_, _| Ok(true)));
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));

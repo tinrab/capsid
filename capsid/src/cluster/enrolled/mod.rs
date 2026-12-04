@@ -26,7 +26,7 @@ use capsid_store::{
 };
 pub(crate) use management::Handle as ManagementHandle;
 
-use super::{IntentStore, Worker};
+use capsid_worker::{IntentStore, Worker};
 use crate::{checkpoint, cluster::{egress_authority, secret_environment}};
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_error::{Error, Result};

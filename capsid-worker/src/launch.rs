@@ -21,7 +21,7 @@ use capsid_vmm::{Channel, Purpose};
 
 use super::Worker;
 use capsid_bundle as bundle;
-use crate::worker::IntentStore;
+use crate::IntentStore;
 use capsid_volume as volume;
 use capsid_network as netns;
 use capsid_artifact::image;
@@ -35,7 +35,7 @@ const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const SECRET_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Worker {
-    pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
+    pub fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
         if policy.policy().is_some()
             && !self.egress_authority
             && (self.private_api.is_none()
@@ -109,7 +109,7 @@ impl Worker {
         self.validate_egress(spec.egress)
     }
 
-    pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
+    pub fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
         spec.runtime.validate(spec)?;
         spec.validate()?;
         if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
@@ -142,7 +142,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn prepare_and_launch(
+    pub fn prepare_and_launch(
         &mut self,
         instance: &Instance,
         store: &mut impl IntentStore,
@@ -241,7 +241,7 @@ impl Worker {
         }))
     }
 
-    pub(crate) fn retry_bootstrap(
+    pub fn retry_bootstrap(
         &mut self,
         instance: &Instance,
         store: &impl IntentStore,
@@ -271,7 +271,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn spawn_supervisor(
+    pub fn spawn_supervisor(
         &mut self,
         instance: &Instance,
         environment: Option<&LaunchEnvironment>,
@@ -285,7 +285,7 @@ impl Worker {
         )
     }
 
-    pub(crate) fn launch_supervisor(
+    pub fn launch_supervisor(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
@@ -293,7 +293,7 @@ impl Worker {
         self.launch_supervisor_input(attempt, spec, None)
     }
 
-    pub(crate) fn launch_supervisor_input(
+    pub fn launch_supervisor_input(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,

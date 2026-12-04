@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use capsid_attachment::direct::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
 use capsid_attachment::{Operation, Ticket};
-use crate::{cluster::{self, transport}, worker::ManagementHandle};
+use crate::cluster::{self, transport, enrolled::ManagementHandle};
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};

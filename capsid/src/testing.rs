@@ -5,19 +5,14 @@ use capsid_model::RuntimeMode;
 use capsid_store::{Authority, ControllerStore};
 use capsid_vmm::testing::drivers;
 
-use crate::{controller::Core, management::{self, Disposal}, worker::{Worker, WorkerConfig}};
+use capsid_worker::testing::worker;
+
+use crate::controller::Core;
+use capsid_worker::{management::{self, Disposal}, Worker, WorkerConfig};
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_artifact::ArtifactCache;
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-pub(crate) fn worker(state: &Path) -> capsid_error::Result<Worker> {
-    Worker::open(WorkerConfig::new(
-        state.to_owned(),
-        RuntimeMode::DiagnosticUnjailed,
-        drivers(),
-    ))
-}
 
 // A controller core over a fresh state directory, as the control actor owns it.
 pub(crate) fn core(state: &Path) -> capsid_error::Result<Core> {

@@ -42,6 +42,7 @@ members = [
     "capsid-transfer",
     "capsid-vmm",
     "capsid-volume",
+    "capsid-worker",
     "capsid-workspace",
     "xtask",
 ]
@@ -87,6 +88,7 @@ default-members = [
     "capsid-transfer",
     "capsid-vmm",
     "capsid-volume",
+    "capsid-worker",
     "capsid-workspace",
 ]
 
@@ -98,6 +100,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-worker = { path = "capsid-worker" }
 capsid-cluster-registry = { path = "capsid-cluster-registry" }
 capsid-attachment = { path = "capsid-attachment" }
 capsid-egress-authority = { path = "capsid-egress-authority" }

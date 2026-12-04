@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 use capsid_attachment::{AttachmentPoll, Failure, direct::{self, Handshake}};
 use capsid_attachment::{self as attachment, Operation, Ticket, workspace::NODE_LIMIT};
-use crate::{cluster::{polling::{SessionPoller, SessionWork}, transport}, management::transfer, worker::ManagementHandle, workspace::{data, storage}};
+use crate::{cluster::{polling::{SessionPoller, SessionWork}, transport, enrolled::ManagementHandle}, workspace::{data, storage}};
+use capsid_worker::management::transfer;
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::{Claim, Route};
 use capsid_attempt::{Snapshot, SupervisorConfig};

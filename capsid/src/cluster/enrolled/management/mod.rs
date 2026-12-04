@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use capsid_error::{Error, Result};
 use capsid_artifact::image;
-use crate::{management::{self, Controller}, worker::Worker};
+use capsid_worker::{management::{self, Controller}, Worker};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 

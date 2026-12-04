@@ -9,10 +9,8 @@ use capsid_protocol::ContentDigest;
 use capsid_store::{reservation::Reservations, testing::valid_name};
 
 use super::*;
-use crate::{
-    testing::{self, Result},
-    worker::admission,
-};
+use crate::testing::{self, Result};
+use capsid_worker::admission;
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
     std::fs::create_dir_all(root.image(id))?;

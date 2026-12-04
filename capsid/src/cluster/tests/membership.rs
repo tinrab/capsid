@@ -47,7 +47,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         csr,
     };
     let accepted: Certificate =
-        transport::request(root.path(), &info, None, Route::Enroll, &request).await?;
+        capsid_cluster_protocol::request(root.path(), &info, None, Route::Enroll, &request).await?;
     assert!(!state.membership().exists());
     let recovered = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
@@ -63,7 +63,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         &state.renewal_pending(),
         &serde_json::json!({"request":request,"key":new_key.key}),
     )?;
-    let accepted: Certificate = transport::request(
+    let accepted: Certificate = capsid_cluster_protocol::request(
         root.path(),
         &info,
         Some(Credentials {
@@ -183,7 +183,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     );
     assert_eq!(probe(&state, Role::Worker).await?.node, member.node);
     assert!(
-        transport::request::<MemberInfo>(
+        capsid_cluster_protocol::request::<MemberInfo>(
             root.path(),
             &info,
             None,
@@ -196,7 +196,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     let mut wrong = info.clone();
     wrong.ca_certificate = bootstrap(NodeId::new(), address)?.info.ca_certificate;
     assert!(
-        transport::request::<MemberInfo>(
+        capsid_cluster_protocol::request::<MemberInfo>(
             root.path(),
             &wrong,
             None,

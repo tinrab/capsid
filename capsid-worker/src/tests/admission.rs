@@ -463,7 +463,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.admission.peer_network, None);
     assert!(!worker.root.peer_directory().exists());
     worker.configure_peer_profile(&config, &all)?;
-    let expected = cluster::normalize_peer_profile(&config)?.memory_reservation()?;
+    let expected = capsid_membership::p2p::normalize_peer_profile(&config)?.memory_reservation()?;
     let retained = fs::read(worker.root.peer_config())?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;

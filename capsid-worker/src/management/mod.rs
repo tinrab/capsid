@@ -1,5 +1,5 @@
-pub(crate) mod staging;
-pub(crate) mod transfer;
+pub mod staging;
+pub mod transfer;
 
 use std::{
     collections::HashMap,
@@ -21,15 +21,11 @@ use capsid_store::reservation::Reservations;
 use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
-use crate::{controller::Context, recovery, worker::{Worker, admission::reserved_memory_mib}};
+use crate::{Worker, admission::reserved_memory_mib};
 use capsid_disk::{Disk, DiskLease};
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
-
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    context.management.poll(context.worker)
-}
 
 fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
     capsid_protocol::copy::MAX_BYTES
@@ -44,7 +40,7 @@ const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 // job is deleted; a retained one stays for its owner to read the outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Disposal {
+pub enum Disposal {
     Retain,
 
     Release,
@@ -102,7 +98,7 @@ impl Job {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum State {
+pub enum State {
     Pending,
     Ready {
         channel: Channel,
@@ -113,7 +109,7 @@ pub(crate) enum State {
     },
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     root: PathBuf,
     mode: RuntimeMode,
     drivers: Drivers,
@@ -123,7 +119,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn open(
+    pub fn open(
         root: &Path,
         mode: RuntimeMode,
         drivers: Drivers,
@@ -219,13 +215,13 @@ impl Controller {
         )?)
     }
 
-    pub(crate) fn busy(&self, instance: InstanceId) -> bool {
+    pub fn busy(&self, instance: InstanceId) -> bool {
         self.jobs
             .values()
             .any(|job| job.instance == instance && !job.terminated())
     }
 
-    pub(crate) fn reservations(&self) -> Result<Reservations> {
+    pub fn reservations(&self) -> Result<Reservations> {
         self.jobs
             .values()
             .try_fold(Reservations::default(), |sum, job| {
@@ -245,7 +241,7 @@ impl Controller {
             })
     }
 
-    pub(crate) fn start(
+    pub fn start(
         &mut self,
         instance: &Instance,
         request: RequestId,
@@ -267,7 +263,7 @@ impl Controller {
         )
     }
 
-    pub(crate) fn start_authorized(
+    pub fn start_authorized(
         &mut self,
         instance: &Instance,
         intent: &Intent,
@@ -395,7 +391,7 @@ impl Controller {
         })
     }
 
-    pub(crate) fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
+    pub fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
         let path = self.directory(id).join("job.json");
         let job = self
             .jobs
@@ -410,7 +406,7 @@ impl Controller {
         Ok(capsid_host::atomic_json(&path, job)?)
     }
 
-    pub(crate) fn state(&self, id: AttemptId) -> Result<State> {
+    pub fn state(&self, id: AttemptId) -> Result<State> {
         let job = self
             .jobs
             .get(&id)
@@ -446,7 +442,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn poll(&mut self, worker: &mut Worker) -> Result<()> {
+    pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
         let ids: Vec<_> = self.jobs.keys().copied().collect();
         let mut failed = None;
         for id in ids {
@@ -457,11 +453,11 @@ impl Controller {
         failed.map_or(Ok(()), Err)
     }
 
-    pub(crate) fn ids(&self) -> Vec<AttemptId> {
+    pub fn ids(&self) -> Vec<AttemptId> {
         self.jobs.keys().copied().collect()
     }
 
-    pub(crate) fn matches(&self, intent: &Intent) -> bool {
+    pub fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job|job.instance==intent.instance
             && job.source_attempt==intent.source_attempt && job.request==intent.request
             && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_ms))
@@ -688,7 +684,7 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
     Ok(systemd::is_stopped(attempt)?)
 }
 
-pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
+pub fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
     for directory in capsid_host::sorted_entries(&root.join("management"))? {
         let attempt = directory

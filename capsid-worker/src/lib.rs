@@ -1,5 +1,9 @@
-pub(crate) mod admission;
-mod enrolled;
+pub mod management;
+
+pub mod admission;
+mod feed;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod intent;
 mod launch;
 mod reconcile;
@@ -32,11 +36,10 @@ use capsid_store::{
     reservation::SUPERVISOR_MEMORY_MIB,
 };
 use capsid_vmm::{DockerDriver, Drivers};
-pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
+pub use feed::InstanceFeed;
 pub use intent::IntentStore;
-pub(crate) use retention::admit_metadata;
+pub use retention::admit_metadata;
 
-use crate::{cluster, guest, workspace};
 use capsid_network::{self as netns, Budget, protection};
 use capsid_checkpoint as checkpoint;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
@@ -74,13 +77,13 @@ fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
     }
 }
 
-pub(crate) struct PrivateGateway {
+pub struct PrivateGateway {
     pub kind: GatewayKind,
 
     pub socket: PathBuf,
 }
 
-pub(crate) struct WorkerConfig {
+pub struct WorkerConfig {
     pub root: PathBuf,
 
     pub mode: RuntimeMode,
@@ -89,9 +92,9 @@ pub(crate) struct WorkerConfig {
 
     pub network: NetworkOptions,
 
-    pub workspace_gateway: Option<workspace::gateway::Handle>,
+    pub workspace_gateway: Option<InstanceFeed>,
 
-    pub guest_gateway: Option<guest::gateway::Handle>,
+    pub guest_gateway: Option<InstanceFeed>,
 
     pub private_gateway: Option<PrivateGateway>,
 
@@ -101,7 +104,7 @@ pub(crate) struct WorkerConfig {
 }
 
 impl WorkerConfig {
-    pub(crate) fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
+    pub fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
         Self {
             root,
             mode,
@@ -117,8 +120,8 @@ impl WorkerConfig {
 }
 
 pub struct Worker {
-    workspace_gateway: Option<workspace::gateway::Handle>,
-    guest_gateway: Option<guest::gateway::Handle>,
+    workspace_gateway: Option<InstanceFeed>,
+    guest_gateway: Option<InstanceFeed>,
     private_gateway_kind: GatewayKind,
     private_api: Option<PathBuf>,
     private_catalog: BTreeMap<NetworkId, Network>,
@@ -142,7 +145,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn update_private_networks(&mut self, networks: Vec<Network>) {
+    pub fn update_private_networks(&mut self, networks: Vec<Network>) {
         self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
     }
 
@@ -189,7 +192,7 @@ impl Worker {
             .clone()
     }
 
-    pub(crate) fn inspect_node(&self) -> Result<Report> {
+    pub fn inspect_node(&self) -> Result<Report> {
         let memory = capsid_host::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Report {
@@ -222,11 +225,11 @@ impl Worker {
         })
     }
 
-    pub(crate) fn bind_controller(&mut self, store: &ControllerStore) -> Result<()> {
+    pub fn bind_controller(&mut self, store: &ControllerStore) -> Result<()> {
         Ok(self.journal.bind_authority(&store.authority_epoch()?)?)
     }
 
-    pub(crate) fn open(config: WorkerConfig) -> Result<Self> {
+    pub fn open(config: WorkerConfig) -> Result<Self> {
         let WorkerConfig {
             root,
             mode,
@@ -316,7 +319,7 @@ impl Worker {
             })
     }
 
-    pub(crate) fn enable_egress_authority(&mut self) {
+    pub fn enable_egress_authority(&mut self) {
         self.egress_authority = true;
     }
 }

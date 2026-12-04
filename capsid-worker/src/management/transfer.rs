@@ -26,7 +26,7 @@ use capsid_error::{Error, Result};
 const SENDER_STACK_BYTES: usize = 256 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) trait Control {
+pub trait Control {
     fn ready(&self) -> Result<Channel>;
 
     fn finish(&self, receipt: Option<&Receipt>) -> Result<()>;
@@ -34,7 +34,7 @@ pub(crate) trait Control {
 
 type Wire<T> = SyncIoBridge<DeadlineIo<T>>;
 
-pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
+pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
     inner: T,
     staging: PathBuf,
     request: copy::Request,

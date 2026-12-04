@@ -12,7 +12,7 @@ use super::{
     control::instances::{DisposeManagement, InspectManagement},
 };
 use capsid_error::{Error, Result};
-use crate::management;
+use capsid_worker::management;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);

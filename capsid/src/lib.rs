@@ -13,7 +13,6 @@ mod helper_process;
 pub mod internal;
 pub mod job;
 pub mod logs;
-pub(crate) mod management;
 pub mod pool;
 pub mod recovery;
 mod relocation;
@@ -21,6 +20,5 @@ mod restart;
 pub mod runs;
 #[cfg(test)]
 mod testing;
-pub mod worker;
 pub mod workload;
 pub mod workspace;
