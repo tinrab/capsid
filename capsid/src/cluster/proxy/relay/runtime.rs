@@ -38,7 +38,8 @@ use tokio::{
 };
 
 use super::{RelayPoll, Snapshot};
-use crate::cluster::{attachments, ingress, membership::{self, Renewer}, p2p::{self, Network, PeerTraffic}, private_services, transport};
+use crate::cluster::{attachments, ingress, private_services, transport};
+use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
 use capsid_cluster_protocol::{DATA_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 
@@ -61,18 +62,6 @@ const WORKER_PROTOCOLS: [&[u8]; 3] = [
     private_services::ALPN,
     ingress::ALPN,
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RelayConnectivity {
-    Tcp {
-        listen: SocketAddr,
-
-        advertise: SocketAddr,
-    },
-
-    Libp2p,
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RelayStatus {

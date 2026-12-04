@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Context, listener::serve_connection};
 use capsid_cluster_protocol::REQUEST_TIMEOUT;
-use crate::cluster::{peers::Binding, registry::Registry};
+use capsid_membership::peers::Binding;
+use crate::cluster::registry::Registry;
 use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);

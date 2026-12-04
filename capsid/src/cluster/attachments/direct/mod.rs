@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket}, cluster::{self, proxy::relay::Plan, transport}};
 use capsid_cluster_protocol::REQUEST_TIMEOUT;
+use capsid_membership::p2p::Origin;
 use capsid_error::{Error, Result};
 
 pub(crate) const ALPN: &[u8] = b"capsid-attachment-v3";
@@ -71,6 +72,21 @@ impl DirectGrant {
             operation: capsid_cluster_protocol::digest(&serde_json::to_vec(&ticket.operation)?),
             proxy,
         })
+    }
+}
+
+impl DirectGrant {
+    // Reads the grant a client presented and checks that the authenticated data
+    // peer, when there is one, is the proxy the grant delegates to.
+    pub(crate) fn read_from(
+        origin: Option<&Origin>,
+        certificate: &[u8],
+    ) -> Result<(Self, UnixMillis)> {
+        let (grant, expires) = Self::read(certificate)?;
+        if let Some(origin) = origin {
+            origin.proxy(Some(grant.proxy))?;
+        }
+        Ok((grant, expires))
     }
 }
 

@@ -9,7 +9,8 @@ use capsid_store::node::Capability;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
-use super::{dispatch::Worker, membership::load_membership, transport};
+use super::{dispatch::Worker, transport};
+use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use crate::workspace::{data::{self, Source}, gateway::Connector};

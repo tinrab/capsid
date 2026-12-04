@@ -21,7 +21,8 @@ use super::{
     ALPN,
     credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
 };
-use crate::cluster::{attachments::direct, backend::Backend, membership::load_membership, p2p::Origin, private_services};
+use crate::cluster::{attachments::direct, backend::Backend, private_services};
+use capsid_membership::{load_membership, p2p::Origin};
 use capsid_error::{Error, Result};
 
 const MAX_CONNECTIONS: usize = 16;

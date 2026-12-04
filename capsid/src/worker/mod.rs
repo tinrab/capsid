@@ -263,7 +263,7 @@ impl Worker {
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;
-        let peer_network = cluster::peer_memory_reservation(&root)?;
+        let peer_network = capsid_membership::p2p::peer_memory_reservation(&root)?;
         protection::publish(
             &root,
             network.protected_addresses.iter().copied(),

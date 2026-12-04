@@ -7,11 +7,11 @@ use capsid_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use capsid_identity::Connectivity;
-use crate::cluster::{self, membership, p2p::PeerTraffic};
+use crate::p2p::{self, PeerTraffic};
 use capsid_error::{Error, Result};
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
-    let _node = membership::lock(root)?;
+    let _node = crate::lock(root)?;
     let directory = root.peer_directory();
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
@@ -26,16 +26,16 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::Me
     let (cluster, traffic) = if let Some(path) = identity {
         let identity: capsid_identity::Identity = private_read(&path)?;
         (identity.info, PeerTraffic::Control)
-    } else if let Some((cluster, role)) = membership::pending_authority(root)? {
+    } else if let Some((cluster, role)) = crate::pending_authority(root)? {
         (cluster, peer_traffic(root, role)?)
     } else {
         let member: capsid_identity::Membership = private_read(&root.membership())?;
         let role = member.certificate.member.role;
-        let member = membership::load_membership(root, role)?;
+        let member = crate::load_membership(root, role)?;
         (member.cluster, peer_traffic(root, role)?)
     };
     check_start(root, cluster.id, peer)?;
-    let prepared = cluster::p2p::prepare_profile(profile, &cluster, peer, traffic)?;
+    let prepared = p2p::prepare_profile(profile, &cluster, peer, traffic)?;
     capsid_host::atomic_json(&directory.join("config.json"), &prepared.config)?;
     Ok(prepared.memory)
 }
@@ -51,17 +51,17 @@ fn peer_traffic(root: &Path, role: Role) -> Result<PeerTraffic> {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activation {
-    pub(crate) version: u32,
+    pub version: u32,
 
-    pub(crate) cluster: ClusterId,
+    pub cluster: ClusterId,
 
-    pub(crate) node: NodeId,
+    pub node: NodeId,
 
-    pub(crate) role: Role,
+    pub role: Role,
 
-    pub(crate) expected: PeerId,
+    pub expected: PeerId,
 
-    pub(crate) peer: PeerId,
+    pub peer: PeerId,
 }
 
 pub fn activate(
@@ -70,8 +70,8 @@ pub fn activate(
     identity_directory: &Path,
     role: Role,
 ) -> Result<Activation> {
-    let _node = membership::lock(root)?;
-    let membership = membership::load_membership(root, role)?;
+    let _node = crate::lock(root)?;
+    let membership = crate::load_membership(root, role)?;
     let directory = root.peer_directory();
     let mut store = IdentityStore::open(&directory)?;
     let current = Identity::load(&directory)?.peer_id();
@@ -84,7 +84,7 @@ pub fn activate(
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
-    cluster::p2p::resolve_peer_profile(
+    p2p::resolve_peer_profile(
         &mut config,
         &membership.cluster,
         peer,
@@ -141,7 +141,7 @@ pub fn activate(
     Ok(desired)
 }
 
-pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
+pub fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
     let path = root.join("peer-activation.json");
     if capsid_cluster_protocol::present(&path)? {
         let activation: Activation = private_read(&path)?;

@@ -39,6 +39,7 @@ tokio = { workspace = true, features = [
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
 capsid-relay.workspace = true
 tempfile.workspace = true
 

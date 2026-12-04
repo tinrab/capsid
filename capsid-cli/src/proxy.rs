@@ -65,9 +65,9 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
         } => {
             let connectivity = match (listen, advertise, libp2p_ingress) {
                 (Some(listen), Some(advertise), false) => {
-                    relay::RelayConnectivity::Tcp { listen, advertise }
+                    capsid_cluster_protocol::RelayConnectivity::Tcp { listen, advertise }
                 }
-                (None, None, true) => relay::RelayConnectivity::Libp2p,
+                (None, None, true) => capsid_cluster_protocol::RelayConnectivity::Libp2p,
                 _ => {
                     return Err(Error::invalid(
                         "proxy data ingress must select TCP or libp2p",

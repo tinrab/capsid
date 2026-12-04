@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use capsid_identity::{MemberInfo, PeerDigest};
 use capsid_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis, versions};
 use capsid_store::node::{Capability, Ingress, NodeAddress};
-pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
+pub use capsid_cluster_protocol::RelayConnectivity;
+pub use runtime::{RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 

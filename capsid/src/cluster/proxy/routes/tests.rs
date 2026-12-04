@@ -4,7 +4,8 @@ use capsid_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versio
 use capsid_store::node::NodeAddress;
 
 use super::*;
-use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, testing::{Result, free_address}};
+use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, testing::Result};
+use capsid_host::testing::free_address;
 use capsid_publication::wire::save_route;
 use capsid_error as error;
 

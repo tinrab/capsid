@@ -6,8 +6,10 @@ use capsid_model::time::UnixMillis;
 use capsid_store::{Authority, WorkerJournal};
 
 use capsid_identity::Membership;
-use super::*;
-use crate::{cluster::{self, Service, membership::{load_membership, verify}, registry::Registry}, testing::{Result, free_address}};
+use capsid_membership::credential_recovery::*;
+use crate::{cluster::{self, Service, registry::Registry}, testing::Result};
+use capsid_host::testing::free_address;
+use capsid_membership::{load_membership, verify};
 use capsid_cluster_protocol::{Enrollment, digest};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
@@ -67,7 +69,7 @@ async fn fixture_transport(
     if peer {
         let peer = capsid_p2p::Identity::load(&worker.peer_directory())?;
         let request =
-            cluster::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
+            capsid_membership::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
         registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
     }
     capsid_host::atomic_json(
@@ -107,7 +109,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
             vec![format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}").parse()?],
         ),
     ] {
-        cluster::p2p::install_peer_profile(
+        capsid_membership::p2p::install_peer_profile(
             directory,
             &Config {
                 network: "credential-recovery-tests".into(),
@@ -176,9 +178,9 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
     let mut member = load_membership(&worker, Role::Worker)?;
     member.key = pending.key;
     member.certificate = response.certificate.clone();
-    let network = cluster::p2p::Network::client(&worker, &member.cluster).await?;
-    let binding = cluster::peers::bind_membership(&worker, Role::Worker, &member).await;
-    cluster::p2p::Network::finish(network, binding).await?;
+    let network = capsid_membership::p2p::Network::client(&worker, &member.cluster).await?;
+    let binding = capsid_membership::peers::bind_membership(&worker, Role::Worker, &member).await;
+    capsid_membership::p2p::Network::finish(network, binding).await?;
     assert_eq!(fs::read(worker.membership())?, original);
     assert!(worker.recovery_pending().exists());
     recover(&worker, response.clone(), Role::Worker).await?;
@@ -204,8 +206,8 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     let (_root, service, worker) = fixture(2 * CERT_TTL).await?;
     let before = load_membership(&worker, Role::Worker)?;
     let journal = fs::read(worker.worker_db())?;
-    assert!(cluster::probe(&worker, Role::Worker).await.is_err());
-    assert!(cluster::renew(&worker, Role::Worker).await.is_err());
+    assert!(capsid_membership::probe(&worker, Role::Worker).await.is_err());
+    assert!(capsid_membership::renew(&worker, Role::Worker).await.is_err());
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     assert!(recovery_request(&worker, PendingRequest::Resume, Role::Worker)? == request);
     let pending = fs::read(worker.recovery_pending())?;
@@ -357,11 +359,11 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
     .map(|name| fs::read(proxy.join(name)))
     .into_iter()
     .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert!(cluster::probe(&proxy, Role::Proxy).await.is_err());
+    assert!(capsid_membership::probe(&proxy, Role::Proxy).await.is_err());
     let request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
     assert!(recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)? == request);
     assert!(!serde_json::to_string(&request)?.contains("PRIVATE KEY"));
-    assert!(cluster::renew(&proxy, Role::Proxy).await.is_err());
+    assert!(capsid_membership::renew(&proxy, Role::Proxy).await.is_err());
     let response = service.recover_credentials(request.clone()).await?;
     let replay = service.recover_credentials(request).await?;
     assert_eq!(
@@ -454,7 +456,7 @@ async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys
     recover(&proxy, second, Role::Proxy).await?;
     service.revoke(next.node).await?;
     assert!(service.recover_credentials(next).await.is_err());
-    assert!(cluster::probe(&proxy, Role::Proxy).await.is_err());
+    assert!(capsid_membership::probe(&proxy, Role::Proxy).await.is_err());
     service.shutdown().await;
     Ok(())
 }

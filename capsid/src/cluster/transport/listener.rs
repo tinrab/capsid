@@ -30,7 +30,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Context, Operations, control, routes::handle};
 use capsid_cluster_protocol::HttpError;
-use crate::{attachment::Broker, cluster::{controllers::{self, artifacts}, p2p::{self, Network, PeerTraffic}, peers, registry::Registry}, controller::ExecutionHandle};
+use crate::{attachment::Broker, cluster::{controllers::{self, artifacts}, registry::Registry}, controller::ExecutionHandle};
+use capsid_membership::{p2p::{self, Network, PeerTraffic}, peers};
 use capsid_network::protection;
 use capsid_error::{self as error, Error, Result};
 

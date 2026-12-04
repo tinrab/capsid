@@ -21,7 +21,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use capsid_identity::Membership;
-use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, membership::load_membership, polling::{SessionPoller, SessionWork}, transport};
+use super::{dispatch::{Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk, Upload, VolumeChunk, WorkerPoll}, polling::{SessionPoller, SessionWork}, transport};
+use capsid_membership::load_membership;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_bundle as bundle;
 use capsid_supervisor::snapshot;

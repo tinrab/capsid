@@ -18,7 +18,7 @@ use capsid_store::{Authority, node::NodeAddress};
 pub use service::Service;
 use tokio::sync::Semaphore;
 
-use super::{p2p, peers};
+use capsid_membership::{p2p, peers};
 use crate::{attachment::Broker, controller::ExecutionHandle};
 use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, REQUEST_TIMEOUT};
 use capsid_error::{Error, Result};

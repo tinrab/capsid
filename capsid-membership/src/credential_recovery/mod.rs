@@ -5,7 +5,7 @@ use capsid_identity::{Certificate, MemberInfo, SigningRequest, private_read};
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
-use super::membership::{load_membership, lock, remove_synced, verify};
+use crate::{load_membership, lock, remove_synced, verify};
 use capsid_cluster_protocol::present;
 use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_error::{Error, Result};
@@ -113,5 +113,3 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
     super::p2p::Network::finish(network, result).await
 }
 
-#[cfg(test)]
-mod tests;

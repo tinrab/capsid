@@ -22,7 +22,9 @@ use capsid_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
 use capsid_identity::{Connectivity, Membership};
-use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, ingress, membership::{self, Renewer, renew_locked}, p2p::{Network, PeerIngress, PeerTraffic}, private_services, secret_environment, transport, workspaces};
+use peer_ingress::PeerIngress;
+use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, ingress, private_services, secret_environment, transport, workspaces};
+use capsid_membership::{self as membership, Renewer, renew_locked, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
 use crate::{daemon::Host, guest, recovery, worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig}, workspace};
 use capsid_network::protection;
@@ -638,6 +640,8 @@ impl Services {
             .and(peer)
     }
 }
+
+mod peer_ingress;
 
 #[cfg(test)]
 mod tests;

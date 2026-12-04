@@ -10,6 +10,8 @@ mod process;
 pub mod secret;
 mod shutdown;
 pub mod systemd;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod task;
 #[cfg(test)]
 mod testing;

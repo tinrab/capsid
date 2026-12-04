@@ -8,7 +8,8 @@ use std::{
 };
 
 use capsid_cluster_protocol::{sessions::{Availability, Node}, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest};
-use capsid::cluster::{peers::{BindRequest, Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use capsid_membership::peers::{BindRequest, Binding, ReplaceRequest};
+use capsid::cluster::proxy::{FenceReceipt, FenceRequest, Ownership, relay};
 use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_identity::{ControlTransport, Info};

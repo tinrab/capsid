@@ -25,7 +25,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
-use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, attachments::direct::{Delegation, Held}, initialize, p2p, peers, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, attachments::direct::{Delegation, Held}, initialize, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use capsid_membership::{p2p, peers};
 use capsid_cluster_protocol::{Grant, sessions::Node, RecoveryCertificate, RecoveryRequest, present};
 use capsid_error::{Error, Result};
 
@@ -324,7 +325,8 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{testing, testing::free_address};
+    use crate::testing;
+    use capsid_host::testing::free_address;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership()

@@ -23,14 +23,8 @@ use capsid_store::{
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
-use super::{
-    backend::Backend,
-    dispatch::{Reply, Worker},
-    membership::load_membership,
-    p2p,
-    registry::Registry,
-    transport,
-};
+use super::{backend::Backend, dispatch::{Reply, Worker}, registry::Registry, transport};
+use capsid_membership::{load_membership, p2p};
 use capsid_cluster_protocol::Route;
 use capsid_attempt::private_network;
 use capsid_error::{Error, Result};

@@ -12,7 +12,8 @@ use capsid_relay::StopFlag;
 use capsid_vmm::Channel;
 
 use super::*;
-use crate::{routing::{Backends, Upstream}, testing::{self, Result, free_address}};
+use crate::{routing::{Backends, Upstream}, testing::{self, Result}};
+use capsid_host::testing::free_address;
 
 struct TestGuest {
     stream: UnixStream,

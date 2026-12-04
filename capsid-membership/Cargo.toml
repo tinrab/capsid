@@ -1,0 +1,48 @@
+[package]
+name = "capsid-membership"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid node membership: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime a member runs."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+testing = []
+
+[dependencies]
+capsid-client.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-network.workspace = true
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+
+[dev-dependencies]
+capsid-store = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+
+[lints]
+workspace = true

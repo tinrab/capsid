@@ -1,5 +1,8 @@
+mod credential_recovery;
 mod initialization;
 mod membership;
+mod p2p;
+mod peers;
 mod sessions;
 mod tokens;
 
@@ -11,7 +14,8 @@ use capsid_protocol::encoding;
 use capsid_store::{ControllerStore, WorkerJournal};
 
 use super::*;
-use crate::{cluster::{registry::Registry, testing::{bootstrap, enrollment}}, testing::{Result, free_address}};
+use crate::{cluster::{registry::Registry, testing::{bootstrap, enrollment}}, testing::Result};
+use capsid_host::testing::free_address;
 use capsid_cluster_protocol::Route;
 
 fn endpoint() -> Result<Endpoint> {

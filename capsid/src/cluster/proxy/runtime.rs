@@ -11,7 +11,8 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
-use crate::cluster::{ingress::{self, Remote}, membership::{self, Renewer}, p2p::{Network, PeerTraffic}, transport};
+use crate::cluster::{ingress::{self, Remote}, transport};
+use capsid_membership::{self as membership, Renewer, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::Route;
 use capsid_publication::{TcpPorts, routing::{Backends, Endpoint, Routing, Upstream}};
 use capsid_error::{Error, Result};

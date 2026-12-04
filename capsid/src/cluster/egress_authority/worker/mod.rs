@@ -42,7 +42,8 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use crate::cluster::{membership::load_membership, transport};
+use capsid_membership::load_membership;
+use crate::cluster::transport;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 

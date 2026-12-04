@@ -55,7 +55,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
                 generation: 1,
                 revoked: false,
             });
-            let result = origin.attachment(certificate.as_ref());
+            let result = DirectGrant::read_from(Some(&origin), certificate.as_ref());
             if allowed {
                 result?;
             } else {

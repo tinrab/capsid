@@ -21,6 +21,7 @@ members = [
     "capsid-host",
     "capsid-identity",
     "capsid-image",
+    "capsid-membership",
     "capsid-model",
     "capsid-network",
     "capsid-oci-spec",
@@ -62,6 +63,7 @@ default-members = [
     "capsid-host",
     "capsid-identity",
     "capsid-image",
+    "capsid-membership",
     "capsid-model",
     "capsid-network",
     "capsid-oci-spec",
@@ -90,6 +92,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-membership = { path = "capsid-membership" }
 capsid-cluster-protocol = { path = "capsid-cluster-protocol" }
 capsid-preparation = { path = "capsid-preparation" }
 capsid-supervisor = { path = "capsid-supervisor" }

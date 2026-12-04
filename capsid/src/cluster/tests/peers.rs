@@ -5,7 +5,8 @@ use capsid_identity::SigningRequest;
 use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_store::Authority;
 
-use super::{BindRequest, PeerIdentity};
+use capsid_membership::peers::BindRequest;
+use capsid_p2p::Identity as PeerIdentity;
 use capsid_cluster_protocol::Renewal;
 use crate::{cluster::{registry::Registry, testing::{authority, enroll}}, testing::Result};
 

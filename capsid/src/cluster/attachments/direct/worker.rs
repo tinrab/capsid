@@ -14,7 +14,8 @@ use capsid_model::{
 use tokio::sync::watch;
 
 use super::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
-use crate::{attachment::{Operation, Ticket}, cluster::{self, membership::load_membership, transport}, worker::ManagementHandle};
+use crate::{attachment::{Operation, Ticket}, cluster::{self, transport}, worker::ManagementHandle};
+use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
@@ -61,7 +62,7 @@ async fn admit<T: Stream>(
     root: &Path,
     stream: &mut tokio_rustls::server::TlsStream<T>,
     context: &mut Context,
-    origin: Option<&cluster::p2p::Origin>,
+    origin: Option<&capsid_membership::p2p::Origin>,
 ) -> Result<Admitted> {
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
@@ -72,10 +73,7 @@ async fn admit<T: Stream>(
         .peer_certificates()
         .and_then(|c| c.first())
         .ok_or_else(|| Error::denied("attachment client certificate required"))?;
-    let (grant, expires) = match origin {
-        Some(origin) => origin.attachment(certificate.as_ref())?,
-        None => DirectGrant::read(certificate.as_ref())?,
-    };
+    let (grant, expires) = DirectGrant::read_from(origin, certificate.as_ref())?;
     let fingerprint = PeerDigest::of(certificate.as_ref());
     let current = UnixMillis::now();
     if grant.cluster != member.cluster.id
@@ -128,7 +126,7 @@ pub(crate) async fn serve<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
-    origin: Option<cluster::p2p::Origin>,
+    origin: Option<capsid_membership::p2p::Origin>,
 ) -> Result<()>
 where
     T: Stream + AsFd + 'static,

@@ -12,7 +12,9 @@ use capsid_store::{ControllerStore, node::Capacity};
 use capsid_identity::Membership;
 use super::*;
 use capsid_cluster_protocol::{sessions::Availability, Enrollment, Renewal, digest, Route};
-use crate::{cluster::{Service, membership::{RENEW_BEFORE, load_membership}, registry::Registry, require_worker}, testing::{Result, free_address}};
+use crate::{cluster::{Service, registry::Registry, require_worker}, testing::Result};
+use capsid_host::testing::free_address;
+use capsid_membership::{RENEW_BEFORE, load_membership};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
     let root = tempfile::tempdir()?;

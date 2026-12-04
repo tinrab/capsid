@@ -3,7 +3,8 @@ use std::path::Path;
 use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 
-use super::{membership::load_membership, transport};
+use capsid_membership::load_membership;
+use super::transport;
 use capsid_cluster_protocol::Route;
 use crate::guest::{GuestCall, GuestReply};
 use capsid_error::Result;

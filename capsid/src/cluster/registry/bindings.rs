@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Registry, authorize, ensure_capacity};
 use capsid_cluster_protocol::digest;
-use crate::cluster::{membership::node_role, peers::{BindRequest, Binding}};
+use capsid_membership::{node_role, peers::{BindRequest, Binding}};
 use capsid_error::{Error, Result};
 
 const MAX_RECEIPTS_PER_NODE: u32 = 32;

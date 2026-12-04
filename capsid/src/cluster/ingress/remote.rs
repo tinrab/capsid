@@ -13,7 +13,8 @@ use super::{
     ALPN,
     credentials::{Configuration, path},
 };
-use crate::cluster::{p2p, transport};
+use capsid_membership::p2p;
+use crate::cluster::transport;
 use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
 use capsid_error::{Error, Result};
 

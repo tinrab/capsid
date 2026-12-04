@@ -1,6 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid::cluster::{self, PendingRequest};
+use capsid::cluster;
+use capsid_membership::credential_recovery::PendingRequest;
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
 use capsid_model::cluster::Role;
@@ -56,10 +57,10 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
                 Some(path) => Some(peer::profile(&path).await?),
                 None => None,
             };
-            cluster::join(&state_dir, &enrollment_file, config.as_ref(), role).await?
+            capsid_membership::join(&state_dir, &enrollment_file, config.as_ref(), role).await?
         }
-        Command::Probe(args) => cluster::probe(&args.state_dir, role).await?,
-        Command::Renew(args) => cluster::renew(&args.state_dir, role).await?,
+        Command::Probe(args) => capsid_membership::probe(&args.state_dir, role).await?,
+        Command::Renew(args) => capsid_membership::renew(&args.state_dir, role).await?,
         Command::RecoveryRequest {
             state_dir,
             output,
@@ -71,7 +72,7 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             } else {
                 PendingRequest::Resume
             };
-            let request = cluster::recovery_request(&state_dir, pending, role)?;
+            let request = capsid_membership::credential_recovery::recovery_request(&state_dir, pending, role)?;
             file.publish(&request)?;
             writeln!(
                 output::stdout(),
@@ -85,7 +86,7 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             certificate,
         } => {
             let certificate = RecoveryCertificate::read(&certificate)?;
-            cluster::recover(&state_dir, certificate, role).await?
+            capsid_membership::credential_recovery::recover(&state_dir, certificate, role).await?
         }
     };
     output::describe(json, &info)?;

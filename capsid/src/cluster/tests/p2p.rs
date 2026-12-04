@@ -9,8 +9,10 @@ use capsid_store::{
     node::{Ingress, NodeAddress},
 };
 
-use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
-use crate::{cluster::{self, Service}, testing::{Result, free_address}};
+use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL};
+use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
+use crate::{cluster::{self, Service}, testing::Result};
+use capsid_host::testing::free_address;
 use capsid_cluster_protocol::{Route, Traffic};
 use capsid_error::{self as error, Error};
 
@@ -132,23 +134,23 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let grant = service.token(Role::Worker, 900).await?;
         let grant_file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&grant_file, &grant)?;
-        let enrolled = cluster::join(&worker, &grant_file, None, Role::Worker).await?;
+        let enrolled = capsid_membership::join(&worker, &grant_file, None, Role::Worker).await?;
         assert!(!worker.join("peer/peer.sock").exists());
         let bindings = service.peer_bindings().await?;
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].node, enrolled.node);
         assert_eq!(bindings[0].peer, worker_peer);
-        let reserved = cluster::peers::BindRequest::sign(
+        let reserved = capsid_membership::peers::BindRequest::sign(
             &Identity::load(&controller.peer_directory())?,
             &enrolled,
             RequestId::new(),
         )?;
         assert!(service.replace_peer(worker_peer, reserved).await.is_err());
         assert_eq!(
-            cluster::probe(&worker, Role::Worker).await?.node,
+            capsid_membership::probe(&worker, Role::Worker).await?.node,
             enrolled.node
         );
-        let renewed = cluster::renew(&worker, Role::Worker).await?;
+        let renewed = capsid_membership::renew(&worker, Role::Worker).await?;
         assert_eq!(renewed.node, enrolled.node);
         assert_ne!(renewed.certificate_sha256, enrolled.certificate_sha256);
         let bindings = service.peer_bindings().await?;
@@ -158,8 +160,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             Identity::load(&worker.peer_directory())?.peer_id(),
             worker_peer
         );
-        let member = cluster::membership::load_membership(&worker, Role::Worker)?;
-        let mut network = super::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
+        let member = capsid_membership::load_membership(&worker, Role::Worker)?;
+        let mut network = capsid_membership::p2p::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
             .ok_or("missing worker peer runtime")?;
         network.require_data()?;
         if control == ControlTransport::Tcp {
@@ -218,11 +220,11 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 drop(stream);
                 result
             });
-            super::with_authority(&worker, Role::Worker, incoming.peer, |_| forwarded).await
+            capsid_membership::p2p::with_authority(&worker, Role::Worker, incoming.peer, |_| forwarded).await
         };
         let requesting = async {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-            let socket = super::connect_data(&controller, route).await?;
+            let socket = capsid_membership::p2p::connect_data(&controller, route).await?;
             let mut stream = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client))
                 .connect(name, socket)
                 .await?;
@@ -245,7 +247,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             served.err().map(|error| error.category()),
             Some(Category::PermissionDenied)
         );
-        assert!(cluster::probe(&worker, Role::Worker).await.is_err());
+        assert!(capsid_membership::probe(&worker, Role::Worker).await.is_err());
         assert!(service.peer_bindings().await?[0].revoked);
         network.shutdown().await?;
         assert!(!worker.join("peer/peer.sock").exists());
@@ -258,7 +260,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 #[test]
 fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() -> Result {
     let root = tempfile::tempdir()?;
-    let mut config = super::normalize_peer_profile(&profile(address()?, vec![]))?;
+    let mut config = capsid_membership::p2p::normalize_peer_profile(&profile(address()?, vec![]))?;
     config
         .management
         .as_mut()
@@ -303,7 +305,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        super::Network::start(&worker, &identity.info, PeerTraffic::Data)
+        capsid_membership::p2p::Network::start(&worker, &identity.info, PeerTraffic::Data)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -334,7 +336,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        super::Network::start(&worker, &identity.info, PeerTraffic::Control)
+        capsid_membership::p2p::Network::start(&worker, &identity.info, PeerTraffic::Control)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -363,7 +365,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
 
     let initial = profile(address()?, vec![permission(controller, vec![])]);
     assert!(
-        cluster::join(&node, &file, Some(&initial), Role::Worker)
+        capsid_membership::join(&node, &file, Some(&initial), Role::Worker)
             .await
             .is_err()
     );
@@ -375,7 +377,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
     let retained = fs::read(node.peer_config())?;
     assert!(
-        cluster::join(&node, &file, Some(&invalid), Role::Worker)
+        capsid_membership::join(&node, &file, Some(&invalid), Role::Worker)
             .await
             .is_err()
     );
@@ -386,11 +388,11 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let mut corrected = initial;
     corrected.limits.connections += 1;
     assert!(
-        cluster::join(&node, &file, Some(&corrected), Role::Worker)
+        capsid_membership::join(&node, &file, Some(&corrected), Role::Worker)
             .await
             .is_err()
     );
-    let expected = super::normalize_peer_profile(&corrected)?;
+    let expected = capsid_membership::p2p::normalize_peer_profile(&corrected)?;
     let actual: Config = capsid_identity::private_read(&node.peer_config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
@@ -415,7 +417,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     capsid_host::atomic_json(&file, &grant)?;
     let invalid = profile(address()?, vec![]);
     assert!(
-        cluster::join(&node, &file, Some(&invalid), Role::Worker)
+        capsid_membership::join(&node, &file, Some(&invalid), Role::Worker)
             .await
             .is_err()
     );
@@ -473,7 +475,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let grant = service.token(role, 900).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
-        let enrolled = cluster::membership::join(&node, &file, None, role).await?;
+        let enrolled = capsid_membership::join(&node, &file, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
         assert_eq!(networking.node, enrolled.node);
         assert_eq!(networking.local_peer, Some(old));
@@ -488,13 +490,13 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
         assert!(!node.join("peer-activation.json").exists());
         {
-            let _running = cluster::membership::lock(&node)?;
+            let _running = capsid_membership::lock(&node)?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
             assert!(peers::configure_profile(&node, &original).is_err());
         }
         {
-            let member = cluster::membership::load_membership(&node, role)?;
-            let network = super::Network::start(&node, &member.cluster, PeerTraffic::Control)?
+            let member = capsid_membership::load_membership(&node, role)?;
+            let network = capsid_membership::p2p::Network::start(&node, &member.cluster, PeerTraffic::Control)?
                 .ok_or("missing runtime")?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
             assert!(peers::configure_profile(&node, &original).is_err());
@@ -504,7 +506,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let mut updated = original.clone();
         updated.limits.connections += 1;
         let reservation = peers::configure_profile(&node, &updated)?;
-        assert_eq!(super::peer_memory_reservation(&node)?, Some(reservation));
+        assert_eq!(capsid_membership::p2p::peer_memory_reservation(&node)?, Some(reservation));
         let valid = fs::read(node.peer_config())?;
         updated.peers[0].protocols.remove(CONTROL_PROTOCOL);
         assert!(peers::configure_profile(&node, &updated).is_err());
@@ -520,8 +522,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             peer: new,
         };
         capsid_host::atomic_json(&node.join("peer-activation.json"), &intent)?;
-        let member = cluster::membership::load_membership(&node, role)?;
-        assert!(super::Network::start(&node, &member.cluster, PeerTraffic::Control).is_err());
+        let member = capsid_membership::load_membership(&node, role)?;
+        assert!(capsid_membership::p2p::Network::start(&node, &member.cluster, PeerTraffic::Control).is_err());
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
@@ -645,14 +647,14 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         let grant = service.token(Role::Worker, 900).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
-        cluster::join(root, &file, None, Role::Worker).await?;
+        capsid_membership::join(root, &file, None, Role::Worker).await?;
     }
-    let source_member = cluster::membership::load_membership(&source, Role::Worker)?;
-    let destination_member = cluster::membership::load_membership(&destination, Role::Worker)?;
+    let source_member = capsid_membership::load_membership(&source, Role::Worker)?;
+    let destination_member = capsid_membership::load_membership(&destination, Role::Worker)?;
     let source_network =
-        super::Network::start(&source, &source_member.cluster, PeerTraffic::Control)?
+        capsid_membership::p2p::Network::start(&source, &source_member.cluster, PeerTraffic::Control)?
             .ok_or("missing source runtime")?;
-    let mut destination_network = super::Network::start(
+    let mut destination_network = capsid_membership::p2p::Network::start(
         &destination,
         &destination_member.cluster,
         PeerTraffic::Control,
@@ -679,7 +681,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                 .ok_or_else(|| Error::internal("destination runtime closed"))?;
             assert_eq!(incoming.peer, source_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
-            super::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
+            capsid_membership::p2p::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
                 net::serve_bridged(incoming.stream, |socket| {
                     let (_, current) = tokio::sync::watch::channel(None);
                     cluster::ingress::serve(
@@ -694,7 +696,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             .await
         };
         let requesting = async {
-            let socket = super::connect_data(&source, route).await?;
+            let socket = capsid_membership::p2p::connect_data(&source, route).await?;
             let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
                 .connect(name, socket)
                 .await?;
@@ -772,10 +774,10 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let grant = service.token(Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
-    let enrolled = cluster::join(&node, &file, None, Role::Worker).await?;
-    let proof = cluster::peers::replacement_proof(&node, &replacement, Role::Worker)?;
+    let enrolled = capsid_membership::join(&node, &file, None, Role::Worker).await?;
+    let proof = capsid_membership::peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(old, proof).await?;
-    let member = cluster::membership::load_membership(&node, Role::Worker)?;
+    let member = capsid_membership::load_membership(&node, Role::Worker)?;
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
     let authenticated: MemberInfo = capsid_cluster_protocol::request(
@@ -788,7 +790,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     .await?;
     assert_eq!(authenticated.node, enrolled.node);
     assert!(
-        cluster::probe(&node, Role::Worker).await.is_err(),
+        capsid_membership::probe(&node, Role::Worker).await.is_err(),
         "probe accepted a retired local peer identity"
     );
     service.shutdown().await;

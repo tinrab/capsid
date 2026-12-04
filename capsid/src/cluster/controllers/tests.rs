@@ -15,10 +15,8 @@ use capsid_store::{Authority, ControllerStore, NewInstance, StoreError, testing:
 use serde_json::json;
 
 use super::*;
-use crate::{
-    cluster::Service,
-    testing::{Result, free_address},
-};
+use crate::{cluster::Service, testing::Result};
+use capsid_host::testing::free_address;
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)

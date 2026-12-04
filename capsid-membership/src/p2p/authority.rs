@@ -4,7 +4,9 @@ use capsid_identity::{PeerDigest, ScopedGrant};
 use capsid_model::time::UnixMillis;
 use capsid_p2p::PeerId;
 
-use crate::cluster::{self, peers};
+use capsid_model::Role;
+
+use crate::peers;
 use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
@@ -16,9 +18,9 @@ struct Authority {
     remote: Option<peers::Binding>,
 }
 
-pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
+pub async fn with_authority<F: Future<Output = Result<()>>>(
     root: &Path,
-    role: cluster::Role,
+    role: Role,
     peer: PeerId,
     serve: impl FnOnce(Origin) -> F,
 ) -> Result<()> {
@@ -39,7 +41,7 @@ pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
     tokio::select! { result = serving => result, result = checking => result }
 }
 
-async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<Authority> {
+async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority> {
     let member = cluster::membership::load_membership(root, role)?;
     capsid_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
@@ -56,32 +58,23 @@ async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<A
     .await?
 }
 
-pub(crate) struct Origin(Option<peers::Binding>);
+pub struct Origin(Option<peers::Binding>);
 
 impl Origin {
-    #[cfg(test)]
-    pub(crate) fn from_test_binding(binding: peers::Binding) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn from_test_binding(binding: peers::Binding) -> Self {
         Self(Some(binding))
     }
 
-    pub(crate) fn attachment(
-        &self,
-        certificate: &[u8],
-    ) -> Result<(cluster::attachments::direct::DirectGrant, UnixMillis)> {
-        let (grant, expires) = cluster::attachments::direct::DirectGrant::read(certificate)?;
-        self.proxy(Some(grant.proxy))?;
-        Ok((grant, expires))
+    pub fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
+        self.member(Role::Worker, None, Some(fingerprint))
     }
 
-    pub(crate) fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
-        self.member(cluster::Role::Worker, None, Some(fingerprint))
+    pub fn proxy(&self, node: Option<capsid_model::NodeId>) -> Result<()> {
+        self.member(Role::Proxy, node, None)
     }
 
-    pub(crate) fn proxy(&self, node: Option<capsid_model::NodeId>) -> Result<()> {
-        self.member(cluster::Role::Proxy, node, None)
-    }
-
-    pub(crate) fn controller(&self) -> Result<()> {
+    pub fn controller(&self) -> Result<()> {
         if self.0.is_some() {
             return Err(Error::denied(
                 "inner credential differs from the authenticated data peer",
@@ -92,7 +85,7 @@ impl Origin {
 
     fn member(
         &self,
-        role: cluster::Role,
+        role: Role,
         node: Option<capsid_model::NodeId>,
         fingerprint: Option<&PeerDigest>,
     ) -> Result<()> {
@@ -114,9 +107,10 @@ mod tests {
     use capsid_model::{Category, ClusterId, NodeId, versions};
 
     use super::*;
-    use crate::testing;
 
-    fn member(role: cluster::Role) -> Origin {
+    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+    fn member(role: Role) -> Origin {
         Origin(Some(peers::Binding {
             version: versions::STATE_RECORD,
             cluster: ClusterId::new(),
@@ -131,8 +125,8 @@ mod tests {
     }
 
     #[test]
-    fn test_worker_transport_cannot_substitute_another_valid_inner_identity() -> testing::Result {
-        let origin = member(cluster::Role::Worker);
+    fn test_worker_transport_cannot_substitute_another_valid_inner_identity() -> TestResult {
+        let origin = member(Role::Worker);
         origin.worker(&PeerDigest::of(b"a"))?;
         assert_eq!(
             origin
@@ -147,8 +141,8 @@ mod tests {
     }
 
     #[test]
-    fn test_proxy_transport_must_match_the_delegated_proxy_and_role() -> testing::Result {
-        let origin = member(cluster::Role::Proxy);
+    fn test_proxy_transport_must_match_the_delegated_proxy_and_role() -> TestResult {
+        let origin = member(Role::Proxy);
         let node = origin
             .0
             .as_ref()
@@ -163,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pinned_controller_preserves_scoped_credential_bridging() -> testing::Result {
+    fn test_pinned_controller_preserves_scoped_credential_bridging() -> TestResult {
         let origin = Origin(None);
         origin.controller()?;
         origin.worker(&PeerDigest::of(b"a"))?;

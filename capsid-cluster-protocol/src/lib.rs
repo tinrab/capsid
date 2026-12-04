@@ -156,6 +156,19 @@ async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Att
     }
 }
 
+// How a relay accepts the connections it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RelayConnectivity {
+    Tcp {
+        listen: SocketAddr,
+
+        advertise: SocketAddr,
+    },
+
+    Libp2p,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {

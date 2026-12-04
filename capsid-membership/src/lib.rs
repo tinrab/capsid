@@ -1,3 +1,7 @@
+pub mod credential_recovery;
+pub mod p2p;
+pub mod peers;
+
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
@@ -17,11 +21,11 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::{Enrollment, Grant, Renewal, digest, present};
-use super::{p2p::{self, Network, PeerTraffic}, transport};
+use crate::p2p::{self, Network, PeerTraffic};
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 
-pub(crate) const RENEW_BEFORE: Duration = Duration::from_secs(3600);
+pub const RENEW_BEFORE: Duration = Duration::from_secs(3600);
 
 const RENEW_RETRY: Duration = Duration::from_secs(30);
 
@@ -40,7 +44,7 @@ struct PendingRenewal {
     key: String,
 }
 
-pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
+pub fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
     let path = root.enrollment_pending();
     if !present(&path)? {
         return Ok(None);
@@ -51,7 +55,7 @@ pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
     Ok(Some((pending.grant.cluster, pending.grant.role)))
 }
 
-pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<()> {
+pub fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<()> {
     let path = root.controller_endpoints();
     if private_read::<Vec<Endpoint>>(&path)
         .ignore_not_found()?
@@ -66,7 +70,7 @@ pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<
 // A running node's membership. It renews the certificate an hour before expiry,
 // or sooner when an earlier renewal is still pending. An expired certificate or
 // a rejected renewal is fatal; other failures are kept in `error` and retried.
-pub(crate) struct Renewer {
+pub struct Renewer {
     root: PathBuf,
     role: Role,
     membership: Membership,
@@ -75,7 +79,7 @@ pub(crate) struct Renewer {
 }
 
 impl Renewer {
-    pub(crate) fn load(root: &Path, role: Role) -> Result<Self> {
+    pub fn load(root: &Path, role: Role) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             role,
@@ -85,15 +89,15 @@ impl Renewer {
         })
     }
 
-    pub(crate) fn membership(&self) -> &Membership {
+    pub fn membership(&self) -> &Membership {
         &self.membership
     }
 
-    pub(crate) fn error(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    pub(crate) async fn renew(&mut self) -> Result<&Membership> {
+    pub async fn renew(&mut self) -> Result<&Membership> {
         let expires_at = self.membership.certificate.member.expires_at;
         let remaining = expires_at.duration_since(UnixMillis::now());
         if remaining.is_zero() {
@@ -128,7 +132,7 @@ impl Renewer {
         Ok(&self.membership)
     }
 
-    pub(crate) fn save_controllers(&mut self, controllers: &[Endpoint]) -> Result<()> {
+    pub fn save_controllers(&mut self, controllers: &[Endpoint]) -> Result<()> {
         save_controllers(&self.root, controllers)?;
         if !controllers.is_empty() {
             controllers.clone_into(&mut self.membership.cluster.controllers);
@@ -137,7 +141,7 @@ impl Renewer {
     }
 }
 
-pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
+pub fn load_membership(root: &Path, role: Role) -> Result<Membership> {
     let mut member: Membership = private_read(&root.membership())?;
     if let Some(controllers) = private_read::<Vec<Endpoint>>(&root.controller_endpoints())
         .ignore_not_found()?
@@ -161,7 +165,7 @@ pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
     Ok(member)
 }
 
-pub(crate) struct EnrollmentLock {
+pub struct EnrollmentLock {
     file: File,
 }
 
@@ -175,7 +179,7 @@ impl Drop for EnrollmentLock {
     }
 }
 
-pub(crate) fn lock(root: &Path) -> Result<EnrollmentLock> {
+pub fn lock(root: &Path) -> Result<EnrollmentLock> {
     capsid_host::private_directory(root)?;
     let lock = File::options()
         .read(true)
@@ -191,7 +195,7 @@ pub(crate) fn lock(root: &Path) -> Result<EnrollmentLock> {
 
 // One process owns a node's enrollment, and a node starts only after any
 // credential recovery has finished.
-pub(crate) fn lock_node(root: &Path) -> Result<EnrollmentLock> {
+pub fn lock_node(root: &Path) -> Result<EnrollmentLock> {
     let lock = lock(root)?;
     if present(&root.recovery_pending())? {
         return Err(Error::conflict(
@@ -203,7 +207,7 @@ pub(crate) fn lock_node(root: &Path) -> Result<EnrollmentLock> {
 
 // Starts the node's peer runtime and brings its credentials and peer binding up
 // to date. The runtime is stopped again if that fails.
-pub(crate) async fn start_peer(
+pub async fn start_peer(
     root: &Path,
     role: Role,
     traffic: PeerTraffic,
@@ -216,7 +220,7 @@ pub(crate) async fn start_peer(
         }
 
         if network.is_some() {
-            super::peers::bind_locked(root, role).await?;
+            peers::bind_locked(root, role).await?;
         }
         Ok(())
     }
@@ -227,12 +231,12 @@ pub(crate) async fn start_peer(
     }
 }
 
-pub(crate) fn remove_synced(path: &Path) -> Result<()> {
+pub fn remove_synced(path: &Path) -> Result<()> {
     fs::remove_file(path)?;
     Ok(capsid_host::sync_parent(path)?)
 }
 
-pub(crate) async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
+pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
     let actual: MemberInfo = capsid_cluster_protocol::request(
         root,
         &membership.cluster,
@@ -483,7 +487,7 @@ async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<Membe
     }
 
     if member.cluster.libp2p.is_some() {
-        super::peers::bind_locked(root, role).await?;
+        peers::bind_locked(root, role).await?;
     }
 
     let result = verify(root, &member, role).await?;
@@ -523,7 +527,7 @@ fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending
 async fn publish(root: &Path, membership: &Membership, role: Role) -> Result<()> {
     if membership.cluster.libp2p.is_some() {
         capsid_host::atomic_json(&root.membership(), membership)?;
-        super::peers::bind_locked(root, role).await?;
+        peers::bind_locked(root, role).await?;
     }
     Ok(())
 }
@@ -534,7 +538,7 @@ pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
     let result = async {
         let info = verify(root, &membership, role).await?;
         if membership.cluster.libp2p.is_some() {
-            super::peers::local_binding(root, &membership).await?;
+            peers::local_binding(root, &membership).await?;
         }
         Ok(info)
     }
@@ -550,7 +554,7 @@ pub async fn renew(root: &Path, role: Role) -> Result<MemberInfo> {
     Network::finish(network, result).await
 }
 
-pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
+pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
     if present(&root.recovery_pending())? {
         return Err(Error::conflict(
             "finish pending credential recovery before renewing",
@@ -600,7 +604,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
 }
 
 // Workers and proxies hold node credentials; controllers sign them.
-pub(crate) fn node_role(role: Role) -> Result<Role> {
+pub fn node_role(role: Role) -> Result<Role> {
     if role == Role::Controller {
         return Err(Error::invalid(
             "controllers do not use worker credential flows",
@@ -612,10 +616,11 @@ pub(crate) fn node_role(role: Role) -> Result<Role> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing;
+
+    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
-    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> testing::Result {
+    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> TestResult {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("worker");
         let owner = lock(&directory)?;

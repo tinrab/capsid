@@ -79,7 +79,7 @@ impl Worker {
         config: &capsid_p2p::Config,
         all: &[Instance],
     ) -> Result<()> {
-        let config = cluster::normalize_peer_profile(config)?;
+        let config = capsid_membership::p2p::normalize_peer_profile(config)?;
         let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
             IpAddr::V4(ip) => Some(ip),
             _ => None,
@@ -96,7 +96,7 @@ impl Worker {
             .saturating_sub(previous.map_or(0, |old| old.memory_mib));
         self.admit_capacity(extra, self.reservations(all, None)?, 0)?;
         self.reserve_peer_network(Some(reservation))?;
-        if let Err(error) = cluster::install_peer_profile(&self.root, &config) {
+        if let Err(error) = capsid_membership::p2p::install_peer_profile(&self.root, &config) {
             self.admission.peer_network = previous;
             return Err(error);
         }

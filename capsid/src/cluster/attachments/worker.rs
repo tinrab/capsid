@@ -28,7 +28,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{AttachmentPoll, Failure, direct, direct::Handshake};
-use crate::{attachment::{self, Operation, Ticket}, cluster::{membership::load_membership, polling::{SessionPoller, SessionWork}, transport}, management::transfer, worker::ManagementHandle, workspace::{data::{self, NODE_LIMIT}, storage}};
+use crate::{attachment::{self, Operation, Ticket}, cluster::{polling::{SessionPoller, SessionWork}, transport}, management::transfer, worker::ManagementHandle, workspace::{data::{self, NODE_LIMIT}, storage}};
+use capsid_membership::load_membership;
 use capsid_cluster_protocol::{Claim, Route};
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};

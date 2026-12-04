@@ -10,10 +10,8 @@ use capsid_store::node::Ingress;
 
 use capsid_cluster_protocol::sessions::*;
 
-use crate::{
-    cluster::{peers, testing::Cluster},
-    testing::Result,
-};
+use capsid_membership::peers;
+use crate::{cluster::testing::Cluster, testing::Result};
 use capsid_error::Error;
 
 #[test]

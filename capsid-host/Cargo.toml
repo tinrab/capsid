@@ -7,6 +7,9 @@ description = "Host primitives shared by the Capsid crates: durable files, the s
 repository.workspace = true
 license-file.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 aws-lc-rs.workspace = true
 capsid-model.workspace = true

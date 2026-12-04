@@ -1,5 +1,4 @@
 mod authority;
-mod worker;
 
 use std::{
     collections::BTreeSet,
@@ -8,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use authority::{Origin, with_authority};
+pub use authority::{Origin, with_authority};
 use capsid_client::Attachment;
 use capsid_host::{StateLayout, diagnostic};
 use capsid_identity::{Info, private_read};
@@ -20,19 +19,16 @@ use capsid_store::{
 };
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
-pub(crate) use worker::PeerIngress;
 
-use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, present};
-use capsid_cluster_protocol::{DATA_PROTOCOL, connect_destination};
+use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination, present};
 use capsid_error::{Error, Result};
 use capsid_network::protection;
-use crate::worker::admission;
 
-pub(crate) fn configured(root: &Path) -> Result<bool> {
+pub fn configured(root: &Path) -> Result<bool> {
     present(&root.peer_config())
 }
 
-pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
+pub async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
     ingress.validate()?;
     if !ingress.available() || ingress.version() != versions::CLUSTER_PROTOCOL {
         return Err(Error::busy(
@@ -51,7 +47,7 @@ const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, controller permission, and at least three management stream permits";
 
-pub(crate) fn normalize_peer_profile(config: &Config) -> Result<Config> {
+pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
     let mut config = config.clone();
     if config.limits.management_reserved < 2
         || config.limits.management_streams <= config.limits.management_reserved
@@ -94,19 +90,19 @@ pub(crate) fn normalize_peer_profile(config: &Config) -> Result<Config> {
     Ok(config)
 }
 
-pub(crate) struct PreparedProfile {
-    pub(crate) config: Config,
-    pub(crate) memory: capsid_p2p::MemoryReservation,
+pub struct PreparedProfile {
+    pub config: Config,
+    pub memory: capsid_p2p::MemoryReservation,
 }
 
 // Whether a node's peer runtime must also carry data streams for its workloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PeerTraffic {
+pub enum PeerTraffic {
     Control,
     Data,
 }
 
-pub(crate) fn prepare_profile(
+pub fn prepare_profile(
     config: &Config,
     cluster: &Info,
     peer: PeerId,
@@ -120,7 +116,7 @@ pub(crate) fn prepare_profile(
     Ok(PreparedProfile { config, memory })
 }
 
-pub(crate) fn install_prepared(
+pub fn install_prepared(
     root: &Path,
     identity: &Identity,
     profile: &PreparedProfile,
@@ -143,7 +139,7 @@ fn require_memory(memory: capsid_p2p::MemoryReservation) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
+pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     let config = normalize_peer_profile(config)?;
     let directory = root.peer_directory();
     let retained = configured(root)?;
@@ -224,7 +220,7 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     )?)
 }
 
-pub(crate) fn peer_memory_reservation(
+pub fn peer_memory_reservation(
     root: &Path,
 ) -> Result<Option<capsid_p2p::MemoryReservation>> {
     if !configured(root)? {
@@ -235,7 +231,7 @@ pub(crate) fn peer_memory_reservation(
     Ok(Some(config.memory_reservation()?))
 }
 
-pub(crate) fn runtime_belongs_to(
+pub fn runtime_belongs_to(
     status: &capsid_p2p::Status,
     peer: PeerId,
     cluster: ClusterId,
@@ -247,16 +243,16 @@ pub(crate) fn runtime_belongs_to(
             .is_some_and(|management| management.domain == cluster.to_string())
 }
 
-pub(crate) struct Network {
+pub struct Network {
     data_streams: Option<usize>,
     runtime: Option<Runtime>,
-    pub(crate) incoming: mpsc::Receiver<Incoming>,
+    pub incoming: mpsc::Receiver<Incoming>,
     api: JoinSet<Result<()>>,
     stop: CancellationToken,
 }
 
 impl Network {
-    pub(crate) fn reject_incoming(&mut self) {
+    pub fn reject_incoming(&mut self) {
         let (_, receiver) = mpsc::channel(1);
         let mut incoming = mem::replace(&mut self.incoming, receiver);
         let stop = self.stop.clone();
@@ -274,12 +270,12 @@ impl Network {
         });
     }
 
-    pub(crate) fn require_data(&self) -> Result<usize> {
+    pub fn require_data(&self) -> Result<usize> {
         self.data_streams
             .ok_or_else(|| Error::invalid(DATA_UNAVAILABLE))
     }
 
-    pub(crate) fn peer_id(&self) -> Result<PeerId> {
+    pub fn peer_id(&self) -> Result<PeerId> {
         Ok(self
             .runtime
             .as_ref()
@@ -289,7 +285,7 @@ impl Network {
             .peer)
     }
 
-    pub(crate) async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
+    pub async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
@@ -334,7 +330,7 @@ impl Network {
         }
     }
 
-    pub(crate) async fn finish<T>(network: Option<Self>, result: Result<T>) -> Result<T> {
+    pub async fn finish<T>(network: Option<Self>, result: Result<T>) -> Result<T> {
         let cleanup = match network {
             Some(network) => network.shutdown().await,
             None => Ok(()),
@@ -350,7 +346,7 @@ impl Network {
         }
     }
 
-    pub(crate) fn start(root: &Path, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
+    pub fn start(root: &Path, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
@@ -388,7 +384,7 @@ impl Network {
         }))
     }
 
-    pub(crate) async fn shutdown(mut self) -> Result<()> {
+    pub async fn shutdown(mut self) -> Result<()> {
         self.stop.cancel();
         let mut result = Ok(());
         while let Some(joined) = self.api.join_next().await {
@@ -412,14 +408,14 @@ impl Drop for Network {
     }
 }
 
-pub(crate) async fn incoming(network: &mut Option<Network>) -> Option<Incoming> {
+pub async fn incoming(network: &mut Option<Network>) -> Option<Incoming> {
     match network {
         Some(network) => network.incoming.recv().await,
         None => future::pending().await,
     }
 }
 
-pub(crate) fn resolve_peer_profile(
+pub fn resolve_peer_profile(
     config: &mut Config,
     cluster: &Info,
     peer: PeerId,
@@ -481,9 +477,7 @@ pub(crate) fn resolve_peer_profile(
     Ok(data_streams)
 }
 
-pub(crate) fn local_directory(root: &Path) -> PathBuf {
+pub fn local_directory(root: &Path) -> PathBuf {
     root.peer_directory()
 }
 
-#[cfg(test)]
-mod tests;
