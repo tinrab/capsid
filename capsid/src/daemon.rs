@@ -21,7 +21,7 @@ use capsid_workload::{self as workload, pool};
 use capsid_workspace_host as workspace;
 use capsid_recovery as recovery;
 use capsid_controller::{Channel, Core};
-use capsid_worker::{management::{self, Disposal}, PrivateGateway, Worker, WorkerConfig};
+use capsid_worker::{management::{self, Disposal}, Host, PrivateGateway, Worker, WorkerConfig};
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_template as template;
 use capsid_volume as volume;
