@@ -14,7 +14,8 @@ use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
-use crate::{cluster, controller::Context, workspace::storage};
+use crate::{cluster, workspace::storage};
+use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

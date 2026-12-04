@@ -21,7 +21,8 @@ use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
-use crate::{cluster, controller::Context};
+use crate::cluster;
+use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

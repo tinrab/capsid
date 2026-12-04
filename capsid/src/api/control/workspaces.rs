@@ -3,7 +3,8 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
-use crate::{controller::{Context, InstanceUse, Request}, workspace::data::{self, Plan}};
+use capsid_controller::{Context, InstanceUse, Request};
+use crate::workspace::data::{self, Plan};
 use capsid_attachment::workspace::Source;
 use capsid_error::Result;
 

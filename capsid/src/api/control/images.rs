@@ -1,7 +1,7 @@
 use capsid_model::{PreparationId, ProjectId, RequestId, TransferId};
 use capsid_protocol::ContentDigest;
 
-use crate::controller::{Context, Request};
+use capsid_controller::{Context, Request};
 use capsid_preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation, pruning::{PruneOperation, PruneRequest}, pull::{PullOperation, PullRequest}};
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};

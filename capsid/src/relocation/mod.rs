@@ -14,7 +14,8 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::{ControllerStore, NewInstance, node::Capability};
 
-use crate::{cluster::{placement_candidates, restore_candidates}, controller::Context};
+use crate::cluster::{placement_candidates, restore_candidates};
+use capsid_controller::Context;
 use capsid_volume::{transfer as volumes, backup as volume_backup};
 use capsid_error::{Error, Result};
 

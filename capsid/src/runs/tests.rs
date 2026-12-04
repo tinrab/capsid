@@ -32,7 +32,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let temporary = tempfile::tempdir()?;
     let state = temporary.path().join("node");
     let root = state.as_path();
-    let mut core = testing::core(root)?;
+    let mut core = capsid_controller::testing::core(root)?;
     let image = capsid_store::testing::image_id('a');
     prepared_metadata(root, &image)?;
     let id = PreparationId::new();
@@ -108,7 +108,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     )?;
     cancel(&mut core.store, cancelled)?;
     catalog.execute("DELETE FROM image_names", [])?;
-    testing::reopen_store(&mut core)?;
+    capsid_controller::testing::reopen_store(&mut core)?;
     assert!(matches!(
         start(
             root,
@@ -188,7 +188,7 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
 fn test_template_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut core = testing::core(&root)?;
+    let mut core = capsid_controller::testing::core(&root)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"source", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -250,7 +250,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         disk_bytes: 0,
     });
     poll(&mut core.context()?)?;
-    testing::reopen_store(&mut core)?;
+    capsid_controller::testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;
     let intent = core
         .store

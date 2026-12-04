@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 
 use capsid_membership::{p2p, peers};
 use capsid_attachment::Broker;
-use crate::controller::ExecutionHandle;
+use capsid_controller::ExecutionHandle;
 use capsid_cluster_protocol::{CREDENTIAL_VERSION, LEADER_HEADER, REQUEST_TIMEOUT};
 use capsid_error::{Error, Result};
 

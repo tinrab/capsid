@@ -4,7 +4,8 @@ use capsid_model::{
 };
 use capsid_store::controller::activity::Filter;
 
-use crate::{access::Caller, controller::{Context, Request}};
+use crate::access::Caller;
+use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
 pub(crate) struct Record {
@@ -62,11 +63,8 @@ mod tests {
     };
 
     use super::List;
-    use crate::{
-        access::Caller,
-        controller::{Core, execute},
-        testing,
-    };
+    use crate::{access::Caller, testing};
+    use capsid_controller::{Core, execute};
 
     fn entry(principal: &Principal, project: ProjectId) -> Entry {
         Entry {
@@ -110,7 +108,7 @@ mod tests {
     #[test]
     fn test_activity_shows_cluster_admins_everything_and_others_their_share() -> testing::Result {
         let root = tempfile::tempdir()?;
-        let mut core = testing::core(&root.path().join("node"))?;
+        let mut core = capsid_controller::testing::core(&root.path().join("node"))?;
         let team = core
             .store
             .create_project(

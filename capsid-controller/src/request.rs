@@ -7,18 +7,18 @@ use tokio::sync::oneshot;
 use super::Context;
 use capsid_error::{Error, Result};
 
-pub(crate) type Reply<T> = oneshot::Sender<Result<T>>;
+pub type Reply<T> = oneshot::Sender<Result<T>>;
 
-pub(crate) type Job = Box<dyn for<'a> FnOnce(Result<Context<'a>>) + Send>;
+pub type Job = Box<dyn for<'a> FnOnce(Result<Context<'a>>) + Send>;
 
 // The instance a request reaches: lifecycle access mutates it, a lease only uses it.
-pub(crate) enum InstanceUse<'a> {
+pub enum InstanceUse<'a> {
     Lifecycle(&'a str),
 
     Lease(&'a str),
 }
 
-pub(crate) trait Request: Send + Sized + 'static {
+pub trait Request: Send + Sized + 'static {
     type Reply: Send + 'static;
 
     const ADMITS_RESOURCES: bool = false;
@@ -40,7 +40,7 @@ pub(crate) trait Request: Send + Sized + 'static {
 
 // The actor clears the scope after every job, so the controller's own loops see
 // every project.
-pub(crate) fn job<R: Request>(
+pub fn job<R: Request>(
     scope: Option<ProjectId>,
     actor: Option<Principal>,
     request: R,
@@ -60,8 +60,8 @@ pub(crate) fn job<R: Request>(
     })
 }
 
-#[cfg(test)]
-pub(crate) fn execute<R: Request>(request: R, mut context: Context<'_>) -> Result<R::Reply> {
+#[cfg(any(test, feature = "testing"))]
+pub fn execute<R: Request>(request: R, mut context: Context<'_>) -> Result<R::Reply> {
     admit(&request, &mut context)?;
     request.run(context)
 }

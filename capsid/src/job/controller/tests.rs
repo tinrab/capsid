@@ -11,7 +11,7 @@ use capsid_model::{
 use capsid_store::{Authority, NewInstance, Placement, controller::failure::WorkerPresence};
 
 use super::*;
-use crate::controller::Core;
+use capsid_controller::Core;
 
 #[cfg(feature = "fault-injection")]
 use capsid_model::PendingReason;
@@ -44,7 +44,7 @@ impl Fixture {
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = root.path().join("node");
-        let mut core = crate::testing::core(&state)?;
+        let mut core = capsid_controller::testing::core(&state)?;
         let store = &mut core.store;
         let policy = store.put_egress(
             RequestId::new(),

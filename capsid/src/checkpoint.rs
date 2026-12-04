@@ -9,7 +9,7 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::WorkerJournal;
 
-use crate::controller::Context;
+use capsid_controller::Context;
 use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};

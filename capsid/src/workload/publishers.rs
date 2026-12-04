@@ -14,7 +14,8 @@ use capsid_model::{
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 
-use crate::{cluster::{self, proxy::routes}, controller::Context};
+use crate::cluster::{self, proxy::routes};
+use capsid_controller::Context;
 use capsid_publication as publication;
 use capsid_task::{Invocation, Task};
 use capsid_error::Result;

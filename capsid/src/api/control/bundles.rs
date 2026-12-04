@@ -1,7 +1,7 @@
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
-use crate::controller::{Context, Request};
+use capsid_controller::{Context, Request};
 use capsid_error::Result;
 
 pub(crate) struct Record {

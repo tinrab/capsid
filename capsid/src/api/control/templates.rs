@@ -4,7 +4,7 @@ use capsid_model::{
 };
 use capsid_store::PoolAccess;
 
-use crate::controller::{Context, Request};
+use capsid_controller::{Context, Request};
 use capsid_worker::IntentStore;
 use capsid_template::files;
 use capsid_artifact::ArtifactCache;

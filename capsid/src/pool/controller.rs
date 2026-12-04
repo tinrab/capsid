@@ -9,7 +9,8 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 
-use crate::{controller::Context, workload::updates};
+use capsid_controller::Context;
+use crate::workload::updates;
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_fault as fault;
 use capsid_attempt::DEADLINE_FILE;

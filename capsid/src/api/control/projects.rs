@@ -3,7 +3,8 @@ use capsid_model::{
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
-use crate::{access::Caller, controller::{Context, Request}};
+use crate::access::Caller;
+use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 
 // A project token sees only its own project.

@@ -3,7 +3,8 @@ use capsid_model::{
     ledger::{AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
 
-use crate::{controller::{Context, Request}, guest::{self, GuestCall, GuestReply}};
+use capsid_controller::{Context, Request};
+use crate::guest::{self, GuestCall, GuestReply};
 use capsid_error::Result;
 
 pub(crate) struct Create {

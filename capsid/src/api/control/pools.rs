@@ -6,7 +6,8 @@ use capsid_model::{
     },
 };
 
-use crate::{controller::{Context, Reply, Request}, pool::controller};
+use capsid_controller::{Context, Reply, Request};
+use crate::pool::controller;
 use capsid_template::files;
 use capsid_error::{Error, Result};
 

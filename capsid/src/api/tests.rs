@@ -17,14 +17,8 @@ use capsid_store::{NewInstance, WorkerJournal};
 use serde_json::json;
 
 use super::*;
-use crate::{
-    api::control::{
-        egress::{InspectGrant, Local, Operations, Status},
-        instances::{Create, Run},
-    },
-    controller::{Core, Request, execute},
-    testing,
-};
+use crate::{api::control::{egress::{InspectGrant, Local, Operations, Status}, instances::{Create, Run}}, testing};
+use capsid_controller::{Core, Request, execute};
 
 fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply> {
     execute(request, core.context()?)
@@ -50,7 +44,7 @@ fn remove(core: &mut Core, created: &Creation) -> Result<()> {
 fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut core = testing::core(&root)?;
+    let mut core = capsid_controller::testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
         image: capsid_store::testing::image_id('a'),
@@ -98,7 +92,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
 fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut core = testing::core(&root)?;
+    let mut core = capsid_controller::testing::core(&root)?;
     let spec = InstanceSpec {
         image: capsid_store::testing::image_id('a'),
         argv: vec!["/echo".to_owned()],
@@ -144,7 +138,7 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
 fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut core = testing::core(&root)?;
+    let mut core = capsid_controller::testing::core(&root)?;
     let request_id = RequestId::new();
     let run = RunSpec {
         name: capsid_store::testing::valid_name("named-retry"),
@@ -218,7 +212,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
 fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut core = testing::core(&root)?;
+    let mut core = capsid_controller::testing::core(&root)?;
     let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
     let definition: Definition = serde_json::from_value(json!({
         "kind":"policy", "spec":{

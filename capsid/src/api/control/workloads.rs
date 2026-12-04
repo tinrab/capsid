@@ -12,7 +12,8 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, Resource, StoreError};
 
-use crate::{controller::{Context, Request}, workload::{controller, sources}};
+use capsid_controller::{Context, Request};
+use crate::workload::{controller, sources};
 use capsid_network as netns;
 use capsid_error::Result;
 

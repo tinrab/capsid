@@ -17,7 +17,7 @@ use capsid_store::{ControllerStore, GrantReport};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
-use crate::controller::Context;
+use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

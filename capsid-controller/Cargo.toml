@@ -1,0 +1,43 @@
+[package]
+name = "capsid-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The control actor's request framework: the core it owns, the context it lends to requests, and the channel that queues them."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+testing = ["capsid-vmm/testing", "capsid-worker/testing"]
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-vmm.workspace = true
+capsid-template.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+
+[dev-dependencies]
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

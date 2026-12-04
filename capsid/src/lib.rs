@@ -2,10 +2,10 @@
 compile_error!("Capsid builds for Linux only");
 
 mod access;
+mod actor;
 pub mod api;
 pub mod checkpoint;
 pub mod cluster;
-mod controller;
 pub mod daemon;
 pub mod doctor;
 mod guest;

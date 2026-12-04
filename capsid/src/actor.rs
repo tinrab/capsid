@@ -8,7 +8,7 @@ use capsid_host::diagnostic;
 use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
-use super::{Context, Core, Job};
+use capsid_controller::{Context, Core, Job};
 use crate::{checkpoint, guest::children, job, pool, relocation, restart, runs, workload, workspace};
 use capsid_worker::management;
 use capsid_preparation::{pruning, pull};
@@ -18,13 +18,13 @@ use capsid_error::{Error, Result};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
-pub(crate) struct Actor {
+pub struct Actor {
     pub core: Core,
     pub publishers: workload::Publishers,
     pub volumes: volume::Controller,
     pub workspaces: workspace::Controller,
     pub autoscale: workload::autoscale::Controller,
-    pub templates: crate::relocation::template::Controller,
+    pub templates: relocation::template::Controller,
     pub key_checked: bool,
     pub leading: bool,
 }
@@ -36,7 +36,7 @@ fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
 }
 
 impl Actor {
-    pub(crate) fn run(mut self, receiver: mpsc::Receiver<Job>) {
+    pub fn run(mut self, receiver: mpsc::Receiver<Job>) {
         let mut reconciled = Instant::now();
         loop {
             match receiver.recv_timeout(RECONCILE_INTERVAL) {
@@ -173,7 +173,7 @@ fn reconcile_controllers(
     context: &mut Context<'_>,
     volumes: &mut volume::Controller,
     workspaces: &mut workspace::Controller,
-    templates: &mut crate::relocation::template::Controller,
+    templates: &mut relocation::template::Controller,
 ) {
     report("run acquisition", runs::poll(context));
     report("job-group reconciliation", job::group::poll(context));

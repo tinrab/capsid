@@ -8,7 +8,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
-use crate::controller::{Context, Request};
+use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 
 // Who sent a request and the project it acts in; `project` is `None` when a

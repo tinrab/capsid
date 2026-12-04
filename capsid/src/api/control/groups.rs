@@ -4,7 +4,8 @@ use capsid_model::{
     workload::{Placement, Spec},
 };
 
-use crate::{controller::{Context, Request}, workload::{controller, sources}};
+use capsid_controller::{Context, Request};
+use crate::workload::{controller, sources};
 use capsid_network as netns;
 use capsid_error::Result;
 

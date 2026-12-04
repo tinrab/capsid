@@ -1,6 +1,8 @@
-mod actor;
 mod channel;
+mod pending;
 mod request;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::{
     path::{Path, PathBuf},
@@ -10,23 +12,22 @@ use std::{
 
 use capsid_model::time::{BootTime, UnixMillis};
 
-pub(crate) use actor::Actor;
 use capsid_host::secret::HostKey;
 use capsid_store::{ControllerStore, reservation::Reservations};
-pub(crate) use channel::{Channel, ExecutionHandle};
-#[cfg(test)]
-pub(crate) use request::execute;
-pub(crate) use request::{InstanceUse, Job, Reply, Request};
+pub use channel::{Channel, ExecutionHandle};
+#[cfg(any(test, feature = "testing"))]
+pub use request::execute;
+pub use request::{InstanceUse, Job, Reply, Request};
+pub use pending::Pending;
 
 use capsid_error::Result;
 use capsid_worker::{management, Worker};
-use crate::pool;
 use capsid_preparation::{self as preparation, pruning, pull};
 use capsid_template::files;
 use capsid_volume as volume;
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
-pub(crate) struct Core {
+pub struct Core {
     pub root: PathBuf,
     pub store: ControllerStore,
     pub worker: Worker,
@@ -34,12 +35,12 @@ pub(crate) struct Core {
     pub pulls: pull::Controller,
     pub pruner: pruning::Controller,
     pub management: management::Controller,
-    pub pool_claims: pool::Pending,
+    pub pool_claims: Pending,
     pub secret_key: Option<Arc<HostKey>>,
 }
 
 impl Core {
-    pub(crate) fn context(&mut self) -> Result<Context<'_>> {
+    pub fn context(&mut self) -> Result<Context<'_>> {
         Ok(Context {
             root: &self.root,
             store: &mut self.store,
@@ -57,7 +58,7 @@ impl Core {
     }
 }
 
-pub(crate) struct Context<'a> {
+pub struct Context<'a> {
     pub root: &'a Path,
     pub store: &'a mut ControllerStore,
     pub worker: &'a mut Worker,
@@ -65,7 +66,7 @@ pub(crate) struct Context<'a> {
     pub pulls: &'a mut pull::Controller,
     pub pruner: &'a mut pruning::Controller,
     pub management: &'a mut management::Controller,
-    pub pool_claims: &'a mut pool::Pending,
+    pub pool_claims: &'a mut Pending,
     pub secret_key: Option<&'a HostKey>,
     pub now: Instant,
     pub wall: UnixMillis,
@@ -74,7 +75,7 @@ pub(crate) struct Context<'a> {
 
 impl Context<'_> {
     // Returns the helper reservations: file management, volume provisioning, and template files.
-    pub(crate) fn refresh_admission(&mut self) -> Result<Reservations> {
+    pub fn refresh_admission(&mut self) -> Result<Reservations> {
         let admission = self.worker.admission_mut();
         // An unreadable owner must never leave a previously smaller budget usable.
         admission.auxiliary = None;

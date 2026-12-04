@@ -12,7 +12,8 @@ use capsid_store::{
     ControllerStore, node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB,
 };
 
-use crate::{cluster, controller::{Context, Request}, relocation};
+use crate::{cluster, relocation};
+use capsid_controller::{Context, Request};
 use capsid_volume as volume;
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};

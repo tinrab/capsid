@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-controller.workspace = true
 capsid-worker.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-attachment.workspace = true
@@ -87,6 +88,7 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs.workspace = true
 
 [dev-dependencies]
+capsid-controller = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-relay.workspace = true

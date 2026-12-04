@@ -6,7 +6,7 @@ use capsid_model::{
 use capsid_store::Backend;
 use capsid_vmm::Channel;
 
-use crate::controller::{Context, Request};
+use capsid_controller::{Context, Request};
 use capsid_attempt::{private_network::{Route, verify_source}, SupervisorConfig};
 use capsid_error::{Error, Result};
 

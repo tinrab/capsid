@@ -10,7 +10,8 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, StoreError, reservation::Footprint};
 
 use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, pull};
-use crate::{cluster::{self, private_services}, controller::Context};
+use crate::cluster::{self, private_services};
+use capsid_controller::Context;
 use capsid_worker::Worker;
 use capsid_template::files;
 use capsid_network as netns;

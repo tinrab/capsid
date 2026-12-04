@@ -1,11 +1,8 @@
 pub(crate) mod controller;
-mod pending;
 
 use std::path::Path;
 
 use capsid_model::{Validate, pool::Spec};
-
-pub(crate) use pending::Pending;
 
 use capsid_error::Result;
 

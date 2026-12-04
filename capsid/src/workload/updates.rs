@@ -10,7 +10,7 @@ use capsid_protocol::reason;
 use capsid_store::reservation::Footprint;
 
 use super::{infrastructure, publishers};
-use crate::controller::Context;
+use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 

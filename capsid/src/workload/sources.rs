@@ -11,7 +11,8 @@ use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
 use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, PreparedRecord, pull};
-use crate::{cluster, controller::Context};
+use crate::cluster;
+use capsid_controller::Context;
 use capsid_worker::Worker;
 use capsid_template::files;
 use capsid_artifact::{image, ArtifactCache};
@@ -290,7 +291,7 @@ mod tests {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("node");
         let path = root.controller_db();
-        let mut core = crate::testing::core(&root)?;
+        let mut core = capsid_controller::testing::core(&root)?;
         let store = &mut core.store;
         let (_, record) = capture(store)?;
         let record = ready(store, &record)?;

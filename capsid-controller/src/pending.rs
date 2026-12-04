@@ -6,21 +6,21 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, StoreError};
 
-use crate::controller::Reply;
+use crate::Reply;
 
 const MAX_PENDING_REPLIES: usize = 128;
 
 #[derive(Default)]
-pub(crate) struct Pending {
+pub struct Pending {
     replies: HashMap<RequestId, Vec<Reply<Claim>>>,
 }
 
 impl Pending {
-    pub(crate) fn full(&self) -> bool {
+    pub fn full(&self) -> bool {
         self.replies.values().map(Vec::len).sum::<usize>() >= MAX_PENDING_REPLIES
     }
 
-    pub(crate) fn hold(&mut self, request: RequestId, reply: Reply<Claim>) {
+    pub fn hold(&mut self, request: RequestId, reply: Reply<Claim>) {
         self.replies.entry(request).or_default().push(reply);
     }
 
@@ -36,7 +36,7 @@ impl Pending {
             .collect()
     }
 
-    pub(crate) fn cancel_disconnected(
+    pub fn cancel_disconnected(
         &mut self,
         store: &mut ControllerStore,
     ) -> Result<(), StoreError> {
@@ -51,7 +51,7 @@ impl Pending {
         Ok(())
     }
 
-    pub(crate) fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
+    pub fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
         let requests: Vec<_> = self.replies.keys().copied().collect();
         for request in requests {
             let claim = store.find_pool_claim(request)?;

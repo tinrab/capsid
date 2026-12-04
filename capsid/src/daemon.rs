@@ -15,7 +15,8 @@ use capsid_store::{Authority, ControllerStore};
 use capsid_vmm::Drivers;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
-use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, controller::{Actor, Channel, Core}, guest, pool, recovery, workload, workspace};
+use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, actor::Actor, guest, pool, recovery, workload, workspace};
+use capsid_controller::{Channel, Core};
 use capsid_worker::{management::{self, Disposal}, PrivateGateway, Worker, WorkerConfig};
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_template as template;
@@ -269,7 +270,7 @@ impl Controllers {
                 pulls: self.pulls,
                 pruner: self.pruner,
                 management: self.management,
-                pool_claims: pool::Pending::default(),
+                pool_claims: capsid_controller::Pending::default(),
                 secret_key,
             },
             publishers: self.publishers,

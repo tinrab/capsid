@@ -12,7 +12,8 @@ use capsid_protocol::copy;
 use capsid_store::{NewInstance, Placement, node::Capability};
 use capsid_vmm::Channel;
 
-use crate::{api::{GuestEndpoint, Purpose, Selection, attachments}, cluster::{self, private_services}, controller::{Context, InstanceUse, Request}, runs};
+use crate::{api::{GuestEndpoint, Purpose, Selection, attachments}, cluster::{self, private_services}, runs};
+use capsid_controller::{Context, InstanceUse, Request};
 use capsid_worker::{self as worker, management::{self, Disposal, staging}, admission::UploadAllocation};
 use capsid_attachment::{self as attachment, Access, Target};
 use capsid_artifact::ArtifactCache;
