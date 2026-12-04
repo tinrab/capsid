@@ -97,7 +97,7 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 | `just build --release`                     | Build the workspace in release mode.                                                                                                     |
 | `just test`                                | Run workspace tests and doctests with all features and the lockfile.                                                                     |
 | `just test private_network`                | Run Rust tests matching a filter.                                                                                                        |
-| `just run --help`                          | Run the `capsid-cli` package's `capsid` executable.                                                                                      |
+| `just run --help`                          | Run the `capsid` package's `capsid` executable.                                                                                          |
 | `just fixtures`                            | Build the fixtures the acceptance suites read; each rebuilds only when its inputs change.                                                |
 | `just test-all REPORT_DIR`                 | Build with fault injection, refresh fixtures, and run every host acceptance suite.                                                       |
 | `just vm run test-all /results/all --root` | Run the acceptance suites that need root in the test VM.                                                                                 |
@@ -122,31 +122,9 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 ## Crate boundaries
 
-Keep responsibilities in the existing workspace packages:
-
-| Package            | Responsibility                                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `capsid-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                       |
-| `capsid-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                         |
-| `capsid-host`      | Host primitives below `capsid`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.  |
-| `capsid-identity`  | The cluster certificate authority, member and grant certificates, TLS configurations, and the cluster identity records. |
-| `capsid-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; `capsid-store` keeps the records.             |
-| `capsid-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.  |
-| `capsid-store`     | The controller store, worker journal, receipts, placement, and the image, pull, prune, and recovery databases.          |
-| `capsid`           | Host control API, reconciliation, workers, supervision, storage, networking, and cluster coordination.                  |
-| `capsid-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.              |
-| `capsid-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.          |
-| `capsid-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                     |
-| `capsid-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                    |
-| `capsid-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.        |
-| `capsid-builder`   | Guest-side OCI materialization.                                                                                         |
-| `capsid-image`     | OCI image selection and validation shared by the host and builder.                                                      |
-| `capsid-registry`  | Bounded registry acquisition, without layer extraction.                                                                 |
-| `capsid-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                          |
-| `capsid-oci-spec`  | Capsid-owned OCI image and distribution data models.                                                                    |
-| `capsid-raft`      | The replicated, durable command log behind the controllers.                                                             |
-| `capsid-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                     |
-| `capsid-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                         |
+Keep responsibilities in the existing workspace packages.
+The [repository layout](../AGENTS.md#repository-layout) lists every package with what it owns, and the layers they form.
+A package depends only on packages in its own layer or below; when a change needs an upward edge, move the item down or pass it in as a value or a trait, rather than merging the packages.
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `capsid-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
@@ -293,11 +271,11 @@ Use the existing module layout. These paths show how responsibilities are divide
 
 | Path                             | Responsibility                                      |
 | -------------------------------- | --------------------------------------------------- |
-| `capsid/src/lib.rs`              | Host crate module declarations                      |
+| `capsid-daemon/src/lib.rs`       | Daemon wiring module declarations                   |
 | `capsid-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
-| `capsid/src/worker/mod.rs`       | Worker implementation and child-module declarations |
-| `capsid/src/worker/retention.rs` | Retention behavior owned by the worker module       |
-| `capsid-cli/src/main.rs`         | CLI entry point and startup coordination            |
+| `capsid-worker/src/lib.rs`       | Worker implementation and child-module declarations |
+| `capsid-worker/src/retention.rs` | Retention behavior owned by the worker crate        |
+| `capsid/src/main.rs`             | CLI entry point and startup coordination            |
 | `capsid-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
 
 Keep small private helpers near their callers. A small crate may keep its implementation in `lib.rs`. Introduce a crate or shared module when it establishes a useful boundary or removes real duplication.
@@ -826,7 +804,7 @@ Use `?` when the right behavior is propagation. Use `match` to recover or distin
 
 Add operation or resource context where the code knows what the failed operation means. Preserve the original source and actionable category. Do not attach "operation failed" repeatedly or expose credentials, secret values, or sensitive request bodies.
 
-Use the existing [boundary error types](../capsid/src/error.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
+Use the existing [boundary error types](../capsid-error/src/lib.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
 
 ### Handle a failure or return it
 
@@ -961,7 +939,7 @@ When replacing an internal API, migrate its callers and delete the old API in th
 
 Preserve guest-side image materialization. Do not run extraction, mount, inspection, or repair tools on the host against untrusted image filesystems or guest-modified filesystems. Registry acquisition may verify bounded opaque content on the host. Layer extraction belongs in the builder guest.
 
-Use the existing validated, descriptor-rooted operations in `capsid-files` for file copy and publication. A string-prefix check or a prior path validation does not prevent symlink traversal or path replacement during use. Keep digest verification, size limits, and publication rules with their owning components.
+Use the existing validated, descriptor-rooted operations in `capsid-file` for file copy and publication. A string-prefix check or a prior path validation does not prevent symlink traversal or path replacement during use. Keep digest verification, size limits, and publication rules with their owning components.
 
 Pass subprocess arguments separately instead of constructing shell commands from user input. Preserve authentication, service permissions, explicit endpoint selection, and fail-closed behavior when authority cannot be checked. Keep secret values out of derived `Debug` output, errors, and logs.
 

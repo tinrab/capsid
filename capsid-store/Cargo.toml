@@ -3,7 +3,7 @@ name = "capsid-store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The Capsid controller store and worker journal: their SQLite schema, the replicated authority, receipts, placement, and the image, pull, prune, and recovery databases."
+description = "The Capsid controller store: the controller's records over the replicated authority, request receipts, and the recovery database."
 repository.workspace = true
 license-file.workspace = true
 

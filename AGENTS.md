@@ -47,35 +47,117 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Repository layout
 
-- `capsid`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking, volumes, images, and the supervision of instances through `capsid-vmm`.
-  It keeps its records in `capsid-store`.
-- `capsid-cli`: the `capsid` binary: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks, which call into `capsid`.
-- `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
-  The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid::cluster::Delegator` implements.
-- `capsid-host`: the host primitives below `capsid`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
-  Its `Error` carries a `Category`, which `capsid::error` keeps when it converts or classifies one.
-- `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
-  `capsid` uses it for every certificate and does not depend on `rcgen` or `x509-parser` itself; its `Error` carries a `Category`, which `capsid::error` keeps when it converts one.
-- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
-  The gateway reaches its accounting authority through the `Authority` trait, which `capsid` implements; `capsid-store` keeps the grants, and `capsid` converts `capsid_egress::Error` with its category.
-- `capsid-vmm`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
-  Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status; `capsid::error` keeps the category when it converts or classifies one.
-- `capsid-store`: the SQLite databases: the controller store with its replicated authority over `capsid-raft`, the worker journal, request receipts, and the image, pull, prune, and recovery databases.
-  It also holds the node reports, placement, and the memory reservations that placement and worker admission share.
-  Its `StoreError` carries a `Category`, which `capsid::error` keeps when it converts one.
-  The `testing` feature exposes the store fixtures that `capsid`'s tests use.
+The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
+The layers, from the bottom:
+
+1. Shared definitions: `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
+2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, and `capsid-workspace`, which build for musl and run only in guests.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-vmm`, `capsid-task`, `capsid-client`, and `capsid-egress`.
+4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
+5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-template`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
+6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
+7. The worker: `capsid-worker`.
+8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
+9. Binaries: `capsid-daemon` wires the host service together, and `capsid` is the executable.
+
+When a change would need an edge to a higher layer, move the item down or pass it in as a value or a trait.
+Items that cross a crate boundary are `pub`; the rest stay private or `pub(crate)`.
+Shared test fixtures sit behind a `testing` feature on the crate that owns them.
+
+### Shared definitions
+
+- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
+- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
+- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
+  `capsid-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
+- `capsid-file`: file snapshots and publication for `capsid cp`.
+- `capsid-raft`: the replicated command log behind several controllers.
+- `capsid-p2p`: peer networking between hosts over libp2p.
+- `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
+
+### Guest programs
+
+- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
-- `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
-- `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
-- `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
-- `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
-- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
-  `capsid-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
-- `capsid-files`: file snapshots and publication for `capsid cp`.
-- `capsid-raft`: the replicated command log behind several controllers.
-- `capsid-p2p`: peer networking between hosts over libp2p.
+
+### Host primitives
+
+- `capsid-host`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
+  Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
+- `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
+  No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
+- `capsid-vmm`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
+  Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
+- `capsid-task`: the command line of the internal helper tasks, `Task` and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper.
+- `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
+  The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
+- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
+  The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
+
+### Storage and errors
+
+- `capsid-database`: what the SQLite databases share: `StoreError` with its `Category`, schema versions and migrations, record encoding, `Target` lookups, and transaction helpers.
+  Its `testing` feature exposes the database fixtures.
+- `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, and the choice of a worker for an instance.
+- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with leadership, joins, snapshots, and commit notifications.
+- `capsid-image-catalog`: the image, pull, and prune databases.
+- `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
+- `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts and the recovery database.
+  Its `testing` feature exposes the store fixtures that the higher crates' tests use.
+- `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
+- `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
+
+### Node runtime
+
+- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState`, `Snapshot`, stop intents, network options, private network context, and the attempt's logs.
+- `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it.
+- `capsid-bundle`: code bundles staged into guests before launch.
+- `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
+- `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
+- `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
+- `capsid-checkpoint`: capturing and restoring Firecracker VM state, checkpoint artifacts and their verification, and the storage quota.
+- `capsid-transfer`: extent staging for moving disk images between hosts, and the checkpoint transfers built on it.
+- `capsid-template`: template files and their transfer between hosts.
+- `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
+- `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
+- `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
+
+### Cluster
+
+- `capsid-cluster-protocol`: the wire protocol between nodes: the route table, the request client, enrollment, grant, renewal, recovery, and session messages, relay plans, and their limits and ALPN names.
+- `capsid-membership`: a member's side of the cluster: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime with its authority checks.
+- `capsid-cluster-registry`: the controller's record of members: enrollment tokens, certificates, peer bindings, worker sessions, relays, and the placement helpers that read them.
+- `capsid-egress-authority`: the egress authority service a worker runs: the local socket its egress gateway asks for grants, accounting, and credentials, which it forwards to the controller.
+  The controller's half is in `capsid-cluster`.
+- `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, and direct grants with the `Delegator`.
+- `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
+
+### The worker
+
+- `capsid-worker`: admission against the host's capacity, launch through VM supervisors, reconciliation, the instance feed, and file management.
+
+### Controllers
+
+- `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests, `Channel`, and pending replies, with no domain logic.
+- `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
+- `capsid-job`: jobs, job groups, and function runs.
+- `capsid-relocation`: checkpoint capture, automatic restarts, sandbox moves, and the template controller.
+- `capsid-workload`: workloads and sandbox pools: revisions, rolling updates, autoscaling, and service publication.
+- `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
+- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, brokered attachments, and the gateway each worker runs.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, and the agent each enrolled worker runs.
+- `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
+  Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
+
+### Binaries
+
+- `capsid-daemon`: the host service's wiring: the control actor's periodic work, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
+- `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
+
+### Other directories
+
 - `guest/`: guest-side scripts and probes that the fixtures install.
 - `network/`: the nftables rules and limits for guest networking and egress; its README describes them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
@@ -88,7 +170,7 @@ Run Python through `uv`; the justfile does this for every script.
 ## Tests
 
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
-  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid/src/worker/enrolled/management/tests/`.
+  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid-cluster/src/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
   `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
 - Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.

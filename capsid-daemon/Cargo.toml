@@ -3,7 +3,7 @@ name = "capsid-daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The Capsid host service: its API, controllers, workers, and the Firecracker and Docker runtimes."
+description = "The wiring of the Capsid host service: the control actor's periodic work, the daemon, helper processes, internal tasks, and doctor checks."
 repository.workspace = true
 license-file.workspace = true
 
