@@ -200,7 +200,7 @@ async fn operations(
     state: OperationFilter,
     json: bool,
 ) -> Result<()> {
-    let mut path = format!("{}/operations?state={state}", route::egress_grant(id));
+    let mut path = format!("{}?state={state}", route::egress_grant_operations(id));
     if let Some(after) = after {
         path.push_str(&format!("&after={after}"));
     }
@@ -211,12 +211,11 @@ async fn operations(
 }
 
 async fn grant(client: &Client, id: EgressGrantId, details: bool, json: bool) -> Result<()> {
-    let path = route::egress_grant(id);
     if details {
         let inspection: Inspection = client.get(&route::egress_grant_inspection(id)).await?;
         output::describe(json, &inspection)?;
     } else {
-        let grant: Grant = client.get(&path).await?;
+        let grant: Grant = client.get(&route::egress_grant(id)).await?;
         output::describe(json, &grant)?;
     }
     Ok(())

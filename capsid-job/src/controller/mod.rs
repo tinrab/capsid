@@ -1,19 +1,19 @@
+use capsid_cluster_registry::placement::{placement_candidates, require_worker};
+use capsid_controller::Context;
 use capsid_database::StoreError;
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
     cluster::Labels,
     failure::{Retirement, Uncertainty},
-    job::{Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
+    job::{self, Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
-
-use capsid_controller::Context;
-use capsid_error::{Error, Result};
-use capsid_fault as fault;
 
 struct Step<'a> {
     run: &'a Run,
@@ -106,14 +106,6 @@ impl Step<'_> {
 const WORKER_UNAVAILABLE: &str =
     "worker unavailable; execution and application outcome remain uncertain";
 
-fn terminated(context: &Context<'_>, instance: &Instance) -> Result<bool> {
-    if instance.worker.is_some() {
-        Ok(context.store.remote_completion_ready(instance)?)
-    } else {
-        Ok(context.worker.instance_terminated(instance)?)
-    }
-}
-
 fn owned(attempt: AttemptId, instance: &Instance, message: &'static str) -> Result<()> {
     if attempt == instance.attempt {
         Ok(())
@@ -141,18 +133,17 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
     let Some(id) = workload.job else {
         return Ok(());
     };
-    let store = &mut *context.store;
-    let run = store.find_job_run(workload.id, id)?;
+    let run = context.store.find_job_run(workload.id, id)?;
     if matches!(run.state, State::Finished { .. }) {
         return Ok(());
     }
 
-    let revision = store.find_workload_revision(run.revision)?;
+    let revision = context.store.find_workload_revision(run.revision)?;
     let settings = revision.spec.job.unwrap_or_default();
     let replica = workload
         .job_replica()
         .ok_or_else(|| Error::internal("finite job has no unique replica allocation"))?;
-    let Some(creation) = store.get_creation(replica.run_request)? else {
+    let Some(creation) = context.store.get_creation(replica.run_request)? else {
         if let WorkloadState::Failed { reason } = &replica.state {
             let result = Outcome::Failed {
                 code: None,
@@ -161,7 +152,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             };
             let mut next = run.clone();
             next.state = State::Finished { result };
-            store.observe_job(&run, &next)?;
+            context.store.observe_job(&run, &next)?;
         }
         return Ok(());
     };
@@ -265,8 +256,8 @@ fn observe_execution(
     started: &BootTime,
 ) -> Result<bool> {
     let (run, instance) = (step.run, step.instance);
-    if let Some(result) = capsid_model::job::known(instance) {
-        if terminated(context, instance)? {
+    if let Some(result) = job::known(instance) {
+        if context.instance_completed(instance)? {
             step.finish(context, result)?;
         }
         return Ok(true);
@@ -392,7 +383,7 @@ fn stop_run(
         return Ok(());
     }
 
-    if !terminated(context, instance)? {
+    if !context.instance_completed(instance)? {
         if instance.desired != DesiredState::Absent {
             context.store.stop_job(run, instance.id, stop)?;
         }
@@ -478,11 +469,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match capsid_cluster_registry::placement::placement_candidates(
-            context.store,
-            context.root,
-            &Labels::default(),
-        ) {
+        match placement_candidates(context.store, context.root, &Labels::default()) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
@@ -511,7 +498,7 @@ fn retry_blocker(
     plan: &RetryPlan,
 ) -> Result<Option<String>> {
     let instance = step.instance;
-    if !terminated(context, instance)? || context.management.busy(instance.id) {
+    if !context.instance_completed(instance)? || context.management.busy(instance.id) {
         return Ok(Some(
             "previous VM or management work still owns storage".into(),
         ));
@@ -532,13 +519,8 @@ fn retry_blocker(
         if context.store.worker_lost(node)? {
             Ok(true)
         } else {
-            capsid_cluster_registry::placement::require_worker(
-                context.store,
-                context.root,
-                node,
-                &[Capability::Execution],
-            )
-            .map(|_| true)
+            require_worker(context.store, context.root, node, &[Capability::Execution])
+                .map(|_| true)
         }
     } else {
         context.worker.restart_ready(instance)

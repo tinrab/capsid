@@ -3,6 +3,8 @@ use std::ffi::OsString;
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_preparation as preparation;
+use capsid_proxy::ingress::Remotes;
+use capsid_publication as publication;
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
 
@@ -22,7 +24,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
             owner,
         } => disk::run_formatter(state, instance, attempt, staging, owner),
         Task::PrepareVolume { id } => volume::run_provisioner(state, id),
-        Task::PublishService { workload } => helper_process::run_publisher(state, workload),
+        Task::PublishService { workload } => {
+            publication::serve_publisher(state, workload, &Remotes)
+        }
         Task::Supervise { attempt } => capsid_supervisor::run(state, attempt),
         Task::NetworkGateway { attempt } => helper_process::run_gateway(state, attempt),
         Task::NetworkProxy { attempt } => helper_process::run_proxy(state, attempt),

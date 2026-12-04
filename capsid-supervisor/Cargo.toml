@@ -22,21 +22,22 @@ capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-protocol.workspace = true
 capsid-publication.workspace = true
 capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
+capsid-transfer.workspace = true
 capsid-volume.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 
 [dev-dependencies]
 capsid-store = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

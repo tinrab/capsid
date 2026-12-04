@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_cluster_protocol::{CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic};
+use capsid_cluster_protocol::{CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic};
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
@@ -15,7 +15,10 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
     client::conn::http1::{self, SendRequest},
-    http::{Request, StatusCode},
+    http::{
+        Request, StatusCode,
+        header::{CONTENT_TYPE, HOST},
+    },
 };
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -177,8 +180,8 @@ async fn exchange(
             let request = Request::builder()
                 .method(route.method())
                 .uri(route.path())
-                .header("host", "capsid-cluster")
-                .header("content-type", "application/json")
+                .header(HOST, CLUSTER_HOST)
+                .header(CONTENT_TYPE, "application/json")
                 .body(Full::new(body))
                 .map_err(HttpError::from)?;
             let response = sender

@@ -2,12 +2,13 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::Path,
+    body::to_bytes,
+    extract::{Path, Request},
     response::Response,
     routing::{get, post},
 };
 use capsid_attachment::workspace::Source;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
     IdempotentRequest, WorkspaceAttachmentId,
@@ -15,12 +16,15 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 use capsid_workspace_host::data;
+use hyper_util::rt::TokioIo;
 
-use super::{ApiState, Error, control::workspaces as control, switching_protocols};
+use super::{ApiState, control::workspaces as control, switching_protocols};
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+const MAX_SOURCE_BYTES: usize = 4096;
 
 pub(crate) async fn create(
     state: ApiState,
@@ -80,11 +84,14 @@ pub(crate) async fn remove(
         .map(Json)
 }
 
-pub(crate) async fn data(state: ApiState, mut request: axum::extract::Request) -> Result<Response> {
+pub(crate) async fn data(state: ApiState, mut request: Request) -> Result<Response> {
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
-    let body = axum::body::to_bytes(request.into_body(), 4096).await?;
-    let source: Source = serde_json::from_slice(&body)?;
+    let body = to_bytes(request.into_body(), MAX_SOURCE_BYTES)
+        .await
+        .map_err(|error| Error::invalid("workspace data source is too large").with_source(error))?;
+    let source: Source = serde_json::from_slice(&body)
+        .map_err(|error| Error::invalid("invalid workspace data source").with_source(error))?;
     let permit = state.cluster.attachments.data_permit(source.grant)?;
     let plan = state.call(control::DataPlan { source }).await?;
     let mut backend = data::backend(plan, Arc::clone(&state.cluster.attachments)).await?;
@@ -94,7 +101,7 @@ pub(crate) async fn data(state: ApiState, mut request: axum::extract::Request) -
         let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
             return;
         };
-        let mut wire = hyper_util::rt::TokioIo::new(upgraded);
+        let mut wire = TokioIo::new(upgraded);
         let monitor = async {
             loop {
                 if let Err(error) = state.call(control::DataCheck { source }).await {

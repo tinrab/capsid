@@ -1,5 +1,6 @@
 mod channel;
-mod pending;
+mod creation;
+mod pool_claims;
 mod request;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -10,22 +11,25 @@ use std::{
     time::Instant,
 };
 
-use capsid_model::time::{BootTime, UnixMillis};
-
-use capsid_host::secret::HostKey;
-use capsid_placement::reservation::Reservations;
-use capsid_store::ControllerStore;
-pub use channel::{Channel, ExecutionHandle};
-pub use pending::Pending;
-#[cfg(any(test, feature = "testing"))]
-pub use request::execute;
-pub use request::{InstanceUse, Job, Reply, Request};
-
 use capsid_error::Result;
-use capsid_preparation::{self as preparation, pruning, pull};
+use capsid_host::secret::HostKey;
+use capsid_model::{
+    Instance,
+    time::{BootTime, UnixMillis},
+};
+use capsid_placement::reservation::Reservations;
+use capsid_preparation::{self as preparation, pruning::Pruner, pull::Puller};
+use capsid_store::ControllerStore;
 use capsid_template::files;
 use capsid_volume as volume;
 use capsid_worker::{Worker, management};
+
+pub use crate::channel::{Channel, ExecutionHandle};
+pub use crate::creation::Destination;
+pub use crate::pool_claims::PoolClaimWaiters;
+#[cfg(any(test, feature = "testing"))]
+pub use crate::request::execute;
+pub use crate::request::{InstanceUse, Job, Reply, Request, reject_internal};
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {
@@ -33,10 +37,10 @@ pub struct Core {
     pub store: ControllerStore,
     pub worker: Worker,
     pub images: preparation::Controller,
-    pub pulls: pull::Controller,
-    pub pruner: pruning::Controller,
+    pub pulls: Puller,
+    pub pruner: Pruner,
     pub management: management::Controller,
-    pub pool_claims: Pending,
+    pub pool_claims: PoolClaimWaiters,
     pub secret_key: Option<Arc<HostKey>>,
 }
 
@@ -64,10 +68,10 @@ pub struct Context<'a> {
     pub store: &'a mut ControllerStore,
     pub worker: &'a mut Worker,
     pub images: &'a mut preparation::Controller,
-    pub pulls: &'a mut pull::Controller,
-    pub pruner: &'a mut pruning::Controller,
+    pub pulls: &'a mut Puller,
+    pub pruner: &'a mut Pruner,
     pub management: &'a mut management::Controller,
-    pub pool_claims: &'a mut Pending,
+    pub pool_claims: &'a mut PoolClaimWaiters,
     pub secret_key: Option<&'a HostKey>,
     pub now: Instant,
     pub wall: UnixMillis,
@@ -82,12 +86,31 @@ impl Context<'_> {
         admission.auxiliary = None;
         admission.acquisitions = self.pulls.reservations();
         let helpers = self.management.reservations()?
-            + volume::controller::reservations(self.root, self.store)?
+            + volume::reservations(self.root, self.store)?
             + files::reservations(self.root, self.store)?;
         let resources = self.images.reservations()? + helpers;
         let admission = self.worker.admission_mut();
         admission.publication_memory_mib = self.store.publication_memory_mib()?;
         admission.auxiliary = Some(resources);
         Ok(helpers)
+    }
+
+    // Whether the instance's current attempt has stopped, on this host or on its worker.
+    pub fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
+        if instance.worker.is_some() {
+            Ok(self.store.remote_restart_ready(instance)?)
+        } else {
+            self.worker.instance_terminated(instance)
+        }
+    }
+
+    // Like `instance_terminated`, and a worker's completion logs have also reached the
+    // controller, so the attempt's outcome can be recorded.
+    pub fn instance_completed(&self, instance: &Instance) -> Result<bool> {
+        if instance.worker.is_some() {
+            Ok(self.store.remote_completion_ready(instance)?)
+        } else {
+            self.worker.instance_terminated(instance)
+        }
     }
 }

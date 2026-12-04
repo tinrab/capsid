@@ -1,3 +1,4 @@
+mod activity;
 mod bundle;
 mod checkpoint;
 mod cli;
@@ -28,6 +29,7 @@ mod ssh;
 mod template;
 #[cfg(test)]
 mod testing;
+mod token;
 mod version;
 mod volume;
 mod wait;
@@ -39,9 +41,11 @@ use std::process::ExitCode;
 use capsid_client::Client;
 use capsid_daemon::internal;
 use capsid_error::Result;
+use capsid_model::{Category, api::ALL_PROJECTS};
 use capsid_protocol::ErrorReport;
 use clap::Parser;
-use cli::{Cli, Commands};
+
+use crate::cli::{Cli, Commands};
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -49,7 +53,12 @@ fn main() -> ExitCode {
         Err(error) if output::closed(&error) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("capsid: {}", error.report());
-            ExitCode::FAILURE
+            // Every wait that gives up exits like timeout(1).
+            if error.category() == Category::TimedOut {
+                ExitCode::from(exit::TIMED_OUT)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -67,7 +76,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let context = context.as_deref();
     let socket = socket.as_deref();
     let project = if all_projects {
-        Some(capsid_model::api::ALL_PROJECTS.to_owned())
+        Some(ALL_PROJECTS.to_owned())
     } else {
         project
     };
@@ -75,6 +84,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         context,
         socket,
         project: project.as_deref(),
+        json,
     };
     // Internal tasks, doctor, and recovery inspection run without a Tokio
     // runtime; some of them build their own.
@@ -89,7 +99,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Context(command) => context::run(command, json),
         Commands::Ssh(args) => ssh::run(args, context),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
-        Commands::Up(args) => block_on(service::up(args, socket)),
+        Commands::Up(args) => block_on(service::up(args, socket, json)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
         Commands::Peer(command) => block_on(peer::run(command, json)),
@@ -145,16 +155,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             project::run(command, client, json).await
         }),
         Commands::Token(command) => connected(target, async |client| {
-            project::token(command, client, json).await
+            token::run(command, client, json).await
         }),
         Commands::Whoami => {
             let kept = context::kept_credentials(target.context, target.socket);
             connected(target, async |client| {
-                project::whoami(client, kept.as_deref(), json).await
+                token::whoami(client, kept.as_deref(), json).await
             })
         }
         Commands::Activity(args) => connected(target, async |client| {
-            project::activity(args, client, json).await
+            activity::run(args, client, json).await
         }),
     }
 }

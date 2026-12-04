@@ -4,7 +4,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, CheckpointId, InstanceId, PreparationId, TemplateId, VolumeId, WorkloadId,
+    AttemptId, CheckpointId, DiskStagingId, InstanceId, PreparationId, TemplateId, VolumeId,
+    WorkloadId, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -158,6 +159,8 @@ pub trait StateLayout {
     fn proxy_definition(&self) -> PathBuf;
 
     fn proxy_status(&self) -> PathBuf;
+
+    fn proxy_route(&self) -> PathBuf;
 
     fn relay_definition(&self) -> PathBuf;
 
@@ -466,6 +469,10 @@ impl StateLayout for Path {
         self.join("proxy-status.json")
     }
 
+    fn proxy_route(&self) -> PathBuf {
+        self.join("proxy-route.json")
+    }
+
     fn relay_definition(&self) -> PathBuf {
         self.join("relay-definition.json")
     }
@@ -548,8 +555,20 @@ impl AttemptDir {
         self.0.join("checkpoint-error.json")
     }
 
-    pub fn network_cleanup_failure(&self) -> PathBuf {
-        self.0.join("network-cleanup-error.json")
+    pub fn proxy_stop(&self) -> PathBuf {
+        self.0.join("proxy-stop.json")
+    }
+
+    pub fn dns_log(&self) -> PathBuf {
+        self.0.join("dns-log.json")
+    }
+
+    pub fn gateway_log(&self) -> PathBuf {
+        self.0.join("private-gateway-log.json")
+    }
+
+    pub fn proxy_log(&self) -> PathBuf {
+        self.0.join("proxy-log.json")
     }
 
     pub fn launch_intent(&self) -> PathBuf {
@@ -564,6 +583,20 @@ impl AttemptDir {
         self.0.join("result")
     }
 
+    // The pool controller writes a pool lease's deadline here, and the
+    // attempt's supervisor reads it.
+    pub fn pool_deadline(&self) -> PathBuf {
+        self.0.join("pool-lease.json")
+    }
+
+    pub fn startup(&self) -> PathBuf {
+        self.0.join("startup.json")
+    }
+
+    pub fn log(&self, stream: LogStream) -> PathBuf {
+        self.0.join(stream.file_name())
+    }
+
     // The VM root of an unjailed attempt; a jailed one lives in its jail.
     pub fn vm(&self) -> PathBuf {
         self.0.join("vm")
@@ -573,6 +606,10 @@ impl AttemptDir {
 impl InstanceDir {
     pub fn private_disk(&self) -> PathBuf {
         self.0.join("private.ext4")
+    }
+
+    pub fn private_staging(&self, id: DiskStagingId) -> PathBuf {
+        self.0.join(format!("private-{id}.ext4.tmp"))
     }
 
     pub fn channel(&self) -> PathBuf {
@@ -651,5 +688,9 @@ impl PublisherDir {
 
     pub fn ingress(&self) -> PathBuf {
         self.0.join("ingress")
+    }
+
+    pub fn ingress_route(&self, attempt: AttemptId) -> PathBuf {
+        self.ingress().join(format!("{attempt}.json"))
     }
 }

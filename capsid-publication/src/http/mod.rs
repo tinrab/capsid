@@ -4,10 +4,7 @@ use std::{
     collections::BTreeMap,
     net::TcpListener as StdTcpListener,
     num::NonZeroU16,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicUsize},
     time::Duration,
 };
 
@@ -15,20 +12,20 @@ use capsid_error::{Error, Result};
 use capsid_host::{lock, net};
 use capsid_model::{
     AttemptId, PublishedPort,
-    publication::{Http, HttpInspection},
+    publication::{Failure, Http, HttpInspection, MAX_ROUTED_ATTEMPTS},
 };
+use capsid_protocol::forwarding;
 use hyper::{StatusCode, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
-    task::JoinSet,
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{
+use crate::{
     listener::{self, ServerThread},
     routing::{Endpoint, Routing},
 };
@@ -39,75 +36,11 @@ const MAX_HEADERS: usize = 64;
 const DEADLINE_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Policy {
+    pub version: u32,
     pub generation: u64,
     pub accepting: bool,
-}
-
-// Why the HTTP publisher refused or lost a request, as counted in its inspection.
-#[derive(Clone, Copy)]
-pub(crate) enum Failure {
-    ConnectionLimit,
-    ConnectionClosed,
-    ConnectionDeadline,
-    HttpVersion,
-    HttpUpgrade,
-    OriginFormRequired,
-    BodyLimit,
-    Admission,
-    RequestBody,
-    BodyTimeout,
-    ServiceUnavailable,
-    ActivationTimeout,
-    RequestTrailers,
-    UpstreamFailed,
-    UpstreamTimeout,
-    GuestHandshake,
-    HttpHandshake,
-    InvalidHeaders,
-    UpstreamDriver,
-    UpstreamCanceled,
-    UpstreamIncomplete,
-    UpstreamParse,
-    UpstreamRequest,
-    UpstreamClosed,
-    UpstreamHeaders,
-    UpstreamBody,
-    ResponseTimeout,
-}
-
-impl Failure {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ConnectionLimit => "connection_limit",
-            Self::ConnectionClosed => "connection_closed",
-            Self::ConnectionDeadline => "connection_deadline",
-            Self::HttpVersion => "http_version",
-            Self::HttpUpgrade => "http_upgrade",
-            Self::OriginFormRequired => "origin_form_required",
-            Self::BodyLimit => "body_limit",
-            Self::Admission => "admission",
-            Self::RequestBody => "request_body",
-            Self::BodyTimeout => "body_timeout",
-            Self::ServiceUnavailable => "service_unavailable",
-            Self::ActivationTimeout => "activation_timeout",
-            Self::RequestTrailers => "request_trailers",
-            Self::UpstreamFailed => "upstream_failed",
-            Self::UpstreamTimeout => "upstream_timeout",
-            Self::GuestHandshake => "guest_handshake",
-            Self::HttpHandshake => "http_handshake",
-            Self::InvalidHeaders => "invalid_headers",
-            Self::UpstreamDriver => "upstream_driver",
-            Self::UpstreamCanceled => "upstream_canceled",
-            Self::UpstreamIncomplete => "upstream_incomplete",
-            Self::UpstreamParse => "upstream_parse",
-            Self::UpstreamRequest => "upstream_request",
-            Self::UpstreamClosed => "upstream_closed",
-            Self::UpstreamHeaders => "upstream_headers",
-            Self::UpstreamBody => "upstream_body",
-            Self::ResponseTimeout => "response_timeout",
-        }
-    }
 }
 
 // Published HTTP ports that hold requests while the service scales from zero
@@ -132,13 +65,17 @@ impl Shared {
 
     fn failure(&self, failure: Failure) {
         let mut counts = self.counts();
-        let count = counts.failures.entry(failure.as_str().into()).or_default();
+        let count = counts.failures.entry(failure).or_default();
         *count = count.saturating_add(1);
     }
 
     fn stage_failure(&self, failure: Failure, error: &Error) {
         self.failure(failure);
-        self.counts().last_error = Some(format!("{}: {:?}", failure.as_str(), error.category()));
+        self.counts().last_error = Some(format!(
+            "{}: {}",
+            failure.as_str(),
+            error.category().as_str()
+        ));
     }
 
     fn admit(self: &Arc<Self>) -> Result<Admission, StatusCode> {
@@ -190,12 +127,12 @@ impl Admission {
         }
 
         let mut selected = None;
-        for _ in 0..capsid_model::publication::MAX_ROUTED_ATTEMPTS {
+        for _ in 0..MAX_ROUTED_ATTEMPTS {
             let Some((endpoint, port)) = routing.select(binding, cursor) else {
                 break;
             };
             if counts.active.get(&endpoint.attempt).copied().unwrap_or(0)
-                < capsid_protocol::forwarding::MAX_CONNECTIONS as u32
+                < forwarding::MAX_CONNECTIONS as u32
             {
                 selected = Some((endpoint, port));
                 break;
@@ -239,10 +176,7 @@ impl Drop for Admission {
 impl HttpPorts {
     pub(crate) fn bind(ports: &[PublishedPort], limits: &Http, routing: Routing) -> Result<Self> {
         limits.validate()?;
-        let listeners = ports
-            .iter()
-            .map(|port| Ok((listener::bind(port)?, port.clone())))
-            .collect::<Result<Vec<_>>>()?;
+        let listeners = listener::bind_all(ports)?;
         let shared = Arc::new(Shared {
             cursor: AtomicUsize::new(0),
             limits: limits.clone(),
@@ -286,21 +220,16 @@ async fn serve(
     stop: CancellationToken,
 ) -> Result<()> {
     let connections = Arc::new(Semaphore::new(shared.limits.max_connections as usize));
-    let mut ports = JoinSet::new();
-    for (listener, binding) in listeners {
-        ports.spawn(serve_port(
-            TcpListener::from_std(listener)?,
+    listener::serve_ports(listeners, |listener, binding| {
+        serve_port(
+            listener,
             binding,
             Arc::clone(&shared),
             Arc::clone(&connections),
             stop.clone(),
-        ));
-    }
-
-    while let Some(joined) = ports.join_next().await {
-        joined??;
-    }
-    Ok(())
+        )
+    })
+    .await
 }
 
 async fn serve_port(

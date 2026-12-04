@@ -105,7 +105,7 @@ async fn queue(client: &Client, command: QueueCommand, json: bool) -> Result<()>
         QueueCommand::Control(file) => {
             let path = route::workload_queue(route::selector(&file.target)?);
             let mutation: QueueMutation = read_input(&file.file)?;
-            output::announce("queue", mutation.request_id, json);
+            output::announce("queue", mutation.request_id, "", json);
             client.post(&path, &mutation).await?
         }
     };

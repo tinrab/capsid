@@ -11,6 +11,8 @@ use capsid_protocol::ContentDigest;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use crate::peer;
+
 pub(crate) const ECHO_PROTOCOL: &str = "echo-v1";
 
 pub(crate) const OBJECTS_PROTOCOL: &str = "objects-v1";
@@ -45,7 +47,7 @@ impl Objects {
             .saturating_sub(OBJECT_RESPONSE.len() + 1);
         let mut objects = BTreeMap::new();
         for path in paths {
-            let bytes = super::read(path, maximum).await?;
+            let bytes = peer::read(path, maximum).await?;
             objects.insert(ContentDigest::of(&bytes), bytes);
         }
         Ok(Self(objects))

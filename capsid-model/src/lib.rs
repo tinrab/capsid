@@ -69,7 +69,9 @@ pub use runtime::{
 };
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
 use serde::{Deserialize, Serialize};
-pub use spec::{ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source};
+pub use spec::{
+    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source, process_defaults,
+};
 pub use valid::{Valid, Validate};
 
 pub const MIB: u64 = 1024 * 1024;

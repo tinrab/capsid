@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use capsid_host::with_deadline;
-use capsid_model::api::route;
+use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Method, StatusCode,
@@ -12,8 +12,6 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::{Client, Error, Result, exchange};
-
-const CREDENTIAL_VERSION_HEADER: &str = "x-capsid-credential-version";
 
 impl Client {
     // The credential bytes the egress authority releases, held in memory that
@@ -44,7 +42,7 @@ impl Client {
                 || headers
                     .get(CREDENTIAL_VERSION_HEADER)
                     .and_then(|value| value.to_str().ok())
-                    != Some("1")
+                    != Some(CREDENTIAL_VERSION)
                 || headers.contains_key(CONTENT_ENCODING)
             {
                 return Err(Error::internal("invalid credential authority response"));

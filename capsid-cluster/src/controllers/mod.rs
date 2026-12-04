@@ -4,10 +4,10 @@ mod connections;
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
-use capsid_cluster_protocol::{Route, present};
+use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, present};
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
 use capsid_model::{
     NodeId,
@@ -56,7 +56,9 @@ pub fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
 }
 
 pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
-    let Ok(registry) = Registry::open(authority, Arc::clone(identity)) else {
+    // A joining controller serves the leader's raft requests before its
+    // registry replicates; nothing can have removed it yet.
+    let Some(registry) = Registry::open_existing(authority, Arc::clone(identity))? else {
         return Ok(());
     };
     if registry.controller_revoked(node)? {

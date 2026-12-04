@@ -1,12 +1,12 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-use capsid_artifact::image;
+use capsid_artifact::{charged, image};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogEntry, State};
+use crate::{CatalogEntry, State};
 
 const PLATFORM: &str = "linux/amd64";
 
@@ -85,9 +85,10 @@ impl Files {
                 .0
                 .values()
                 .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes)),
-            charged_bytes: self.0.values().fold(0_u64, |sum, bytes| {
-                sum.saturating_add(bytes.div_ceil(4096).saturating_mul(4096))
-            }),
+            charged_bytes: self
+                .0
+                .values()
+                .fold(0_u64, |sum, bytes| sum.saturating_add(charged(*bytes))),
             objects: self.0.len(),
         }
     }

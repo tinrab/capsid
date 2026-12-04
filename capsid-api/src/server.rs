@@ -1,17 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{DefaultBodyLimit, Request},
-    http::{HeaderValue, StatusCode},
+    http::HeaderValue,
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -20,26 +18,29 @@ use capsid_authority::{Commits, Leadership};
 use capsid_cluster::Service;
 use capsid_controller::Channel;
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
+use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
 use capsid_protocol::ErrorReport;
-use rustix::fs::{FileTypeExt, MetadataExt};
-use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    egress, groups, images, instances, ledgers, network, networks, pools, projects,
+    egress, groups, health, images, instances, ledgers, network, networks, pools, projects,
     registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
 
 const MAX_EGRESS_CALLS: usize = 16;
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+
+// A controller without a stored API address checks again this often, for an
+// address `cluster init` records just after the identity appears.
+const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
 
 pub struct Config {
     pub root: PathBuf,
@@ -89,7 +90,11 @@ pub async fn serve(
     };
     let network = {
         let app = router(state.clone(), config.leadership.clone(), Transport::Network);
-        tokio::spawn(serve_network(config.api_listen, state.clone(), app))
+        let (flag, state) = (config.api_listen, state.clone());
+        ServiceTask::<Error>::spawn("network API", move |stop| async move {
+            serve_network(flag, state, app, stop).await;
+            Ok(())
+        })
     };
     let app = router(state, config.leadership, Transport::Unix);
     let result = axum::serve(
@@ -98,18 +103,29 @@ pub async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
-    network.abort();
+    network.shutdown().await?;
     Ok(result?)
 }
 
 // Serves the network API once the cluster identity exists, on the daemon's
 // `--api-listen` address or else the one stored with its membership by
 // `cluster init` or `node join-controller`.
-async fn serve_network(flag: Option<SocketAddr>, state: ApiState, app: Router) {
-    let identity = network::identity(&state.root).await;
+async fn serve_network(
+    flag: Option<SocketAddr>,
+    state: ApiState,
+    app: Router,
+    stop: CancellationToken,
+) {
+    let identity = tokio::select! {
+        identity = network::identity(&state.root) => identity,
+        () = stop.cancelled() => return,
+    };
     let address = match flag {
         Some(address) => address,
-        None => stored_api(&state, identity.node).await,
+        None => tokio::select! {
+            address = stored_api(&state, identity.node) => address,
+            () = stop.cancelled() => return,
+        },
     };
     let listener = match network::Listener::bind(address, &identity).await {
         Ok(listener) => listener,
@@ -122,9 +138,10 @@ async fn serve_network(flag: Option<SocketAddr>, state: ApiState, app: Router) {
         listener,
         app.into_make_service_with_connect_info::<PeerSocket>(),
     )
+    .with_graceful_shutdown(stop.cancelled_owned())
     .await
     {
-        diagnostic::error!("network API on {address}: {error}");
+        diagnostic::error!("network API on {address}: {}", error.report());
     }
 }
 
@@ -153,29 +170,7 @@ pub async fn bind(socket: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket.parent() {
         capsid_host::private_directory(parent)?;
     }
-
-    if socket.exists() {
-        let metadata = fs::symlink_metadata(socket)?;
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(Error::internal(
-                "API path already exists and is not an owned Unix socket",
-            ));
-        }
-
-        if tokio::net::UnixStream::connect(socket).await.is_ok() {
-            return Err(Error::internal(
-                "the requested API socket is already served",
-            ));
-        }
-
-        fs::remove_file(socket)?;
-    }
-
-    let listener = UnixListener::bind(socket)?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
+    Ok(bind_unserved_socket(socket).await?)
 }
 
 fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
@@ -194,6 +189,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(egress::routes())
         .merge(workloads::routes())
         .merge(groups::routes())
+        .merge(health::routes())
         .merge(volumes::routes())
         .merge(images::routes())
         .merge(bundles::routes())
@@ -232,10 +228,6 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         }))
         .with_state(state)
 }
-
-// A controller without a stored API address checks again this often, for an
-// address `cluster init` records just after the identity appears.
-const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
 
 // Consensus members keep their node for as long as they are members, so the
 // lookup is cached.
@@ -284,20 +276,10 @@ async fn mark_follower(
     response
 }
 
-#[derive(Serialize)]
-struct VersionMismatch {
-    error: &'static str,
-}
-
 async fn require_version(request: Request, next: Next) -> Response {
     let version = request.headers().get(VERSION_HEADER);
     if version.is_some_and(|value| value.to_str().ok() != Some(&VERSION.to_string())) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(VersionMismatch {
-                error: "client and daemon API versions differ; use one build for both",
-            }),
-        )
+        return Error::invalid("client and daemon API versions differ; use one build for both")
             .into_response();
     }
     next.run(request).await

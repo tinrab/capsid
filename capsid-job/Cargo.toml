@@ -29,7 +29,6 @@ capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
 capsid-template.workspace = true
-capsid-worker.workspace = true
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
@@ -37,9 +36,9 @@ capsid-authority.workspace = true
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-egress.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-image-catalog.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 serde_json.workspace = true
 tempfile.workspace = true
 

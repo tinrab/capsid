@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use capsid_controller::{Context, Request};
+use capsid_disk::{Disk, DiskLease};
+use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, RequestId, Runtime, Valid,
     relocation::MoveRequest,
@@ -9,12 +12,8 @@ use capsid_model::{
     },
 };
 use capsid_placement::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
-use capsid_store::ControllerStore;
-
-use capsid_controller::{Context, Request};
-use capsid_disk::{Disk, DiskLease};
-use capsid_error::{Error, Result};
 use capsid_relocation as relocation;
+use capsid_store::ControllerStore;
 use capsid_volume as volume;
 
 pub(crate) struct Create {
@@ -87,8 +86,7 @@ impl Request for Create {
         }
 
         volume::check_backend(root)?;
-        if volume::controller::reservations(root, store)?.memory_mib
-            / VOLUME_PROVISIONING_MEMORY_MIB
+        if volume::reservations(root, store)?.memory_mib / VOLUME_PROVISIONING_MEMORY_MIB
             >= MAX_PROVISIONING_JOBS as u64
         {
             return Err(Error::busy(

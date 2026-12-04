@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::ingress_server;
+use crate::{attachments::direct_worker::Context, ingress_server};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
@@ -31,7 +31,7 @@ impl PeerIngress {
     pub(crate) fn start(
         root: PathBuf,
         mut network: Network,
-        direct: Option<crate::attachments::direct_worker::Context>,
+        direct: Option<Context>,
         private: Option<watch::Receiver<Option<WorkerSession>>>,
     ) -> Result<Self> {
         let handle = network
@@ -86,7 +86,7 @@ impl PeerIngress {
 
 struct Streams {
     root: PathBuf,
-    direct: Option<crate::attachments::direct_worker::Context>,
+    direct: Option<Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
     data_streams: usize,
     running: JoinSet<Result<()>>,

@@ -1,17 +1,18 @@
-use std::path::Path;
-
-use capsid_attempt::{DEADLINE_FILE, ProcessState, Snapshot, SupervisorConfig};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, ObservedState,
-    pool::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, Selection, State},
+    pool::{
+        Claim, ClaimState, Deadline, End, MAX_REPLENISH_FAILURES, Member, MemberState, Pool,
+        Selection, State,
+    },
+    run::{RunStage, State as RunState},
     time::Backoff,
     versions,
 };
-use capsid_store::ControllerStore;
 
 use crate::updates;
 
@@ -20,19 +21,14 @@ const REPLENISH_BACKOFF: Backoff = Backoff {
     max_ms: 30_000,
 };
 
-// A claim selects a member by the store's observation of its instance, which
-// the reconciler records after the supervisor's status file changes.
-fn observed_ready(instance: &Instance) -> bool {
-    matches!(instance.observed, ObservedState::Running { application_ready, .. }
-        if application_ready || instance.spec.process.readiness.is_none())
-}
-
-pub fn ready(root: &Path, instance: &Instance) -> Result<bool> {
+// A member is ready once its supervisor reports the application running and
+// ready in this boot; a claim then selects it by the store's observation.
+pub fn ready(context: &Context<'_>, instance: &Instance) -> Result<bool> {
     if instance.desired != DesiredState::Running {
         return Ok(false);
     }
 
-    let status = root.attempt(instance.attempt).status();
+    let status = context.root.attempt(instance.attempt).status();
     let Some(snapshot): Option<Snapshot> = capsid_host::read_json_optional(&status)? else {
         return Ok(false);
     };
@@ -41,15 +37,16 @@ pub fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     };
     Ok(snapshot.schema_version == versions::STATE_RECORD
         && snapshot.attempt == instance.attempt
-        && snapshot.host_boot_id == capsid_host::boot_id()?
+        && snapshot.host_boot_id == context.boot.boot_id
         && capsid_host::process_is_live(&snapshot.supervisor)?
         && capsid_host::process_is_live(process)?
-        && matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
-            if application_ready || instance.spec.process.readiness.is_none()))
+        && snapshot
+            .observed
+            .serves_traffic(instance.spec.process.readiness.is_some()))
 }
 
-fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
-    let directory = root.attempt(selection.attempt);
+fn arm(context: &Context<'_>, claim: &Claim, selection: &Selection) -> Result<()> {
+    let directory = context.root.attempt(selection.attempt);
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
     if config.attempt != selection.attempt || config.instance != selection.instance {
         return Err(Error::internal(
@@ -62,7 +59,7 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
         lease: claim.id,
         selection: selection.clone(),
     };
-    let path = directory.join(DEADLINE_FILE);
+    let path = directory.pool_deadline();
     match capsid_host::read_json_optional::<Deadline>(&path)? {
         Some(old) if old == deadline => Ok(()),
         Some(_) => Err(Error::internal(
@@ -72,26 +69,26 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
     }
 }
 
-pub fn commit_claim(root: &Path, store: &mut ControllerStore, claim: Claim) -> Result<Claim> {
-    if let ClaimState::Reserved { ref selection } = claim.state {
-        let now = capsid_host::boot_time()?;
-        if selection.deadline.boot_id != now.boot_id || selection.deadline.reached_by(&now) {
-            return Ok(store.end_pool_claim(&claim.id.to_string(), End::Expired, None)?);
-        }
-
-        let instance = store.find_instance(selection.instance)?;
-        if instance.attempt != selection.attempt || !ready(root, &instance)? {
-            return Ok(store.end_pool_claim(&claim.id.to_string(), End::Exited, None)?);
-        }
-
-        if fault::run_blocked(root, "pool_claim_reserved", claim.request.request_id)? {
-            return Ok(claim);
-        }
-
-        arm(root, &claim, selection)?;
-        return Ok(store.activate_pool_claim(claim.request.request_id)?);
+pub fn commit_claim(context: &mut Context<'_>, claim: Claim) -> Result<Claim> {
+    let ClaimState::Reserved { ref selection } = claim.state else {
+        return Ok(claim);
+    };
+    let request = claim.request.request_id;
+    if selection.deadline.expired_by(&context.boot) {
+        return Ok(context.store.end_pool_claim(request, End::Expired, None)?);
     }
-    Ok(claim)
+
+    let instance = context.store.find_instance(selection.instance)?;
+    if instance.attempt != selection.attempt || !ready(context, &instance)? {
+        return Ok(context.store.end_pool_claim(request, End::Exited, None)?);
+    }
+
+    if fault::run_blocked(context.root, "pool_claim_reserved", request)? {
+        return Ok(claim);
+    }
+
+    arm(context, &claim, selection)?;
+    Ok(context.store.activate_pool_claim(request)?)
 }
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -158,40 +155,43 @@ fn poll_members(context: &mut Context<'_>, record: &Pool) -> Result<()> {
 }
 
 fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) -> Result<()> {
-    let store = &mut *context.store;
-    let Some(creation) = store.get_creation(member.run_request)? else {
-        if let Some(intent) = store.get_run_intent(member.run_request)? {
+    let Some(creation) = context.store.get_creation(member.run_request)? else {
+        if let Some(intent) = context.store.get_run_intent(member.run_request)? {
             if intent.state
-                == (capsid_model::run::State::Pending {
-                    stage: capsid_model::run::RunStage::Quota,
+                == (RunState::Pending {
+                    stage: RunStage::Quota,
                 })
             {
-                let blocked = store.quota_blocker(intent.project, &intent.run.launch)?;
-                let current = store.find_pool(record.id)?;
+                let blocked = context
+                    .store
+                    .quota_blocker(intent.project, &intent.run.launch)?;
+                let current = context.store.find_pool(record.id)?;
                 if blocked.is_some() && current.blocked != blocked {
                     let mut next = current.clone();
                     next.blocked = blocked;
-                    store.observe_pool(&current, &next)?;
+                    context.store.observe_pool(&current, &next)?;
                 }
-            } else if !matches!(intent.state, capsid_model::run::State::Pending { .. }) {
+            } else if !matches!(intent.state, RunState::Pending { .. }) {
                 fail_member(context, record, member)?;
             }
         } else if record.state == State::Active {
-            store.begin_pool_member(member)?;
+            context.store.begin_pool_member(member)?;
         }
         return Ok(());
     };
     let instance = creation.instance;
     // A starting member becomes ready only once a claim could select it; until
     // then its readiness deadline applies.
-    if ready(context.root, &instance)?
-        && (member.state == MemberState::Ready || observed_ready(&instance))
+    if ready(context, &instance)?
+        && (member.state == MemberState::Ready || instance.observed_ready())
     {
         if member.state != MemberState::Ready {
-            store.observe_pool_member(member, MemberState::Ready)?;
+            context
+                .store
+                .observe_pool_member(member, MemberState::Ready)?;
         }
 
-        let current = store.find_pool(record.id)?;
+        let current = context.store.find_pool(record.id)?;
         if member.state != MemberState::Ready
             && (current.failures != 0 || current.blocked.is_some() || current.retry_at.is_some())
         {
@@ -199,20 +199,20 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
             next.failures = 0;
             next.blocked = None;
             next.retry_at = None;
-            store.observe_pool(&current, &next)?;
+            context.store.observe_pool(&current, &next)?;
         }
         return Ok(());
     }
 
-    let now = &context.boot;
     if member.ready_deadline.is_none() {
-        *member = store.pool_readiness_deadline(member, now.after(record.spec.ready_timeout_ms))?;
+        let deadline = context.boot.after(record.spec.ready_timeout_ms);
+        *member = context.store.pool_readiness_deadline(member, deadline)?;
     }
 
     let expired = member
         .ready_deadline
         .as_ref()
-        .is_some_and(|deadline| deadline.boot_id != now.boot_id || deadline.reached_by(now));
+        .is_some_and(|deadline| deadline.expired_by(&context.boot));
     if expired
         || member.state == MemberState::Ready
         || !matches!(
@@ -226,33 +226,33 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
 }
 
 fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<()> {
-    let (root, now) = (context.root, &context.boot);
-    let store = &mut *context.store;
-    let target = claim.id.to_string();
+    let request = claim.request.request_id;
     match claim.state.clone() {
         ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
             if record.state != State::Active =>
         {
-            store.end_pool_claim(&target, End::Unavailable, None)?;
+            context
+                .store
+                .end_pool_claim(request, End::Unavailable, None)?;
         }
         ClaimState::Waiting { .. } => {
-            let assigned = store.assign_pool_claim(claim.request.request_id, now, context.wall)?;
-            commit_claim(root, store, assigned)?;
+            let assigned = context
+                .store
+                .assign_pool_claim(request, &context.boot, context.wall)?;
+            commit_claim(context, assigned)?;
         }
         ClaimState::Reserved { .. } => {
-            commit_claim(root, store, claim)?;
+            commit_claim(context, claim)?;
         }
         ClaimState::Active { selection } => {
-            let current = store.find_instance(selection.instance)?;
+            let current = context.store.find_instance(selection.instance)?;
             let reason = if record.state == State::Removing && record.force {
                 Some(End::Removed)
             } else if current.attempt != selection.attempt
                 || matches!(current.observed, ObservedState::Unknown { .. })
             {
                 Some(End::Uncertain)
-            } else if selection.deadline.boot_id != now.boot_id
-                || selection.deadline.reached_by(now)
-            {
+            } else if selection.deadline.expired_by(&context.boot) {
                 Some(End::Expired)
             } else {
                 matches!(
@@ -264,11 +264,11 @@ fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<
                 .then_some(End::Exited)
             };
             if let Some(reason) = reason {
-                store.end_pool_claim(&target, reason, None)?;
+                context.store.end_pool_claim(request, reason, None)?;
             }
         }
         ClaimState::Retiring { .. } => {
-            store.finish_pool_claim_if_removed(claim.request.request_id)?;
+            context.store.finish_pool_claim_if_removed(request)?;
         }
         ClaimState::Ended { .. } => {}
     }
@@ -276,10 +276,10 @@ fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<
 }
 
 fn finish(context: &mut Context<'_>, record: &Pool) -> Result<()> {
-    let store = &mut *context.store;
-    let current = store.find_pool(record.id)?;
+    let current = context.store.find_pool(record.id)?;
     if current.state == State::Removing
-        && store
+        && context
+            .store
             .list_pool_members(record.id)?
             .iter()
             .all(|member| member.state == MemberState::Removed)
@@ -287,29 +287,29 @@ fn finish(context: &mut Context<'_>, record: &Pool) -> Result<()> {
         let mut next = current.clone();
         next.state = State::Removed;
         next.blocked = None;
-        store.observe_pool(&current, &next)?;
+        context.store.observe_pool(&current, &next)?;
     } else if current.state == State::Active {
-        store.allocate_pool_member(record.id, &context.boot)?;
+        context
+            .store
+            .allocate_pool_member(record.id, &context.boot)?;
     }
     Ok(())
 }
 
 fn fail_member(context: &mut Context<'_>, record: &Pool, member: &Member) -> Result<()> {
-    let store = &mut *context.store;
-    store.observe_pool_member(member, MemberState::Retiring)?;
-    let current = store.find_pool(record.id)?;
+    context
+        .store
+        .observe_pool_member(member, MemberState::Retiring)?;
+    let current = context.store.find_pool(record.id)?;
     let mut next = current.clone();
     next.failures = next.failures.saturating_add(1);
     let delay = REPLENISH_BACKOFF.delay_ms(next.failures.saturating_add(1));
     next.retry_at = Some(context.boot.after(delay));
-    next.blocked = Some(
-        if next.failures >= 5 {
-            "replenishment stopped after five failures; resume to retry"
-        } else {
-            "member launch or readiness failed; replenishment backing off"
-        }
-        .into(),
-    );
-    store.observe_pool(&current, &next)?;
+    next.blocked = Some(if next.failures >= MAX_REPLENISH_FAILURES {
+        format!("replenishment stopped after {MAX_REPLENISH_FAILURES} failures; resume to retry")
+    } else {
+        "member launch or readiness failed; replenishment backing off".to_owned()
+    });
+    context.store.observe_pool(&current, &next)?;
     Ok(())
 }

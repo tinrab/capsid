@@ -1,8 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
-use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, HttpError, Route};
-use capsid_cluster_registry::Registry;
+use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{
     diagnostic,
@@ -11,35 +10,35 @@ use capsid_host::{
 use capsid_identity::PeerDigest;
 use capsid_model::cluster::WorkerSession;
 use capsid_protocol::ErrorReport;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{Request, Response, StatusCode},
-    upgrade::OnUpgrade,
+    upgrade::{OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 
-use super::parse;
-use crate::{dispatch::AttachmentCheck, transport::Context};
-
-const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
-
-const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+use crate::{
+    dispatch::AttachmentCheck,
+    transport::{
+        Connection,
+        routes::{
+            CHECK_INTERVAL, JSON, UPGRADE_TIMEOUT, body, json, parse, respond, switching_protocols,
+        },
+    },
+};
 
 pub(crate) async fn serve(
     mut request: Request<Incoming>,
     route: Route,
-    peer: PeerDigest,
-    context: Context,
+    peer: Option<PeerDigest>,
+    connection: Connection,
 ) -> Result<Response<Full<Bytes>>> {
+    let peer = connection.admit(route, peer).await?;
     let upgrade = hyper::upgrade::on(&mut request);
     let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
-    let bytes = Limited::new(request.into_body(), route.request_limit())
-        .collect()
-        .await
-        .map_err(HttpError::Body)?
-        .to_bytes();
+    let bytes = body(request, route).await?;
     let (session, claim) = if route == Route::Attachments {
         let poll: AttachmentPoll = parse(&bytes, "invalid attachment poll")?;
         (poll.session, None)
@@ -52,49 +51,34 @@ pub(crate) async fn serve(
         }
         (claim.session, Some(claim))
     };
-    let (authority, identity, certificate, broker) = (
-        context.authority.clone(),
-        Arc::clone(&context.identity),
+    let (certificate, broker, epoch) = (
         peer.clone(),
-        Arc::clone(&context.attachments),
+        Arc::clone(&connection.attachments),
+        connection.epoch,
     );
-    let epoch = context.epoch;
-    let (tickets, claimed) = context
-        .operations
-        .run(move || {
-            Registry::open(&authority, identity)?.with_execution(
-                &certificate,
-                session,
-                epoch,
-                |report| match claim {
-                    Some(claim) => Ok((Vec::new(), Some(broker.claim(claim)?))),
-                    None => Ok((broker.poll(session, report)?, None)),
-                },
-            )
+    let (tickets, claimed) = connection
+        .registry(move |registry| {
+            registry.with_execution(&certificate, session, epoch, |report| match claim {
+                Some(claim) => Ok((Vec::new(), Some(broker.claim(claim)?))),
+                None => Ok((broker.poll(session, report)?, None)),
+            })
         })
         .await?;
     let Some(claimed) = claimed else {
-        return Ok(Response::new(Full::new(Bytes::from(serde_json::to_vec(
-            &tickets,
-        )?))));
+        return Ok(respond(StatusCode::OK, Bytes::from(json(&tickets)?), JSON));
     };
+    let tasks = connection.attachments.tasks.clone();
     let attachment = Attachment {
-        context,
+        connection,
         peer,
         session,
     };
-    let tasks = attachment.context.attachments.tasks.clone();
     tasks.spawn(attachment.run(claimed, upgrade));
-    Ok(Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", ATTACHMENT_PROTOCOL)
-        .body(Full::new(Bytes::new()))
-        .map_err(HttpError::from)?)
+    switching_protocols(ATTACHMENT_PROTOCOL)
 }
 
 struct Attachment {
-    context: Context,
+    connection: Connection,
     peer: PeerDigest,
     session: WorkerSession,
 }
@@ -169,29 +153,18 @@ impl Attachment {
     }
 
     async fn monitor(&self, target: &Target, access: Access) -> Result<()> {
+        let connection = &self.connection;
         loop {
-            let context = &self.context;
-            let (authority, identity, certificate, owner, target) = (
-                context.authority.clone(),
-                Arc::clone(&context.identity),
-                self.peer.clone(),
-                Arc::clone(&context.execution),
-                target.clone(),
-            );
-            let (session, epoch) = (self.session, context.epoch);
-            context
-                .operations
-                .run(move || {
-                    Registry::open(&authority, identity)?.with_execution(
-                        &certificate,
-                        session,
-                        epoch,
-                        |_| Ok(()),
-                    )?;
-                    owner
-                        .get()
-                        .ok_or_else(|| Error::busy("attachment owner is unavailable"))?
-                        .call_blocking(AttachmentCheck { target, access })
+            let (certificate, session, epoch) = (self.peer.clone(), self.session, connection.epoch);
+            connection
+                .registry(move |registry| {
+                    registry.with_execution(&certificate, session, epoch, |_| Ok(()))
+                })
+                .await?;
+            connection
+                .call(AttachmentCheck {
+                    target: target.clone(),
+                    access,
                 })
                 .await?;
             tokio::time::sleep(CHECK_INTERVAL).await;
@@ -199,10 +172,7 @@ impl Attachment {
     }
 }
 
-async fn relay_wire(
-    wire: &mut TokioIo<hyper::upgrade::Upgraded>,
-    relay: &mut DuplexStream,
-) -> Result<()> {
+async fn relay_wire(wire: &mut TokioIo<Upgraded>, relay: &mut DuplexStream) -> Result<()> {
     net::copy(wire, relay).await?;
     Ok(())
 }

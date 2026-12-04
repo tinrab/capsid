@@ -5,44 +5,25 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Instant,
 };
 
-use capsid_artifact::{ArtifactCache, CacheLock, Roots, image};
+use capsid_artifact::{ArtifactCache, CacheLock, Roots, Usage, image};
 use capsid_attempt::SupervisorConfig;
-use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_image_catalog::PruneJournal;
-use capsid_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
-use capsid_protocol::{ContentDigest, read_bounded, reason};
+use capsid_model::{AttemptId, PreparationId, RequestId, template};
+use capsid_protocol::{ContentDigest, named_enum, read_bounded, reason};
 use capsid_runtime::docker;
 use capsid_store::ControllerStore;
-use capsid_supervisor::snapshot;
 use serde::{Deserialize, Serialize};
 
-use crate::{PreparedRecord, acquisition};
-
-// Runs pending prunes and, at most every SWEEP_INTERVAL, sweeps unused bundles
-// and boot snapshots.
-pub fn poll(
-    pruner: &mut Controller,
-    images: &mut crate::Controller,
-    root: &Path,
-    store: &ControllerStore,
-) -> Result<()> {
-    pruner.poll(images)?;
-    if pruner
-        .bundles_swept
-        .is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL)
-    {
-        pruner.bundles_swept = Some(Instant::now());
-        bundle::sweep(root, &bundle::controller_references(store)?)?;
-        snapshot::sweep(root)?;
-    }
-    Ok(())
-}
+use crate::{
+    Controller, PreparedRecord, acquisition,
+    builds::snapshot_images,
+    cache::{OWNER_LOCK, READY_RECORD},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,11 +34,19 @@ pub struct PruneRequest {
     pub all: bool,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Stage {
+        Planning = "planning",
+        Deleting = "deleting",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
     Running {
-        stage: String,
+        stage: Stage,
     },
 
     Complete {
@@ -87,9 +76,7 @@ struct Plan {
     conversions: Vec<String>,
     used_before: u64,
     catalog: Vec<PreparationId>,
-    #[serde(default)]
     removed_images: usize,
-    #[serde(default)]
     removed_artifacts: usize,
 }
 
@@ -110,24 +97,22 @@ struct Work {
     receiver: Receiver<Result<Outcome>>,
 }
 
-pub struct Controller {
+pub struct Pruner {
     root: PathBuf,
     journal: PruneJournal,
     work: Option<Work>,
-    bundles_swept: Option<Instant>,
 }
 
-impl Controller {
+impl Pruner {
     pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PruneJournal::open(root)?,
             work: None,
-            bundles_swept: None,
         })
     }
 
-    pub fn get(&self, id: RequestId) -> Result<PruneOperation> {
+    pub fn find(&self, id: RequestId) -> Result<PruneOperation> {
         self.journal
             .get(id)?
             .ok_or_else(|| Error::not_found("cache prune operation not found"))
@@ -143,9 +128,9 @@ impl Controller {
         &mut self,
         request: PruneRequest,
         store: &ControllerStore,
-        images: &crate::Controller,
+        images: &Controller,
     ) -> Result<PruneOperation> {
-        match self.get(request.request_id) {
+        match self.find(request.request_id) {
             Ok(operation) if operation.request == request => return Ok(operation),
             Ok(_) => {
                 return Err(Error::conflict(
@@ -165,7 +150,7 @@ impl Controller {
         let operation = PruneOperation {
             request: request.clone(),
             state: State::Running {
-                stage: "planning".to_owned(),
+                stage: Stage::Planning,
             },
         };
         self.save(&operation, None)?;
@@ -179,7 +164,7 @@ impl Controller {
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut crate::Controller) -> Result<()> {
+    pub fn poll(&mut self, images: &mut Controller) -> Result<()> {
         let Some(work) = self.work.take() else {
             return Ok(());
         };
@@ -209,7 +194,7 @@ impl Controller {
 
     fn advance(
         &mut self,
-        images: &mut crate::Controller,
+        images: &mut Controller,
         request: &PruneRequest,
         outcome: Outcome,
     ) -> Result<()> {
@@ -224,7 +209,7 @@ impl Controller {
         let operation = PruneOperation {
             request: request.clone(),
             state: State::Running {
-                stage: "deleting".to_owned(),
+                stage: Stage::Deleting,
             },
         };
         // The journal precedes catalog eviction and canonical cache unlinks.
@@ -249,11 +234,7 @@ impl Controller {
         Ok(())
     }
 
-    pub fn recover(
-        &mut self,
-        store: &ControllerStore,
-        images: &mut crate::Controller,
-    ) -> Result<()> {
+    pub fn recover(&mut self, store: &ControllerStore, images: &mut Controller) -> Result<()> {
         let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.running()?;
         for (operation, previous) in pending {
             let guard = ArtifactCache::open(&self.root).lock()?;
@@ -309,13 +290,11 @@ impl Controller {
     }
 }
 
-fn roots(
-    root: &Path,
-    store: &ControllerStore,
-    images: &crate::Controller,
-    all: bool,
-) -> Result<Roots> {
-    let mut roots = images.cache_roots(all)?;
+// Everything a prune must keep: what the catalog, its pulls, the controller's
+// records, and pending acquisitions still use.
+fn roots(root: &Path, store: &ControllerStore, images: &Controller, all: bool) -> Result<Roots> {
+    let mut roots = Roots::default();
+    images.protect(all, &mut roots)?;
     for record in store.list_templates()? {
         if record.state != template::State::Deleted {
             roots.images.insert(record.image);
@@ -328,7 +307,7 @@ fn roots(
         roots.images.insert(instance.spec.image);
     }
 
-    acquisition::cache_roots(root, store, images, &mut roots)?;
+    acquisition::protect(root, store, images, &mut roots)?;
     Ok(roots)
 }
 
@@ -363,13 +342,13 @@ fn prepare(
     // after claiming those locks, so that handoff cannot lose the last reference.
     roots
         .images
-        .extend(crate::snapshot_images(root, &roots.preparations)?);
+        .extend(snapshot_images(root, &roots.preparations)?);
     let required = roots.images.clone();
     guard.protect(&mut roots)?;
     protect_manifest_objects(root, &mut roots, &required)?;
     let plan = Plan {
-        images: candidates(root, "images", &roots.images)?,
-        artifacts: candidates(root, "artifacts", &roots.objects)?,
+        images: candidates(&root.images(), &roots.images)?,
+        artifacts: candidates(&root.artifacts(), &roots.objects)?,
         conversions: claims
             .owned
             .into_iter()
@@ -394,17 +373,15 @@ fn prepare(
 // Configs also protect uncertain/orphan supervisors absent from normal listings.
 fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
     for entry in entries(&root.attempts())? {
-        if entry
+        let Some(attempt) = entry
             .file_name()
             .to_str()
             .and_then(|name| name.parse::<AttemptId>().ok())
-            .is_none()
-        {
+        else {
             continue;
-        }
-
+        };
         if let Some(config) = capsid_host::read_json_optional::<SupervisorConfig>(
-            &entry.path().join("supervisor.json"),
+            &root.attempt(attempt).supervisor(),
         )? {
             roots.images.insert(config.spec.image);
         }
@@ -431,10 +408,10 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         else {
             continue;
         };
-        let lock = capsid_host::try_lock_file(&entry.path().join("owner.lock"))?;
+        let lock = capsid_host::try_lock_file(&entry.path().join(OWNER_LOCK))?;
         let claimed = lock.is_some();
         let record: Option<PreparedRecord> =
-            capsid_host::read_json_optional(&entry.path().join("ready.json"))?;
+            capsid_host::read_json_optional(&entry.path().join(READY_RECORD))?;
         if let Some(record) = &record {
             if record
                 .conversion
@@ -481,12 +458,8 @@ fn protect_manifest_objects(
     Ok(())
 }
 
-fn candidates(
-    root: &Path,
-    parent: &str,
-    protected: &HashSet<ContentDigest>,
-) -> Result<Vec<ContentDigest>> {
-    Ok(cached(&root.join(parent))?
+fn candidates(directory: &Path, protected: &HashSet<ContentDigest>) -> Result<Vec<ContentDigest>> {
+    Ok(cached(directory)?
         .into_iter()
         .filter(|id| !protected.contains(id))
         .collect())
@@ -500,9 +473,9 @@ fn remove_file(path: &Path) -> Result<()> {
 fn delete(root: &Path, prepared: Prepared) -> Result<State> {
     for key in &prepared.plan.conversions {
         let directory = root.conversion(key);
-        remove_file(&directory.join("ready.json"))?;
+        remove_file(&directory.join(READY_RECORD))?;
         capsid_host::sync_directory(directory)?;
-        // Never unlink owner.lock: a waiting builder must retain the same inode.
+        // Never unlink OWNER_LOCK: a waiting builder must retain the same inode.
     }
 
     for id in &prepared.plan.images {
@@ -519,7 +492,7 @@ fn delete(root: &Path, prepared: Prepared) -> Result<State> {
     }
 
     capsid_host::sync_directory(root.artifacts())?;
-    let CacheUsage { used_bytes, .. } = prepared.guard.usage()?;
+    let Usage { used_bytes, .. } = prepared.guard.usage()?;
     Ok(State::Complete {
         images: prepared.plan.removed_images + prepared.plan.images.len(),
         artifacts: prepared.plan.removed_artifacts + prepared.plan.artifacts.len(),

@@ -430,7 +430,7 @@ def main():
 
         def local_port():
             for line in forwarding_log.read_text().splitlines():
-                if line.startswith("Forwarding "):
+                if line.startswith("forwarding "):
                     return int(line.split()[1].rsplit(":", 1)[1])
             return None
 

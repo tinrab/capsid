@@ -28,8 +28,6 @@ use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
-use super::dispatch::Reply;
-
 const PLAN_MS: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,16 +57,17 @@ pub enum PrivateServiceRequest {
     },
 }
 
-pub fn execute(worker: Worker<'_>, request: PrivateServiceRequest) -> Result<Reply> {
+// A check answers `null`, the encoding of `None`.
+pub(crate) fn execute(worker: Worker<'_>, request: PrivateServiceRequest) -> Result<Option<Dial>> {
     match request {
         PrivateServiceRequest::Connect { session, source } => {
-            connect(worker, session, source).map(|dial| Reply::Dial(Box::new(dial)))
+            connect(worker, session, source).map(Some)
         }
         PrivateServiceRequest::Check {
             session,
             source_peer,
             dial,
-        } => check(worker, session, &source_peer, &dial).map(|()| Reply::Empty),
+        } => check(worker, session, &source_peer, &dial).map(|()| None),
     }
 }
 
@@ -205,10 +204,6 @@ async fn control<T: serde::de::DeserializeOwned>(
     .map_err(|_| Error::timed_out("private authorization timed out"))?
 }
 
-pub fn socket(root: &Path) -> PathBuf {
-    root.join("private.sock")
-}
-
 pub struct Gateway {
     current: watch::Sender<Option<WorkerSession>>,
     task: ServiceTask<Error>,
@@ -216,7 +211,7 @@ pub struct Gateway {
 
 impl Gateway {
     pub fn start(root: PathBuf) -> Result<Self> {
-        let path = socket(&root);
+        let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
         let (current, session) = watch::channel(None);
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {

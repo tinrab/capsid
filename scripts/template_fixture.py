@@ -154,7 +154,7 @@ class Fixture:
         names = [
             "preparation_started",
             "files_ready",
-            "vmm_started",
+            "runtime_started",
             "management_ready",
         ]
         assert all(timeline[name] is not None for name in names), timeline

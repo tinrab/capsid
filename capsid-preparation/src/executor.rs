@@ -3,7 +3,7 @@ use std::{
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{self, Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -16,14 +16,14 @@ use capsid_fault as fault;
 use capsid_host::{PreparationDir, StateLayout};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
-    AttemptId, Category, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
-    logs::RetainedLog, mib, time::BootId, versions,
+    AttemptId, Category, MIB, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
+    logs::RetainedLog, mib, process_defaults, time::BootId, versions,
 };
 use capsid_protocol::{
-    ContentDigest, ErrorReport,
+    ContentDigest,
     builder::{
-        Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MAX_OUTPUT_MIB,
-        MIN_OUTPUT_MIB, Outcome, PREPARER, Report, Resolution, VERSION,
+        Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MAX_OUTPUT_BYTES,
+        MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, Outcome, PREPARER, Report, Resolution, VERSION,
     },
     console,
     image::{FailureCategory, ImageFailure},
@@ -31,26 +31,43 @@ use capsid_protocol::{
 };
 use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
-    firecracker::{Drive, VmConfig, VmmFiles},
+    firecracker::{
+        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
+        VmmFiles,
+    },
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    BUILDER_GUEST_MIB, BUILDER_VCPUS, ImportRequest, PreparedRecord, ResolvedSource,
+use crate::{
+    ImportRequest, PreparedRecord, ResolvedSource, Stage,
     assets::Assets,
+    builds::{BUILDER_GUEST_MIB, BUILDER_VCPUS},
     cache::{Conversion, ConversionKey},
+    guard,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
 
 // The builder reads and unpacks every byte of its input disk. On a loaded host,
 // such as the test VM booting several guests, a large image like Postgres
 // takes longer than the base allowance, so each input byte adds time.
-const PREPARATION_BYTES_PER_SECOND: u64 = 2 * 1024 * 1024;
+const PREPARATION_BYTES_PER_SECOND: u64 = 2 * MIB;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+// The builder's read-only input disk holds the archive and, when given, the
+// reference to select from it.
+const INPUT_DISK: &str = "input.ext4";
+
+const INPUT_ARCHIVE: &str = "image.tar";
+
+const INPUT_REFERENCE: &str = "reference";
+
+const WORK_DISK: &str = "work.ext4";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -79,7 +96,6 @@ pub(crate) struct Config {
     pub mode: RuntimeMode,
     pub firecracker: Option<Firecracker>,
     pub host_boot_id: BootId,
-    #[serde(default)]
     pub storage_version: u32,
 }
 
@@ -92,7 +108,6 @@ pub(crate) struct Snapshot {
     pub runtime: ProcessState,
     pub formatter: FormatterState,
     pub state: ExecutionState,
-    #[serde(default)]
     pub resolution: Option<ResolvedSource>,
 }
 
@@ -100,16 +115,18 @@ pub(crate) struct Snapshot {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ExecutionState {
     Preparing {
-        stage: String,
+        stage: Stage,
     },
+
     Ready {
         image: Box<PreparedRecord>,
-        #[serde(default)]
+
         cache_hit: bool,
     },
+
     Failed {
         reason: String,
-        #[serde(default)]
+
         category: FailureCategory,
     },
 }
@@ -121,7 +138,8 @@ struct Completed {
     publication: Option<Writer>,
 }
 
-struct Selection {
+// The source the builder resolved and the conversion claimed for it.
+struct Negotiated {
     key: ConversionKey,
     resolution: Resolution,
     conversion: Conversion,
@@ -131,15 +149,12 @@ struct Selection {
 pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
-        RuntimeMode::Jailed => root
-            .join("jails/firecracker")
-            .join(config.attempt.to_string())
-            .join("root"),
+        RuntimeMode::Jailed => root.jail(config.attempt).join(JAIL_ROOT),
     }
 }
 
-pub fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
-    let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
+pub fn run_executor(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
+    let authorized_attempt = guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
     let config: Config = capsid_host::read_json(&directory.config())?;
     if config.storage_version != versions::PREPARATION_STORAGE
@@ -157,11 +172,11 @@ pub fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()>
         id,
         attempt: config.attempt,
         host_boot_id: config.host_boot_id.clone(),
-        supervisor: capsid_host::process_identity(std::process::id())?,
+        supervisor: capsid_host::process_identity(process::id())?,
         runtime: ProcessState::NotStarted,
         formatter: FormatterState::NotStarted,
         state: ExecutionState::Preparing {
-            stage: "allocating".to_owned(),
+            stage: Stage::Allocating,
         },
         resolution: None,
     };
@@ -233,7 +248,7 @@ fn execute(
     }
 
     snapshot.state = ExecutionState::Preparing {
-        stage: "publishing".to_owned(),
+        stage: Stage::Publishing,
     };
     capsid_host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_publication", config.attempt)?;
@@ -269,8 +284,8 @@ fn stage_vm(
     capsid_host::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
-        (&config.assets.kernel, "vmlinux"),
-        (&config.assets.builder, "runtime.ext4"),
+        (&config.assets.kernel, KERNEL),
+        (&config.assets.builder, RUNTIME_DISK),
     ] {
         asset.verify()?;
         fs::copy(&asset.path, vm.join(name))?;
@@ -287,13 +302,13 @@ fn stage_vm(
         )));
     }
 
-    fs::copy(&source, input.join("image.tar"))?;
+    fs::copy(&source, input.join(INPUT_ARCHIVE))?;
     if let Some(reference) = &config.request.reference {
-        fs::write(input.join("reference"), reference)?;
+        fs::write(input.join(INPUT_REFERENCE), reference)?;
     }
 
     let disks = Disks::for_archive(source.metadata()?.len());
-    let input_disk = vm.join("input.ext4");
+    let input_disk = vm.join(INPUT_DISK);
     format_disk(
         root,
         directory,
@@ -303,7 +318,7 @@ fn stage_vm(
         disks.input_mib,
         Some(&input),
     )?;
-    let work_disk = vm.join("work.ext4");
+    let work_disk = vm.join(WORK_DISK);
     format_disk(
         root,
         directory,
@@ -313,17 +328,17 @@ fn stage_vm(
         disks.work_mib,
         None,
     )?;
-    disk::allocate(&vm.join("application.ext4"), mib(disks.output_mib))?;
-    for name in ["input.ext4", "work.ext4", "application.ext4"] {
+    disk::allocate(&vm.join(APPLICATION_DISK), mib(disks.output_mib))?;
+    for name in [INPUT_DISK, WORK_DISK, APPLICATION_DISK] {
         if config.mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&vm.join(name))?;
         }
 
-        let mode = if name == "input.ext4" { 0o444 } else { 0o600 };
+        let mode = if name == INPUT_DISK { 0o444 } else { 0o600 };
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(mode))?;
     }
 
-    vmm_config(config, vm).write(&vm.join("config.json"))?;
+    vmm_config(config, vm).write(&vm.join(CONFIG))?;
     Ok(())
 }
 
@@ -336,20 +351,26 @@ fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
         }
     };
     VmConfig::new(
-        path("vmlinux"),
+        path(KERNEL),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),
         BUILDER_VCPUS,
         BUILDER_GUEST_MIB,
-        path("vsock.sock"),
+        path(VSOCK_SOCKET),
     )
-    .drive(Drive::root("runtime", path("runtime.ext4")))
-    .drive(Drive::read_only("input", path("input.ext4")))
-    .drive(Drive::writable("work", path("work.ext4")))
-    .drive(Drive::writable("output", path("application.ext4")))
+    .drive(Drive::root("runtime", path(RUNTIME_DISK)))
+    .drive(Drive::read_only("input", path(INPUT_DISK)))
+    .drive(Drive::writable("work", path(WORK_DISK)))
+    .drive(Drive::writable("output", path(APPLICATION_DISK)))
 }
 
 fn preparation_timeout(input_bytes: u64) -> Duration {
     PREPARATION_TIMEOUT + Duration::from_secs(input_bytes / PREPARATION_BYTES_PER_SECOND)
+}
+
+// Bounds the whole pipeline for an archive: formatting both scratch disks,
+// then running the builder over the input disk.
+pub(crate) fn pipeline_timeout(archive_bytes: u64) -> Duration {
+    2 * FORMAT_TIMEOUT + preparation_timeout(mib(Disks::for_archive(archive_bytes).input_mib))
 }
 
 fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
@@ -376,7 +397,7 @@ fn run_builder(
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
-) -> Result<(ExitStatus, Option<Selection>)> {
+) -> Result<(ExitStatus, Option<Negotiated>)> {
     let mut child = match builder_command(root, config, vm)?.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -386,14 +407,14 @@ fn run_builder(
     };
     let mut capture = None;
     let mut selection = None;
-    let input_bytes = fs::metadata(vm.join("input.ext4"))?.len();
+    let input_bytes = fs::metadata(vm.join(INPUT_DISK))?.len();
     let deadline = Instant::now() + preparation_timeout(input_bytes);
     let execution = (|| -> Result<()> {
         snapshot.runtime = ProcessState::Running {
             process: capsid_host::process_identity(child.id())?,
         };
         snapshot.state = ExecutionState::Preparing {
-            stage: "validating".to_owned(),
+            stage: Stage::Validating,
         };
         capsid_host::atomic_json(&directory.status(), snapshot)?;
         let stdout = child
@@ -499,8 +520,8 @@ fn publish_output(
 ) -> Result<Completed> {
     let application = OpenOptions::new()
         .write(true)
-        .open(vm.join("application.ext4"))?;
-    if !(MIN_OUTPUT_MIB * 1024 * 1024..=MAX_OUTPUT_MIB * 1024 * 1024).contains(&output_bytes)
+        .open(vm.join(APPLICATION_DISK))?;
+    if !(mib(MIN_OUTPUT_MIB)..=MAX_OUTPUT_BYTES).contains(&output_bytes)
         || !output_bytes.is_multiple_of(BLOCK_SIZE)
         || output_bytes > application.metadata()?.len()
     {
@@ -510,14 +531,14 @@ fn publish_output(
     // Only shrink after the VMM has exited and its committed result is validated.
     application.set_len(output_bytes)?;
     application.sync_all()?;
-    let process = image::process_defaults(&resolution.defaults)?;
+    let process = process_defaults(&resolution.defaults)?;
     config.assets.kernel.verify()?;
     config.assets.runtime.verify()?;
     let kernel = &config.assets.kernel;
     let runtime = &config.assets.runtime;
     let application = Artifact {
-        path: vm.join("application.ext4"),
-        digest: ContentDigest::read(File::open(vm.join("application.ext4"))?)?,
+        path: vm.join(APPLICATION_DISK),
+        digest: ContentDigest::read(File::open(vm.join(APPLICATION_DISK))?)?,
         size_bytes: output_bytes,
     };
     let manifest = image::transfer_manifest(
@@ -568,7 +589,7 @@ fn prepare_container(
     if size_bytes > limits.source_bytes {
         return Err(Error::from(ImageFailure::new(
             FailureCategory::ResourceLimit,
-            "source archive exceeds the source byte limit",
+            format!("source archive exceeds {} MiB", limits.source_bytes / MIB),
         )));
     }
 
@@ -576,10 +597,9 @@ fn prepare_container(
     let resolved = capsid_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
-    let resolved = resolved
-        .map_err(|error| Error::from(ImageFailure::new(error.category(), error.report())))?;
+    let resolved = resolved?;
     snapshot.state = ExecutionState::Preparing {
-        stage: "publishing".to_owned(),
+        stage: Stage::Publishing,
     };
     capsid_host::atomic_json(&directory.status(), snapshot)?;
     let manifest = image::container_manifest(
@@ -620,7 +640,7 @@ fn negotiate(
     snapshot: &mut Snapshot,
     child: &mut Child,
     deadline: Instant,
-) -> Result<Option<Selection>> {
+) -> Result<Option<Negotiated>> {
     let channel = Channel::in_directory(&runtime_dir(root, config));
     let Some(mut stream) = connect_builder(&channel, child, deadline)? else {
         return Ok(None);
@@ -635,14 +655,14 @@ fn negotiate(
         ));
     }
 
-    image::process_defaults(&resolution.defaults)?;
+    process_defaults(&resolution.defaults)?;
     let key = ConversionKey::create(&resolution.manifest, &config.assets.fingerprint())?;
     snapshot.resolution = Some(ResolvedSource {
         manifest: resolution.manifest.clone(),
         conversion: key.clone(),
     });
     snapshot.state = ExecutionState::Preparing {
-        stage: "resolved".to_owned(),
+        stage: Stage::Resolved,
     };
     capsid_host::atomic_json(&directory.status(), snapshot)?;
     // The selected digest is durable before the first materialization side effect.
@@ -660,11 +680,10 @@ fn negotiate(
 
     snapshot.state = ExecutionState::Preparing {
         stage: if cached.is_some() {
-            "cache_hit"
+            Stage::CacheHit
         } else {
-            "unpacking"
-        }
-        .to_owned(),
+            Stage::Unpacking
+        },
     };
     capsid_host::atomic_json(&directory.status(), snapshot)?;
     write_frame(
@@ -679,7 +698,7 @@ fn negotiate(
             },
         },
     )?;
-    Ok(Some(Selection {
+    Ok(Some(Negotiated {
         key,
         resolution,
         conversion,
@@ -767,7 +786,7 @@ impl Disks {
     const EXPANSION: u64 = 4;
 
     fn for_archive(bytes: u64) -> Self {
-        let archive = bytes.div_ceil(1024 * 1024);
+        let archive = bytes.div_ceil(MIB);
         let expanded = archive
             .saturating_mul(Self::EXPANSION)
             .clamp(MIN_OUTPUT_MIB, MAX_OUTPUT_MIB);
@@ -796,7 +815,7 @@ fn format_disk(
     .mkfs(path);
     command.stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
-        stage: "formatting".to_owned(),
+        stage: Stage::Formatting,
     };
     snapshot.formatter = FormatterState::Starting;
     capsid_host::atomic_json(&directory.status(), snapshot)?;
@@ -851,7 +870,7 @@ mod tests {
 
     #[test]
     fn test_builder_disks_grow_with_the_archive_within_the_output_limit() {
-        let small = Disks::for_archive(17 * 1024 * 1024);
+        let small = Disks::for_archive(mib(17));
         assert_eq!(
             small,
             Disks {
@@ -861,21 +880,19 @@ mod tests {
             }
         );
         // A headless browser image: room for the archive, its layout, and the tree.
-        let browser = Disks::for_archive(344 * 1024 * 1024);
+        let browser = Disks::for_archive(mib(344));
         assert!(browser.input_mib >= 344 + 64);
         assert!(browser.work_mib >= 344 + 4 * 344);
         assert!(browser.output_mib >= 4 * 344);
-        let huge = Disks::for_archive(4 * 1024 * 1024 * 1024);
+        let huge = Disks::for_archive(mib(4096));
         assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
     }
 
     #[test]
     fn test_a_larger_builder_input_gets_a_longer_deadline() {
-        let small =
-            preparation_timeout(Disks::for_archive(17 * 1024 * 1024).input_mib * 1024 * 1024);
-        let postgres =
-            preparation_timeout(Disks::for_archive(110 * 1024 * 1024).input_mib * 1024 * 1024);
-        assert!(small >= PREPARATION_TIMEOUT);
+        let small = pipeline_timeout(mib(17));
+        let postgres = pipeline_timeout(mib(110));
+        assert!(small >= 2 * FORMAT_TIMEOUT + PREPARATION_TIMEOUT);
         assert!(postgres > small);
     }
 }

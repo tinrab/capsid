@@ -12,7 +12,7 @@ use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
 use tokio::io::AsyncWriteExt;
 
-use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
+use crate::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -55,9 +55,7 @@ impl Upload {
     ) -> Result<Self> {
         let writer = cache.reserve(transfer, vec![object.clone()], None, WriterKind::Transfer)?;
         fault::point(root, "upload_reserved", transfer)?;
-        let temporary = writer
-            .staging()?
-            .join(format!("{}.tmp", object.digest.hex()));
+        let temporary = writer.staging_file(object)?;
         let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

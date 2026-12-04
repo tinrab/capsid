@@ -1,8 +1,11 @@
 use std::{fmt::Display, path::Path};
 
 use capsid_database::{Result, StoreError, records, schema};
-use capsid_model::{Attempt, Instance, volume::Volume, worker::WorkerRecord};
-use rusqlite::Connection;
+use capsid_model::{
+    Attempt, Instance, WorkloadId, publication::PublicationTarget, volume::Volume,
+    worker::WorkerRecord,
+};
+use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
 
 use crate::ManagementLease;
@@ -22,6 +25,10 @@ const REMOTE_MANAGEMENT: &str = "SELECT id,record FROM remote_management ORDER B
 const WORKER_ATTEMPTS: &str = "SELECT id,record FROM attempts";
 
 const PREPARATIONS: &str = "SELECT id,record FROM preparations";
+
+const OWNED_LAUNCH: &str = "SELECT i.record FROM workload_launches l JOIN instances i ON
+    i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND
+    i.id=?3 AND json_extract(i.record,'$.attempt')=?4";
 
 pub struct OfflineDatabase {
     connection: Connection,
@@ -71,6 +78,25 @@ impl OfflineDatabase {
         key: impl Fn(&T) -> K,
     ) -> Result<Vec<T>> {
         self.keyed(PREPARATIONS, key)
+    }
+
+    // The instance a workload launched for `target`, read without the
+    // controller so a publisher keeps routing while the controller is down.
+    pub fn owned_launch(
+        &self,
+        workload: WorkloadId,
+        target: &PublicationTarget,
+    ) -> Result<Option<Instance>> {
+        records::get(
+            &self.connection,
+            OWNED_LAUNCH,
+            params![
+                workload,
+                target.revision,
+                target.instance,
+                target.attempt.to_string()
+            ],
+        )
     }
 
     fn keyed<T: DeserializeOwned, K: Display>(

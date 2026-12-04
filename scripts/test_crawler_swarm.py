@@ -391,7 +391,7 @@ def startup(timelines, logs, reports):
             for name in (
                 "preparation_started",
                 "files_ready",
-                "vmm_started",
+                "runtime_started",
                 "management_ready",
             )
             if timeline.get(name)

@@ -1,16 +1,18 @@
 pub mod credential_recovery;
 pub mod p2p;
 pub mod peers;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::{
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use capsid_cluster_protocol::{Enrollment, Grant, Renewal, Route, digest, present};
+use capsid_cluster_protocol::{Enrollment, Grant, Renewal, Route, TOKEN_LENGTH, node_role};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout, present, remove_synced};
 use capsid_identity::{Certificate, Info, MemberInfo, Membership, SigningRequest, private_read};
 use capsid_model::{
     Category, NodeId, RequestId,
@@ -18,7 +20,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_p2p::{Config, Identity, PeerId};
-use capsid_protocol::{ErrorReport, reason};
+use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
@@ -43,13 +45,11 @@ struct PendingRenewal {
     key: String,
 }
 
-pub fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
-    let path = root.enrollment_pending();
-    if !present(&path)? {
+pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
+    let Some(pending) = private_read::<Pending>(&root.enrollment_pending()).ignore_not_found()?
+    else {
         return Ok(None);
-    }
-
-    let pending: Pending = private_read(&path)?;
+    };
     pending.grant.cluster.validate()?;
     Ok(Some((pending.grant.cluster, pending.grant.role)))
 }
@@ -158,43 +158,20 @@ pub fn load_membership(root: &Path, role: Role) -> Result<Membership> {
         root,
         member.certificate.member.node,
         member.cluster.id,
-        &digest(member.cluster.ca_certificate.as_bytes()),
+        &ContentDigest::of(member.cluster.ca_certificate.as_bytes()),
         role,
     )?;
     Ok(member)
 }
 
-pub struct EnrollmentLock {
-    file: File,
-}
-
-impl Drop for EnrollmentLock {
-    fn drop(&mut self) {
-        // A concurrent fork can retain the open file description until exec.
-        // Release ownership explicitly rather than waiting for its last close.
-        if let Err(error) = self.file.unlock() {
-            diagnostic::error!("worker enrollment lock release: {}", error.report());
-        }
-    }
-}
-
-pub fn lock(root: &Path) -> Result<EnrollmentLock> {
-    capsid_host::private_directory(root)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("daemon.lock"))?;
-    lock.try_lock().map_err(|_| {
-        Error::busy("stop the daemon before changing worker enrollment credentials")
-    })?;
-    Ok(EnrollmentLock { file: lock })
+pub fn lock(root: &Path) -> Result<FileLock> {
+    capsid_host::lock_state(root)?
+        .ok_or_else(|| Error::busy("stop the daemon before changing node enrollment credentials"))
 }
 
 // One process owns a node's enrollment, and a node starts only after any
 // credential recovery has finished.
-pub fn lock_node(root: &Path) -> Result<EnrollmentLock> {
+pub fn lock_node(root: &Path) -> Result<FileLock> {
     let lock = lock(root)?;
     if present(&root.recovery_pending())? {
         return Err(Error::conflict(
@@ -226,11 +203,6 @@ pub async fn start_peer(root: &Path, role: Role, traffic: PeerTraffic) -> Result
     }
 }
 
-pub fn remove_synced(path: &Path) -> Result<()> {
-    fs::remove_file(path)?;
-    Ok(capsid_host::sync_parent(path)?)
-}
-
 pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
     let actual: MemberInfo = capsid_cluster_protocol::request(
         root,
@@ -247,7 +219,7 @@ pub async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<
         || actual.certificate_sha256 != expected.certificate_sha256
     {
         return Err(Error::conflict(
-            "controller returned a different worker certificate identity",
+            "controller returned a different node certificate identity",
         ));
     }
     Ok(actual)
@@ -261,7 +233,7 @@ pub async fn join(
 ) -> Result<MemberInfo> {
     let grant: Grant = private_read(grant_file)?;
     grant.cluster.validate()?;
-    if grant.role != role || grant.token.len() != 64 {
+    if grant.role != role || grant.token.len() != TOKEN_LENGTH {
         return Err(Error::invalid(
             "enrollment requires a valid credential for the selected node role",
         ));
@@ -270,7 +242,6 @@ pub async fn join(
     let _lock = lock(root)?;
     let root = fs::canonicalize(root)?;
     prepare_enrollment(&root, &grant, profile, role)?;
-    grant.cluster.validate()?;
     let network = Network::client(&root, &grant.cluster).await?;
     let result = join_locked(root, grant, role).await;
     Network::finish(network, result).await
@@ -291,7 +262,7 @@ fn prepare_enrollment(
     capsid_worker_journal::check_enrollment_state(
         root,
         grant.cluster.id,
-        &digest(grant.cluster.ca_certificate.as_bytes()),
+        &ContentDigest::of(grant.cluster.ca_certificate.as_bytes()),
         role,
     )?;
     check_pending(root, grant)?;
@@ -341,23 +312,25 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
     }
 }
 
+// A node joins from fresh state; only files the node writes before enrollment
+// may already exist.
 fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
+    let worker_db = root.worker_db();
+    let mut allowed = vec![
+        root.daemon_lock(),
+        root.network_protection(),
+        root.network_protection_lock(),
+        root.enrollment_pending(),
+        sidecar(&worker_db, "-wal"),
+        sidecar(&worker_db, "-shm"),
+        worker_db,
+    ];
+    if grant.cluster.libp2p.is_some() {
+        allowed.push(root.peer());
+    }
+
     for entry in fs::read_dir(root)? {
-        let name = entry?.file_name();
-        if !(name == "peer" && grant.cluster.libp2p.is_some())
-            && !matches!(
-                name.to_str(),
-                Some(
-                    "daemon.lock"
-                        | "network-protected.json"
-                        | "network-protected.lock"
-                        | "worker.db"
-                        | "worker.db-wal"
-                        | "worker.db-shm"
-                        | "enrollment.pending.json"
-                )
-            )
-        {
+        if !allowed.contains(&entry?.path()) {
             return Err(Error::conflict(
                 "node enrollment requires empty state; unrelated standalone state cannot be merged",
             ));
@@ -366,16 +339,20 @@ fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
+fn sidecar(database: &Path, suffix: &str) -> PathBuf {
+    let mut path = database.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
 fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
-    let pending_path = root.enrollment_pending();
-    if !present(&pending_path)? {
+    let Some(pending) = private_read::<Pending>(&root.enrollment_pending()).ignore_not_found()?
+    else {
         if grant.expires_at <= UnixMillis::now() {
             return Err(Error::denied("enrollment credential has expired"));
         }
         return Ok(());
-    }
-
-    let pending: Pending = private_read(&pending_path)?;
+    };
     if !pending.grant.cluster.same_authority(&grant.cluster)
         || pending.grant.role != grant.role
         || pending.grant.expires_at != grant.expires_at
@@ -435,12 +412,11 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     let node = journal.node_id()?;
     journal.join_cluster(
         grant.cluster.id,
-        &digest(grant.cluster.ca_certificate.as_bytes()),
+        &ContentDigest::of(grant.cluster.ca_certificate.as_bytes()),
         role,
     )?;
     drop(journal);
     let pending = pending_enrollment(&root, grant, node)?;
-    pending.grant.cluster.validate()?;
     let request = Enrollment {
         cluster: pending.grant.cluster.id,
         node,
@@ -461,7 +437,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         || certificate.member.role != role
     {
         return Err(Error::conflict(
-            "enrollment certificate does not match the worker request",
+            "enrollment certificate does not match the node request",
         ));
     }
 
@@ -481,7 +457,7 @@ async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<Membe
     let member = load_membership(root, role)?;
     if !member.cluster.same_authority(&grant.cluster) {
         return Err(Error::conflict(
-            "worker already belongs to a different cluster",
+            "node already belongs to a different cluster",
         ));
     }
 
@@ -490,21 +466,18 @@ async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<Membe
     }
 
     let result = verify(root, &member, role).await?;
-    if present(&root.enrollment_pending())? {
-        remove_synced(&root.enrollment_pending())?;
-    }
+    remove_synced(&root.enrollment_pending()).ignore_not_found()?;
     Ok(result)
 }
 
 fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending> {
     let path = root.enrollment_pending();
-    if present(&path)? {
-        let pending: Pending = private_read(&path)?;
+    if let Some(pending) = private_read::<Pending>(&path).ignore_not_found()? {
         if pending.node != node
-            || digest(&serde_json::to_vec(&pending.grant)?) != digest(&serde_json::to_vec(&grant)?)
+            || serde_json::to_vec(&pending.grant)? != serde_json::to_vec(&grant)?
         {
             return Err(Error::conflict(
-                "resume enrollment with its original worker state and credential",
+                "resume enrollment with its original node state and credential",
             ));
         }
         return Ok(pending);
@@ -562,19 +535,20 @@ pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
 
     let mut membership = load_membership(root, role)?;
     let path = root.renewal_pending();
-    let pending = if present(&path)? {
-        private_read::<PendingRenewal>(&path)?
-    } else {
-        let key = SigningRequest::generate()?;
-        let pending = PendingRenewal {
-            request: Renewal {
-                request_id: RequestId::new(),
-                csr: key.csr,
-            },
-            key: key.key,
-        };
-        capsid_host::atomic_json(&path, &pending)?;
-        pending
+    let pending = match private_read::<PendingRenewal>(&path).ignore_not_found()? {
+        Some(pending) => pending,
+        None => {
+            let key = SigningRequest::generate()?;
+            let pending = PendingRenewal {
+                request: Renewal {
+                    request_id: RequestId::new(),
+                    csr: key.csr,
+                },
+                key: key.key,
+            };
+            capsid_host::atomic_json(&path, &pending)?;
+            pending
+        }
     };
     let certificate: Certificate = capsid_cluster_protocol::request(
         root,
@@ -589,7 +563,7 @@ pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
         || certificate.member.role != role
     {
         return Err(Error::conflict(
-            "renewal certificate does not match the enrolled worker",
+            "renewal certificate does not match the enrolled node",
         ));
     }
 
@@ -602,29 +576,18 @@ pub async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
     Ok(result)
 }
 
-// Workers and proxies hold node credentials; controllers sign them.
-pub fn node_role(role: Role) -> Result<Role> {
-    if role == Role::Controller {
-        return Err(Error::invalid(
-            "controllers do not use worker credential flows",
-        ));
-    }
-    Ok(role)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
-    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> TestResult {
+    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> Result {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("worker");
         let owner = lock(&directory)?;
         assert!(lock(&directory).is_err());
-        let inherited = owner.file.try_clone()?;
+        let inherited = owner.try_clone()?;
         drop(owner);
         let _replacement = lock(&directory)?;
         drop(inherited);

@@ -7,6 +7,7 @@ use std::{
 
 use capsid_artifact::{ArtifactCache, ManifestSpec, WriterKind, image};
 use capsid_bundle as bundle;
+use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
@@ -24,8 +25,8 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
 use capsid_supervisor::snapshot;
 use capsid_template::{files, transfer};
-use capsid_transfer::{Part, Step, checkpoint as checkpoints};
-use capsid_volume::{backup as volume_backup, directory as volume_directory, transfer as volumes};
+use capsid_transfer::{Part, Retention, Step};
+use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
@@ -68,7 +69,7 @@ pub(crate) struct Delivery {
 
 impl Delivery {
     pub(crate) fn start(root: PathBuf) -> Result<Self> {
-        ArtifactCache::configure(&root, None)?;
+        ArtifactCache::create(&root, None)?;
         let error = Arc::new(Mutex::new(None));
         let work = Downloads {
             root,
@@ -400,7 +401,7 @@ async fn poll(
     }
 
     if let Some(networks) = &reply.private_networks {
-        let path = root.join("private-networks.json");
+        let path = root.private_networks();
         if capsid_host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {
             capsid_host::atomic_json(&path, networks)?;
         }
@@ -556,7 +557,7 @@ async fn fetch_checkpoint(
     id: CheckpointId,
 ) -> Result<()> {
     let member = &load_membership(root, Role::Worker)?;
-    let fetched = checkpoints::fetch(root, id, None, true, |part, offset| {
+    let fetched = checkpoints::fetch(root, id, None, Retention::Sweep, |part, offset| {
         let request = Artifact::Checkpoint(CheckpointChunk {
             session,
             instance,
@@ -652,14 +653,14 @@ async fn back_up_volume(root: &Path, session: WorkerSession, volume: &Volume) ->
         .backup
         .ok_or_else(|| Error::internal("the volume has no pending backup"))?;
     let subject = Subject::Backup { id: backup };
-    let captured = if volumes::captured(root, backup) {
+    let captured = if volume_backup::captured(root, backup) {
         Ok(())
     } else {
         volume_backup::capture(root, volume, backup).await
     };
     match captured {
         Ok(()) => {
-            volumes::upload_backup(root, volume, backup, |step| {
+            volume_backup::upload(root, volume, backup, |step| {
                 upload(root, member, session, subject, step)
             })
             .await
@@ -700,8 +701,7 @@ async fn import_volume(root: &Path, session: WorkerSession, volume: &Volume) -> 
     match imported {
         Err(error) if error.category() == capsid_model::Category::Busy => Ok(()),
         Err(error) if error.category() == capsid_model::Category::InvalidInput => {
-            let failed = volume_directory(root, volume.id).join("failed.json");
-            tokio::task::block_in_place(|| capsid_host::atomic_json(&failed, &reason::of(&error)))?;
+            tokio::task::block_in_place(|| volumes::fail_import(root, volume.id, &error))?;
             Err(error)
         }
         result => result,
@@ -749,9 +749,8 @@ async fn fetch_bundle(
 fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     let expected = if let Some(id) = image.management {
         journal
-            .list_management_intents()?
-            .into_iter()
-            .find(|intent| intent.id == id && intent.instance == image.instance)
+            .get_management_intent(id)?
+            .filter(|intent| intent.instance == image.instance)
             .and_then(|intent| intent.runtime_image)
     } else {
         Some(journal.find_execution_instance(image.instance)?.spec.image)
@@ -849,14 +848,12 @@ fn wanted(
         return Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running);
     };
     let Some(intent) = journal
-        .list_management_intents()?
-        .into_iter()
-        .find(|intent| intent.id == id && intent.instance == instance)
+        .get_management_intent(id)?
+        .filter(|intent| intent.instance == instance)
     else {
         return Ok(false);
     };
-    Ok(intent.desired == Desired::Open
-        && UnixMillis::now() < intent.expires_at
+    Ok(intent.open_at(UnixMillis::now())
         && journal
             .list_management_observations(instance)?
             .iter()
@@ -868,15 +865,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker()
-    -> TestResult {
+    async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result
+    {
         let root = tempfile::tempdir()?;
         let image = tokio::task::block_in_place(|| -> Result<Image> {
-            ArtifactCache::configure(root.path(), None)?;
+            ArtifactCache::create(root.path(), None)?;
             std::fs::create_dir_all(root.path().artifacts())?;
             std::fs::create_dir_all(root.path().images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
@@ -884,8 +880,12 @@ mod tests {
             let digest = image::file_digest(temporary.path())?;
             let artifact = root.path().artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
-            let manifest =
-                image::test_manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true");
+            let manifest = capsid_artifact::testing::manifest(
+                digest.hex(),
+                &digest,
+                16 * 1024 * 1024,
+                "/bin/true",
+            )?;
             let id = ContentDigest::of(&manifest);
             let directory = root.path().image(&id);
             std::fs::create_dir(&directory)?;

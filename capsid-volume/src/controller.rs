@@ -1,18 +1,17 @@
 use std::{
     collections::HashMap,
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
-use capsid_disk::{Disk, DiskLease};
-use capsid_error::{Error, Result};
+use capsid_disk::{Disk, DiskLease, allocated_bytes};
+use capsid_error::Result;
 use capsid_fault as fault;
-use capsid_host::IgnoreNotFound;
+use capsid_host::StateLayout;
 use capsid_model::{
-    Category, ObservedState, Runtime, RuntimeMode, VolumeId,
+    Category, ObservedState, Runtime, RuntimeMode, VolumeId, mib,
     volume::{Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
@@ -22,15 +21,14 @@ use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
 use capsid_worker_journal::WorkerJournal;
 
-use super::{
-    check_backend, directory,
+use crate::{
+    CONFIG, DATA, FAILED, READY, STAGING, WORKER, backup, check_backend,
     provision::{self, Config, Publication},
-    transfer as volumes,
 };
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub trait Catalogue {
+pub trait Catalog {
     fn volumes(&self) -> Result<Vec<Volume>>;
 
     fn observe(&mut self, id: VolumeId, state: State) -> Result<bool>;
@@ -40,9 +38,9 @@ pub trait Catalogue {
     }
 }
 
-impl Catalogue for ControllerStore {
+impl Catalog for ControllerStore {
     fn volumes(&self) -> Result<Vec<Volume>> {
-        local_volumes(self)
+        Ok(self.list_local_volumes()?)
     }
 
     fn observe(&mut self, id: VolumeId, state: State) -> Result<bool> {
@@ -50,7 +48,7 @@ impl Catalogue for ControllerStore {
     }
 }
 
-impl Catalogue for WorkerJournal {
+impl Catalog for WorkerJournal {
     fn volumes(&self) -> Result<Vec<Volume>> {
         Ok(self.list_worker_volumes()?)
     }
@@ -83,11 +81,7 @@ pub fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
     }
 }
 
-fn local_volumes(store: &ControllerStore) -> Result<Vec<Volume>> {
-    Ok(store.list_local_volumes()?)
-}
-
-pub fn reservations(root: &Path, store: &impl Catalogue) -> Result<Reservations> {
+pub fn reservations(root: &Path, store: &impl Catalog) -> Result<Reservations> {
     store
         .volumes()?
         .iter()
@@ -101,18 +95,11 @@ pub fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> {
         return Ok(Reservations::default());
     }
 
-    let path = directory(root, volume.id);
-    let mut allocated = 0;
-    for name in ["data.ext4", "staging.ext4"] {
-        match fs::symlink_metadata(path.join(name)).ignore_not_found()? {
-            Some(metadata) if metadata.is_file() => allocated += metadata.blocks() * 512,
-            Some(_) => return Err(Error::internal("volume staging is not a regular file")),
-            None => {}
-        }
-    }
+    let path = root.volume(volume.id);
+    let allocated = allocated_bytes(&[path.join(DATA), path.join(STAGING)])?;
     Ok(Reservations {
         memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
-        disk_bytes: (volume.spec.size_mib * 1024 * 1024).saturating_sub(allocated),
+        disk_bytes: mib(volume.spec.size_mib).saturating_sub(allocated),
     })
 }
 
@@ -126,7 +113,7 @@ pub struct Controller {
 
 impl Controller {
     pub fn open(root: &Path, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
-        capsid_host::private_directory(&root.join("volumes"))?;
+        capsid_host::private_directory(&root.volumes())?;
         Ok(Self {
             root: root.to_owned(),
             drivers,
@@ -138,7 +125,7 @@ impl Controller {
 
     pub fn poll_admitted(
         &mut self,
-        store: &mut impl Catalogue,
+        store: &mut impl Catalog,
         mut admit: impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
         self.children
@@ -155,12 +142,12 @@ impl Controller {
         Ok(())
     }
 
-    fn delete(&mut self, store: &mut impl Catalogue, volume: &Volume) -> Result<()> {
+    fn delete(&mut self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
         if !store.removable(volume.id)? {
             return Ok(());
         }
 
-        let path = directory(&self.root, volume.id);
+        let path = self.root.volume(volume.id);
         check_backend(if path.try_exists()? {
             &path
         } else {
@@ -180,7 +167,7 @@ impl Controller {
             fs::remove_dir_all(&path)?;
         }
 
-        capsid_host::sync_directory(self.root.join("volumes"))?;
+        capsid_host::sync_directory(self.root.volumes())?;
         store.observe(volume.id, State::Removed)?;
         self.launches.remove(&volume.id);
         Ok(())
@@ -188,16 +175,16 @@ impl Controller {
 
     fn create(
         &mut self,
-        store: &mut impl Catalogue,
+        store: &mut impl Catalog,
         volume: &Volume,
         volumes: &[Volume],
         admit: &mut impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
-        let path = directory(&self.root, volume.id);
+        let path = self.root.volume(volume.id);
         capsid_host::private_directory(&path)?;
-        if !path.join("config.json").try_exists()? {
+        if !path.join(CONFIG).try_exists()? {
             capsid_host::atomic_json(
-                &path.join("config.json"),
+                &path.join(CONFIG),
                 &Config {
                     id: volume.id,
                     attempt: volume.attempt,
@@ -205,7 +192,7 @@ impl Controller {
                     mode: self.mode,
                 },
             )?;
-            capsid_host::sync_directory(self.root.join("volumes"))?;
+            capsid_host::sync_directory(self.root.volumes())?;
         }
 
         if !provision::dead(&self.root, volume)? {
@@ -217,11 +204,11 @@ impl Controller {
         // volume's or a backup's data and publishes it.
         if let Some(Source::Backup { id }) = volume.source
             && volume.worker.is_none()
-            && volumes::backup_present(&self.root, id)
+            && backup::present(&self.root, id)
             && self.outcome(volume)?.is_none()
-            && let Err(error) = volumes::restore_local(&self.root, volume, id)
+            && let Err(error) = backup::restore_local(&self.root, volume, id)
         {
-            capsid_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
+            capsid_host::atomic_json(&path.join(FAILED), &reason::of(&error))?;
         }
 
         if volume.source.is_some() {
@@ -237,7 +224,7 @@ impl Controller {
             return Ok(());
         }
 
-        if path.join("worker.json").try_exists()?
+        if path.join(WORKER).try_exists()?
             && !DiskLease::owner_terminated(&self.root, Disk::Volume(volume.id), volume.attempt)?
         {
             return Ok(());
@@ -264,9 +251,9 @@ impl Controller {
     }
 
     fn outcome(&self, volume: &Volume) -> Result<Option<State>> {
-        let path = directory(&self.root, volume.id);
+        let path = self.root.volume(volume.id);
         if let Some(publication) =
-            capsid_host::read_json_optional::<Publication>(&path.join("ready.json"))?
+            capsid_host::read_json_optional::<Publication>(&path.join(READY))?
         {
             let verified = provision::verify_publication(
                 &self.root,
@@ -283,13 +270,13 @@ impl Controller {
             }));
         }
 
-        let failure: Option<String> = capsid_host::read_json_optional(&path.join("failed.json"))?;
+        let failure: Option<String> = capsid_host::read_json_optional(&path.join(FAILED))?;
         Ok(failure.map(|reason| State::Failed {
             reason: reason::truncate(&reason),
         }))
     }
 
-    fn poll_docker(&mut self, store: &mut impl Catalogue, volume: &Volume) -> Result<()> {
+    fn poll_docker(&mut self, store: &mut impl Catalog, volume: &Volume) -> Result<()> {
         let state = match &volume.state {
             State::Creating => match self.drivers.engine()?.create_volume(&self.root, volume.id) {
                 Ok(()) => State::Ready,
@@ -316,28 +303,32 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::{
+        fs,
+        path::Path,
+        process::{self, Child, Command},
+    };
 
-    use capsid_disk::DiskClaims;
+    use capsid_authority::Authority;
+    use capsid_disk::{Disk, DiskClaims};
     use capsid_host::StateLayout;
     use capsid_model::{
-        AttemptId, NodeId, ProcessIdentity, RequestId, Valid,
-        volume::{Filesystem, Spec},
+        AttemptId, Category, NodeId, ProcessIdentity, ProjectId, RequestId, Valid, VolumeId,
+        volume::{Filesystem, Spec, State, Volume},
     };
-    use capsid_store::testing::valid_name;
+    use capsid_store::{ControllerStore, testing::valid_name};
 
-    use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-    use crate::provision::WorkerStatus;
+    use crate::{
+        STAGING, WORKER, check_backend,
+        controller::{Catalog, reservations, reserves_resources},
+        provision::{self, WorkerStatus},
+        testing::Result,
+    };
 
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-            &root.path().controller_db(),
-        )?)?;
+        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let volume = store.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {
@@ -351,14 +342,14 @@ mod tests {
             Some(NodeId::new()),
         )?;
         // A conflicting local path must be ignored, rather than inspected or removed.
-        let path = directory(root.path(), volume.id);
+        let path = root.path().volume(volume.id);
         fs::create_dir_all(&path)?;
-        fs::create_dir(path.join("staging.ext4"))?;
+        fs::create_dir(path.join(STAGING))?;
         let reserved = reservations(root.path(), &store)?;
         assert_eq!(reserved.memory_mib, 0);
         assert_eq!(reserved.disk_bytes, 0);
-        assert!(local_volumes(&store)?.is_empty());
-        assert!(path.join("staging.ext4").is_dir());
+        assert!(store.volumes()?.is_empty());
+        assert!(path.join(STAGING).is_dir());
         Ok(())
     }
 
@@ -376,7 +367,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut volume = Volume {
             created_by: None,
-            project: capsid_model::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             source: None,
             moving: None,
             move_error: None,
@@ -396,10 +387,10 @@ mod tests {
             },
             state: State::Creating,
         };
-        let path = directory(root.path(), volume.id);
+        let path = root.path().volume(volume.id);
         capsid_host::private_directory(&path)?;
         capsid_host::atomic_json(
-            &path.join("worker.json"),
+            &path.join(WORKER),
             &WorkerStatus {
                 id: volume.id,
                 attempt: volume.attempt,
@@ -407,7 +398,7 @@ mod tests {
                 // A mismatched start time represents a terminated worker even
                 // while its separately tracked formatter still runs.
                 process: ProcessIdentity {
-                    pid: std::process::id(),
+                    pid: process::id(),
                     start_ticks: 0,
                 },
             },

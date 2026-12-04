@@ -1,14 +1,10 @@
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::testing::{Result, configure};
 
 #[test]
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
     let root = tempfile::tempdir()?;
-    for name in ["artifacts", "images"] {
-        capsid_host::private_directory(&root.path().join(name))?;
-    }
-    let cache = ArtifactCache::configure(root.path(), Some(8192))?;
+    let cache = configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"content".as_slice())?,
         bytes: 7,
@@ -22,13 +18,8 @@ fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
     cache.lock()?.consume(initial)?;
     let reused = cache
         .reuse(TransferId::new(), &object)?
-        .ok_or_else(|| io::Error::other("published artifact was not reusable"))?;
-    assert!(
-        !reused
-            .staging()?
-            .join(format!("{}.tmp", object.digest.hex()))
-            .exists()
-    );
+        .ok_or("published artifact was not reusable")?;
+    assert!(!reused.staging_file(&object)?.exists());
     let mut guard = cache.lock()?;
     assert_eq!(guard.usage()?.reserved_bytes, 0);
     let mut roots = Roots::default();
@@ -40,9 +31,7 @@ fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
 #[test]
 fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result {
     let temporary = tempfile::tempdir()?;
-    fs::create_dir(temporary.path().artifacts())?;
-    fs::create_dir(temporary.path().images())?;
-    let cache = ArtifactCache::configure(temporary.path(), Some(2 * 1024 * 1024))?;
+    let cache = configure(temporary.path(), Some(2 * 1024 * 1024))?;
     let objects = (0..386)
         .map(|index| {
             let bytes = format!("source-object-{index}");
@@ -108,10 +97,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
 fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result
 {
     let root = tempfile::tempdir()?;
-    for name in ["artifacts", "images"] {
-        capsid_host::private_directory(&root.path().join(name))?;
-    }
-    let cache = ArtifactCache::configure(root.path(), Some(8192))?;
+    let cache = configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
         bytes: 3,
@@ -123,10 +109,10 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         WriterKind::Preparation,
     )?;
     let directory = writer.staging()?.to_owned();
-    let path = directory.join("record.json");
+    let path = directory.join(LEASE_RECORD);
     let mut lease: CacheLease = capsid_host::read_json(&path)?;
-    if let LeaseState::Writing { deadline_ms, .. } = &mut lease.state {
-        *deadline_ms = 0;
+    if let LeaseState::Writing { deadline, .. } = &mut lease.state {
+        *deadline = UnixMillis::from_ms(0);
     }
     {
         let mut guard = cache.lock()?;
@@ -147,13 +133,12 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     let directory = writer.staging()?.to_owned();
     let receipt = writer.finish()?;
     let mut guard = cache.lock()?;
-    let mut lease: CacheLease = capsid_host::read_json(&directory.join("record.json"))?;
-    lease.state = LeaseState::Ready { expires_ms: 0 };
-    capsid_host::atomic_json(&directory.join("record.json"), &lease)?;
-    let orphan = cache
-        .directory()
-        .join("leases")
-        .join(Uuid::new_v4().to_string());
+    let mut lease: CacheLease = capsid_host::read_json(&directory.join(LEASE_RECORD))?;
+    lease.state = LeaseState::Ready {
+        expires_at: UnixMillis::from_ms(0),
+    };
+    capsid_host::atomic_json(&directory.join(LEASE_RECORD), &lease)?;
+    let orphan = root.path().cache_leases().join(Uuid::new_v4().to_string());
     capsid_host::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
@@ -166,10 +151,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result
 {
     let root = tempfile::tempdir()?;
-    for name in ["artifacts", "images"] {
-        capsid_host::private_directory(&root.path().join(name))?;
-    }
-    let cache = ArtifactCache::configure(root.path(), Some(16 * 1024))?;
+    let cache = configure(root.path(), Some(16 * 1024))?;
     let transfer = TransferId::new();
     let object = ObjectSpec {
         digest: ContentDigest::read(b"one".as_slice())?,
@@ -219,10 +201,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
 #[test]
 fn test_only_the_transfer_that_uploaded_an_object_holds_it() -> Result {
     let root = tempfile::tempdir()?;
-    for name in ["artifacts", "images"] {
-        capsid_host::private_directory(&root.path().join(name))?;
-    }
-    let cache = ArtifactCache::configure(root.path(), Some(8192))?;
+    let cache = configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
         digest: ContentDigest::read(b"content".as_slice())?,
         bytes: 7,

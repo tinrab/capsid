@@ -2,8 +2,11 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
+use capsid_cluster_protocol::{BindRequest, Enrollment, Route, sessions::Heartbeat};
 use capsid_cluster_registry::{Registry, relay::*};
+use capsid_error::Error;
 use capsid_host::StateLayout;
+use capsid_host::testing::free_address;
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
     AgentId, AgentTag, NodeId, RequestId,
@@ -12,16 +15,9 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
-
-use crate::testing::Cluster;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_protocol::{Enrollment, Route, sessions::Heartbeat};
-use capsid_error::Error;
-use capsid_host::testing::free_address;
-use capsid_membership::peers;
 use capsid_store::testing::reporting;
+
+use crate::testing::{Cluster, Result};
 
 struct Fixture {
     cluster: Cluster,
@@ -92,7 +88,7 @@ impl Fixture {
 
     fn send(&self, poll: &RelayPoll) -> Result<Snapshot> {
         let mut registry = self.cluster.registry()?;
-        Ok(execute(
+        Ok(poll_relay(
             &mut registry,
             &self.proxy_peer,
             self.epoch,
@@ -120,11 +116,11 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     assert!(fixture.send(&poll).is_err());
     let mut registry = fixture.cluster.registry()?;
     let member = registry.authenticate(&fixture.proxy_peer, UnixMillis::now(), Role::Proxy)?;
-    let proof = peers::BindRequest::sign(&peer, &member, RequestId::new())?;
+    let proof = BindRequest::sign(&peer, &member, RequestId::new())?;
     registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, UnixMillis::now())?;
     fixture.send(&poll)?;
     let next = capsid_p2p::Identity::create(&fixture.cluster.path().join("next-peer"))?;
-    let proof = peers::BindRequest::sign(&next, &member, RequestId::new())?;
+    let proof = BindRequest::sign(&next, &member, RequestId::new())?;
     poll.destination = NodeAddress::Libp2p {
         peer: next.peer_id(),
     };
@@ -170,7 +166,7 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     assert!(select(&registry, f.worker).is_err());
     assert!(check(&registry.connection, &plan).is_err());
     assert!(
-        execute(
+        poll_relay(
             &mut registry,
             &f.proxy_peer,
             plan.epoch,
@@ -238,7 +234,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
             .is_ok()
     );
     assert!(
-        execute(
+        poll_relay(
             &mut registry,
             &f.worker_peer,
             f.epoch,
@@ -248,7 +244,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
         .is_err()
     );
     registry.connection.execute_unreplicated(
-        "UPDATE proxy_relays SET record=json_set(record,'$.seen',0)",
+        "UPDATE proxy_relays SET record=json_set(record,'$.seen_ms',0)",
         [],
     )?;
     assert!(select(&registry, f.worker).is_err());

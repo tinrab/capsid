@@ -5,19 +5,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_cluster_registry::placement::placement_candidates;
+use capsid_controller::Context;
+use capsid_error::Result;
 use capsid_host::diagnostic;
 use capsid_model::{
     InstanceId, WorkloadId,
+    cluster::Labels,
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Placement, Replica, Revision, State, Workload},
 };
 use capsid_protocol::ErrorReport;
-use capsid_store::ControllerStore;
-
-use capsid_controller::Context;
-use capsid_error::Result;
 use capsid_proxy::routes;
-use capsid_publication as publication;
+use capsid_publication::{self as publication, PublisherState};
+use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Task};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -32,7 +33,7 @@ pub struct Publishers {
 
 impl Publishers {
     pub fn open(root: &Path, capsid: PathBuf) -> Result<Self> {
-        publication::open_root(root)?;
+        publication::create_root(root)?;
         Ok(Self {
             root: root.into(),
             capsid,
@@ -42,10 +43,9 @@ impl Publishers {
     }
 
     pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let store = &mut *context.store;
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let workloads = store.list_workloads()?;
+        let workloads = context.store.list_workloads()?;
         self.retries
             .retain(|id, _| workloads.iter().any(|w| w.id == *id));
         for workload in workloads {
@@ -53,12 +53,12 @@ impl Publishers {
                 continue;
             }
 
-            let revision = store.find_workload_revision(workload.revision)?;
-            if revision.spec.launch.published_ports.is_empty() {
+            let revision = context.store.find_workload_revision(workload.revision)?;
+            if !publishes(&workload, &revision) {
                 continue;
             }
 
-            if let Err(error) = self.publish(store, &workload, &revision) {
+            if let Err(error) = self.publish(context.store, &workload, &revision) {
                 diagnostic::error!("service publisher {}: {}", workload.id, error.report());
             }
         }
@@ -75,26 +75,20 @@ impl Publishers {
         workload: &Workload,
         revision: &Revision,
     ) -> Result<()> {
-        publication::open_directory(&self.root, workload.id)?;
+        let state = PublisherState::new(&self.root, workload.id);
+        state.create_directory()?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
-            publication::request_stop(&self.root, workload.id)?;
+            state.request_stop()?;
             capsid_proxy::ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
 
-        publication::clear_stop(&self.root, workload.id)?;
+        state.clear_stop()?;
         let http = revision.spec.http.as_ref();
-        publication::configure(
-            &self.root,
-            workload.id,
-            &revision.spec.launch.published_ports,
-            http,
-        )?;
+        state.configure(&revision.spec.launch.published_ports, http)?;
         if http.is_some() {
             let control = store.get_autoscale(workload.id)?;
-            publication::write_http_policy(
-                &self.root,
-                workload.id,
+            state.write_http_policy(
                 control.as_ref().map_or(0, |control| control.generation),
                 workload.desired_replicas > 0
                     || control
@@ -106,7 +100,7 @@ impl Publishers {
         let ready = self.ready_targets(store, workload, revision)?;
         self.ensure_publisher(workload.id)?;
         let route = store.publish_route(workload.id, ready.clone())?;
-        publication::mirror(&self.root, workload.id, &route)?;
+        PublisherState::new(&self.root, workload.id).mirror(&route)?;
         capsid_proxy::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
@@ -118,11 +112,7 @@ impl Publishers {
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
         let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            capsid_cluster_registry::placement::placement_candidates(
-                store,
-                &self.root,
-                &Default::default(),
-            )?
+            placement_candidates(store, &self.root, &Labels::default())?
         } else {
             Vec::new()
         };
@@ -160,7 +150,7 @@ impl Publishers {
     }
 
     fn ensure_publisher(&mut self, workload: WorkloadId) -> Result<()> {
-        if publication::running(&self.root, workload)?
+        if PublisherState::new(&self.root, workload).running()?
             || self
                 .retries
                 .get(&workload)
@@ -182,6 +172,12 @@ impl Publishers {
     }
 }
 
+// Whether the workload has a publisher: it manages its publications and the
+// revision declares ports.
+pub fn publishes(workload: &Workload, revision: &Revision) -> bool {
+    workload.managed_publications() && !revision.spec.launch.published_ports.is_empty()
+}
+
 fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<PublicationTarget>> {
     Ok(store
         .get_creation(replica.run_request)?
@@ -197,13 +193,13 @@ fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<P
 
 // The local publisher's state merged with the cluster proxies that serve the workload.
 pub fn inspect(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<Publication> {
-    let mut publication = publication::inspect(root, id)?;
+    let mut publication = PublisherState::new(root, id).inspect()?;
     routes::merge(store, root, id, &mut publication)?;
     Ok(publication)
 }
 
 pub fn stopped(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<bool> {
-    Ok(publication::stopped(root, id)? && routes::stopped(store, root, id)?)
+    Ok(PublisherState::new(root, id).stopped()? && routes::stopped(store, root, id)?)
 }
 
 pub fn acknowledged(
@@ -211,7 +207,7 @@ pub fn acknowledged(
     root: &Path,
     id: WorkloadId,
 ) -> Result<Option<Publication>> {
-    let Some(route) = publication::read_route(root, id)? else {
+    let Some(route) = PublisherState::new(root, id).read_route()? else {
         return Ok(None);
     };
     let publication = inspect(store, root, id)?;
@@ -228,7 +224,7 @@ pub fn withdrawn(
     id: WorkloadId,
     instances: &[InstanceId],
 ) -> Result<Option<Publication>> {
-    let Some(route) = publication::read_route(root, id)? else {
+    let Some(route) = PublisherState::new(root, id).read_route()? else {
         return Ok(None);
     };
     // A late bootstrap must also load a route that excludes these instances.
@@ -255,11 +251,10 @@ mod tests {
 
     use capsid_host::StateLayout;
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
-    use capsid_publication::wire::{Snapshot, load_route};
+    use capsid_publication::{Snapshot, load_route};
+    use capsid_store::testing::Result;
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     fn target() -> PublicationTarget {
         PublicationTarget {
@@ -270,7 +265,8 @@ mod tests {
     }
 
     fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
-        let old = publication::read_route(root, id).ok().flatten();
+        let state = PublisherState::new(root, id);
+        let old = state.read_route().ok().flatten();
         if old.as_ref().is_some_and(|old| old.targets == targets) {
             return Ok(());
         }
@@ -279,7 +275,7 @@ mod tests {
             generation: old.map_or(0, |old| old.generation + 1),
             targets,
         };
-        Ok(publication::mirror(root, id, &route)?)
+        Ok(state.mirror(&route)?)
     }
 
     #[test]

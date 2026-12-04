@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_cluster_protocol::{
-    digest,
+    relay::Plan,
     sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
 };
 use capsid_error::{Error, Result};
@@ -13,16 +13,24 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Ingress, Report};
+use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, authorize, authorize_peer, controller_epoch, controllers, relay};
+use crate::{
+    Registry, accepted_epoch, authorize, authorize_peer, controller_epoch, controllers,
+    poll::{self, generation_fits},
+    relay,
+};
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     sequence: NonZeroU64,
-    sha: String,
+
+    sha: ContentDigest,
+
     seen_ms: u64,
+
     report: Report,
 }
 
@@ -147,7 +155,7 @@ impl Registry {
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
-        proxy: Option<&capsid_cluster_protocol::relay::Plan>,
+        proxy: Option<&Plan>,
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         let tx = self.connection.write()?;
@@ -201,7 +209,7 @@ impl Registry {
         current: UnixMillis,
     ) -> Result<Connected> {
         protocol(request.protocol)?;
-        if request.agent.generation.get() > i64::MAX as u64 {
+        if !generation_fits(request.agent) {
             return Err(Error::invalid(
                 "worker incarnation generation exceeds its supported range",
             ));
@@ -280,21 +288,23 @@ impl Registry {
         let Phase::Connected { last } = &stored.phase else {
             return Err(Error::conflict("worker incarnation was closed"));
         };
-        let sha = digest(&serde_json::to_vec(request)?);
-        let previous = last.as_ref().map_or(0, |v| v.sequence.get());
+        let sha = ContentDigest::of(&serde_json::to_vec(request)?);
         let volumes = request.report.has(Capability::RemoteVolumes);
-        if request.sequence.get() == previous && last.as_ref().is_some_and(|v| v.sha == sha) {
+        let repeated = match last {
+            Some(last) => {
+                poll::repeated(last.sequence, &last.sha, request.sequence, &sha, "worker")?
+            }
+            None => {
+                poll::first_sequence(request.sequence, "worker")?;
+                false
+            }
+        };
+        if repeated {
             return Ok(Ack::new(
                 request.session,
                 request.sequence,
                 volumes,
                 controllers(&tx)?,
-            ));
-        }
-
-        if previous.checked_add(1) != Some(request.sequence.get()) {
-            return Err(Error::conflict(
-                "worker observation sequence is stale, conflicting, or has a gap",
             ));
         }
 
@@ -389,9 +399,7 @@ impl Registry {
     }
 
     pub fn listing(&self, current_ms: u64) -> Result<Vec<Node>> {
-        let epoch = NonZeroU64::new(controller_epoch(&self.connection)?)
-            .ok_or_else(|| Error::internal("invalid controller incarnation"))?;
-        self.nodes_at(epoch, current_ms)
+        self.nodes_at(accepted_epoch(&self.connection)?, current_ms)
     }
 
     pub fn node(&self, id: NodeId, current_ms: u64) -> Result<Option<Node>> {

@@ -9,25 +9,22 @@ use std::{
 use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
+use capsid_identity::private_read;
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    command::{self, Element, Namespace, Ruleset},
+use crate::{
+    command::{self, Element, Namespace, Ruleset, THREAD_NAMESPACE},
+    control_addresses::control_addresses,
     daemons,
     lease::LeaseRecord,
-    policy,
+    policy::{self, LEASE_SET, PROTECTED_SET},
     slots::SLOTS,
 };
-use crate::control_addresses::protected_addresses;
 
 const MAX_ADDRESSES: usize = 1024;
 const MAX_TABLE_ELEMENTS: usize = 4096;
-const SNAPSHOT: &str = "network-protected.json";
-const LOCK: &str = "network-protected.lock";
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
-const LEASE_SET: &str = "lease4";
-const PROTECTED_SET: &str = "protected4";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,19 +34,19 @@ struct Snapshot {
 }
 
 pub fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
-    let snapshot: Snapshot = capsid_identity::private_read(&root.join(SNAPSHOT))?;
+    let snapshot: Snapshot = private_read(&root.network_protection())?;
     if snapshot.version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(Error::internal("invalid node protection snapshot"));
     }
     Ok(snapshot.addresses)
 }
 
-pub fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     Ok(read(root).ignore_not_found()?.unwrap_or_default())
 }
 
 fn lock(root: &Path) -> Result<FileLock> {
-    let lock = capsid_host::try_lock_file(&root.join(LOCK))?
+    let lock = capsid_host::try_lock_file(&root.network_protection_lock())?
         .ok_or_else(|| Error::busy("node protection is being updated"))?;
     if !lock.metadata()?.is_file() {
         return Err(Error::internal(
@@ -68,7 +65,7 @@ fn reject_upstream(addresses: &BTreeSet<Ipv4Addr>, upstream: Ipv4Addr) -> Result
 
 // A standalone network owner publishes its own snapshot, under the same
 // contract as Capsid's roles; otherwise its upstream must not be protected.
-pub fn check_upstream(root: &Path, options: &NetworkOptions) -> Result<()> {
+pub(crate) fn check_upstream(root: &Path, options: &NetworkOptions) -> Result<()> {
     match read(root).ignore_not_found()? {
         Some(addresses) => reject_upstream(&addresses, options.dns_upstream),
         None => publish(
@@ -86,7 +83,7 @@ pub fn publish(
 ) -> Result<()> {
     let _lock = lock(root)?;
     let mut addresses = read_optional(root)?;
-    addresses.extend(protected_addresses(root)?);
+    addresses.extend(control_addresses(root)?);
     addresses.extend(extra);
     if addresses.len() > MAX_ADDRESSES {
         return Err(Error::invalid("too many protected destinations"));
@@ -98,7 +95,7 @@ pub fn publish(
 
     apply_existing(root, &addresses, Apply::Check)?;
     capsid_host::atomic_json(
-        &root.join(SNAPSHOT),
+        &root.network_protection(),
         &Snapshot {
             version: versions::STATE_RECORD,
             addresses: addresses.clone(),
@@ -110,7 +107,7 @@ pub fn publish(
 }
 
 // Called by a supervisor after it installs its node table.
-pub fn refresh(root: &Path, lease: &LeaseRecord, node: Namespace<'_>) -> Result<()> {
+pub(crate) fn refresh(root: &Path, lease: &LeaseRecord, node: Namespace<'_>) -> Result<()> {
     if !lease.uplink.exists() {
         return Ok(());
     }
@@ -136,7 +133,7 @@ fn apply_existing(root: &Path, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> 
         return Ok(());
     };
     let boot = capsid_host::boot_id()?;
-    let namespace = daemons::namespace("/proc/thread-self/ns/net")?;
+    let namespace = daemons::namespace(THREAD_NAMESPACE)?;
     let mut leases = Vec::new();
     for (count, entry) in entries.enumerate() {
         check_deadline(deadline)?;

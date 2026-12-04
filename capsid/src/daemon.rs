@@ -6,22 +6,19 @@ use std::{
 };
 
 use capsid_attempt::network::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
+use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster as cluster;
 use capsid_daemon::daemon;
 use capsid_error::{Error, Result};
 use capsid_identity::Connectivity;
 use capsid_model::{
-    Isolation, RuntimeMode,
+    Isolation, MIB, RuntimeMode,
     cluster::{Endpoint, Labels},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, pull};
 use capsid_runtime::{Docker, Drivers};
 use capsid_worker::Host;
 use clap::Args;
-
-use crate::context;
-
-const MIB: u64 = 1024 * 1024;
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -156,7 +153,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         .transpose()?;
     daemon::serve(daemon::Config {
         host: runtime.host,
-        socket: socket.map_or_else(|| context::DEFAULT_SOCKET.into(), Path::to_owned),
+        socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
         secret_key_file: args.secret_key_file,
         guest_assets: runtime.guest_assets,
         cache_limit_bytes,

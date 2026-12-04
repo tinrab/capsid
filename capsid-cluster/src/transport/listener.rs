@@ -24,7 +24,7 @@ use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
 use capsid_network::protection;
 use capsid_p2p::Incoming;
-use capsid_protocol::reason;
+use capsid_protocol::ErrorReport;
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
@@ -35,8 +35,10 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
-use super::{Context, Operations, control, routes::handle};
-use crate::controllers::{self, artifacts};
+use crate::{
+    controllers::{self, artifacts},
+    transport::{Connection, Operations, control, routes::handle},
+};
 
 const MAX_CLIENTS: usize = 32;
 
@@ -50,7 +52,7 @@ pub(crate) struct Listener {
 }
 
 struct Accepting {
-    context: Context,
+    connection: Connection,
     acceptor: TlsAcceptor,
     leadership: Leadership,
     epoch: AtomicU64,
@@ -104,7 +106,7 @@ impl Listener {
         };
         let accepting = Accepting {
             leading: AtomicBool::new(leadership.is_leader()),
-            context: Context {
+            connection: Connection {
                 root,
                 authority,
                 identity,
@@ -131,7 +133,7 @@ impl Listener {
 
     pub(crate) async fn shutdown(self) {
         if let Err(error) = self.task.shutdown().await {
-            diagnostic::error!("cluster listener shutdown: {}", reason::for_log(&error));
+            diagnostic::error!("cluster listener shutdown: {}", error.report());
         }
 
         drop(self.artifacts);
@@ -203,21 +205,18 @@ impl Accepting {
         if let Some(network) = network
             && let Err(error) = network.shutdown().await
         {
-            diagnostic::error!(
-                "controller peer runtime cleanup: {}",
-                reason::for_log(&error)
-            );
+            diagnostic::error!("controller peer runtime cleanup: {}", error.report());
         }
         Ok(())
     }
 
     async fn lead(&self) {
         let (authority, identity) = (
-            self.context.authority.clone(),
-            Arc::clone(&self.context.identity),
+            self.connection.authority.clone(),
+            Arc::clone(&self.connection.identity),
         );
         match self
-            .context
+            .connection
             .operations
             .run(move || take_leadership(&authority, &identity))
             .await
@@ -227,7 +226,7 @@ impl Accepting {
                 self.leading.store(true, Ordering::Release);
             }
             Err(error) if error::leader(&error).is_some() => {}
-            Err(error) => diagnostic::error!("controller leadership: {}", reason::for_log(&error)),
+            Err(error) => diagnostic::error!("controller leadership: {}", error.report()),
         }
     }
 
@@ -254,27 +253,27 @@ impl Accepting {
         let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
             return;
         };
-        let mut context = self.context.clone();
-        context.leading = self.leading.load(Ordering::Acquire);
-        context.leader = self.leadership.leader_address();
-        context.epoch =
+        let mut connection = self.connection.clone();
+        connection.leading = self.leading.load(Ordering::Acquire);
+        connection.leader = self.leadership.leader_address();
+        connection.epoch =
             NonZeroU64::new(self.epoch.load(Ordering::Acquire)).unwrap_or(NonZeroU64::MIN);
         if let Some((peer, protocol)) = peer {
-            context.transport_peer = Some(peer);
-            context.transport_protocol = Some(protocol);
+            connection.transport_peer = Some(peer);
+            connection.transport_protocol = Some(protocol);
         }
 
-        clients.spawn(client(stream, self.acceptor.clone(), context, permit));
+        clients.spawn(client(stream, self.acceptor.clone(), connection, permit));
     }
 }
 
 async fn client<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
-    context: Context,
+    connection: Connection,
     _permit: OwnedSemaphorePermit,
 ) {
-    let _ = control::serve(stream, acceptor, context).await;
+    let _ = control::serve(stream, acceptor, connection).await;
 }
 
 async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
@@ -287,7 +286,7 @@ async fn accept_tcp(listener: Option<&TcpListener>) -> std::io::Result<(TcpStrea
 pub(crate) async fn serve_connection<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
-    context: Context,
+    connection: Connection,
 ) -> Result<bool> {
     let stream = acceptor.accept(stream).await?;
     let leaf = stream
@@ -296,12 +295,12 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         .peer_certificates()
         .and_then(|values| values.first());
     let peer = leaf.map(|value| PeerDigest::of(value));
-    let mut context = context;
-    context.certificate = leaf.map(|value| Arc::new(value.to_vec()));
+    let mut connection = connection;
+    connection.certificate = leaf.map(|value| Arc::new(value.to_vec()));
     // Only controllers reuse a connection, for their Raft and artifact
     // traffic; an idle one closes when no request header arrives in time.
     let controller =
-        leaf.is_some_and(|value| controllers::authorize(&context.identity, value).is_ok());
+        leaf.is_some_and(|value| controllers::authorize(&connection.identity, value).is_ok());
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
     hyper::server::conn::http1::Builder::new()
@@ -312,10 +311,10 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
             TokioIo::new(stream),
             service_fn(move |request| {
                 let peer = peer.clone();
-                let context = context.clone();
+                let connection = connection.clone();
                 let switched = Arc::clone(&switched);
                 async move {
-                    let response = handle(request, peer, context).await;
+                    let response = handle(request, peer, connection).await;
                     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
                         switched.store(true, Ordering::Release);
                     }

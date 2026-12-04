@@ -56,21 +56,15 @@ capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",
     "net",
-    "fs",
     "io-util",
     "sync",
     "time",
-    "signal",
-    "process",
-    "io-std",
 ] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
@@ -80,6 +74,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

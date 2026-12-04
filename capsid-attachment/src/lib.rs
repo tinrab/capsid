@@ -7,7 +7,8 @@ pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
-pub use broker::{AttachmentUsage, Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
+pub use broker::{Broker, Claimed};
+pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, WorkspaceAttachmentId,
@@ -23,6 +24,12 @@ use uuid::Uuid;
 pub const MAX_STREAMS: usize = 32;
 
 pub const MAX_STREAMS_PER_NODE: usize = 8;
+
+// Workspace data streams have their own limits so bulk transfers cannot starve
+// control attachments.
+pub const MAX_DATA_STREAMS: usize = 128;
+
+pub const MAX_DATA_STREAMS_PER_NODE: usize = 64;
 
 // Draining tickets hold no capacity, so this bounds how many can wait for
 // their TLS tail at once.

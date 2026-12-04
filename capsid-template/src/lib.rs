@@ -1,12 +1,12 @@
 pub mod files;
+#[cfg(test)]
+mod testing;
 pub mod transfer;
 
-use capsid_model::{InstanceSpec, RunSpec, template::Template};
-
-use capsid_artifact::image::{PreparedImage, resolve_run};
+use capsid_artifact::image::PreparedImage;
 use capsid_error::{Error, Result};
-
-pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
+use capsid_model::{InstanceSpec, RunSpec, template::Template};
+use capsid_protocol::image::ImageDefaults;
 
 pub fn resolve(
     template: &Template,
@@ -20,7 +20,7 @@ pub fn resolve(
         )));
     }
 
-    let defaults = capsid_protocol::image::ImageDefaults {
+    let defaults = ImageDefaults {
         entrypoint: Vec::new(),
         command: template.defaults.argv.clone(),
         environment: image.env.clone(),
@@ -28,5 +28,5 @@ pub fn resolve(
         user: template.defaults.process.user.clone(),
         stop_signal: template.defaults.process.stop_signal.number().to_string(),
     };
-    Ok(resolve_run(input, &template.image, &defaults)?)
+    Ok(input.resolve(&template.image, &defaults)?)
 }

@@ -604,7 +604,6 @@ dependencies = [
 name = "capsid"
 version = "0.1.0-alpha.1"
 dependencies = [
- "capsid-api",
  "capsid-artifact",
  "capsid-attachment",
  "capsid-attempt",
@@ -705,7 +704,6 @@ dependencies = [
  "capsid-workspace-host",
  "hyper",
  "hyper-util",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -719,7 +717,6 @@ dependencies = [
 name = "capsid-artifact"
 version = "0.1.0-alpha.1"
 dependencies = [
- "capsid-client",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -812,7 +809,6 @@ dependencies = [
  "capsid-model",
  "capsid-protocol",
  "capsid-runtime",
- "capsid-store",
  "tempfile",
 ]
 
@@ -827,10 +823,13 @@ dependencies = [
  "capsid-model",
  "capsid-protocol",
  "capsid-runtime",
+ "capsid-store",
+ "capsid-transfer",
  "rustix",
  "serde",
+ "serde_json",
  "tempfile",
- "uuid",
+ "tokio",
 ]
 
 [[package]]
@@ -868,6 +867,7 @@ dependencies = [
  "capsid-attempt",
  "capsid-authority",
  "capsid-bundle",
+ "capsid-checkpoint",
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
@@ -931,7 +931,6 @@ dependencies = [
  "capsid-p2p",
  "capsid-placement",
  "capsid-protocol",
- "capsid-store",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -953,10 +952,10 @@ dependencies = [
  "capsid-error",
  "capsid-host",
  "capsid-identity",
- "capsid-membership",
  "capsid-model",
  "capsid-p2p",
  "capsid-placement",
+ "capsid-protocol",
  "capsid-store",
  "rusqlite",
  "serde",
@@ -970,7 +969,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "capsid-artifact",
  "capsid-authority",
- "capsid-database",
+ "capsid-cluster-registry",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -994,15 +993,14 @@ dependencies = [
  "capsid-artifact",
  "capsid-attempt",
  "capsid-authority",
+ "capsid-bundle",
  "capsid-client",
  "capsid-cluster",
  "capsid-controller",
  "capsid-database",
  "capsid-disk",
  "capsid-egress",
- "capsid-egress-authority",
  "capsid-error",
- "capsid-fault",
  "capsid-guest-gateway",
  "capsid-host",
  "capsid-job",
@@ -1297,6 +1295,7 @@ dependencies = [
  "capsid-error",
  "capsid-fault",
  "capsid-host",
+ "capsid-image-catalog",
  "capsid-model",
  "capsid-network",
  "capsid-placement",
@@ -1305,7 +1304,6 @@ dependencies = [
  "capsid-store",
  "capsid-template",
  "capsid-worker",
- "rusqlite",
  "serde_json",
  "tempfile",
 ]
@@ -1422,7 +1420,6 @@ dependencies = [
  "capsid-artifact",
  "capsid-attempt",
  "capsid-authority",
- "capsid-bundle",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
@@ -1435,7 +1432,6 @@ dependencies = [
  "capsid-registry",
  "capsid-runtime",
  "capsid-store",
- "capsid-supervisor",
  "capsid-task",
  "rustix",
  "serde",
@@ -1502,13 +1498,11 @@ dependencies = [
  "capsid-protocol",
  "capsid-relay",
  "capsid-runtime",
+ "capsid-store",
  "http-body-util",
  "hyper",
  "hyper-util",
- "rusqlite",
- "rustix",
  "serde",
- "serde_json",
  "socket2",
  "tempfile",
  "tokio",
@@ -1602,7 +1596,6 @@ dependencies = [
  "capsid-store",
  "capsid-template",
  "capsid-volume",
- "capsid-worker",
  "capsid-worker-journal",
 ]
 
@@ -1670,6 +1663,7 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-template",
+ "capsid-transfer",
  "capsid-volume",
  "rustix",
  "serde",
@@ -1690,7 +1684,6 @@ name = "capsid-template"
 version = "0.1.0-alpha.1"
 dependencies = [
  "capsid-artifact",
- "capsid-checkpoint",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
@@ -1711,18 +1704,14 @@ dependencies = [
 name = "capsid-transfer"
 version = "0.1.0-alpha.1"
 dependencies = [
- "capsid-checkpoint",
  "capsid-error",
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
- "capsid-store",
  "rustix",
  "serde",
- "serde_json",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -1731,7 +1720,6 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "capsid-attempt",
  "capsid-authority",
- "capsid-checkpoint",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
@@ -1779,7 +1767,6 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-template",
- "capsid-transfer",
  "capsid-volume",
  "capsid-worker-journal",
  "rusqlite",
@@ -1831,7 +1818,7 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-template",
- "capsid-worker",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",

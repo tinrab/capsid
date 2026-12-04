@@ -12,16 +12,12 @@ pub mod secret_environment;
 mod transport;
 pub mod workspaces;
 
-use std::{
-    fs::{self, File},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::present;
 use capsid_cluster_registry as registry;
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, present, try_lock_file};
 use capsid_identity::{ControlTransport, Identity, private_read};
 use capsid_membership::p2p;
 use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
@@ -54,13 +50,7 @@ fn initialize(
 
     let directory = root.cluster();
     capsid_host::private_directory(&directory)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.cluster_bootstrap_lock())?;
-    lock.try_lock().map_err(|_| {
+    let _lock = try_lock_file(&root.cluster_bootstrap_lock())?.ok_or_else(|| {
         Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
     })?;
     let committed = root.cluster_identity();
@@ -117,7 +107,7 @@ fn initialize(
 }
 
 #[cfg(test)]
-pub mod testing;
+mod testing;
 
 #[cfg(test)]
 mod tests;

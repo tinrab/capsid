@@ -1,12 +1,12 @@
 use std::{
     collections::HashMap,
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-use capsid_model::{TransferId, access::Principal};
-
 use capsid_error::{Error, Result};
+use capsid_host::lock;
+use capsid_model::{TransferId, access::Principal};
 
 // Longer than an upload's cache lease, so a transfer keeps its owner for as
 // long as its objects can be used.
@@ -28,7 +28,7 @@ impl Transfers {
     }
 
     fn claim_at(&self, transfer: TransferId, principal: &Principal, now: Instant) -> Result<()> {
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owners = lock(&self.owners);
         owners.retain(|_, (_, seen)| now.saturating_duration_since(*seen) < RETENTION);
         let full = owners.len() >= MAX_TRANSFERS;
         match owners.get_mut(&transfer) {

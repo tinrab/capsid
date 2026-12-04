@@ -1,0 +1,144 @@
+use std::{
+    fmt::Display,
+    fs::{self, OpenOptions},
+    future::Future,
+    io::Write,
+    os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+use capsid_error::{Error, Result};
+use capsid_host::IgnoreNotFound;
+use capsid_model::checkpoint::Artifact;
+
+use crate::{
+    extent::{Part, advance},
+    files::verify_artifact,
+};
+
+// Why a staging directory exists; a sweep removes the ones a failed transfer
+// left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    // A controller receives an upload.
+    Receive,
+
+    // A host fetches a copy from another.
+    Fetch,
+
+    // A host copies its own data before uploading it.
+    Capture,
+}
+
+impl Purpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Receive => "receive",
+            Self::Fetch => "fetch",
+            Self::Capture => "capture",
+        }
+    }
+}
+
+// The hidden staging directory beside the published copy of id in parent.
+pub fn staging_path(parent: &Path, id: impl Display, purpose: Purpose) -> PathBuf {
+    parent.join(format!(".{id}.{}", purpose.as_str()))
+}
+
+// Files received into a staging directory, published under their final name
+// only once each matches its expected size and digest.
+pub struct Staging {
+    directory: PathBuf,
+    files: Vec<(String, Artifact)>,
+}
+
+impl Staging {
+    pub fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+        if let Some(parent) = directory.parent() {
+            capsid_host::private_directory(parent)?;
+        }
+
+        fs::remove_dir_all(&directory).ignore_not_found()?;
+        capsid_host::private_directory(&directory)?;
+        for (name, artifact) in &files {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.join(name))?;
+            file.set_len(artifact.size_bytes)?;
+        }
+        Ok(Self { directory, files })
+    }
+
+    // Continues a transfer whose steps arrive as separate requests.
+    pub fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+        if !directory.is_dir() {
+            return Err(Error::conflict(
+                "transfer staging is missing; begin the transfer again",
+            ));
+        }
+        Ok(Self { directory, files })
+    }
+
+    pub fn files(&self) -> &[(String, Artifact)] {
+        &self.files
+    }
+
+    // Applies one reply from read_extent and returns the next offset.
+    pub fn write(&self, name: &str, offset: u64, reply: &[u8]) -> Result<u64> {
+        let size = self
+            .files
+            .iter()
+            .find(|(file, _)| file == name)
+            .map(|(_, artifact)| artifact.size_bytes)
+            .ok_or_else(|| Error::invalid("transfer names a file outside its manifest"))?;
+        let (next, data) = advance(offset, size, reply)?;
+        if let Some(data) = data {
+            OpenOptions::new()
+                .write(true)
+                .open(self.directory.join(name))?
+                .write_all_at(data, offset)?;
+        }
+        Ok(next)
+    }
+
+    pub fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
+        for (name, artifact) in &self.files {
+            let path = self.directory.join(name);
+            OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            verify_artifact(artifact, &path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
+        }
+
+        for (name, bytes) in extras {
+            capsid_host::atomic_write(&self.directory.join(name), |file| file.write_all(bytes))?;
+        }
+
+        capsid_host::sync_directory(&self.directory)?;
+        if target.try_exists()? {
+            fs::remove_dir_all(&self.directory)?;
+            return Ok(());
+        }
+
+        fs::rename(&self.directory, target)?;
+        capsid_host::sync_parent(target)?;
+        Ok(())
+    }
+}
+
+// Fetches every file of the staging in order, one extent per request.
+pub async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
+where
+    F: FnMut(Part, u64) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>>>,
+{
+    for (name, artifact) in staging.files().to_vec() {
+        let mut offset = 0;
+        while offset < artifact.size_bytes {
+            let reply = fetch(Part::File { name: name.clone() }, offset).await?;
+            offset = tokio::task::block_in_place(|| staging.write(&name, offset, &reply))?;
+        }
+    }
+    Ok(())
+}

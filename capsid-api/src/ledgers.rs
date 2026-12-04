@@ -7,7 +7,7 @@ use axum::{
 };
 use capsid_authority::MAX_READ_WAIT;
 use capsid_error::Result;
-use capsid_guest_gateway::{GuestCall, GuestReply, attach, decide_waiting};
+use capsid_guest_gateway::{GuestCall, GuestReply, answer};
 use capsid_model::{
     IdempotentRequest, Valid,
     api::route,
@@ -120,11 +120,11 @@ pub(crate) async fn guest(
     state: ApiState,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<GuestReply>> {
-    let reply = decide_waiting(&state.commits, &call, || {
+    answer(&state.commits, &state.cluster.attachments, &call, || {
         state.call(control::Guest { call: call.clone() })
     })
-    .await?;
-    Ok(Json(attach(reply, &state.cluster.attachments).await?))
+    .await
+    .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

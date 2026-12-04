@@ -1,14 +1,18 @@
 use std::{
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
+    path::Path,
 };
 
 use capsid_model::checkpoint::Artifact;
 use capsid_protocol::ContentDigest;
 
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{
+    EXTENT_BYTES, Staging,
+    extent::{DATA, HOLE},
+    read_extent,
+    testing::Result,
+};
 
 fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {
     let mut file = File::create(path)?;

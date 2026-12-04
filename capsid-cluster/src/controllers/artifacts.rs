@@ -12,6 +12,7 @@ use capsid_artifact::{
 };
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
+use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
@@ -25,8 +26,8 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, ErrorReport};
 use capsid_store::ControllerStore;
 use capsid_template::transfer;
-use capsid_transfer::{Part, checkpoint as checkpoints};
-use capsid_volume::transfer as volumes;
+use capsid_transfer::{Part, Retention};
+use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
@@ -89,7 +90,7 @@ pub fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
             backup,
             part,
             offset,
-        } => return volumes::read_backup(root, backup, &part, offset),
+        } => return volume_backup::read(root, backup, &part, offset),
     };
     let directory = root.image(&image);
     let manifest = std::fs::read(directory.manifest())?;
@@ -151,7 +152,7 @@ async fn replicate(
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
-            let references = bundle::controller_references(&store)?;
+            let references = store.referenced_bundles()?;
             // The leader's pruning sweeps its own bundles; this sweeps the
             // copies a follower kept of removed ones.
             bundle::sweep(&root, &references)?;
@@ -189,12 +190,12 @@ async fn replicate(
             // A backup reaches one controller; the others copy it and drop
             // the files of removed ones.
             let records = store.list_backups(None)?;
-            volumes::sweep_backups(&root, &records)?;
+            volume_backup::sweep(&root, &records)?;
 
             let backups: Vec<_> = records
                 .into_iter()
                 .filter(|record| record.state == backup::State::Ready)
-                .filter(|record| !volumes::backup_present(&root, record.id))
+                .filter(|record| !volume_backup::present(&root, record.id))
                 .collect();
             Ok((
                 missing,
@@ -282,16 +283,21 @@ async fn replicate(
     for manifest in exported {
         let mut reports = Vec::new();
         for peer in &peers {
-            let fetched =
-                checkpoints::fetch(root, manifest.id, Some(&manifest), false, |part, offset| {
+            let fetched = checkpoints::fetch(
+                root,
+                manifest.id,
+                Some(&manifest),
+                Retention::Keep,
+                |part, offset| {
                     let fetch = Fetch::Checkpoint {
                         checkpoint: manifest.id,
                         part,
                         offset,
                     };
                     async move { request(connections, identity, peer, &fetch).await }
-                })
-                .await;
+                },
+            )
+            .await;
             match fetched {
                 Ok(()) => {
                     reports.clear();
@@ -313,7 +319,7 @@ async fn replicate(
     for record in backups {
         let mut reports = Vec::new();
         for peer in &peers {
-            let fetched = volumes::fetch_backup(root, &record, |part, offset| {
+            let fetched = volume_backup::fetch(root, &record, |part, offset| {
                 let fetch = Fetch::Backup {
                     backup: record.id,
                     part,
@@ -509,8 +515,7 @@ mod tests {
     use capsid_file::{Root, Snapshot};
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
     fn test_a_controller_serves_a_stored_bundle_stream_in_chunks() -> Result {

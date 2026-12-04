@@ -1,5 +1,4 @@
 use std::{
-    any::Any,
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
@@ -7,41 +6,42 @@ use std::{
 
 use capsid_cluster_protocol::Claim;
 use capsid_error::{Error, Result};
-use capsid_model::{NodeId, WorkspaceGrantId, cluster::WorkerSession};
+use capsid_model::{NodeId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession};
 use capsid_placement::node::Report;
-use serde::{Deserialize, Serialize};
-use tokio::{io::DuplexStream, sync::oneshot};
+use tokio::{
+    io::DuplexStream,
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
-use super::{
-    Access, Channel, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation,
-    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
+use crate::{
+    Access, Channel, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES, MAX_STREAMS,
+    MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration,
+    Target, Ticket, direct::Grant,
 };
-use crate::workspace::{GLOBAL_LIMIT, NODE_LIMIT};
 
-pub struct Entry {
-    pub direct: Option<Delegated>,
-    pub ticket: Ticket,
-    pub session: Option<WorkerSession>,
-    pub deadline: Instant,
+pub(crate) struct Entry {
+    pub(crate) direct: Option<Delegated>,
+    pub(crate) ticket: Ticket,
+    pub(crate) session: Option<WorkerSession>,
+    pub(crate) deadline: Instant,
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
-    pub claimed: bool,
-    pub response: Option<oneshot::Sender<Result<DuplexStream>>>,
-    pub cancel: CancellationToken,
+    pub(crate) claimed: bool,
+    pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
+    pub(crate) cancel: CancellationToken,
 }
 
 // A ticket a worker serves over a direct connection instead of claiming it
-// from a poll. The cluster's direct-attachment module issues the grant and
-// keeps its relay plan and certificate fingerprint in `grant`.
-pub struct Delegated {
-    pub claim: ClaimState,
-    pub limit: Instant,
-    pub grant: Box<dyn Any + Send>,
+// from a poll.
+pub(crate) struct Delegated {
+    pub(crate) claim: ClaimState,
+    pub(crate) limit: Instant,
+    pub(crate) grant: Grant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ClaimState {
+pub(crate) enum ClaimState {
     Pending,
     Serving,
     Draining,
@@ -49,15 +49,15 @@ pub enum ClaimState {
 
 #[derive(Default)]
 pub struct Broker {
-    data: OnceLock<Arc<tokio::sync::Semaphore>>,
+    data: OnceLock<Arc<Semaphore>>,
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
-    pub entries: Mutex<BTreeMap<Uuid, Entry>>,
+    pub(crate) entries: Mutex<BTreeMap<Uuid, Entry>>,
     pub tasks: TaskTracker,
-    pub stop: CancellationToken,
+    pub(crate) stop: CancellationToken,
 }
 
 pub struct DataPermit {
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _permit: OwnedSemaphorePermit,
     grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
     grant: WorkspaceGrantId,
 }
@@ -66,21 +66,6 @@ impl Drop for DataPermit {
     fn drop(&mut self) {
         capsid_host::lock(&self.grants).remove(&self.grant);
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AttachmentUsage {
-    pub controller_streams: usize,
-    pub delegated_streams: usize,
-    pub pending: usize,
-    pub active: usize,
-    pub draining: usize,
-    pub global_limit: usize,
-    pub per_worker_limit: usize,
-    pub workspace_data: usize,
-    pub workspace_data_pending: usize,
-    pub workspace_data_global_limit: usize,
-    pub workspace_data_per_worker_limit: usize,
 }
 
 pub struct Claimed {
@@ -94,7 +79,7 @@ impl Broker {
     pub fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
         let permit = Arc::clone(
             self.data
-                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(GLOBAL_LIMIT))),
+                .get_or_init(|| Arc::new(Semaphore::new(MAX_DATA_STREAMS))),
         )
         .try_acquire_owned()
         .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
@@ -146,14 +131,17 @@ impl Broker {
                 .values()
                 .filter(|e| e.ticket.operation.is_data() && e.response.is_some())
                 .count(),
-            workspace_data_global_limit: GLOBAL_LIMIT,
-            workspace_data_per_worker_limit: NODE_LIMIT,
+            workspace_data_global_limit: MAX_DATA_STREAMS,
+            workspace_data_per_worker_limit: MAX_DATA_STREAMS_PER_NODE,
         })
     }
 
     pub async fn open(self: &Arc<Self>, target: Target, operation: Operation) -> Result<Channel> {
         if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
-            return Err(Error::invalid("attachment request exceeds 32 KiB"));
+            return Err(Error::invalid(format!(
+                "attachment request exceeds {} KiB",
+                MAX_TICKET_BYTES / 1024
+            )));
         }
 
         let id = Uuid::new_v4();
@@ -304,9 +292,9 @@ impl Entry {
     }
 }
 
-pub fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
+pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
     let (global, per_node) = if data {
-        (GLOBAL_LIMIT, NODE_LIMIT)
+        (MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE)
     } else {
         (MAX_STREAMS, MAX_STREAMS_PER_NODE)
     };
@@ -319,4 +307,26 @@ pub fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) ->
             .filter(|entry| entry.ticket.target.node == node)
             .count()
             >= per_node
+}
+
+#[cfg(feature = "testing")]
+impl Broker {
+    pub fn ticket_cancel(&self, ticket: Uuid) -> Option<CancellationToken> {
+        capsid_host::lock(&self.entries)
+            .get(&ticket)
+            .map(|entry| entry.cancel.clone())
+    }
+
+    pub fn ticket_deadline(&self, ticket: Uuid) -> Option<Instant> {
+        capsid_host::lock(&self.entries)
+            .get(&ticket)
+            .map(|entry| entry.deadline)
+    }
+
+    pub fn expire_ticket(&self, ticket: Uuid) -> bool {
+        capsid_host::lock(&self.entries)
+            .get_mut(&ticket)
+            .map(|entry| entry.deadline = Instant::now())
+            .is_some()
+    }
 }

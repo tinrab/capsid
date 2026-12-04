@@ -14,25 +14,25 @@ use capsid_attachment::{
 };
 use capsid_attempt::logs;
 use capsid_bundle as bundle;
+use capsid_controller::reject_internal;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, InstanceRequest, RunRequest, VERSION, route,
+        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
     },
     bundle::Mount,
     logs::LogStream,
-    publication::MAX_ROUTED_ATTEMPTS,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
+use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES};
 use capsid_runtime::label;
-use capsid_worker_journal::HISTORY_CAPACITY;
 use serde::Deserialize;
 
 use super::{
-    ApiState, Health, PeerSocket, attachments,
+    ApiState, PeerSocket, attachments,
     control::instances::{self as control, StartReply},
     tcp,
 };
@@ -51,18 +51,6 @@ const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
-
-pub(crate) async fn health(state: ApiState) -> Json<Health> {
-    Json(Health {
-        api_version: VERSION,
-        mode: state.mode,
-        managed_secret_key_configured: state.secret_key_configured,
-        remote_attachment_channels: state.cluster.attachments.usage().ok(),
-        max_published_ports: capsid_protocol::forwarding::MAX_PORTS,
-        max_routed_targets: MAX_ROUTED_ATTEMPTS,
-        historical_attempt_capacity: HISTORY_CAPACITY,
-    })
-}
 
 pub(crate) async fn create(
     state: ApiState,
@@ -213,7 +201,7 @@ pub(crate) async fn exec(
         .guest_control(
             selection,
             request.request_id.to_string(),
-            capsid_protocol::GuestAction::Exec {
+            GuestAction::Exec {
                 argv: request.argv,
                 overrides: request.overrides,
             },
@@ -264,7 +252,7 @@ pub(crate) async fn exec_session(
         .guest_control(
             selection,
             request.request_id.to_string(),
-            capsid_protocol::GuestAction::ExecSession {
+            GuestAction::ExecSession {
                 argv: request.argv,
                 overrides: request.overrides,
                 options: request.options,
@@ -273,15 +261,6 @@ pub(crate) async fn exec_session(
             attachments::accepts_proxy(&headers),
         )
         .await
-}
-
-fn reject_internal(request: RequestId) -> Result<()> {
-    if request.is_internal() {
-        return Err(Error::conflict(
-            "request ID belongs to an automatic restart operation",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -317,7 +296,7 @@ pub(crate) async fn copy_files(
     let permit = state.session(&state.copies, "file-copy concurrency")?;
     let bytes = tokio::time::timeout(
         COPY_REQUEST_TIMEOUT,
-        axum::body::to_bytes(request.into_body(), capsid_protocol::MAX_FRAME_BYTES),
+        axum::body::to_bytes(request.into_body(), MAX_FRAME_BYTES),
     )
     .await
     .map_err(|_| Error::timed_out("copy request body timed out"))?
@@ -345,7 +324,7 @@ pub(crate) async fn exec_status(
     headers: HeaderMap,
     Query(query): Query<StatusQuery>,
 ) -> Result<Response> {
-    let action = capsid_protocol::GuestAction::ExecStatus {
+    let action = GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
     let deadline =
@@ -365,13 +344,13 @@ pub(crate) async fn exec_status(
                 channel.request(attempt, label::EXEC_STATUS, action)
             })
             .await?
-            .unwrap_or(capsid_protocol::GuestResult::Exec {
-                state: capsid_protocol::ExecState::Unknown,
+            .unwrap_or(GuestResult::Exec {
+                state: ExecState::Unknown,
             });
             let running = matches!(
                 result,
-                capsid_protocol::GuestResult::Exec {
-                    state: capsid_protocol::ExecState::Running
+                GuestResult::Exec {
+                    state: ExecState::Running
                 }
             );
             if !running || tokio::time::Instant::now() + STATUS_INTERVAL > deadline {
@@ -380,8 +359,8 @@ pub(crate) async fn exec_status(
 
             tokio::time::sleep(STATUS_INTERVAL).await;
         },
-        Selection::Local { channel: None, .. } => Ok(Json(capsid_protocol::GuestResult::Exec {
-            state: capsid_protocol::ExecState::Unknown,
+        Selection::Local { channel: None, .. } => Ok(Json(GuestResult::Exec {
+            state: ExecState::Unknown,
         })
         .into_response()),
         selection => {
@@ -453,7 +432,7 @@ pub(crate) async fn logs(
                     },
                 )
                 .await?;
-            let result: capsid_protocol::GuestResult = capsid_host::with_deadline(
+            let result: GuestResult = capsid_host::with_deadline(
                 REMOTE_LOG_TIMEOUT,
                 "remote log response",
                 attachment::result(&mut channel),
@@ -529,7 +508,7 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
                 },
             )
             .await?;
-        let chunk: capsid_protocol::GuestResult = capsid_host::with_deadline(
+        let chunk: GuestResult = capsid_host::with_deadline(
             REMOTE_LOG_TIMEOUT,
             "remote result response",
             attachment::result(&mut channel),
@@ -537,13 +516,13 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
         .await??;
         chunk.validate()?;
         match chunk {
-            capsid_protocol::GuestResult::NoResult => {
+            GuestResult::NoResult => {
                 return Err(Error::not_found(format!(
                     "attempt {} has posted no result",
                     target.attempt
                 )));
             }
-            capsid_protocol::GuestResult::Result {
+            GuestResult::Result {
                 offset,
                 size,
                 bytes: part,
@@ -563,7 +542,6 @@ async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route(route::HEALTH, get(health))
         .route(route::INSTANCES, post(create).get(list))
         .route(route::RUNS, post(run))
         .route(route::RUN, get(run_status))

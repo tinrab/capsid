@@ -1,14 +1,13 @@
-use capsid_model::{PreparationId, ProjectId, RequestId, TransferId};
-use capsid_protocol::ContentDigest;
-
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_model::{PreparationId, ProjectId, RequestId, TransferId};
 use capsid_preparation::{
     CatalogEntry, ImageInspection, ImportRequest, Preparation,
     pruning::{PruneOperation, PruneRequest},
     pull::{PullOperation, PullRequest},
 };
+use capsid_protocol::ContentDigest;
 
 pub(crate) struct Pull {
     pub request: PullRequest,
@@ -34,7 +33,7 @@ impl Request for PullStatus {
     type Reply = PullOperation;
 
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        context.pulls.get(self.request_id)
+        context.pulls.find(self.request_id)
     }
 }
 
@@ -68,7 +67,7 @@ impl Request for PruneStatus {
     type Reply = PruneOperation;
 
     fn run(self, context: Context<'_>) -> Result<PruneOperation> {
-        context.pruner.get(self.request_id)
+        context.pruner.find(self.request_id)
     }
 }
 
@@ -168,6 +167,6 @@ impl Request for GetPreparation {
         {
             return Err(Error::not_found("image preparation not found"));
         }
-        context.images.get(self.id)
+        context.images.find(self.id)
     }
 }

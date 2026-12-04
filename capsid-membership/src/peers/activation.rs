@@ -1,39 +1,37 @@
 use std::path::Path;
 
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
-use capsid_identity::{Connectivity, private_read};
+use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_identity::{Connectivity, Membership, private_read};
 use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
-use capsid_p2p::{Config, Identity, IdentityStore, PeerId};
+use capsid_p2p::{Config, Identity, IdentityStore, MemoryReservation, PeerId};
 use serde::{Deserialize, Serialize};
 
-use crate::p2p::{self, PeerTraffic};
+use crate::{
+    load_membership, lock,
+    p2p::{self, PeerTraffic},
+    pending_authority,
+};
 
-pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
-    let _node = crate::lock(root)?;
+pub fn configure_profile(root: &Path, profile: &Config) -> Result<MemoryReservation> {
+    let _node = lock(root)?;
     let directory = root.peer();
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
-    let identity = [root.cluster_identity(), root.cluster_bootstrap()]
-        .into_iter()
-        .find_map(|path| match capsid_cluster_protocol::present(&path) {
-            Ok(true) => Some(Ok(path)),
-            Ok(false) => None,
-            Err(error) => Some(Err(error)),
-        })
-        .transpose()?;
-    let (cluster, traffic) = if let Some(path) = identity {
-        let identity: capsid_identity::Identity = private_read(&path)?;
-        (identity.info, PeerTraffic::Control)
-    } else if let Some((cluster, role)) = crate::pending_authority(root)? {
+    let (cluster, traffic) = if let Some(cluster) = p2p::controller_trust(root)? {
+        (cluster, PeerTraffic::Control)
+    } else if let Some((cluster, role)) = pending_authority(root)? {
         (cluster, peer_traffic(root, role)?)
     } else {
-        let member: capsid_identity::Membership = private_read(&root.membership())?;
-        let role = member.certificate.member.role;
-        let member = crate::load_membership(root, role)?;
+        // The role names which membership to load, so read it before validating.
+        let role = private_read::<Membership>(&root.membership())?
+            .certificate
+            .member
+            .role;
+        let member = load_membership(root, role)?;
         (member.cluster, peer_traffic(root, role)?)
     };
-    check_start(root, cluster.id, peer)?;
+    check_activation(root, cluster.id, peer)?;
     let prepared = p2p::prepare_profile(profile, &cluster, peer, traffic)?;
     capsid_host::atomic_json(&root.peer_config(), &prepared.config)?;
     Ok(prepared.memory)
@@ -69,8 +67,8 @@ pub fn activate(
     identity_directory: &Path,
     role: Role,
 ) -> Result<Activation> {
-    let _node = crate::lock(root)?;
-    let membership = crate::load_membership(root, role)?;
+    let _node = lock(root)?;
+    let membership = load_membership(root, role)?;
     let directory = root.peer();
     let mut store = IdentityStore::open(&directory)?;
     let current = Identity::load(&directory)?.peer_id();
@@ -94,11 +92,7 @@ pub fn activate(
         peer,
     };
     let path = root.peer_activation();
-    let retained = if capsid_cluster_protocol::present(&path)? {
-        Some(private_read::<Activation>(&path)?)
-    } else {
-        None
-    };
+    let retained = private_read::<Activation>(&path).ignore_not_found()?;
     if let Some(previous) = &retained {
         if previous.version != versions::STATE_RECORD
             || previous.cluster != desired.cluster
@@ -135,18 +129,16 @@ pub fn activate(
     Ok(desired)
 }
 
-pub fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
-    let path = root.peer_activation();
-    if capsid_cluster_protocol::present(&path)? {
-        let activation: Activation = private_read(&path)?;
-        if activation.version != versions::STATE_RECORD
+pub(crate) fn check_activation(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
+    let retained = private_read::<Activation>(&root.peer_activation()).ignore_not_found()?;
+    if let Some(activation) = retained
+        && (activation.version != versions::STATE_RECORD
             || activation.cluster != cluster
-            || activation.peer != peer
-        {
-            return Err(Error::denied(
-                "finish the retained peer activation before starting networking",
-            ));
-        }
+            || activation.peer != peer)
+    {
+        return Err(Error::denied(
+            "finish the retained peer activation before starting networking",
+        ));
     }
     Ok(())
 }

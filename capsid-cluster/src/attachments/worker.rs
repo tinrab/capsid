@@ -9,8 +9,8 @@ use std::{
 };
 
 use capsid_attachment::{
-    self as attachment, AttachmentPoll, Failure, Operation, Ticket, direct::Handshake,
-    workspace::NODE_LIMIT,
+    self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, Operation, Ticket,
+    direct::Handshake,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::{Claim, Route};
@@ -24,7 +24,7 @@ use capsid_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
-    management::{self as remote, Desired},
+    management as remote,
     time::UnixMillis,
 };
 use capsid_protocol::{ErrorReport, GuestResult, copy, forwarding, reason};
@@ -110,7 +110,7 @@ impl Tickets {
     fn serve(&mut self, session: WorkerSession, ticket: Ticket) {
         let data = ticket.operation.is_data();
         let limit = if data {
-            NODE_LIMIT
+            MAX_DATA_STREAMS_PER_NODE
         } else {
             attachment::MAX_STREAMS_PER_NODE
         };
@@ -269,15 +269,12 @@ fn prepare_managed(
 ) -> Result<Prepared> {
     action.validate()?;
     let intent = journal
-        .list_management_intents()?
-        .into_iter()
-        .find(|intent| intent.id == ticket.target.attempt)
+        .get_management_intent(ticket.target.attempt)?
         .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
     if intent.instance != instance.id
         || intent.request != request_id
         || intent.action_digest != remote::action_digest(action)?
-        || intent.desired != Desired::Open
-        || UnixMillis::now() >= intent.expires_at
+        || !intent.open_at(UnixMillis::now())
     {
         return Err(Error::denied(
             "management attachment differs from its accepted action",
@@ -291,7 +288,7 @@ fn prepare_managed(
             action: action.clone(),
         },
         id: intent.id,
-        staging: root.join("management").join(intent.id.to_string()),
+        staging: root.management_attempt(intent.id),
     })
 }
 
@@ -568,15 +565,10 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
             return Err(Error::busy("attachment was cancelled"));
         }
 
-        let intent = journal
-            .list_management_intents()?
-            .into_iter()
-            .find(|intent| intent.id == id)
-            .ok_or_else(|| {
-                Error::not_found("management grant was retired before image installation")
-            })?;
-        if intent.desired != Desired::Open
-            || UnixMillis::now() >= intent.expires_at
+        let intent = journal.get_management_intent(id)?.ok_or_else(|| {
+            Error::not_found("management grant was retired before image installation")
+        })?;
+        if !intent.open_at(UnixMillis::now())
             || journal
                 .list_management_observations(intent.instance)?
                 .iter()

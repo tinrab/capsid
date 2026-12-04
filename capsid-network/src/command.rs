@@ -3,23 +3,24 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     net::Ipv4Addr,
     os::fd::AsRawFd,
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     time::Duration,
 };
 
-use serde::{Deserialize, de::DeserializeOwned};
-
 use capsid_error::{Error, Result};
+use serde::{Deserialize, de::DeserializeOwned};
 
 const MAX_OUTPUT: u64 = 512 * 1024;
 const MAX_ERROR_OUTPUT: u64 = 4096;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
+
 // The namespace a command runs in: the calling thread's, or the node namespace
 // that the supervisor left after unsharing its own.
 #[derive(Clone, Copy)]
-pub enum Namespace<'a> {
+pub(crate) enum Namespace<'a> {
     Current,
     Node(&'a File),
 }
@@ -38,7 +39,7 @@ impl Namespace<'_> {
 }
 
 pub(crate) fn descriptor_path(file: &File) -> String {
-    format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd())
+    format!("/proc/{}/fd/{}", process::id(), file.as_raw_fd())
 }
 
 pub(crate) fn ip(namespace: Namespace<'_>, args: &[&str]) -> Result<()> {
@@ -73,7 +74,13 @@ pub(crate) fn tool(name: &str, args: &[&str]) -> Result<()> {
 pub(crate) fn delete_connections(source: Ipv4Addr) -> Result<()> {
     let source = source.to_string();
     let args = ["--delete", "--orig-src", &source, "--family", "ipv4"];
-    match execute(Namespace::Current, "conntrack", &args, None, false)? {
+    match execute(
+        Namespace::Current,
+        "conntrack",
+        &args,
+        None,
+        Stdout::Discard,
+    )? {
         Output { success: true, .. } => Ok(()),
         Output {
             code: Some(1),
@@ -104,11 +111,17 @@ fn run(
     args: &[&str],
     input: Option<&str>,
 ) -> Result<Vec<u8>> {
-    let output = execute(namespace, name, args, input, true)?;
+    let output = execute(namespace, name, args, input, Stdout::Capture)?;
     if !output.success {
         return Err(output.failure(name));
     }
     Ok(output.stdout)
+}
+
+#[derive(Clone, Copy)]
+enum Stdout {
+    Capture,
+    Discard,
 }
 
 struct Output {
@@ -134,7 +147,7 @@ fn execute(
     name: &str,
     args: &[&str],
     input: Option<&str>,
-    capture: bool,
+    stdout_mode: Stdout,
 ) -> Result<Output> {
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input.unwrap_or_default().as_bytes())?;
@@ -152,17 +165,18 @@ fn execute(
         .args(all)
         .env("LC_ALL", "C")
         .stdin(stdin)
-        .stdout(if capture {
-            Stdio::from(stdout.try_clone()?)
-        } else {
-            Stdio::null()
+        .stdout(match stdout_mode {
+            Stdout::Capture => Stdio::from(stdout.try_clone()?),
+            Stdout::Discard => Stdio::null(),
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
     let Some(status) = capsid_host::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
         child.kill()?;
         child.wait()?;
-        return Err(capsid_host::timed_out(&format!("network command {name}")).into());
+        return Err(Error::timed_out(format!(
+            "network command {name} timed out"
+        )));
     };
     stdout.seek(SeekFrom::Start(0))?;
     stderr.seek(SeekFrom::Start(0))?;

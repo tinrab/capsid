@@ -4,8 +4,7 @@ use axum::http::Method;
 use capsid_model::{access::Permission, api::route};
 
 use super::required;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::testing::Result;
 
 #[test]
 fn test_routes_need_the_permission_their_method_implies() -> Result {

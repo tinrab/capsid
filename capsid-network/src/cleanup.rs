@@ -4,15 +4,15 @@ use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 use capsid_model::{AttemptId, ProcessIdentity};
 
-use super::{
-    Checkpoint,
-    command::{self, Link, Namespace},
+use crate::{
+    FaultPoint,
+    command::{self, Link, Namespace, THREAD_NAMESPACE},
     daemons::{self, Kind},
     lease::LeaseRecord,
+    policy::LEASE_SET,
 };
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
-const LEASE_SET: &str = "lease4";
 
 // Collects the network of an attempt whose supervisor has died.
 pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
@@ -47,13 +47,13 @@ fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
 
 // Deletes the node end of the uplink and the node table, after checking that
 // both still carry this lease's ownership marks.
-pub(crate) fn release(lease: &LeaseRecord, checkpoint: Option<Checkpoint<'_>>) -> Result<()> {
+pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) -> Result<()> {
     if !lease.uplink.exists() {
         return Ok(());
     }
 
-    let reach = |name| checkpoint.map_or(Ok(()), |checkpoint| checkpoint.reach(name));
-    if daemons::namespace("/proc/thread-self/ns/net")? != lease.parent_namespace {
+    let reach = |name| fault_point.map_or(Ok(()), |fault_point| fault_point.reach(name));
+    if daemons::namespace(THREAD_NAMESPACE)? != lease.parent_namespace {
         return Err(Error::conflict(
             "network lease belongs to another node namespace",
         ));

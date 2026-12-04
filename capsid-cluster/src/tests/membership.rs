@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use capsid_cluster_protocol::{Enrollment, Renewal, digest};
+use capsid_cluster_protocol::{Enrollment, Renewal};
 use capsid_identity::{Certificate, MemberInfo, SigningRequest};
 use capsid_membership::{join, probe, renew};
 use capsid_model::time::UnixMillis;
+use capsid_protocol::ContentDigest;
 
 use super::*;
 
@@ -26,7 +27,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let node = journal.node_id()?;
     journal.join_cluster(
         info.id,
-        &digest(info.ca_certificate.as_bytes()),
+        &ContentDigest::of(info.ca_certificate.as_bytes()),
         Role::Worker,
     )?;
     drop(journal);
@@ -125,7 +126,7 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
     let root = tempfile::tempdir()?;
     let mut journal = WorkerJournal::open(&root.path().worker_db())?;
     let cluster = ClusterId::new();
-    let ca = digest(b"test CA");
+    let ca = ContentDigest::of(b"test CA");
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     let controller_root = tempfile::tempdir()?;
@@ -144,7 +145,7 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
     );
     assert!(
         journal
-            .join_cluster(cluster, &digest(b"different CA"), Role::Worker)
+            .join_cluster(cluster, &ContentDigest::of(b"different CA"), Role::Worker)
             .is_err()
     );
     drop(journal);

@@ -1,12 +1,11 @@
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, ObservedState,
     job::group::State,
     workload::{Lifecycle, Workload},
 };
 use capsid_store::Observation;
-
-use capsid_controller::Context;
-use capsid_error::{Error, Result};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let mut observations = Vec::new();
@@ -67,9 +66,5 @@ fn terminated(
         return Ok(false);
     }
 
-    if instance.worker.is_some() {
-        Ok(context.store.remote_completion_ready(instance)?)
-    } else {
-        Ok(context.worker.instance_terminated(instance)?)
-    }
+    context.instance_completed(instance)
 }

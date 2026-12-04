@@ -4,12 +4,14 @@ pub mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
+use capsid_attachment as attachment;
 use capsid_authority::Commits;
 use capsid_egress::{
     access::Destination,
     gateway::proxy_address,
     grants::{Allowance, Usage},
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply},
@@ -18,12 +20,12 @@ use capsid_model::{
     workload::Spec,
 };
 use capsid_store::ControllerStore;
-use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use capsid_attachment as attachment;
-use capsid_error::{Error, Result};
+use crate::children::{Child, ChildCommand, ChildLogs};
+
+pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,8 +36,6 @@ pub struct GuestCall {
 
     pub operation: GuestOperation,
 }
-
-pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -173,7 +173,7 @@ pub fn execute(
     node: Option<NodeId>,
     call: &GuestCall,
     now: UnixMillis,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
@@ -222,18 +222,25 @@ where
     }
 }
 
-pub async fn attach(reply: GuestReply, broker: &Arc<attachment::Broker>) -> Result<GuestReply> {
-    match reply {
+// Decides a guest call on the leader through `decide`, then opens the
+// attachment a child exec reply names on this host.
+pub async fn answer<F, D>(
+    commits: &Commits,
+    broker: &Arc<attachment::Broker>,
+    call: &GuestCall,
+    decide: D,
+) -> Result<GuestReply>
+where
+    D: FnMut() -> F,
+    F: Future<Output = Result<GuestReply>>,
+{
+    match decide_waiting(commits, call, decide).await? {
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),
     }
 }
 
-fn brokers(
-    store: &ControllerStore,
-    instance: &Instance,
-    now: UnixMillis,
-) -> Result<Vec<Broker>, Error> {
+fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Vec<Broker>> {
     if instance.spec.egress.policy().is_none() {
         return Ok(Vec::new());
     }
@@ -260,6 +267,9 @@ fn brokers(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests;

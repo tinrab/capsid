@@ -1,17 +1,19 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_cluster_protocol::{
-    digest,
-    relay::{Plan, RelayPoll, Snapshot},
-};
+use capsid_cluster_protocol::relay::{MAX_RELAY_WORKERS, Plan, RelayPoll, Snapshot};
 use capsid_error::{Error, Result};
-use capsid_identity::{MemberInfo, PeerDigest};
+use capsid_identity::PeerDigest;
 use capsid_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis, versions};
+use capsid_p2p::PeerId;
 use capsid_placement::node::{Capability, Ingress, NodeAddress};
-use rusqlite::{OptionalExtension, params};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, authorize, authorize_peer};
+use crate::{
+    Registry, accepted_epoch, authorize, authorize_peer, ensure_capacity,
+    poll::{self, generation_fits},
+};
 
 const LEASE_MS: u64 = 4000;
 
@@ -21,11 +23,16 @@ const MAX_RELAYS: u32 = 1024;
 #[serde(deny_unknown_fields)]
 struct Record {
     node: NodeId,
+
     request: RelayPoll,
-    sha: String,
+
+    sha: ContentDigest,
+
     peer: PeerDigest,
+
     epoch: NonZeroU64,
-    seen: u64,
+
+    seen_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,7 +50,7 @@ pub struct Inspection {
     pub acknowledged_workers: usize,
 }
 
-fn records(connection: &rusqlite::Connection) -> Result<Vec<Record>> {
+fn records(connection: &Connection) -> Result<Vec<Record>> {
     let mut query = connection.prepare("SELECT record FROM proxy_relays ORDER BY node")?;
     query
         .query_map([], |r| r.get::<_, String>(0))?
@@ -51,26 +58,27 @@ fn records(connection: &rusqlite::Connection) -> Result<Vec<Record>> {
         .collect()
 }
 
-fn current(connection: &rusqlite::Connection) -> Result<NonZeroU64> {
-    crate::accepted_epoch(connection)
-}
-
-fn authorize_proxy(
-    connection: &rusqlite::Connection,
-    peer: &PeerDigest,
-    now: UnixMillis,
-) -> Result<MemberInfo> {
-    authorize(connection, peer, now, Role::Proxy)
+fn load_relay(connection: &Connection, node: NodeId) -> Result<Option<Record>> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT record FROM proxy_relays WHERE node=?1",
+            [node],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(record
+        .map(|record| serde_json::from_str(&record))
+        .transpose()?)
 }
 
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
     record.epoch == epoch
         && record.request.last_controller_epoch == epoch.get()
-        && record.seen <= millis
-        && millis - record.seen < LEASE_MS
+        && record.seen_ms <= millis
+        && millis - record.seen_ms < LEASE_MS
 }
 
-pub fn execute(
+pub fn poll_relay(
     registry: &mut Registry,
     peer: &PeerDigest,
     epoch: NonZeroU64,
@@ -79,7 +87,7 @@ pub fn execute(
 ) -> Result<Snapshot> {
     validate(&request, epoch)?;
     let tx = registry.connection.write()?;
-    let member = authorize_proxy(&tx, peer, now)?;
+    let member = authorize(&tx, peer, now, Role::Proxy)?;
     if let NodeAddress::Libp2p {
         peer: transport_peer,
     } = request.destination
@@ -92,7 +100,7 @@ pub fn execute(
         }
     }
 
-    if current(&tx)? != epoch {
+    if accepted_epoch(&tx)? != epoch {
         return Err(Error::conflict(
             "relay request belongs to a superseded controller",
         ));
@@ -100,7 +108,7 @@ pub fn execute(
 
     let service: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node=?1)",
-        [member.node.to_string()],
+        [member.node],
         |r| r.get(0),
     )?;
     if service {
@@ -109,16 +117,9 @@ pub fn execute(
         ));
     }
 
-    let previous: Option<String> = tx
-        .query_row(
-            "SELECT record FROM proxy_relays WHERE node=?1",
-            [member.node.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let sha = digest(&serde_json::to_vec(&request)?);
-    match previous {
-        Some(previous) => check_successor(&serde_json::from_str(&previous)?, &request, &sha)?,
+    let sha = ContentDigest::of(&serde_json::to_vec(&request)?);
+    match load_relay(&tx, member.node)? {
+        Some(previous) => check_successor(&previous, &request, &sha)?,
         None => check_first(&tx, &request)?,
     }
 
@@ -128,12 +129,12 @@ pub fn execute(
         sha,
         peer: peer.to_owned(),
         epoch,
-        seen: capsid_host::boot_time()?.ms,
+        seen_ms: capsid_host::boot_time()?.ms,
     };
     tx.execute(
         "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
         record=excluded.record",
-        params![member.node.to_string(), serde_json::to_string(&record)?],
+        params![member.node, serde_json::to_string(&record)?],
     )?;
     tx.commit()?;
     let workers = direct_workers(registry, epoch)?;
@@ -155,8 +156,8 @@ fn validate(request: &RelayPoll, epoch: NonZeroU64) -> Result<()> {
     if request.version != versions::CLUSTER_PROTOCOL
         || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
-        || request.agent.generation.get() > i64::MAX as u64
-        || request.workers.len() > MAX_RELAYS as usize
+        || !generation_fits(request.agent)
+        || request.workers.len() > MAX_RELAY_WORKERS
         || !request.workers.values().all(available)
     {
         return Err(Error::invalid(
@@ -166,7 +167,7 @@ fn validate(request: &RelayPoll, epoch: NonZeroU64) -> Result<()> {
     Ok(())
 }
 
-fn check_successor(previous: &Record, request: &RelayPoll, sha: &str) -> Result<()> {
+fn check_successor(previous: &Record, request: &RelayPoll, sha: &ContentDigest) -> Result<()> {
     let before = &previous.request;
     if before.destination != request.destination
         && !(matches!(
@@ -179,39 +180,29 @@ fn check_successor(previous: &Record, request: &RelayPoll, sha: &str) -> Result<
         ));
     }
 
-    if request.agent.generation < before.agent.generation
-        || request.agent.generation == before.agent.generation && request.agent != before.agent
-    {
-        return Err(Error::conflict("relay process incarnation is superseded"));
+    if poll::newer_agent(before.agent, request.agent, "relay")? {
+        return poll::first_sequence(request.sequence, "relay");
     }
 
-    if request.agent != before.agent {
-        if request.sequence.get() != 1 {
-            return Err(Error::conflict(
-                "new relay actor must start at sequence one",
-            ));
-        }
-        return Ok(());
-    }
-
-    if request.sequence == before.sequence {
-        if sha != previous.sha {
-            return Err(Error::conflict("relay retry changed its contents"));
-        }
-    } else if request.sequence.get() != before.sequence.get().saturating_add(1) {
-        return Err(Error::conflict("relay sequence is not consecutive"));
-    }
+    poll::repeated(
+        before.sequence,
+        &previous.sha,
+        request.sequence,
+        sha,
+        "relay",
+    )?;
     Ok(())
 }
 
-fn check_first(tx: &rusqlite::Transaction<'_>, request: &RelayPoll) -> Result<()> {
-    let count: u32 = tx.query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))?;
-    if count >= MAX_RELAYS || request.sequence.get() != 1 {
-        return Err(Error::conflict(
-            "relay capacity or initial sequence is invalid",
-        ));
-    }
-    Ok(())
+fn check_first(connection: &Connection, request: &RelayPoll) -> Result<()> {
+    ensure_capacity(
+        connection,
+        "SELECT count(*) FROM proxy_relays",
+        [],
+        MAX_RELAYS,
+        "relay capacity is full",
+    )?;
+    poll::first_sequence(request.sequence, "relay")
 }
 
 fn direct_workers(registry: &Registry, epoch: NonZeroU64) -> Result<BTreeMap<NodeId, Ingress>> {
@@ -230,14 +221,14 @@ fn direct_workers(registry: &Registry, epoch: NonZeroU64) -> Result<BTreeMap<Nod
 }
 
 pub fn inspect(registry: &Registry) -> Result<Vec<Inspection>> {
-    let epoch = current(&registry.connection)?;
+    let epoch = accepted_epoch(&registry.connection)?;
     let millis = capsid_host::boot_time()?.ms;
     let now = UnixMillis::now();
     records(&registry.connection)?
         .into_iter()
         .map(|r| {
             let online = fresh(&r, epoch, millis)
-                && authorize_proxy(&registry.connection, &r.peer, now).is_ok();
+                && authorize(&registry.connection, &r.peer, now, Role::Proxy).is_ok();
             Ok(Inspection {
                 node: r.node,
                 agent: r.request.agent,
@@ -256,7 +247,7 @@ pub fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>> {
         return Ok(None);
     }
 
-    let epoch = current(&registry.connection)?;
+    let epoch = accepted_epoch(&registry.connection)?;
     let millis = capsid_host::boot_time()?.ms;
     let now = UnixMillis::now();
     let worker_endpoint = registry.nodes(epoch, millis)?.into_iter().find_map(|node| {
@@ -265,13 +256,9 @@ pub fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>> {
         }
 
         let ingress = node.report?.ingress?;
-        (ingress.available()
-            && ingress.version() == versions::CLUSTER_PROTOCOL
-            && ingress.validate().is_ok())
-        .then_some(ingress)
+        available(&ingress).then_some(ingress)
     });
-    let capable = worker_endpoint.is_some();
-    if !capable {
+    if worker_endpoint.is_none() {
         return Err(Error::busy(
             "proxy attachment requires an online worker with current attachment and ingress capabilities",
         ));
@@ -280,7 +267,7 @@ pub fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>> {
     for r in rows {
         if fresh(&r, epoch, millis)
             && r.request.workers.get(&worker).copied() == worker_endpoint
-            && authorize_proxy(&registry.connection, &r.peer, now).is_ok()
+            && authorize(&registry.connection, &r.peer, now, Role::Proxy).is_ok()
         {
             return Ok(Some(Plan {
                 proxy: r.node,
@@ -297,18 +284,14 @@ pub fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>> {
     ))
 }
 
-pub fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()> {
-    authorize_proxy(connection, &plan.peer, UnixMillis::now())?;
-    if current(connection)? != plan.epoch {
+pub fn check(connection: &Connection, plan: &Plan) -> Result<()> {
+    authorize(connection, &plan.peer, UnixMillis::now(), Role::Proxy)?;
+    if accepted_epoch(connection)? != plan.epoch {
         return Err(Error::conflict("attachment controller incarnation changed"));
     }
 
-    let row: String = connection.query_row(
-        "SELECT record FROM proxy_relays WHERE node=?1",
-        [plan.proxy.to_string()],
-        |r| r.get(0),
-    )?;
-    let row: Record = serde_json::from_str(&row)?;
+    let row = load_relay(connection, plan.proxy)?
+        .ok_or_else(|| Error::conflict("attachment relay is no longer registered"))?;
     if row.request.agent != plan.agent
         || row.request.destination != plan.destination
         || !fresh(&row, plan.epoch, capsid_host::boot_time()?.ms)
@@ -320,24 +303,17 @@ pub fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-pub fn peer_actor(
-    connection: &rusqlite::Connection,
-    node: NodeId,
-    peer: capsid_p2p::PeerId,
-) -> Result<AgentTag> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM proxy_relays WHERE node=?1",
-            [node.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let record = record.ok_or_else(|| Error::busy("proxy has no active peer ingress"))?;
-    let record: Record = serde_json::from_str(&record)?;
+pub fn peer_actor(connection: &Connection, node: NodeId, peer: PeerId) -> Result<AgentTag> {
+    let record = load_relay(connection, node)?
+        .ok_or_else(|| Error::busy("proxy has no active peer ingress"))?;
     if record.node != node
         || record.request.destination != (NodeAddress::Libp2p { peer })
-        || !fresh(&record, current(connection)?, capsid_host::boot_time()?.ms)
-        || authorize_proxy(connection, &record.peer, UnixMillis::now())?.node != node
+        || !fresh(
+            &record,
+            accepted_epoch(connection)?,
+            capsid_host::boot_time()?.ms,
+        )
+        || authorize(connection, &record.peer, UnixMillis::now(), Role::Proxy)?.node != node
     {
         return Err(Error::busy(
             "proxy peer destination or process lease is unavailable",

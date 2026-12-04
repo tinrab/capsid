@@ -11,13 +11,11 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{small_spec, valid_name},
+    testing::{Result, small_spec, valid_name},
 };
 
 use super::*;
 use crate::{Blocker, tests};
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[test]
 fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result

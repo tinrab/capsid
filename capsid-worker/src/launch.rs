@@ -97,7 +97,7 @@ impl Worker {
                 continue;
             }
 
-            let backing = volume::directory(&self.root, mount.volume).join("data.ext4");
+            let backing = volume::data_file(&self.root, mount.volume);
             volume::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(Error::internal(
@@ -145,7 +145,7 @@ impl Worker {
         Ok(())
     }
 
-    pub fn prepare_and_launch(
+    pub(crate) fn prepare_and_launch(
         &mut self,
         instance: &Instance,
         store: &mut impl IntentStore,
@@ -224,8 +224,7 @@ impl Worker {
             return Ok(None);
         };
         let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
-            let networks: Vec<Network> =
-                capsid_host::read_json(&self.root.join("private-networks.json"))?;
+            let networks: Vec<Network> = capsid_host::read_json(&self.root.private_networks())?;
             networks.into_iter().find(|n| n.id == attachment.network)
         } else {
             self.private_catalog.get(&attachment.network).cloned()
@@ -244,7 +243,11 @@ impl Worker {
         }))
     }
 
-    pub fn retry_bootstrap(&mut self, instance: &Instance, store: &impl IntentStore) -> Result<()> {
+    pub(crate) fn retry_bootstrap(
+        &mut self,
+        instance: &Instance,
+        store: &impl IntentStore,
+    ) -> Result<()> {
         // The supervisor's lock and durable status claim permit retrying only
         // bootstrap. A claimed attempt is never launched a second time.
         let now = Instant::now();
@@ -270,7 +273,7 @@ impl Worker {
         Ok(())
     }
 
-    pub fn spawn_supervisor(
+    pub(crate) fn spawn_supervisor(
         &mut self,
         instance: &Instance,
         environment: Option<&LaunchEnvironment>,
@@ -284,43 +287,31 @@ impl Worker {
         )
     }
 
-    pub fn launch_supervisor(&mut self, attempt: AttemptId, spec: &InstanceSpec) -> Result<()> {
+    pub(crate) fn launch_supervisor(
+        &mut self,
+        attempt: AttemptId,
+        spec: &InstanceSpec,
+    ) -> Result<()> {
         self.launch_supervisor_input(attempt, spec, None)
     }
 
-    pub fn launch_supervisor_input(
+    pub(crate) fn launch_supervisor_input(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
         environment: Option<(InstanceId, &LaunchEnvironment)>,
     ) -> Result<()> {
         let mut handoff = None;
-        let mut command;
-        if self.mode == RuntimeMode::Jailed {
-            command = Command::new("systemd-run");
-            command
-                .args([
-                    "--quiet",
-                    "--collect",
-                    "--service-type=exec",
-                    "--property=Restart=no",
-                    "--property=KillMode=control-group",
-                    "--property=TasksMax=64",
-                ])
-                .arg(format!("--unit={}", systemd::unit_name(attempt)))
-                .arg(format!(
-                    "--property=MemoryMax={}M",
-                    super::admission::reserved_memory_mib(spec)?
-                ))
-                .arg(format!(
-                    "--property=CPUQuota={}%",
-                    u32::from(spec.resources.vcpus) * 100
-                ))
-                .args(systemd::unit_environment())
-                .arg(&self.drivers.executable);
+        let mut command = if self.mode == RuntimeMode::Jailed {
+            systemd::run_command(
+                attempt,
+                super::admission::reserved_memory_mib(spec)?,
+                u64::from(spec.resources.vcpus),
+                &self.drivers.executable,
+            )
         } else {
-            command = Command::new(&self.drivers.executable);
-        }
+            Command::new(&self.drivers.executable)
+        };
 
         command
             .args(Invocation::new(&self.root, Task::Supervise { attempt }).args())

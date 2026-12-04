@@ -6,12 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attempt::{DEADLINE_FILE, ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_bundle as bundle;
+use capsid_attempt::{ProcessState, Snapshot, StopIntent};
 use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::LaunchEnvironment;
+use capsid_host::{IgnoreNotFound, StateLayout, secret::LaunchEnvironment};
 use capsid_model::{
     ObservedState, StartupStage,
     logs::{LogStream, RetainedLog},
@@ -22,128 +21,55 @@ use capsid_model::{
 use capsid_network::NetworkLease;
 use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
 use capsid_publication::TcpPorts;
-use capsid_runtime::{Channel, Exit, Process, RuntimeConfig, label};
+use capsid_runtime::{Channel, Exit, Process, firecracker::CHECKPOINT_STAGE, label};
+use capsid_transfer::MANIFEST;
 
-use super::{
-    boot::{Attempt, instance_directory},
+use crate::{
+    boot::Attempt,
+    guest::{configure_volumes, stage_bundles},
     snapshot::{self, Failure, Use},
     startup,
 };
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
-const STOP_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
+
 const MAX_STOP_GRACE: Duration = Duration::from_secs(30);
+
 const GUEST_STOP_GRACE: Duration = Duration::from_secs(1);
+
 const TERMINAL_GRACE: Duration = Duration::from_secs(5);
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 const LOG_CATCH_UP: Duration = Duration::from_millis(200);
+
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
-const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_secs(300);
 
-pub(crate) fn supervise_files(
-    attempt: &mut Attempt<'_>,
-    child: &mut Process,
-    expires_ms: u64,
-) -> Result<()> {
-    attempt.status.snapshot.runtime = ProcessState::Running {
-        process: capsid_host::process_identity(child.id())?,
-    };
-    attempt.status.write()?;
-    let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
-    let expiry = Instant::now()
-        + UnixMillis::from_ms(expires_ms)
-            .duration_since(UnixMillis::now())
-            .min(MAX_MANAGEMENT_LIFETIME);
-    let config = attempt.config;
-    let channel = Channel::of(attempt.state, &config.launch());
-    let mut ready = false;
-    let mut stopping = None;
-    loop {
-        if let Some(exit) = child.try_wait()? {
-            if !matches!(
-                attempt.status.snapshot.observed,
-                ObservedState::Stopped { .. }
-            ) {
-                attempt.status.observe(ObservedState::Failed {
-                    code: None,
-                    stage: StartupStage::Boot,
-                    reason: format!("file-management guest exited: {exit}"),
-                });
-            }
-            return Ok(());
-        }
-
-        if stopping.is_none()
-            && (attempt.directory.stop().try_exists()? || Instant::now() >= expiry)
-        {
-            let _ = channel.request(
-                config.attempt,
-                label::MANAGEMENT_STOP,
-                GuestAction::Stop { grace_ms: 0 },
-            );
-            stopping = Some(Instant::now() + STOP_GRACE);
-        }
-
-        if stopping.is_some_and(|deadline| Instant::now() >= deadline) {
-            child.kill()?;
-            child.wait()?;
-            attempt
-                .status
-                .observe(ObservedState::Stopped { outcome: None });
-            return Ok(());
-        }
-
-        if stopping.is_none() && !ready {
-            ready = enable_file_management(&channel, config)?;
-            if ready {
-                attempt.status.observe(ObservedState::Running {
-                    application_ready: false,
-                    readiness: None,
-                });
-                attempt.status.write()?;
-            } else if Instant::now() >= startup_deadline {
-                return Err(Error::timed_out(
-                    "file-management guest readiness deadline expired",
-                ));
-            }
-        }
-
-        if stopping.is_some() {
-            attempt
-                .status
-                .observe(ObservedState::Stopped { outcome: None });
-        }
-
-        thread::sleep(POLL_INTERVAL);
-    }
+// The instants that end the waits in `Monitor::poll`.
+struct Deadlines {
+    startup: Instant,
+    lifetime: Option<Instant>,
+    stop: Option<Instant>,
+    terminal: Option<Instant>,
 }
 
-fn enable_file_management(channel: &Channel, config: &SupervisorConfig) -> Result<bool> {
-    let hello = channel.request(config.attempt, label::MANAGEMENT_HELLO, GuestAction::Hello);
-    if !matches!(
-        hello,
-        Ok(GuestResult::State {
-            state: GuestState::Ready,
-        })
-    ) {
-        return Ok(false);
-    }
-
-    configure_volumes(channel, config)?;
-    match channel.request(
-        config.attempt,
-        label::MANAGEMENT_ENABLE,
-        GuestAction::ManageFiles {
-            user: config.spec.process.user.clone(),
-        },
-    )? {
-        GuestResult::State {
-            state: GuestState::FilesReady,
-        } => Ok(true),
-        result => Err(Error::internal(format!(
-            "could not enable file management: {result:?}"
-        ))),
+impl Deadlines {
+    // The earliest of them that applies, which bounds a guest request.
+    fn min(&self, lease: Option<Instant>, launched: bool) -> Option<Instant> {
+        [
+            lease,
+            self.lifetime,
+            self.stop,
+            self.terminal,
+            (!launched).then_some(self.startup),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
@@ -159,10 +85,7 @@ pub(crate) struct Monitor<'a, 'b> {
     persisted_log_end: Option<u64>,
     logs: RetainedLog,
     pool_deadline: Option<Deadline>,
-    startup_deadline: Instant,
-    lifetime_deadline: Option<Instant>,
-    stop_deadline: Option<Instant>,
-    terminal_deadline: Option<Instant>,
+    deadlines: Deadlines,
     stop_sent: bool,
     application_attempted: bool,
     launched: bool,
@@ -171,18 +94,18 @@ pub(crate) struct Monitor<'a, 'b> {
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
-    pub(crate) fn create(
+    pub(crate) fn new(
         attempt: &'a mut Attempt<'b>,
         root: &'a Path,
         child: &'a mut Process,
         publications: &'a mut TcpPorts,
         network: Option<&'a mut NetworkLease>,
         launch_environment: Option<LaunchEnvironment>,
-    ) -> Result<Self> {
+    ) -> Self {
         let config = attempt.config;
         let channel = Channel::of(attempt.state, &config.launch());
         let persisted_snapshot = attempt.status.snapshot.clone();
-        Ok(Self {
+        Self {
             attempt,
             root,
             child,
@@ -194,19 +117,21 @@ impl<'a, 'b> Monitor<'a, 'b> {
             persisted_log_end: None,
             logs: RetainedLog::default(),
             pool_deadline: None,
-            startup_deadline: Instant::now() + STARTUP_TIMEOUT,
-            lifetime_deadline: config
-                .spec
-                .lifetime_ms
-                .map(|lifetime| Instant::now() + Duration::from_millis(lifetime)),
-            stop_deadline: None,
-            terminal_deadline: None,
+            deadlines: Deadlines {
+                startup: Instant::now() + STARTUP_TIMEOUT,
+                lifetime: config
+                    .spec
+                    .lifetime_ms
+                    .map(|lifetime| Instant::now() + Duration::from_millis(lifetime)),
+                stop: None,
+                terminal: None,
+            },
             stop_sent: false,
             application_attempted: config.restore.is_some(),
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
             workspace_blocked: None,
-        })
+        }
     }
 
     pub(crate) fn run(mut self) -> Result<()> {
@@ -217,7 +142,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     self.observe(ObservedState::Failed {
                         code: None,
                         stage: StartupStage::Boot,
-                        reason: format!("VMM exited before guest startup: {status}"),
+                        reason: reason::truncate(&format!(
+                            "runtime exited before guest startup: {status}"
+                        )),
                     });
                     return Ok(());
                 }
@@ -228,7 +155,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         startup::record(
             self.attempt.directory,
             self.attempt.id(),
-            startup::Boundary::VmmStarted,
+            startup::Boundary::RuntimeStarted,
         )?;
         self.attempt.status.publish(self.publications)?;
         self.persisted_snapshot = self.attempt.status.snapshot.clone();
@@ -249,7 +176,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn poll(&mut self) -> Result<ControlFlow<()>> {
         let lease_limit = self.lease_limit()?;
         if self.launched
-            && self.stop_deadline.is_none()
+            && self.deadlines.stop.is_none()
             && self.attempt.directory.checkpoint_intent().try_exists()?
             && self.checkpoint()?.is_break()
         {
@@ -276,15 +203,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.read_stop_intent()?;
         // An expired lifetime stops the attempt as `capsid stop` would.
         if self
-            .lifetime_deadline
+            .deadlines
+            .lifetime
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.stop_deadline
+            self.deadlines
+                .stop
                 .get_or_insert_with(|| Instant::now() + STOP_GRACE);
         }
 
         if self
-            .stop_deadline
+            .deadlines
+            .stop
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             let outcome = match self.observed() {
@@ -294,17 +224,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return self.kill(ObservedState::Stopped { outcome });
         }
 
-        let limit = [
-            lease_limit,
-            self.lifetime_deadline,
-            self.stop_deadline,
-            self.terminal_deadline,
-            (!self.launched).then_some(self.startup_deadline),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        if self.stop_deadline.is_some() && !self.stop_sent {
+        let limit = self.deadlines.min(lease_limit, self.launched);
+        if self.deadlines.stop.is_some() && !self.stop_sent {
             let grace_ms = GUEST_STOP_GRACE.as_millis() as u64;
             self.stop_sent = self
                 .request(limit, label::STOP, GuestAction::Stop { grace_ms })
@@ -319,14 +240,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         if !self.launched
-            && Instant::now() >= self.startup_deadline
-            && self.terminal_deadline.is_none()
+            && Instant::now() >= self.deadlines.startup
+            && self.deadlines.terminal.is_none()
         {
             return self.startup_expired();
         }
 
         if self
-            .terminal_deadline
+            .deadlines
+            .terminal
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             return Ok(ControlFlow::Break(()));
@@ -367,21 +289,16 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         let deadline = &accepted.selection.deadline;
         let now = capsid_host::boot_time()?;
-        let same_boot = deadline.boot_id == now.boot_id;
-        let remaining = if same_boot {
-            deadline.ms.saturating_sub(now.ms)
-        } else {
-            0
-        };
-        if !same_boot || deadline.reached_by(&now) {
+        let remaining = Duration::from_millis(deadline.remaining_ms(&now));
+        if deadline.expired_by(&now) {
             self.publications.disable();
-            self.stop_deadline.get_or_insert_with(Instant::now);
+            self.deadlines.stop.get_or_insert_with(Instant::now);
         }
-        Ok(Some(Instant::now() + Duration::from_millis(remaining)))
+        Ok(Some(Instant::now() + remaining))
     }
 
     fn read_pool_deadline(&self) -> Result<Option<Deadline>> {
-        let path = self.attempt.directory.join(DEADLINE_FILE);
+        let path = self.attempt.directory.pool_deadline();
         if !path.try_exists()? {
             return Ok(None);
         }
@@ -414,7 +331,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 fault::point(state, "session_after_publish", id)?;
                 self.child.kill()?;
                 self.child.wait()?;
-                fault::point(state, "session_after_vmm_exit", id)?;
+                fault::point(state, "session_after_runtime_exit", id)?;
                 self.observe(ObservedState::Stopped { outcome: None });
                 Ok(ControlFlow::Break(()))
             }
@@ -429,9 +346,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         let config = self.attempt.config;
         let directory = self.attempt.directory;
-        let published = checkpoint::directory(state, intent.id)
-            .join("manifest.json")
-            .try_exists()?;
+        let published = state.checkpoint(intent.id).join(MANIFEST).try_exists()?;
         let resumed = !published && checkpoint::cancel_capture(config, self.root, intent).is_ok();
         capsid_host::atomic_json(
             &directory.checkpoint_failure(),
@@ -442,18 +357,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 error: reason::of(&error),
             },
         )?;
-        fs::rename(
-            directory.checkpoint_intent(),
-            directory.checkpoint_handled(),
+        capsid_host::rename_durable(
+            &directory.checkpoint_intent(),
+            &directory.checkpoint_handled(),
         )?;
         if !resumed {
             return Err(error);
         }
 
-        let stage = self.root.join("checkpoint-stage");
-        if stage.try_exists()? {
-            fs::remove_dir_all(stage)?;
-        }
+        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
 
         *self.publications = TcpPorts::bind(config.host_ports())?;
         self.publications
@@ -471,30 +383,32 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
         let observed = if self.application_attempted {
             ObservedState::Unknown {
-                reason: format!("VMM exited with {status} without a confirmed application result"),
+                reason: reason::truncate(&format!(
+                    "runtime exited with {status} without a confirmed application result"
+                )),
             }
         } else {
             ObservedState::Failed {
                 code: None,
                 stage: StartupStage::Boot,
-                reason: format!("VMM exited during guest startup: {status}"),
+                reason: reason::truncate(&format!("runtime exited during guest startup: {status}")),
             }
         };
         self.observe(observed);
     }
 
     fn read_stop_intent(&mut self) -> Result<()> {
-        if self.stop_deadline.is_some() || !self.attempt.stop_requested() {
+        if self.deadlines.stop.is_some() || !self.attempt.stop_requested()? {
             return Ok(());
         }
 
         self.publications.disable();
         let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
-        let elapsed = UnixMillis::now().duration_since(UnixMillis::from_ms(intent.requested_ms));
+        let elapsed = UnixMillis::now().duration_since(intent.requested_at);
         let remaining = Duration::from_millis(intent.grace_ms)
             .min(MAX_STOP_GRACE)
             .saturating_sub(elapsed);
-        self.stop_deadline = Some(Instant::now() + remaining);
+        self.deadlines.stop = Some(Instant::now() + remaining);
         Ok(())
     }
 
@@ -514,7 +428,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let caught_up = self.collect_logs(limit)?;
         self.persist()?;
         // The exit result and final available output are durable before ACK.
-        if self.terminal_deadline.is_some() && caught_up {
+        if self.deadlines.terminal.is_some() && caught_up {
+            // An ACK the guest misses is sent again on the next poll.
             let _ = self.request(limit, label::EXIT_ACK, GuestAction::AckExit);
         }
         Ok(ControlFlow::Continue(()))
@@ -550,14 +465,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 self.observe(ObservedState::Stopped {
                     outcome: Some(outcome),
                 });
-                self.terminal_deadline
+                self.deadlines
+                    .terminal
                     .get_or_insert(Instant::now() + TERMINAL_GRACE);
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {
                     code: None,
                     stage: StartupStage::Application,
-                    reason: message,
+                    reason: reason::truncate(&message),
                 });
             }
         }
@@ -613,10 +529,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Continue(()));
         };
         plan.capture = false;
-        let disk = instance_directory(state, config).join("private.ext4");
+        let disk = state.instance(config.instance).private_disk();
         let used = match snapshot::capture(state, config, plan, self.root, &disk) {
             Ok(true) => Use::Captured {
-                key: snapshot::key(plan).clone(),
+                key: plan.key().clone(),
             },
             Ok(false) => return Ok(ControlFlow::Continue(())),
             Err(Failure::Skipped(error)) => Use::CaptureFailed {
@@ -646,7 +562,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if !self.application_attempted
             || self.launched
             || !matches!(self.observed(), ObservedState::Pending { .. })
-            || self.stop_deadline.is_some()
+            || self.deadlines.stop.is_some()
         {
             return Ok(ControlFlow::Continue(()));
         }
@@ -713,7 +629,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 return self.kill(ObservedState::Failed {
                     code: None,
                     stage: StartupStage::Application,
-                    reason: message,
+                    reason: reason::truncate(&message),
                 });
             }
             _ => {}
@@ -725,7 +641,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let log_deadline = Instant::now() + LOG_CATCH_UP;
         for _ in 0..MAX_LOG_PAGES_PER_POLL {
             if Instant::now() >= log_deadline
-                || (self.stop_deadline.is_none() && self.attempt.stop_requested())
+                || (self.deadlines.stop.is_none() && self.attempt.stop_requested()?)
             {
                 break;
             }
@@ -763,10 +679,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         // have to reach storage before acknowledging the guest.
         if self.persisted_log_end != Some(self.logs.end) {
             capsid_host::atomic_json(
-                &self
-                    .attempt
-                    .directory
-                    .join(LogStream::Application.file_name()),
+                &self.attempt.directory.log(LogStream::Application),
                 &self.logs,
             )?;
             self.persisted_log_end = Some(self.logs.end);
@@ -785,7 +698,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             ObservedState::Failed {
                 code: None,
                 stage: StartupStage::Workspaces,
-                reason: format!("required workspace startup deadline expired: {reason}"),
+                reason: reason::truncate(&format!(
+                    "required workspace startup deadline expired: {reason}"
+                )),
             }
         } else if self.application_attempted {
             ObservedState::Unknown {
@@ -800,69 +715,5 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         };
         self.kill(observed)
-    }
-}
-
-// Bundles arrive before launch, so the application starts with its code.
-fn stage_bundles(channel: &Channel, config: &SupervisorConfig, state: &Path) -> Result<()> {
-    if config.spec.bundles.is_empty() {
-        return Ok(());
-    }
-
-    match channel.request(
-        config.attempt,
-        label::BUNDLE_STAGING,
-        GuestAction::StageFiles {
-            user: config.spec.process.user.clone(),
-        },
-    )? {
-        GuestResult::State {
-            state: GuestState::Ready,
-        } => {}
-        GuestResult::Error { message } => return Err(Error::internal(message)),
-        _ => {
-            return Err(Error::internal(
-                "unexpected guest file staging acknowledgement",
-            ));
-        }
-    }
-
-    for mount in &config.spec.bundles {
-        bundle::deliver(channel, config.attempt, state, mount)?;
-    }
-    Ok(())
-}
-
-fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
-    // Docker mounts a container's volumes itself.
-    if config.spec.mounts.is_empty() || matches!(config.runtime, RuntimeConfig::Docker(_)) {
-        return Ok(());
-    }
-
-    let mounts = config
-        .spec
-        .mounts
-        .iter()
-        .enumerate()
-        .map(|(index, mount)| {
-            Ok(capsid_protocol::volume::Mount {
-                device: u8::try_from(index)?,
-                target: mount.target.clone(),
-                read_only: mount.read_only,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    match channel.request(
-        config.attempt,
-        label::VOLUME_MOUNTS,
-        GuestAction::MountVolumes { mounts },
-    )? {
-        GuestResult::State {
-            state: GuestState::Ready,
-        } => Ok(()),
-        GuestResult::Error { message } => Err(Error::internal(message)),
-        _ => Err(Error::internal(
-            "unexpected guest volume mount acknowledgement",
-        )),
     }
 }

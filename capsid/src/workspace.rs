@@ -10,6 +10,7 @@ use capsid_model::{
         Quota, Workspace,
     },
 };
+use capsid_protocol::workspace::validate_target;
 use clap::Subcommand;
 
 use crate::{
@@ -109,7 +110,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             write,
             request,
         } => {
-            capsid_protocol::workspace::validate_target(&target)?;
+            validate_target(&target)?;
             let request = AttachRequest {
                 request_id: request.announce("workspace attachment", json),
                 instance,

@@ -1,3 +1,9 @@
+use capsid_attempt::{
+    SupervisorConfig,
+    private_network::{Route, verify_source},
+};
+use capsid_controller::{Context, Request};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
     RequestId, Valid,
@@ -5,13 +11,6 @@ use capsid_model::{
 };
 use capsid_runtime::Channel;
 use capsid_store::Backend;
-
-use capsid_attempt::{
-    SupervisorConfig,
-    private_network::{Route, verify_source},
-};
-use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
 
 pub(crate) struct Connect {
     pub request: ConnectRequest,

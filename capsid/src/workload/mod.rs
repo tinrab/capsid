@@ -13,7 +13,7 @@ use capsid_model::{
     relocation::{MoveRequest, Relocation},
     workload::{
         DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
-        Workload,
+        Spec, Workload,
     },
 };
 use capsid_workload::read_definition;
@@ -140,7 +140,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
 }
 
 async fn deploy(client: &Client, args: DeployArgs, json: bool) -> Result<ExitCode> {
-    let mut spec = read_definition(&args.file)?;
+    let mut spec: Spec = read_definition(&args.file)?;
     if let Some(selector) = args.egress_policy {
         spec.template.launch.egress = egress::selection(client, &selector).await?;
     }
@@ -211,7 +211,7 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             let id = run
                 .or(inspection.workload.job)
                 .ok_or_else(|| Error::invalid("workload is a service, not a finite job"))?;
-            let result = follow::job(client, inspection.workload.id, id).await?;
+            let result = follow::job(client, inspection.workload.id, id, json).await?;
             display::job(&result, json)?;
             return Ok(follow::job_exit(&result));
         }

@@ -106,6 +106,30 @@ pub fn unit_name(attempt: AttemptId) -> String {
     format!("capsid-vm-{attempt}.service")
 }
 
+// Runs `executable` as the attempt's transient service, bounded by the memory
+// and CPU the attempt reserved; the caller appends the program's arguments.
+pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: &Path) -> Command {
+    let mut command = Command::new("systemd-run");
+    command
+        .args([
+            "--quiet",
+            "--collect",
+            "--service-type=exec",
+            "--property=Restart=no",
+            "--property=KillMode=control-group",
+            "--property=TasksMax=64",
+        ])
+        .arg(format!("--unit={}", unit_name(attempt)))
+        .arg(format!("--property=MemoryMax={memory_mib}M"))
+        .arg(format!(
+            "--property=CPUQuota={}%",
+            vcpus.saturating_mul(100)
+        ))
+        .args(unit_environment())
+        .arg(executable);
+    command
+}
+
 pub fn slice_cgroup(attempt: AttemptId) -> String {
     format!("{SLICE}/{}", unit_name(attempt))
 }

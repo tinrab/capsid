@@ -23,7 +23,7 @@ pub enum Audience {
 }
 
 // Node-credential routes carry the node role (worker or proxy); callers build
-// them with `membership::node_role`, so a controller role never reaches them.
+// them with `node_role`, so a controller role never reaches them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     Raft,
@@ -105,42 +105,42 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
+    const ALL: [Self; 31] = [
+        Self::Raft,
+        Self::JoinController,
+        Self::ControllerArtifact,
+        Self::Enroll,
+        Self::Identity(Role::Worker),
+        Self::Identity(Role::Proxy),
+        Self::Renew(Role::Worker),
+        Self::Renew(Role::Proxy),
+        Self::PeerAuthority(Role::Worker),
+        Self::PeerAuthority(Role::Proxy),
+        Self::PeerBinding(Role::Worker),
+        Self::PeerBinding(Role::Proxy),
+        Self::Connect,
+        Self::Heartbeat,
+        Self::Disconnect,
+        Self::Execution,
+        Self::Artifact,
+        Self::Upload,
+        Self::SecretEnvironment,
+        Self::Egress,
+        Self::EgressCredential,
+        Self::Private,
+        Self::Guest,
+        Self::DirectAttachment,
+        Self::Attachments,
+        Self::Attachment,
+        Self::WorkspaceData,
+        Self::ProxyRoutes,
+        Self::ProxyClose,
+        Self::ProxyRelay,
+        Self::ProxyOutbound,
+    ];
+
     pub fn parse(path: &str) -> Option<Self> {
-        let route = match path {
-            "/controller/v1/raft" => Self::Raft,
-            "/cluster/v1/join-controller" => Self::JoinController,
-            "/controller/v1/artifact" => Self::ControllerArtifact,
-            "/cluster/v1/enroll" => Self::Enroll,
-            "/worker/v1/identity" => Self::Identity(Role::Worker),
-            "/proxy/v1/identity" => Self::Identity(Role::Proxy),
-            "/worker/v1/renew" => Self::Renew(Role::Worker),
-            "/proxy/v1/renew" => Self::Renew(Role::Proxy),
-            "/worker/v1/peer-authority" => Self::PeerAuthority(Role::Worker),
-            "/proxy/v1/peer-authority" => Self::PeerAuthority(Role::Proxy),
-            "/worker/v1/peer-binding" => Self::PeerBinding(Role::Worker),
-            "/proxy/v1/peer-binding" => Self::PeerBinding(Role::Proxy),
-            "/worker/v1/connect" => Self::Connect,
-            "/worker/v1/heartbeat" => Self::Heartbeat,
-            "/worker/v1/disconnect" => Self::Disconnect,
-            "/worker/v1/execution" => Self::Execution,
-            "/worker/v1/artifact" => Self::Artifact,
-            "/worker/v1/upload" => Self::Upload,
-            "/worker/v1/secret-environment" => Self::SecretEnvironment,
-            "/worker/v1/egress" => Self::Egress,
-            "/worker/v1/egress-credential" => Self::EgressCredential,
-            "/worker/v1/private" => Self::Private,
-            "/worker/v1/guest" => Self::Guest,
-            "/worker/v1/direct-attachment" => Self::DirectAttachment,
-            "/worker/v1/attachments" => Self::Attachments,
-            "/worker/v1/attachment" => Self::Attachment,
-            "/worker/v1/workspace-data" => Self::WorkspaceData,
-            "/proxy/v1/routes" => Self::ProxyRoutes,
-            "/proxy/v1/close" => Self::ProxyClose,
-            "/proxy/v1/relay" => Self::ProxyRelay,
-            "/proxy/v1/outbound" => Self::ProxyOutbound,
-            _ => return None,
-        };
-        Some(route)
+        Self::ALL.into_iter().find(|route| route.path() == path)
     }
 
     fn attributes(self) -> Attributes {
@@ -245,40 +245,7 @@ mod tests {
 
     #[test]
     fn test_every_route_parses_from_its_path() {
-        let routes = [
-            Route::Raft,
-            Route::JoinController,
-            Route::ControllerArtifact,
-            Route::Enroll,
-            Route::Identity(Role::Worker),
-            Route::Identity(Role::Proxy),
-            Route::Renew(Role::Worker),
-            Route::Renew(Role::Proxy),
-            Route::PeerAuthority(Role::Worker),
-            Route::PeerAuthority(Role::Proxy),
-            Route::PeerBinding(Role::Worker),
-            Route::PeerBinding(Role::Proxy),
-            Route::Connect,
-            Route::Heartbeat,
-            Route::Disconnect,
-            Route::Execution,
-            Route::Artifact,
-            Route::Upload,
-            Route::SecretEnvironment,
-            Route::Egress,
-            Route::EgressCredential,
-            Route::Private,
-            Route::Guest,
-            Route::DirectAttachment,
-            Route::Attachments,
-            Route::Attachment,
-            Route::WorkspaceData,
-            Route::ProxyRoutes,
-            Route::ProxyClose,
-            Route::ProxyRelay,
-            Route::ProxyOutbound,
-        ];
-        for route in routes {
+        for route in Route::ALL {
             assert_eq!(Route::parse(route.path()), Some(route));
         }
         assert_eq!(Route::parse("/worker/v1/unknown"), None);

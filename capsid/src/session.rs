@@ -1,12 +1,12 @@
 use std::{path::Path, process::ExitCode};
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
-use capsid_protocol::ErrorReport;
+use capsid_error::Result;
 
 use crate::context::{self, Endpoint};
 
-// Where a command connects and the project it acts in.
+// Where a command connects and the project it acts in; `json` suppresses the
+// connection notice on stderr.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Target<'a> {
     pub(crate) context: Option<&'a str>,
@@ -14,6 +14,8 @@ pub(crate) struct Target<'a> {
     pub(crate) socket: Option<&'a Path>,
 
     pub(crate) project: Option<&'a str>,
+
+    pub(crate) json: bool,
 }
 
 pub(crate) async fn run(
@@ -26,8 +28,8 @@ pub(crate) async fn run(
         selected.endpoint,
         Endpoint::Ssh { .. } | Endpoint::Https { .. }
     );
-    if remote {
-        eprintln!("Using {label}");
+    if remote && !target.json {
+        eprintln!("using {label}");
     }
 
     let client = selected
@@ -49,10 +51,9 @@ pub(crate) async fn run(
             );
             Ok(code)
         }
-        (Err(error), Some(leader)) if !leader.is_empty() => Err(Error::new(
-            error.category(),
-            format!("{}; the leader is {leader}", error.report()),
-        )),
+        (Err(error), Some(leader)) if !leader.is_empty() => {
+            Err(error.context(format!("the leader is {leader}")))
+        }
         (result, _) => result,
     };
     if remote {

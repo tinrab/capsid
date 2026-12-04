@@ -3,15 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, Instance, InstanceId, ServiceId,
-    private_network::{Attachment, Network},
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, ServiceId, StartupStage,
+    private_network::{Attachment, ConnectRequest, Network},
 };
 use capsid_runtime::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
 
-use capsid_error::{Error, Result};
+use crate::{ProcessState, Snapshot, SupervisorConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,18 +39,11 @@ pub enum GatewayKind {
     WorkerRelay,
 }
 
-pub fn verify_source(
-    root: &Path,
-    instance: &Instance,
-    request: &capsid_model::private_network::ConnectRequest,
-) -> Result<()> {
-    use capsid_model::{DesiredState, ObservedState, StartupStage};
-
-    use crate::{ProcessState, Snapshot, SupervisorConfig};
+pub fn verify_source(root: &Path, instance: &Instance, request: &ConnectRequest) -> Result<()> {
     let directory = root.attempt(request.attempt);
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
     let status: Snapshot = capsid_host::read_json(&directory.status())?;
-    let vmm_live = match &status.runtime {
+    let runtime_live = match &status.runtime {
         ProcessState::Running { process } => capsid_host::process_is_live(process)?,
         _ => false,
     };
@@ -63,7 +57,7 @@ pub fn verify_source(
         || status.attempt != request.attempt
         || status.host_boot_id != capsid_host::boot_id()?
         || !capsid_host::process_is_live(&status.supervisor)?
-        || !vmm_live
+        || !runtime_live
         || !matches!(
             status.observed,
             ObservedState::Running { .. }
@@ -94,14 +88,15 @@ pub struct Route {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::NetworkId;
+    use capsid_model::{NetworkId, Resources, RunSpec, private_network::tcp_ports};
+    use serde_json::json;
 
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
     fn test_combined_port_limit_is_checked_before_image_acquisition() -> Result {
-        let mut run: capsid_model::RunSpec = serde_json::from_value(serde_json::json!({
-            "name":"ports", "image":"hello", "resources":capsid_model::Resources::default(),
+        let mut run: RunSpec = serde_json::from_value(json!({
+            "name":"ports", "image":"hello", "resources":Resources::default(),
             "private_network":{"network":NetworkId::new(), "provide":["db:5432"]}
         }))?;
         run.launch.published_ports = (1..=16)
@@ -111,7 +106,7 @@ mod tests {
         run.launch.published_ports[0].guest_port = 5432.try_into()?;
         run.validate()?;
         assert_eq!(
-            capsid_model::private_network::tcp_ports(
+            tcp_ports(
                 &run.launch.published_ports,
                 run.launch.private_network.as_ref()
             )?

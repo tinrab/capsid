@@ -5,9 +5,9 @@ use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group,
-    ledger, node, output, peer, pool, private_network, project, proxy, recovery, registry, secret,
-    service, ssh, template, volume, workload, workspace,
+    activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance,
+    job_group, ledger, node, output, peer, pool, private_network, project, proxy, recovery,
+    registry, secret, service, ssh, template, token, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -105,13 +105,13 @@ pub(crate) enum Commands {
     Project(project::Command),
 
     #[command(subcommand)]
-    Token(project::TokenCommand),
+    Token(token::Command),
 
     Whoami,
 
     // Mutating API requests in the selected project, or with --all-projects
     // in every project: who sent them, to which route, and how they ended.
-    Activity(project::ActivityArgs),
+    Activity(activity::ActivityArgs),
 
     Up(service::UpArgs),
 
@@ -239,8 +239,12 @@ impl RequestArgs {
     // Announce the identity on stderr so an interrupted command can be retried
     // with the same request.
     pub(crate) fn announce(self, what: &str, json: bool) -> RequestId {
-        let id = self.request_id.unwrap_or_else(RequestId::new);
-        output::announce(what, id, json);
+        self.announce_with(what, "", json)
+    }
+
+    pub(crate) fn announce_with(self, what: &str, details: &str, json: bool) -> RequestId {
+        let id = self.resolve();
+        output::announce(what, id, details, json);
         id
     }
 

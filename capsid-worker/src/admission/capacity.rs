@@ -52,7 +52,7 @@ impl Worker {
         )
     }
 
-    pub fn reserve_peer_network(
+    pub(crate) fn reserve_peer_network(
         &mut self,
         reservation: Option<capsid_p2p::MemoryReservation>,
     ) -> Result<()> {
@@ -232,11 +232,7 @@ impl Worker {
                 continue;
             }
 
-            let path = self
-                .root
-                .join("instances")
-                .join(instance.id.to_string())
-                .join("private.ext4");
+            let path = self.root.instance(instance.id).private_disk();
             let allocated = match fs::symlink_metadata(path).ignore_not_found()? {
                 Some(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
                 Some(_) => {
@@ -386,11 +382,7 @@ impl Worker {
             return Ok(true);
         }
 
-        let disk = self
-            .root
-            .join("instances")
-            .join(instance.id.to_string())
-            .join("private.ext4");
+        let disk = self.root.instance(instance.id).private_disk();
         match fs::symlink_metadata(disk) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => {

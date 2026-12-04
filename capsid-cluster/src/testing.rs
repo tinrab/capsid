@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, num::NonZeroU64, path::Path};
+use std::{num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
@@ -6,8 +6,8 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Heartbeat},
 };
 use capsid_cluster_registry::Registry;
-use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_error::Error;
+use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
@@ -18,13 +18,11 @@ use capsid_model::{
 use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
-use super::initialize;
+use crate::initialize;
 
-const LOOPBACK: &str = "127.0.0.1:19000";
+pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
-const CONTROLLER: &str = "127.0.0.1:39999";
-
-pub fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity> {
+pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
     Ok(capsid_identity::bootstrap(
         node,
         endpoint,
@@ -32,14 +30,11 @@ pub fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity> {
     )?)
 }
 
-pub fn authority() -> Result<Identity> {
-    let address: SocketAddr = LOOPBACK
-        .parse()
-        .map_err(|error| Error::internal("test endpoint").with_source(error))?;
-    bootstrap(NodeId::new(), Endpoint::try_from(address)?)
+pub(crate) fn authority() -> Result<Identity, Error> {
+    bootstrap(NodeId::new(), Endpoint::try_from(free_address()?)?)
 }
 
-pub fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment> {
+pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment, Error> {
     Ok(Enrollment {
         cluster: grant.cluster.id,
         node,
@@ -49,26 +44,30 @@ pub fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment>
     })
 }
 
-pub fn enroll(registry: &mut Registry, role: Role, current: UnixMillis) -> Result<Certificate> {
+pub(crate) fn enroll(
+    registry: &mut Registry,
+    role: Role,
+    current: UnixMillis,
+) -> Result<Certificate, Error> {
     let grant = registry.token(role, 900, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
 
 // A bootstrapped controller over a fresh state directory.
-pub struct Cluster {
+pub(crate) struct Cluster {
     pub authority: Authority,
     pub root: tempfile::TempDir,
     pub identity: Identity,
 }
 
 // An enrolled node and the digest of the certificate the controller issued to it.
-pub struct Member {
+pub(crate) struct Member {
     pub node: NodeId,
     pub peer: PeerDigest,
 }
 
 // An enrolled worker with an open session and one accepted heartbeat.
-pub struct ConnectedWorker {
+pub(crate) struct ConnectedWorker {
     pub member: Member,
     pub epoch: NonZeroU64,
     pub session: WorkerSession,
@@ -76,14 +75,11 @@ pub struct ConnectedWorker {
 }
 
 impl Cluster {
-    pub fn create() -> Result<Self> {
-        let address: SocketAddr = CONTROLLER
-            .parse()
-            .map_err(|error| Error::internal("test endpoint").with_source(error))?;
-        Self::at(Endpoint::try_from(address)?)
+    pub(crate) fn create() -> Result<Self, Error> {
+        Self::at(Endpoint::try_from(free_address()?)?)
     }
 
-    pub fn at(endpoint: Endpoint) -> Result<Self> {
+    pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
         let root = tempfile::tempdir()?;
         let authority = Authority::isolated(&root.path().controller_db())?;
         let identity = initialize(
@@ -100,27 +96,27 @@ impl Cluster {
         })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.root.path()
     }
 
-    pub fn registry(&self) -> Result<Registry> {
+    pub(crate) fn registry(&self) -> Result<Registry, Error> {
         Registry::open(&self.authority, self.identity.clone())
     }
 
-    pub fn store(&self) -> Result<ControllerStore> {
+    pub(crate) fn store(&self) -> Result<ControllerStore, Error> {
         Ok(ControllerStore::open(&self.authority)?)
     }
 
-    pub fn worker(&self) -> Result<Member> {
+    pub(crate) fn worker(&self) -> Result<Member, Error> {
         self.member(Role::Worker)
     }
 
-    pub fn proxy(&self) -> Result<Member> {
+    pub(crate) fn proxy(&self) -> Result<Member, Error> {
         self.member(Role::Proxy)
     }
 
-    pub fn member(&self, role: Role) -> Result<Member> {
+    pub(crate) fn member(&self, role: Role) -> Result<Member, Error> {
         let mut registry = self.registry()?;
         let node = NodeId::new();
         let current = UnixMillis::now();
@@ -133,14 +129,18 @@ impl Cluster {
     }
 
     // Opens the next controller epoch and connects a new worker in it.
-    pub fn connected_worker(&self, report: Report) -> Result<ConnectedWorker> {
+    pub(crate) fn connected_worker(&self, report: Report) -> Result<ConnectedWorker, Error> {
         let epoch = self.registry()?.next_controller_epoch()?;
         self.connect_worker(epoch, report)
     }
 
     // Enrolls a worker and connects it in `epoch` with the report's boot ID;
     // the report is sent as the session's first heartbeat under the new node ID.
-    pub fn connect_worker(&self, epoch: NonZeroU64, mut report: Report) -> Result<ConnectedWorker> {
+    pub(crate) fn connect_worker(
+        &self,
+        epoch: NonZeroU64,
+        mut report: Report,
+    ) -> Result<ConnectedWorker, Error> {
         let member = self.worker()?;
         let mut registry = self.registry()?;
         let current = UnixMillis::now();

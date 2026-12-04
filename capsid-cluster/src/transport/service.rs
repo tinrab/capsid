@@ -10,19 +10,20 @@ use capsid_attachment::{
 };
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    Grant, RecoveryCertificate, RecoveryRequest, present, sessions::Node,
+    BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, sessions::Node,
 };
-use capsid_cluster_registry::Registry;
+use capsid_cluster_registry::{Registry, relay};
 use capsid_controller::ExecutionHandle;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout,
     net::{self, ErrorLog},
+    present,
 };
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
-use capsid_membership::{p2p, peers};
+use capsid_membership::p2p;
 use capsid_model::{
-    NodeId,
+    AgentTag, NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
@@ -31,14 +32,13 @@ use capsid_placement::node::NodeAddress;
 use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use tokio::{
-    sync::{Mutex, OwnedSemaphorePermit},
-    task::JoinSet,
-};
+use tokio::{sync::Mutex, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use super::{Operations, listener::Listener};
-use crate::{ConfigurePeer, initialize};
+use crate::{
+    ConfigurePeer, initialize,
+    transport::{Operations, listener::Listener},
+};
 
 const MAX_PEER_STREAMS: usize = 32;
 
@@ -76,7 +76,7 @@ impl Service {
     }
 
     #[cfg(test)]
-    pub fn authority(&self) -> &Authority {
+    pub(crate) fn authority(&self) -> &Authority {
         &self.authority
     }
 
@@ -106,26 +106,11 @@ impl Service {
         proxy: NodeId,
         peer: PeerId,
         upgrade: OnUpgrade,
-        permit: OwnedSemaphorePermit,
+        permit: impl Send + 'static,
     ) -> Result<()> {
         let (authority, identity) = (self.authority.clone(), self.identity()?);
-        let lookup = move || {
-            let (authority, identity) = (authority.clone(), Arc::clone(&identity));
-            move || {
-                let registry = Registry::open(&authority, identity)?;
-                let binding = registry.binding_for_peer(peer, UnixMillis::now())?;
-                if binding.role != Role::Proxy || binding.node != proxy {
-                    return Err(Error::denied(
-                        "peer attachment destination is not an enrolled proxy",
-                    ));
-                }
-
-                let actor =
-                    capsid_cluster_registry::relay::peer_actor(&registry.connection, proxy, peer)?;
-                Ok((binding, actor))
-            }
-        };
-        let bound = self.operations.run(lookup()).await?;
+        let operations = self.operations.clone();
+        let bound = proxy_peer(&operations, &authority, &identity, proxy, peer).await?;
         let mut remote = capsid_cluster_protocol::connect_destination(
             Some(&self.root.peer()),
             NodeAddress::Libp2p { peer },
@@ -144,7 +129,6 @@ impl Service {
         }
 
         let stop = self.peer_stop.clone();
-        let operations = self.operations.clone();
         tasks.spawn(async move {
             let _permit = permit;
             let transfer = async {
@@ -159,8 +143,11 @@ impl Service {
             let checking = async {
                 loop {
                     tokio::time::sleep(PEER_CHECK_INTERVAL).await;
-                    let current = operations.run(lookup()).await?;
-                    if current.0.generation != bound.0.generation || current.1 != bound.1 {
+                    let current =
+                        proxy_peer(&operations, &authority, &identity, proxy, peer).await?;
+                    if current.binding.generation != bound.binding.generation
+                        || current.actor != bound.actor
+                    {
                         return Err(Error::denied("proxy peer binding or process changed"));
                     }
                 }
@@ -175,25 +162,21 @@ impl Service {
     }
 
     pub async fn configure_peer(&self, config: capsid_p2p::Config) -> Result<()> {
-        let owner = self.execution.get().cloned();
+        if let Some(owner) = self.execution.get() {
+            return owner.call(ConfigurePeer(Box::new(config))).await;
+        }
+
         let root = self.root.clone();
         self.operations
-            .run(move || match owner {
-                Some(owner) => owner.call_blocking(ConfigurePeer(Box::new(config))),
-                None => p2p::install_peer_profile(&root, &config),
-            })
+            .run(move || p2p::install_peer_profile(&root, &config))
             .await
     }
 
-    pub async fn peer_bindings(&self) -> Result<Vec<peers::Binding>> {
+    pub async fn peer_bindings(&self) -> Result<Vec<Binding>> {
         self.registry(|registry| registry.peer_bindings()).await
     }
 
-    pub async fn replace_peer(
-        &self,
-        expected: PeerId,
-        request: peers::BindRequest,
-    ) -> Result<peers::Binding> {
+    pub async fn replace_peer(&self, expected: PeerId, request: BindRequest) -> Result<Binding> {
         self.registry(move |registry| registry.replace_peer(expected, &request, UnixMillis::now()))
             .await
     }
@@ -291,7 +274,7 @@ impl Service {
         &self,
         worker: NodeId,
     ) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
-        self.registry(move |registry| capsid_cluster_registry::relay::select(registry, worker))
+        self.registry(move |registry| relay::select(registry, worker))
             .await
     }
 
@@ -309,9 +292,8 @@ impl Service {
             .await
     }
 
-    pub async fn relays(&self) -> Result<Vec<capsid_cluster_registry::relay::Inspection>> {
-        self.registry(|registry| capsid_cluster_registry::relay::inspect(registry))
-            .await
+    pub async fn relays(&self) -> Result<Vec<relay::Inspection>> {
+        self.registry(|registry| relay::inspect(registry)).await
     }
 
     pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
@@ -333,17 +315,47 @@ impl Service {
     }
 }
 
+// The proxy's binding to a peer, and the agent process that holds it.
+struct ProxyPeer {
+    binding: Binding,
+    actor: AgentTag,
+}
+
+async fn proxy_peer(
+    operations: &Operations,
+    authority: &Authority,
+    identity: &Arc<Identity>,
+    proxy: NodeId,
+    peer: PeerId,
+) -> Result<ProxyPeer> {
+    let (authority, identity) = (authority.clone(), Arc::clone(identity));
+    operations
+        .run(move || {
+            let registry = Registry::open(&authority, identity)?;
+            let binding = registry.binding_for_peer(peer, UnixMillis::now())?;
+            if binding.role != Role::Proxy || binding.node != proxy {
+                return Err(Error::denied(
+                    "peer attachment destination is not an enrolled proxy",
+                ));
+            }
+
+            let actor = relay::peer_actor(&registry.connection, proxy, peer)?;
+            Ok(ProxyPeer { binding, actor })
+        })
+        .await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
+    use capsid_authority::registry_path;
     use capsid_host::testing::free_address;
 
+    use super::*;
+    use crate::testing::Result;
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership()
-    -> TestResult {
+    async fn test_shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership() -> Result
+    {
         let root = tempfile::tempdir()?;
         let endpoint = Endpoint::try_from(free_address()?)?;
         let service = Arc::new(Service::new(
@@ -353,7 +365,7 @@ mod tests {
         service
             .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;
-        let path = root.path().join("controller.db.registry");
+        let path = registry_path(&root.path().controller_db());
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);

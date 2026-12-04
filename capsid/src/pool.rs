@@ -9,7 +9,7 @@ use capsid_model::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
     },
 };
-use capsid_workload::pool::read_definition;
+use capsid_workload::read_definition;
 use clap::Subcommand;
 
 use crate::{
@@ -231,11 +231,9 @@ async fn claim(
     })?;
     match claim.state {
         ClaimState::Active { .. } => Ok(()),
-        ClaimState::Ended { reason, .. } => {
-            Err(Error::conflict(format!("claim ended: {reason:?}")))
-        }
+        ClaimState::Ended { reason, .. } => Err(Error::conflict(format!("claim ended: {reason}"))),
         ClaimState::Retiring { reason, .. } => {
-            Err(Error::conflict(format!("claim is retiring: {reason:?}")))
+            Err(Error::conflict(format!("claim is retiring: {reason}")))
         }
         _ => Err(Error::busy("claim remains pending; inspect its request ID")),
     }

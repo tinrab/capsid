@@ -6,7 +6,7 @@ use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 use axum::{
     Json,
     extract::Request,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use capsid_attachment::{
@@ -109,7 +109,10 @@ pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
 pub(crate) fn delegated(value: direct::Delegation) -> Response {
     (
         StatusCode::ACCEPTED,
-        [(DELEGATION_HEADER, "1"), ("cache-control", "no-store")],
+        [
+            (DELEGATION_HEADER, "1"),
+            (header::CACHE_CONTROL.as_str(), "no-store"),
+        ],
         Json(value),
     )
         .into_response()

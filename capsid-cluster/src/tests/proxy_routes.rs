@@ -1,7 +1,10 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_cluster_registry::Registry;
+use capsid_cluster_registry::Worker;
+use capsid_error as error;
 use capsid_host::StateLayout;
+use capsid_host::testing::free_address;
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
     AgentId, AgentTag, AttemptId, Category, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
@@ -10,17 +13,12 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
+use capsid_publication::save_route;
 use capsid_store::ControllerStore;
 
-use crate::testing::Cluster;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_registry::Worker;
-use capsid_error as error;
-use capsid_host::testing::free_address;
-use capsid_publication::wire::save_route;
+use crate::testing::{Cluster, Result};
 
 struct Fixture {
     cluster: Cluster,
@@ -90,7 +88,7 @@ impl Fixture {
             epoch: self.epoch,
             now: UnixMillis::now(),
         };
-        execute(worker, poll.clone())
+        poll_routes(worker, poll.clone())
     }
 
     fn publication(&self) -> Result<Publication> {
@@ -434,8 +432,7 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     let before = fencing::inspect(&mut registry, fixture.node)?;
     for (sha, evidence) in [
-        ("x".repeat(64), "power-off".to_owned()),
-        (before.sha256.to_uppercase(), "power-off".into()),
+        (ContentDigest::of(b"x"), "power-off".to_owned()),
         (before.sha256.clone(), "   ".into()),
         (before.sha256.clone(), "bad\nevidence".into()),
         (before.sha256.clone(), "x".repeat(1025)),
@@ -523,7 +520,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };
-    capsid_cluster_registry::relay::execute(
+    capsid_cluster_registry::relay::poll_relay(
         &mut registry,
         &fixture.peer,
         fixture.epoch,
@@ -536,7 +533,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
     fixture.send(&fixture.poll())?;
     let mut registry = fixture.cluster.registry()?;
     assert!(
-        capsid_cluster_registry::relay::execute(
+        capsid_cluster_registry::relay::poll_relay(
             &mut registry,
             &fixture.peer,
             fixture.epoch,

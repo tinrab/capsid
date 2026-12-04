@@ -88,7 +88,7 @@ pub fn store() -> Result<ControllerStore, StoreError> {
 pub fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSession), StoreError> {
     let mut journal = WorkerJournal::open(path)?;
     let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"b".repeat(64), Role::Worker)?;
+    journal.join_cluster(cluster, &ContentDigest::of(b"cluster CA"), Role::Worker)?;
     let agent = journal.begin_agent()?.tag;
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let session = WorkerSession {

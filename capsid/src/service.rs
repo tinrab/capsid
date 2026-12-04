@@ -3,16 +3,18 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     process::{ExitCode, Output, Stdio},
+    str,
     time::Duration,
 };
 
-use capsid_api::Health;
-use capsid_client::Client;
+use capsid_client::{Client, DEFAULT_SOCKET};
 use capsid_error::{Error, Result};
-use capsid_model::api::{self, route};
+use capsid_model::api::{self, Health, route};
 use clap::Args;
+use serde::Serialize;
+use tokio::{process::Command, time::timeout};
 
-use crate::{context, output, wait};
+use crate::{output, wait};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -21,6 +23,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAX_UNIT_LEN: usize = 109;
+
+#[derive(Serialize)]
+struct Ready<'a> {
+    socket: &'a Path,
+    manager: &'a str,
+    unit: &'a str,
+}
 
 #[derive(Args)]
 pub(crate) struct UpArgs {
@@ -32,11 +41,11 @@ pub(crate) struct UpArgs {
     unit: Option<String>,
 }
 
-pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> {
+pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, json: bool) -> Result<ExitCode> {
     let UpArgs { user, unit } = args;
     let unit = unit.unwrap_or_else(|| "capsid.service".to_owned());
     validate_unit(&unit)?;
-    let socket: PathBuf = socket.map_or_else(|| context::DEFAULT_SOCKET.into(), Path::to_owned);
+    let socket: PathBuf = socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned);
     let manager = if user { "user" } else { "system" };
     let journal = format!(
         "journalctl {}-u {unit} -n 50 --no-pager",
@@ -72,11 +81,18 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>) -> Result<ExitCode> 
         },
     )
     .await?;
-    writeln!(
-        output::stdout(),
-        "Capsid is ready at unix://{} ({manager} service {unit})",
-        socket.display()
-    )?;
+    let ready = Ready {
+        socket: &socket,
+        manager,
+        unit: &unit,
+    };
+    output::show(json, &ready, |out| {
+        writeln!(
+            out,
+            "Capsid is ready at unix://{} ({manager} service {unit})",
+            socket.display()
+        )
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -93,7 +109,7 @@ async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
             ],
         )
         .await?;
-        let text = std::str::from_utf8(&state.stdout)
+        let text = str::from_utf8(&state.stdout)
             .map_err(|error| Error::internal("systemctl output is not UTF-8").with_source(error))?;
         let mut active = None;
         let mut pid = None;
@@ -139,7 +155,7 @@ async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
         }
         Ok(true)
     };
-    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
+    match timeout(PROBE_TIMEOUT, probe).await {
         Ok(result) => result,
         Err(_) => Ok(false),
     }
@@ -177,13 +193,13 @@ fn validate_unit(unit: &str) -> Result<()> {
 }
 
 async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
-    let mut command = tokio::process::Command::new("systemctl");
+    let mut command = Command::new("systemctl");
     command
         .args(user.then_some("--user"))
         .args(arguments)
         .kill_on_drop(true)
         .stdin(Stdio::null());
-    let output = tokio::time::timeout(SYSTEMCTL_TIMEOUT, command.output())
+    let output = timeout(SYSTEMCTL_TIMEOUT, command.output())
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?
         .map_err(|error| {

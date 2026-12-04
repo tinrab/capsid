@@ -1,16 +1,12 @@
-use std::{fs, os::unix::fs::PermissionsExt};
-
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_host::{StateLayout, private_directory};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
 };
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
-use capsid_store::testing::valid_name;
+use capsid_store::testing::{image_id, valid_name};
 
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{run, testing::Result};
 
 #[test]
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
@@ -46,7 +42,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("cancelled"),
-            image: capsid_store::testing::image_id('0'),
+            image: image_id('0'),
             argv: vec!["/app/hello".to_owned()],
             environment: Default::default(),
             process: Default::default(),
@@ -62,7 +58,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     capsid_host::atomic_json(
         &directory.stop(),
         &StopIntent {
-            requested_ms: UnixMillis::now().as_ms(),
+            requested_at: UnixMillis::now(),
             grace_ms: 0,
         },
     )?;
@@ -74,16 +70,5 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
     assert!(run(temporary.path(), attempt).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_shared_directories_are_rejected_without_changing_their_permissions() -> Result {
-    let directory = tempfile::tempdir()?;
-    let shared = directory.path().join("shared");
-    fs::create_dir(&shared)?;
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
-    assert!(private_directory(&shared).is_err());
-    assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
     Ok(())
 }

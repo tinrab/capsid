@@ -7,12 +7,12 @@ use axum::{
 };
 use capsid_authority::ControllerStatus;
 use capsid_cluster_protocol::{
-    Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest, sessions::Node,
+    Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
+    TokenRequest, sessions::Node,
 };
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{ControlTransport, Info};
-use capsid_membership::peers::{Binding, ReplaceRequest};
 use capsid_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
@@ -137,11 +137,11 @@ pub(crate) async fn cluster_nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     let lost = state.call(control::LostWorkers).await?;
     let policies = state.call(control::Policies).await?;
     for node in &mut nodes {
-        node.loss = losses.iter().find(|l| l.node == node.id).cloned();
+        node.loss = losses.iter().find(|loss| loss.node == node.id).cloned();
         node.lost = lost.iter().any(|worker| worker.node == node.id);
         node.draining = policies
             .iter()
-            .any(|p| p.node == node.id && matches!(p.mode, Mode::Draining { .. }));
+            .any(|policy| policy.node == node.id && matches!(policy.mode, Mode::Draining { .. }));
     }
     Ok(Json(nodes))
 }
@@ -152,7 +152,7 @@ pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result
         .nodes()
         .await?
         .iter()
-        .any(|n| n.id == node && n.role == Role::Worker)
+        .any(|member| member.id == node && member.role == Role::Worker)
     {
         return Err(Error::not_found(
             "drain requires an enrolled worker identity",

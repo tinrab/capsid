@@ -11,21 +11,19 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::Ingress;
-use capsid_proxy::ingress::{
-    credentials::{IngressGrant, path},
-    *,
-};
+use capsid_proxy::ingress::{credentials::IngressGrant, *};
 
-use crate::initialize;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{initialize, testing::Result};
 
 #[test]
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result
 {
     let (root, config) = fixture()?;
     let mut next = config.target.clone();
-    let abandoned = path(root.path(), config.workload, config.target.attempt)
+    let abandoned = root
+        .path()
+        .publisher(config.workload)
+        .ingress_route(config.target.attempt)
         .parent()
         .ok_or("missing credential directory")?
         .join(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -42,11 +40,28 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     )?;
     retain(root.path(), config.workload, slice::from_ref(&next))?;
     assert!(!abandoned.exists());
-    assert!(!path(root.path(), config.workload, config.target.attempt).exists());
-    let current: Configuration = private_read(&path(root.path(), config.workload, next.attempt))?;
+    assert!(
+        !root
+            .path()
+            .publisher(config.workload)
+            .ingress_route(config.target.attempt)
+            .exists()
+    );
+    let current: Configuration = private_read(
+        &root
+            .path()
+            .publisher(config.workload)
+            .ingress_route(next.attempt),
+    )?;
     current.validate()?;
     retain(root.path(), config.workload, &[])?;
-    assert!(!path(root.path(), config.workload, next.attempt).exists());
+    assert!(
+        !root
+            .path()
+            .publisher(config.workload)
+            .ingress_route(next.attempt)
+            .exists()
+    );
     Ok(())
 }
 
@@ -79,7 +94,12 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         },
         &ports,
     )?;
-    let config: Configuration = private_read(&path(root.path(), workload, target.attempt))?;
+    let config: Configuration = private_read(
+        &root
+            .path()
+            .publisher(workload)
+            .ingress_route(target.attempt),
+    )?;
     assert_eq!(config.cluster.id, identity.info.id);
     Ok((root, config))
 }
@@ -90,7 +110,10 @@ fn test_prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_
     use std::os::unix::fs::PermissionsExt;
     let (root, config) = fixture()?;
     config.validate()?;
-    let file = path(root.path(), config.workload, config.target.attempt);
+    let file = root
+        .path()
+        .publisher(config.workload)
+        .ingress_route(config.target.attempt);
     let bytes = fs::read(&file)?;
     assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
     prepare(

@@ -88,6 +88,11 @@ pub fn file_kind(path: &Path) -> io::Result<FileKind> {
     })
 }
 
+// Whether anything, including a symlink, exists at the path.
+pub fn present(path: &Path) -> io::Result<bool> {
+    Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
+}
+
 pub trait IgnoreNotFound<T> {
     type Error;
 
@@ -169,6 +174,11 @@ pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {
 
 pub fn sync_parent(path: &Path) -> io::Result<()> {
     sync_directory(parent(path)?)
+}
+
+pub fn remove_synced(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)?;
+    sync_parent(path)
 }
 
 pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
@@ -290,6 +300,17 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_directories_are_rejected_without_changing_their_permissions() -> Result {
+        let directory = tempfile::tempdir()?;
+        let shared = directory.path().join("shared");
+        fs::create_dir(&shared)?;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
+        assert!(private_directory(&shared).is_err());
+        assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
         Ok(())
     }
 }

@@ -240,10 +240,13 @@ impl ObservedState {
 
 impl Instance {
     pub fn serves_traffic(&self) -> bool {
-        self.desired == DesiredState::Running
-            && self
-                .observed
-                .serves_traffic(self.spec.process.readiness.is_some())
+        self.desired == DesiredState::Running && self.observed_ready()
+    }
+
+    // Running and ready by the last observation, whatever the desired state.
+    pub fn observed_ready(&self) -> bool {
+        self.observed
+            .serves_traffic(self.spec.process.readiness.is_some())
     }
 }
 

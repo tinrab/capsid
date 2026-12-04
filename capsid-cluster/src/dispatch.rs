@@ -9,13 +9,13 @@ use std::{
 use capsid_artifact::image;
 use capsid_attachment::{self as attachment, Access, Broker, Target, direct, workspace::Source};
 use capsid_bundle as bundle;
+use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_cluster_registry::{Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_database::StoreError;
-use capsid_egress::grants::{self, Handle};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{self as guest, GuestReply, calls};
+use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::{
     StateLayout,
     secret::{self, HostKey},
@@ -27,7 +27,6 @@ use capsid_model::{
     checkpoint::{Export, State},
     cluster::{Role, WorkerSession},
     execution::{Delivery, Observation, Receipt},
-    management::Desired,
     private_network::Network,
     template,
     time::UnixMillis,
@@ -38,15 +37,20 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, Report};
 use capsid_protocol::ContentDigest;
-use capsid_proxy::routes as proxy_routes;
+use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
 use capsid_store::{ControllerStore, ManagementLease};
 use capsid_template::transfer;
-use capsid_transfer::{Part, Step, checkpoint as checkpoints};
-use capsid_volume::transfer as volumes;
+use capsid_transfer::{Part, Step};
+use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
 
-use super::{egress_authority, private_services, secret_environment, workspaces};
+use crate::{
+    egress_authority::{self, EgressCall},
+    private_services::{self, Dial, PrivateServiceRequest},
+    secret_environment::SecretEnvironmentRequest,
+    workspaces::{self, WorkspaceDataRequest},
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +67,7 @@ pub(crate) struct WorkerPoll {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ObservationAck {
+pub(crate) struct ObservationAck {
     pub instance: InstanceId,
     pub attempt: AttemptId,
     pub sequence: NonZeroU64,
@@ -71,7 +75,7 @@ pub struct ObservationAck {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Polled {
+pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,7 +88,7 @@ pub struct Polled {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Image {
+pub(crate) struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
     pub instance: InstanceId,
@@ -179,82 +183,22 @@ pub(crate) struct Caller {
     pub epoch: NonZeroU64,
 }
 
-pub(crate) enum Call {
-    Egress {
-        request: Box<capsid_egress_authority::AuthorityRequest>,
-        channel: capsid_egress_authority::Channel,
-    },
-    WorkspaceData(workspaces::WorkspaceDataRequest),
-    PrivateServices(private_services::PrivateServiceRequest),
-    SecretEnvironment(secret_environment::SecretEnvironmentRequest),
-    Guest(calls::GuestCallRequest),
-    DirectAttachment {
-        request: direct::DirectRequest,
-        broker: Arc<Broker>,
-    },
-    ProxyRoutes(proxy_routes::RoutePoll),
-    ProxyClose(proxy_routes::Close),
-    Poll(Box<WorkerPoll>),
-    Asset(Artifact),
-    Upload(Box<Upload>),
+// A call a worker makes on the cluster listener, answered inside the controller actor.
+pub(crate) trait WorkerCall: Send + 'static {
+    type Reply: Send + 'static;
+
+    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<Self::Reply>;
 }
 
-impl Call {
-    #[cfg(feature = "fault-injection")]
-    pub(crate) fn termination(&self) -> Option<AttemptId> {
-        match self {
-            Self::Egress { request, .. } => match &request.action {
-                capsid_egress_authority::Action::Terminated { owner, .. } => Some(owner.attempt),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-// What a worker call answers; the cluster listener serializes it at the edge.
-pub enum Reply {
-    Empty,
-    Bytes(Vec<u8>),
-    Polled(Box<Polled>),
-    Plan(data::Plan),
-    Dial(Box<private_services::Dial>),
-    Guest(GuestReply),
-    Direct(direct::Reply),
-    Grant(Handle),
-    Account(grants::Response),
-    Routes(Box<proxy_routes::Snapshot>),
-    Released(proxy_routes::Released),
-}
-
-impl Reply {
-    pub fn encode(self) -> Result<Vec<u8>> {
-        let bytes = match self {
-            Self::Empty => serde_json::to_vec(&())?,
-            Self::Bytes(bytes) => bytes,
-            Self::Polled(polled) => serde_json::to_vec(&polled)?,
-            Self::Plan(plan) => serde_json::to_vec(&plan)?,
-            Self::Dial(dial) => serde_json::to_vec(&dial)?,
-            Self::Guest(reply) => serde_json::to_vec(&reply)?,
-            Self::Direct(reply) => serde_json::to_vec(&reply)?,
-            Self::Grant(handle) => serde_json::to_vec(&handle)?,
-            Self::Account(response) => serde_json::to_vec(&response)?,
-            Self::Routes(snapshot) => serde_json::to_vec(&snapshot)?,
-            Self::Released(released) => serde_json::to_vec(&released)?,
-        };
-        Ok(bytes)
-    }
-}
-
-pub(crate) struct WorkerRequest {
+pub(crate) struct WorkerRequest<C> {
     pub caller: Caller,
-    pub call: Call,
+    pub call: C,
 }
 
-impl Request for WorkerRequest {
-    type Reply = Reply;
+impl<C: WorkerCall> Request for WorkerRequest<C> {
+    type Reply = C::Reply;
 
-    fn run(self, context: Context<'_>) -> Result<Reply> {
+    fn run(self, context: Context<'_>) -> Result<C::Reply> {
         let mut registry = Registry::load(context.store, context.root)?;
         let worker = Worker {
             root: context.root,
@@ -264,7 +208,110 @@ impl Request for WorkerRequest {
             epoch: self.caller.epoch,
             now: context.wall,
         };
-        execute(worker, self.call, context.secret_key)
+        self.call.execute(worker, context.secret_key)
+    }
+}
+
+impl WorkerCall for WorkerPoll {
+    type Reply = Polled;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Polled> {
+        poll(worker, self)
+    }
+}
+
+impl WorkerCall for Artifact {
+    type Reply = Vec<u8>;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Vec<u8>> {
+        match self {
+            Self::Image(request) => asset(worker, &request),
+            Self::Bundle(request) => bundle(worker, &request),
+            Self::Template(request) => template(worker, &request),
+            Self::Checkpoint(request) => checkpoint(worker, &request),
+            Self::Volume(request) => volume(worker, &request),
+        }
+    }
+}
+
+impl WorkerCall for Upload {
+    type Reply = bool;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<bool> {
+        upload(worker, self)
+    }
+}
+
+impl WorkerCall for SecretEnvironmentRequest {
+    type Reply = Vec<u8>;
+
+    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<Vec<u8>> {
+        secret_environment(worker, self, secret_key)
+    }
+}
+
+impl WorkerCall for GuestCallRequest {
+    type Reply = GuestReply;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<GuestReply> {
+        guest(worker, self)
+    }
+}
+
+pub(crate) struct DirectCall {
+    pub request: direct::DirectRequest,
+    pub broker: Arc<Broker>,
+}
+
+impl WorkerCall for DirectCall {
+    type Reply = direct::Reply;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<direct::Reply> {
+        direct_attachment(worker, &self.request, &self.broker)
+    }
+}
+
+impl WorkerCall for RoutePoll {
+    type Reply = proxy_routes::Snapshot;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<proxy_routes::Snapshot> {
+        proxy_routes::poll_routes(worker, self)
+    }
+}
+
+impl WorkerCall for Close {
+    type Reply = Released;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Released> {
+        proxy_routes::close(worker.registry, worker.peer, self)
+    }
+}
+
+impl WorkerCall for WorkspaceDataRequest {
+    type Reply = data::Plan;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<data::Plan> {
+        workspaces::execute(worker, self)
+    }
+}
+
+impl WorkerCall for PrivateServiceRequest {
+    type Reply = Option<Dial>;
+
+    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Option<Dial>> {
+        private_services::execute(worker, self)
+    }
+}
+
+impl WorkerCall for EgressCall {
+    type Reply = egress_authority::Reply;
+
+    fn execute(
+        self,
+        worker: Worker<'_>,
+        secret_key: Option<&HostKey>,
+    ) -> Result<egress_authority::Reply> {
+        egress_authority::execute(worker, self.request, self.channel, secret_key)
     }
 }
 
@@ -280,7 +327,7 @@ impl Request for WorkspaceDataCheck {
     fn run(self, context: Context<'_>) -> Result<()> {
         let registry = Registry::load(context.store, context.root)?;
         if registry
-            .authenticate(&self.peer, UnixMillis::now(), Role::Worker)?
+            .authenticate(&self.peer, context.wall, Role::Worker)?
             .node
             != self.node
         {
@@ -338,8 +385,7 @@ fn management_grant(
         }
     })?;
     if lease.node != node
-        || lease.intent.desired != Desired::Open
-        || now >= lease.intent.expires_at
+        || !lease.intent.open_at(now)
         || lease.state.terminated()
         || !store.management_accepted(id)?
     {
@@ -350,39 +396,7 @@ fn management_grant(
     Ok(lease)
 }
 
-fn execute(worker: Worker<'_>, call: Call, secret_key: Option<&HostKey>) -> Result<Reply> {
-    match call {
-        Call::Egress { request, channel } => {
-            egress_authority::execute(worker, *request, channel, secret_key)
-        }
-        Call::WorkspaceData(request) => workspaces::execute(worker, request).map(Reply::Plan),
-        Call::PrivateServices(request) => private_services::execute(worker, request),
-        Call::Guest(request) => guest(worker, request).map(Reply::Guest),
-        Call::SecretEnvironment(request) => {
-            secret_environment(worker, request, secret_key).map(Reply::Bytes)
-        }
-        Call::DirectAttachment { request, broker } => {
-            direct_attachment(worker, &request, &broker).map(Reply::Direct)
-        }
-        Call::ProxyRoutes(request) => {
-            proxy_routes::execute(worker, request).map(|snapshot| Reply::Routes(Box::new(snapshot)))
-        }
-        Call::ProxyClose(request) => {
-            proxy_routes::close(worker.registry, worker.peer, request).map(Reply::Released)
-        }
-        Call::Poll(request) => poll(worker, *request).map(|polled| Reply::Polled(Box::new(polled))),
-        Call::Asset(Artifact::Image(request)) => asset(worker, &request).map(Reply::Bytes),
-        Call::Asset(Artifact::Bundle(request)) => bundle(worker, &request).map(Reply::Bytes),
-        Call::Asset(Artifact::Template(request)) => template(worker, &request).map(Reply::Bytes),
-        Call::Asset(Artifact::Checkpoint(request)) => {
-            checkpoint(worker, &request).map(Reply::Bytes)
-        }
-        Call::Asset(Artifact::Volume(request)) => volume(worker, &request).map(Reply::Bytes),
-        Call::Upload(request) => upload(worker, *request).map(Reply::Bytes),
-    }
-}
-
-fn guest(worker: Worker<'_>, request: calls::GuestCallRequest) -> Result<GuestReply> {
+fn guest(worker: Worker<'_>, request: GuestCallRequest) -> Result<GuestReply> {
     let Worker {
         root,
         registry,
@@ -398,7 +412,7 @@ fn guest(worker: Worker<'_>, request: calls::GuestCallRequest) -> Result<GuestRe
 
 fn secret_environment(
     worker: Worker<'_>,
-    request: secret_environment::SecretEnvironmentRequest,
+    request: SecretEnvironmentRequest,
     secret_key: Option<&HostKey>,
 ) -> Result<Vec<u8>> {
     let Worker {
@@ -678,7 +692,7 @@ fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8>> {
             }
             Some(volume::Source::Backup { .. }) => {
                 let backup = store.backup_import(request.volume, node)?;
-                volumes::read_backup(root, backup.id, &request.part, request.offset)
+                volume_backup::read(root, backup.id, &request.part, request.offset)
             }
             None => Err(Error::conflict("the volume imports no data")),
         }
@@ -688,7 +702,7 @@ fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8>> {
 // Receives a checkpoint that the worker holding it exports, a template
 // that a worker captured from an instance it ran, or the data of a
 // volume that moves.
-fn upload(worker: Worker<'_>, request: Upload) -> Result<Vec<u8>> {
+fn upload(worker: Worker<'_>, request: Upload) -> Result<bool> {
     let Worker {
         root,
         registry,
@@ -699,14 +713,12 @@ fn upload(worker: Worker<'_>, request: Upload) -> Result<Vec<u8>> {
         ..
     } = worker;
     let node = request.session.node;
-    let finished =
-        registry.with_execution(peer, request.session, epoch, |_| match request.subject {
-            Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
-            Subject::Template { id } => receive_template(root, store, node, id, request.step),
-            Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
-            Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
-        })?;
-    Ok(serde_json::to_vec(&finished)?)
+    registry.with_execution(peer, request.session, epoch, |_| match request.subject {
+        Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
+        Subject::Template { id } => receive_template(root, store, node, id, request.step),
+        Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
+        Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
+    })
 }
 
 fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) -> Result<()> {
@@ -836,7 +848,7 @@ fn receive_backup(
                 return Ok(true);
             }
 
-            let finished = volumes::receive_backup(root, &record, step)?;
+            let finished = volume_backup::receive(root, &record, step)?;
             if finished {
                 store.finish_backup(id, now)?;
             }

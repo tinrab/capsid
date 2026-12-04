@@ -6,4 +6,6 @@ pub const PATH_PREFIX: &str = "/v1";
 
 pub const REQUEST_HEADER: &str = "x-capsid-request-id";
 
+pub const LEASE_HEADER: &str = "x-capsid-lease";
+
 pub const MAX_CONNECTIONS: usize = 64;

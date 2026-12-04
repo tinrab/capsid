@@ -4,6 +4,9 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_cluster_protocol::BindRequest;
+use capsid_cluster_registry::Registry;
+use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
 use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
@@ -14,18 +17,13 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
+use crate::testing::Result;
 use crate::{
     testing::{authority, enrollment},
-    transport::{Context, Operations},
+    transport::{Connection, Operations},
 };
 
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_registry::Registry;
-use capsid_error::Error;
-use capsid_membership::peers::BindRequest;
-
-fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
+fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("controller");
     capsid_host::private_directory(&directory)?;
@@ -49,7 +47,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     )?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
-    let context = Context {
+    let connection = Connection {
         root: Arc::new(directory),
         authority: controller,
         identity: Arc::new(identity),
@@ -63,34 +61,35 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
         leader: None,
         transport_protocol: Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
     };
-    Ok((root, context, certificate, key.key))
+    Ok((root, connection, certificate, key.key))
 }
 
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
-    let (_root, context, certificate, key) = fixture()?;
+    let (_root, connection, certificate, key) = fixture()?;
     let acceptor = TlsAcceptor::from(Arc::new(capsid_identity::server(
-        &context.identity,
+        &connection.identity,
         UnixMillis::now(),
     )?));
     let config = capsid_identity::client(
-        &context.identity.info,
+        &connection.identity.info,
         Some(Credentials {
             certificate: &certificate.certificate,
             key: &key,
         }),
     )?;
-    let name =
-        rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.address().ip().into());
+    let name = rustls::pki_types::ServerName::IpAddress(
+        connection.identity.endpoint.address().ip().into(),
+    );
     let (client, server) = tokio::io::duplex(4096);
-    let serving = serve(server, acceptor, context.clone());
+    let serving = serve(server, acceptor, connection.clone());
     let requesting = async {
         let mut stream = TlsConnector::from(Arc::new(config))
             .connect(name, client)
             .await?;
         stream.write_all(b"POST /worker/v1/connect HTTP/1.1\r\nHost: controller\r\nContent-Length: 4096\r\n\r\n{").await?;
         stream.flush().await?;
-        let peer = context
+        let peer = connection
             .transport_peer
             .as_ref()
             .ok_or_else(|| Error::internal("missing test transport"))?;
@@ -100,7 +99,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             }
         })
         .await?;
-        Registry::open(&context.authority, Arc::clone(&context.identity))?
+        Registry::open(&connection.authority, Arc::clone(&connection.identity))?
             .revoke(certificate.member.node)?;
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
@@ -118,13 +117,13 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
 
 #[tokio::test]
 async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
-    let (root, context, certificate, _) = fixture()?;
-    let peer = context
+    let (root, connection, certificate, _) = fixture()?;
+    let peer = connection
         .transport_peer
         .as_ref()
         .ok_or("missing test transport")?;
     peer.arm(
-        Registry::open(&context.authority, Arc::clone(&context.identity))?
+        Registry::open(&connection.authority, Arc::clone(&connection.identity))?
             .binding_for_peer(peer.id, UnixMillis::now())?,
     );
     let replacement = capsid_p2p::Identity::create(&root.path().join("replacement"))?;
@@ -137,14 +136,14 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
                 upgraded.send(socket).map_err(|_| Error::internal("upgrade receiver closed"))?;
                 Ok(true)
             }) => result,
-            result = peer.monitor(&context) => result,
+            result = peer.monitor(&connection) => result,
         }
     };
     let requesting = async {
         // Retain an upgrade without polling its reads or writes. Fencing must
         // still close the actual peer, rather than wait for this handler.
         let mut held = receiver.await?;
-        Registry::open(&context.authority, Arc::clone(&context.identity))?.replace_peer(
+        Registry::open(&connection.authority, Arc::clone(&connection.identity))?.replace_peer(
             peer.id,
             &proof,
             UnixMillis::now(),

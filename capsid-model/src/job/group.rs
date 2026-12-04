@@ -1,5 +1,6 @@
 use std::num::NonZeroU16;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use super::Run;
@@ -57,18 +58,15 @@ pub struct SubmitRequest {
     pub spec: crate::workload::Spec,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    Active,
-
-    Cancelling,
-
-    Cancelled,
-
-    Removing,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum State {
+        Active = "active",
+        Cancelling = "cancelling",
+        Cancelled = "cancelled",
+        Removing = "removing",
+        Removed = "removed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,20 +82,16 @@ pub struct Group {
     pub last_dispatch: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Progress {
-    Pending,
-
-    Unknown,
-
-    Succeeded,
-
-    Failed,
-
-    Cancelled,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Progress {
+        Pending = "pending",
+        Unknown = "unknown",
+        Succeeded = "succeeded",
+        Failed = "failed",
+        Cancelled = "cancelled",
+        Removed = "removed",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

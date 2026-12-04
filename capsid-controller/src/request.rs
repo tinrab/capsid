@@ -5,7 +5,7 @@ use capsid_protocol::ErrorReport;
 use capsid_store::PoolAccess;
 use tokio::sync::oneshot;
 
-use super::Context;
+use crate::Context;
 
 pub type Reply<T> = oneshot::Sender<Result<T>>;
 
@@ -47,16 +47,19 @@ pub(crate) fn job<R: Request>(
     reply: Reply<R::Reply>,
 ) -> Job {
     Box::new(move |context: Result<Context<'_>>| {
-        match context.and_then(|mut context| {
+        let context = context.and_then(|mut context| {
             context.store.set_scope(scope);
             context.store.set_actor(actor);
             admit(&request, &mut context).map(|()| context)
-        }) {
-            Ok(context) => request.respond(context, reply),
+        });
+        let context = match context {
+            Ok(context) => context,
             Err(error) => {
                 let _ = reply.send(Err(error));
+                return;
             }
-        }
+        };
+        request.respond(context, reply);
     })
 }
 
@@ -66,12 +69,20 @@ pub fn execute<R: Request>(request: R, mut context: Context<'_>) -> Result<R::Re
     request.run(context)
 }
 
-fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
-    context.worker.admission_mut().acquisitions = context.pulls.reservations();
-    if request.request_id().is_some_and(RequestId::is_internal) {
+// Requests carrying an automatic restart's ID would replay or forge that operation.
+pub fn reject_internal(request: RequestId) -> Result<()> {
+    if request.is_internal() {
         return Err(Error::conflict(
             "request ID belongs to an automatic restart operation",
         ));
+    }
+    Ok(())
+}
+
+fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
+    context.worker.admission_mut().acquisitions = context.pulls.reservations();
+    if let Some(id) = request.request_id() {
+        reject_internal(id)?;
     }
 
     if let Some(instance) = request.instance() {

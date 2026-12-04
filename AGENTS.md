@@ -118,8 +118,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
-- `capsid-checkpoint`: capturing and restoring Firecracker VM state, checkpoint artifacts and their verification, and the storage quota.
-- `capsid-transfer`: extent staging for moving disk images between hosts, and the checkpoint transfers built on it.
+- `capsid-checkpoint`: capturing and restoring Firecracker VM state, the storage quota, and moving checkpoints between hosts.
+- `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, manifests, digest checks, and the sweep of fetched copies; checkpoints, templates, and volumes build on it.
 - `capsid-template`: template files and their transfer between hosts.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.

@@ -16,11 +16,15 @@ use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
-use crate::{Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket};
+use crate::{
+    Access, Broker, ClaimState, Delegated, Entry, MAX_TICKET_BYTES, Operation, Target, Ticket,
+    at_capacity,
+};
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
@@ -56,6 +60,7 @@ pub struct DirectGrant {
     instance: InstanceId,
     attempt: AttemptId,
     ticket: Uuid,
+    // The bare hex of the operation's `ContentDigest`; SPIFFE paths do not allow its `sha256:` prefix.
     operation: String,
     pub proxy: NodeId,
 }
@@ -68,7 +73,9 @@ impl DirectGrant {
             instance: ticket.target.instance,
             attempt: ticket.target.attempt,
             ticket: ticket.id,
-            operation: capsid_cluster_protocol::digest(&serde_json::to_vec(&ticket.operation)?),
+            operation: ContentDigest::of(&serde_json::to_vec(&ticket.operation)?)
+                .hex()
+                .to_owned(),
             proxy,
         })
     }
@@ -110,22 +117,15 @@ impl ScopedGrant for DirectGrant {
                 "certificate does not authorize an attachment",
             ));
         };
-        if operation.len() != 64
-            || !operation
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(capsid_identity::Error::Invalid(
-                "noncanonical attachment grant",
-            ));
-        }
+        let operation = ContentDigest::from_hex(operation)
+            .map_err(|_| capsid_identity::Error::Invalid("noncanonical attachment grant"))?;
         Ok(Self {
             cluster,
             node: capsid_identity::field(node)?,
             instance: capsid_identity::field(instance)?,
             attempt: capsid_identity::field(attempt)?,
             ticket: capsid_identity::field(ticket)?,
-            operation: (*operation).to_owned(),
+            operation: operation.hex().to_owned(),
             proxy: capsid_identity::field(proxy)?,
         })
     }
@@ -179,7 +179,7 @@ impl Held {
 }
 
 // What the broker keeps for a delegated ticket in `Delegated::grant`.
-struct Grant {
+pub(crate) struct Grant {
     plan: Plan,
     fingerprint: PeerDigest,
     slot: Option<Box<dyn Send>>,
@@ -215,19 +215,12 @@ pub struct Handshake {
     pub failure: Option<super::Failure>,
 }
 
-fn grant(state: &Delegated) -> Result<&Grant> {
-    state
-        .grant
-        .downcast_ref()
-        .ok_or_else(|| Error::internal("delegated attachment holds another grant"))
-}
-
 fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Grant> {
     let state = entry
         .direct
         .as_ref()
         .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
-    let grant = grant(state)?;
+    let grant = &state.grant;
     if entry.deadline <= Instant::now()
         || entry.ticket.target.node != request.session.node
         || grant.fingerprint != request.certificate_sha256
@@ -262,7 +255,7 @@ impl Broker {
         held: Held,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
-        if operation_bytes.len() > crate::MAX_TICKET_BYTES || target.node != plan.worker {
+        if operation_bytes.len() > MAX_TICKET_BYTES || target.node != plan.worker {
             return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
@@ -293,7 +286,7 @@ impl Broker {
         let id = delegation.ticket.id;
         let mut entries = capsid_host::lock(&self.entries);
         if self.stop.is_cancelled()
-            || crate::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
+            || at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
@@ -313,12 +306,12 @@ impl Broker {
                 direct: Some(Delegated {
                     claim: ClaimState::Pending,
                     limit,
-                    grant: Box::new(Grant {
+                    grant: Grant {
                         plan,
                         fingerprint,
                         slot: Some(held.slot),
                         _scope: held.scope,
-                    }),
+                    },
                 }),
             },
         );
@@ -424,9 +417,7 @@ impl Broker {
                     // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
                     entry.deadline = entry.deadline.min(Instant::now() + DRAIN);
-                    if let Some(grant) = state.grant.downcast_mut::<Grant>() {
-                        grant.slot = None;
-                    }
+                    state.grant.slot = None;
                 }
                 ClaimState::Draining => {}
             },

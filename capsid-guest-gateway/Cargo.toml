@@ -38,13 +38,9 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",
     "net",
-    "fs",
     "io-util",
     "sync",
     "time",
-    "signal",
-    "process",
-    "io-std",
 ] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 

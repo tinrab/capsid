@@ -1,22 +1,15 @@
-use std::{
-    collections::BTreeMap,
-    fs::Permissions,
-    os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
-    path::{Path, PathBuf},
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
-use capsid_attachment::workspace::{GLOBAL_LIMIT, Source};
+use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::{diagnostic, net};
+use capsid_host::{NOBODY, diagnostic, net, with_deadline};
 use capsid_model::{
     AttemptId, Instance, ProcessIdentity, RuntimeMode, api::route, cluster::WorkerSession,
 };
 use capsid_protocol::{
-    ErrorReport,
+    ErrorReport, VERSION,
+    ports::WORKSPACE_CLIENT,
     workspace::{self, ClientRequest, DataResponse},
 };
 use capsid_worker::InstanceFeed;
@@ -24,13 +17,17 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
-    task::JoinSet,
+    task::{self, JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
+
+use crate::{data, storage};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
 const MAX_LISTENERS: usize = 128;
+
+const MAX_SOURCE_FRAME_BYTES: usize = 4096;
 
 pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
@@ -47,12 +44,12 @@ pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
-    task: tokio::task::JoinHandle<()>,
+    task: JoinHandle<()>,
 }
 
 struct Listener {
     stop: CancellationToken,
-    task: tokio::task::JoinHandle<()>,
+    task: JoinHandle<()>,
 }
 
 impl Drop for Listener {
@@ -67,13 +64,13 @@ impl Service {
         let (instances, updates) = watch::channel(Vec::<Instance>::new());
         let (session, current) = watch::channel(None);
         let stop = CancellationToken::new();
-        let task = tokio::spawn(
+        let task = task::spawn(
             Watch {
                 root,
                 mode,
                 endpoint,
                 session: current,
-                permits: Arc::new(Semaphore::new(GLOBAL_LIMIT)),
+                permits: Arc::new(Semaphore::new(MAX_DATA_STREAMS)),
                 stop: stop.clone(),
             }
             .run(updates),
@@ -150,20 +147,18 @@ impl Watch {
     async fn listen(&self, instance: Instance) -> Option<Listener> {
         let directory = self.root.clone();
         let value = instance.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            super::storage::execution_endpoint(&directory, &value)
-        })
-        .await;
+        let result =
+            task::spawn_blocking(move || storage::execution_endpoint(&directory, &value)).await;
         let Ok(Ok((channel, process))) = result else {
             return None;
         };
-        let path = channel.listener(capsid_protocol::ports::WORKSPACE_CLIENT);
+        let path = channel.listener(WORKSPACE_CLIENT);
         let uid = if self.mode == RuntimeMode::Jailed {
-            capsid_host::NOBODY
+            NOBODY
         } else {
             rustix::process::geteuid().as_raw()
         };
-        let listener = match bind(&path, uid) {
+        let listener = match net::bind_socket_for(&path, uid) {
             Ok(listener) => listener,
             Err(error) => {
                 diagnostic::error!("workspace gateway {}: {}", instance.attempt, error.report());
@@ -179,7 +174,7 @@ impl Watch {
             process,
             uid,
         };
-        let task = tokio::spawn(accept(
+        let task = task::spawn(accept(
             listener,
             path,
             context,
@@ -226,27 +221,7 @@ async fn accept(
 
     connections.abort_all();
     while connections.join_next().await.is_some() {}
-    let _ = std::fs::remove_file(path);
-}
-
-fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
-    if path.try_exists()? {
-        let metadata = std::fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::denied(
-                "workspace gateway path is not an owned socket",
-            ));
-        }
-
-        std::fs::remove_file(path)?;
-    }
-
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
-    if uid != rustix::process::geteuid().as_raw() {
-        std::os::unix::fs::chown(path, Some(uid), Some(uid))?;
-    }
-    Ok(listener)
+    let _ = fs::remove_file(path);
 }
 
 #[derive(Clone)]
@@ -268,16 +243,16 @@ async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
         return Err(Error::denied("workspace source is not the owned VMM"));
     }
 
-    let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
+    let opened = with_deadline(OPEN_TIMEOUT, "workspace source admission", async {
         let count = guest.read_u32().await? as usize;
-        if count == 0 || count > 4096 {
+        if count == 0 || count > MAX_SOURCE_FRAME_BYTES {
             return Err(Error::invalid("invalid workspace source frame"));
         }
 
         let mut bytes = vec![0; count];
         guest.read_exact(&mut bytes).await?;
         let request: ClientRequest = serde_json::from_slice(&bytes)?;
-        if request.version != capsid_protocol::VERSION {
+        if request.version != VERSION {
             return Err(Error::unsupported("unsupported workspace source protocol"));
         }
 
@@ -287,16 +262,14 @@ async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
             attachment: request.attachment,
             grant: request.grant,
         };
-        let (socket, process) =
-            super::storage::execution_endpoint(&context.root, &context.instance)?;
-        let _ = socket;
+        let (_, process) = storage::execution_endpoint(&context.root, &context.instance)?;
         if process != context.process {
             return Err(Error::denied("workspace source VM changed"));
         }
 
         let stream = match &context.endpoint {
             Endpoint::Local(path) => {
-                super::data::http_open(
+                data::http_open(
                     UnixStream::connect(path).await?,
                     route::WORKSPACE_DATA,
                     &source,
@@ -319,8 +292,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
         guest.write_all(&response).await?;
         Ok::<_, Error>(stream)
     })
-    .await
-    .map_err(|_| Error::timed_out("workspace source admission timed out"))??;
+    .await??;
     let mut backend = opened;
     Ok(net::relay_until_eof(&mut guest, &mut backend).await?)
 }

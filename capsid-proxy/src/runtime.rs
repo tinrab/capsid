@@ -3,14 +3,14 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::D
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::private_read;
+use capsid_identity::{Membership, private_read};
 use capsid_membership::{
     self as membership, Renewer,
     p2p::{Network, PeerTraffic},
 };
 use capsid_model::{
-    AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
-    cluster::Role, time::BootId, versions,
+    AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId, cluster::Role,
+    time::BootId, versions,
 };
 use capsid_protocol::reason;
 use capsid_publication::{
@@ -20,12 +20,11 @@ use capsid_publication::{
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
-use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
-use crate::ingress::{self, Remote};
-
-const STATUS: &str = "proxy-status.json";
-
-const ROUTE: &str = "proxy-route.json";
+use crate::{
+    agent::{self, Agent},
+    ingress::{self, Remote},
+    routes::{Close, Observation, Released, RoutePoll, Snapshot},
+};
 
 const MAX_SERVICE_BYTES: usize = 128;
 
@@ -65,14 +64,12 @@ pub struct ProxyStatus {
 
 pub fn status(root: &Path) -> Result<ProxyStatus> {
     let member = membership::load_membership(root, Role::Proxy)?;
-    let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
+    let mut status: ProxyStatus = private_read(&root.proxy_status())?;
     if status.node != member.certificate.member.node {
         return Err(Error::internal("proxy status belongs to another node"));
     }
 
-    if status.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&status.process)?
-    {
+    if !agent::running(&status.host_boot_id, &status.process)? {
         status.bound = false;
         status.connected = false;
         status.error = Some("proxy process is not running".into());
@@ -83,12 +80,11 @@ pub fn status(root: &Path) -> Result<ProxyStatus> {
 pub async fn release(root: &Path) -> Result<()> {
     let _lock = membership::lock(root)?;
     let member = membership::load_membership(root, Role::Proxy)?;
-    let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
+    let mut status: ProxyStatus = private_read(&root.proxy_status())?;
     if status.node != member.certificate.member.node
-        || status.host_boot_id == capsid_host::boot_id()?
-            && capsid_host::process_is_live(&status.process)?
+        || agent::running(&status.host_boot_id, &status.process)?
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "stop this proxy process before confirming listener release",
         ));
     }
@@ -112,12 +108,12 @@ pub async fn release(root: &Path) -> Result<()> {
     status.connected = false;
     status.connections.clear();
     status.error = None;
-    Ok(capsid_host::atomic_json(&root.join(STATUS), &status)?)
+    Ok(capsid_host::atomic_json(&root.proxy_status(), &status)?)
 }
 
 fn validate(
     snapshot: &Snapshot,
-    member: &capsid_identity::Membership,
+    member: &Membership,
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
 ) -> Result<()> {
@@ -167,7 +163,7 @@ pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> R
     }
 
     let _lock = membership::lock_node(root)?;
-    if root.join("relay-definition.json").try_exists()? {
+    if root.relay_definition().try_exists()? {
         return Err(Error::conflict(
             "attachment relay state cannot become a service proxy; enroll a separate identity",
         ));
@@ -189,7 +185,7 @@ pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> R
 
 impl Definition {
     fn retain(&self, root: &Path) -> Result<()> {
-        let file = root.join("proxy-definition.json");
+        let file = root.proxy_definition();
         match private_read::<Definition>(&file).ignore_not_found()? {
             Some(old) if old.service != self.service || old.ports != self.ports => {
                 Err(Error::conflict(
@@ -226,14 +222,19 @@ enum Next {
 
 impl<'a> ServiceProxy<'a> {
     fn start(root: &'a Path, definition: Definition) -> Result<Self> {
-        let renewer = Renewer::load(root, Role::Proxy)?;
+        let Agent {
+            renewer,
+            journal,
+            tag,
+            controller_epoch,
+            host_boot_id,
+            process,
+        } = Agent::begin(root)?;
         let member = renewer.membership();
-        let mut journal = WorkerJournal::open(&root.worker_db())?;
-        let started = journal.begin_proxy()?;
-        let previous: Option<Snapshot> = private_read(&root.join(ROUTE)).ignore_not_found()?;
+        let previous: Option<Snapshot> = private_read(&root.proxy_route()).ignore_not_found()?;
         if let Some(cached) = &previous {
             validate(cached, member, None, &definition.ports)?;
-            if cached.epoch.get() > started.controller_epoch {
+            if cached.epoch.get() > controller_epoch {
                 return Err(Error::conflict(
                     "proxy cache is newer than its accepted controller history",
                 ));
@@ -242,11 +243,11 @@ impl<'a> ServiceProxy<'a> {
 
         let status = ProxyStatus {
             node: member.certificate.member.node,
-            agent: started.tag,
-            host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            agent: tag,
+            host_boot_id,
+            process,
             workload: None,
-            controller_epoch: started.controller_epoch,
+            controller_epoch,
             generation: None,
             bound: false,
             connected: false,
@@ -258,8 +259,8 @@ impl<'a> ServiceProxy<'a> {
             definition,
             renewer,
             journal,
-            agent: started.tag,
-            epoch: started.controller_epoch,
+            agent: tag,
+            epoch: controller_epoch,
             sequence: NonZeroU64::MIN,
             pending: None,
             observation: Observation::Pending,
@@ -300,14 +301,7 @@ impl<'a> ServiceProxy<'a> {
                     return Ok(Next::Stop);
                 }
             }
-            Err(error)
-                if matches!(
-                    error.category(),
-                    Category::PermissionDenied | Category::InvalidInput | Category::Conflict
-                ) =>
-            {
-                return Err(error);
-            }
+            Err(error) if agent::fatal(&error) => return Err(error),
             Err(error) => {
                 self.status.connected = false;
                 self.status.error = Some(reason::of(&error));
@@ -385,7 +379,7 @@ impl<'a> ServiceProxy<'a> {
             .checked_add(1)
             .ok_or_else(|| Error::internal("proxy sequence exhausted"))?;
         self.pending = None;
-        capsid_host::atomic_json(&self.root.join(ROUTE), &snapshot)?;
+        capsid_host::atomic_json(&self.root.proxy_route(), &snapshot)?;
         if !snapshot.controllers.is_empty() {
             membership::save_controllers(self.root, &snapshot.controllers)?;
         }
@@ -452,7 +446,7 @@ impl<'a> ServiceProxy<'a> {
 
     fn save(&self) -> Result<()> {
         Ok(capsid_host::atomic_json(
-            &self.root.join(STATUS),
+            &self.root.proxy_status(),
             &self.status,
         )?)
     }

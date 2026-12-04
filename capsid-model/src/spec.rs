@@ -7,7 +7,7 @@ use std::{
 
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
-    validate_process_input,
+    image::ImageDefaults, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
@@ -333,6 +333,68 @@ impl RunSpec {
         self.launch.restart.validate(self.auto_remove)?;
         self.launch.validate()
     }
+
+    // The image's defaults apply where the run leaves a setting out.
+    pub fn resolve(
+        &self,
+        prepared: &ContentDigest,
+        defaults: &ImageDefaults,
+    ) -> Result<InstanceSpec> {
+        let launch = &self.launch;
+        let mut process = process_defaults(defaults)?;
+        process.readiness = launch.readiness.clone();
+        if let Some(value) = &launch.user {
+            process.user.clone_from(value);
+        }
+
+        if let Some(value) = &launch.working_directory {
+            process.working_directory.clone_from(value);
+        }
+
+        if let Some(signal) = launch.stop_signal {
+            process.stop_signal = signal;
+        }
+
+        process.validate()?;
+        validate_secret_bindings(&launch.secret_environment, &launch.environment)?;
+        let mut environment = defaults.environment.clone();
+        environment.retain(|name, _| !launch.secret_environment.contains_key(name));
+        environment.extend(launch.environment.clone());
+        Ok(InstanceSpec {
+            name: self.name.clone(),
+            image: prepared.clone(),
+            argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
+            environment,
+            secret_environment: launch.secret_environment.clone(),
+            process,
+            restart: launch.restart,
+            lifetime_ms: launch.lifetime_ms,
+            auto_remove: self.auto_remove,
+            workspaces: Vec::new(),
+            mounts: Vec::new(),
+            bundles: launch.bundles.clone(),
+            template: None,
+            published_ports: launch.published_ports.clone(),
+            private_network: launch.private_network.clone(),
+            egress: launch.egress,
+            ledgers: launch.ledgers.clone(),
+            children: launch.children.clone(),
+            resources: launch.resources.clone(),
+            runtime: launch.runtime,
+            isolation: launch.isolation,
+        })
+    }
+}
+
+pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
+    let settings = ProcessSettings {
+        user: defaults.user.clone(),
+        working_directory: defaults.working_directory.clone(),
+        stop_signal: defaults.stop_signal.parse()?,
+        readiness: None,
+    };
+    settings.validate()?;
+    Ok(settings)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

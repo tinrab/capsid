@@ -6,21 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_controller::Context;
 use capsid_database::StoreError;
+use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_model::{
-    DesiredState, ObservedState, ObserverId,
+    DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
     workload::{State, Workload},
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::ControllerStore;
-
-use capsid_controller::Context;
-use capsid_error::{Error, Result};
 use capsid_publication as publication;
+use capsid_store::ControllerStore;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -78,10 +77,9 @@ impl Controller {
         }
 
         self.last_poll = Some(context.now);
-        let (root, store, now) = (context.root, &mut *context.store, &context.boot);
-        store.reconcile_queue_retirements(now)?;
-        for control in store.list_autoscale_controls()? {
-            if let Err(error) = self.scale(root, store, control, now) {
+        context.store.reconcile_queue_retirements(&context.boot)?;
+        for control in context.store.list_autoscale_controls()? {
+            if let Err(error) = self.scale(context.store, context.root, control, &context.boot) {
                 diagnostic::error!("service autoscaling: {}", error.report());
             }
         }
@@ -90,23 +88,23 @@ impl Controller {
 
     fn scale(
         &self,
-        root: &Path,
         store: &mut ControllerStore,
+        root: &Path,
         mut control: Control,
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<()> {
         let workload = store.find_workload(control.workload)?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
-            control.observer_started = Some(now.clone());
+            control.observer_started = Some(boot.clone());
             control.window = None;
             control.demand = None;
             if control
                 .cooldown_until
                 .as_ref()
-                .is_some_and(|until| until.boot_id != now.boot_id)
+                .is_some_and(|until| until.boot_id != boot.boot_id)
             {
-                control.cooldown_until = Some(now.after(control.policy.cooldown_ms));
+                control.cooldown_until = Some(boot.after(control.policy.cooldown_ms));
             }
         }
 
@@ -123,13 +121,16 @@ impl Controller {
                     Error::internal("autoscale observation owner has no sample boundary")
                 })?
                 .clone();
-            let result = if matches!(control.policy.source, Source::Queue { .. }) {
-                queue::observe(store, &workload, &mut control, now)
-            } else if matches!(control.policy.source, Source::Http { .. }) {
-                http::observe(root, store, &workload, &mut control, floor.clone(), now)
-            } else {
-                connection_demand(root, store, &workload, &floor, now)
-                    .map(|sample| evaluate(&mut control, workload.desired_replicas, sample, now))
+            let result = match control.policy.source {
+                Source::Queue { .. } => queue::observe(store, &workload, &mut control, boot),
+                Source::Http { .. } => {
+                    http::observe(store, root, &workload, &mut control, floor, boot)
+                }
+                Source::Connections { .. } => {
+                    connection_demand(store, root, &workload, &floor, boot).map(|sample| {
+                        evaluate(&mut control, workload.desired_replicas, sample, boot)
+                    })
+                }
             };
             match result {
                 Ok(target) => target,
@@ -143,7 +144,7 @@ impl Controller {
                 }
             }
         };
-        store.observe_autoscale(workload.generation, control, target, now)?;
+        store.observe_autoscale(workload.generation, control, target, boot)?;
         Ok(())
     }
 }
@@ -155,11 +156,11 @@ impl Default for Controller {
 }
 
 fn connection_demand(
-    root: &Path,
     store: &ControllerStore,
+    root: &Path,
     workload: &Workload,
     floor: &BootTime,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<ConnectionDemand, Blocked> {
     let targets = ready_targets(store, workload)?;
     if targets.is_empty() {
@@ -168,7 +169,7 @@ fn connection_demand(
         ));
     }
 
-    let sample = publication::connection_sample(root, workload.id, floor, now)?;
+    let sample = publication::connection_sample(root, workload.id, floor, boot)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
@@ -241,8 +242,7 @@ fn ready_targets(
             }));
         }
 
-        if !matches!(instance.observed, ObservedState::Running { application_ready, .. } if application_ready || instance.spec.process.readiness.is_none())
-        {
+        if !instance.observed_ready() {
             return Err(waiting("waiting for replica readiness or capacity"));
         }
 
@@ -263,7 +263,7 @@ fn evaluate(
     control: &mut Control,
     replicas: u16,
     sample: ConnectionDemand,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Option<u16> {
     let changed_owner = control.demand.as_ref().is_none_or(|old| {
         let Demand::Connections(old) = old else {
@@ -299,7 +299,7 @@ fn evaluate(
         control.progress = Progress::Balanced;
         return None;
     };
-    step(control, replicas, direction, &sample.collected_at, now)
+    step(control, replicas, direction, &sample.collected_at, boot)
 }
 
 fn step(
@@ -307,12 +307,12 @@ fn step(
     replicas: u16,
     direction: Direction,
     collected_at: &BootTime,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Option<u16> {
     if control
         .cooldown_until
         .as_ref()
-        .is_some_and(|until| !until.reached_by(now))
+        .is_some_and(|until| !until.reached_by(boot))
     {
         control.window = None;
         control.progress = Progress::Cooldown;

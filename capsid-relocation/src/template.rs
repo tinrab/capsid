@@ -3,14 +3,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
 use capsid_model::{
     Category,
     template::{Manifest, State, Template},
 };
 use capsid_protocol::reason;
-
-use capsid_controller::Context;
-use capsid_error::{Error, Result};
 use capsid_template::files;
 
 const CAPTURE_INTERVAL: Duration = Duration::from_secs(1);
@@ -82,6 +81,8 @@ impl Controller {
 
         let mut next = current.clone();
         match outcome {
+            // The template stays Creating, so the next poll captures it again.
+            Err(error) if error.is_infrastructure() => return Err(error),
             Ok(manifest) => {
                 next.manifest = Some(manifest);
                 next.state = State::Ready;

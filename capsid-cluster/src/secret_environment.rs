@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_cluster_protocol::Route;
+use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, secret::LaunchEnvironment};
 use capsid_model::{
     AttemptId, Instance, InstanceId,
@@ -13,9 +15,6 @@ use capsid_model::{
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
-
-use capsid_cluster_protocol::Route;
-use capsid_error::{Error, Result};
 
 const RETRY_DELAY: Duration = Duration::from_millis(250);
 

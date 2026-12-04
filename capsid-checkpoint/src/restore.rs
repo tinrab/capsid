@@ -1,14 +1,13 @@
 use std::{
-    fs::{self, OpenOptions},
-    io,
-    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    fs, io,
+    os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
 
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
+use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
@@ -17,9 +16,16 @@ use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
 };
-use capsid_runtime::{firecracker, firecracker::VmState};
+use capsid_runtime::firecracker::{
+    self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY,
+    RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState,
+};
+use capsid_transfer::{MANIFEST, open_file};
 
-use super::{capture, directory, open_file, validate, verify_manifest};
+use crate::{
+    capture,
+    manifest::{validate, verify_manifest},
+};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -27,24 +33,25 @@ const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
     let vm = capsid_runtime::directory(root, &config.launch());
+    let stage = vm.join(CHECKPOINT_STAGE);
     // Snapshot clones link restore-memory and restore-machine too.
     let mut files = vec![
-        "checkpoint-stage/memory",
-        "checkpoint-stage/machine",
-        "restore-memory",
-        "restore-machine",
+        stage.join(SNAPSHOT_MEMORY),
+        stage.join(SNAPSHOT_MACHINE),
+        vm.join(RESTORE_MEMORY),
+        vm.join(RESTORE_MACHINE),
     ];
     if config.restore.is_some() {
-        files.extend(["restore-private", "private.ext4"]);
+        files.extend([vm.join(RESTORE_PRIVATE), vm.join(PRIVATE_DISK)]);
     }
 
-    for name in files {
-        fs::remove_file(vm.join(name)).ignore_not_found()?;
+    for path in files {
+        fs::remove_file(path).ignore_not_found()?;
     }
 
     if vm.try_exists()? {
-        if vm.join("checkpoint-stage").try_exists()? {
-            capsid_host::sync_directory(vm.join("checkpoint-stage"))?;
+        if stage.try_exists()? {
+            capsid_host::sync_directory(&stage)?;
         }
 
         capsid_host::sync_directory(vm)?;
@@ -58,8 +65,8 @@ pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> 
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
-    let directory = directory(root, restore.checkpoint);
-    let manifest: Manifest = capsid_host::read_json(&directory.join("manifest.json"))?;
+    let directory = root.checkpoint(restore.checkpoint);
+    let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
     // A fork runs the captured spec under its own name.
     let mut spec = manifest.spec.clone();
     spec.name = config.spec.name.clone();
@@ -77,22 +84,14 @@ pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> 
 
     verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
     for (source, name, expected) in [
-        (directory.join("memory"), "restore-memory", &manifest.memory),
-        (
-            directory.join("machine"),
-            "restore-machine",
-            &manifest.machine_state,
-        ),
-        (
-            directory.join("private.ext4"),
-            "restore-private",
-            &manifest.private_disk,
-        ),
+        (SNAPSHOT_MEMORY, RESTORE_MEMORY, &manifest.memory),
+        (SNAPSHOT_MACHINE, RESTORE_MACHINE, &manifest.machine_state),
+        (PRIVATE_DISK, RESTORE_PRIVATE, &manifest.private_disk),
     ] {
-        copy(&source, &vm.join(name), expected)?;
+        copy(&directory.join(source), &vm.join(name), expected)?;
     }
 
-    for name in ["restore-memory", "restore-machine"] {
+    for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
         let file = open_file(&vm.join(name))?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&file)?;
@@ -102,12 +101,14 @@ pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> 
     }
 
     if config.mode == RuntimeMode::Jailed {
-        let file = open_file(&vm.join("restore-private"))?;
+        let file = open_file(&vm.join(RESTORE_PRIVATE))?;
         capsid_host::fchown_nobody(&file)?;
     }
 
-    let private = root.join("instances").join(config.instance.to_string());
-    capsid_host::rename_durable(&vm.join("restore-private"), &private.join("private.ext4"))?;
+    capsid_host::rename_durable(
+        &vm.join(RESTORE_PRIVATE),
+        &root.instance(config.instance).private_disk(),
+    )?;
     Ok(())
 }
 
@@ -119,11 +120,7 @@ fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
         return Err(Error::invalid("checkpoint file changed during restore"));
     }
 
-    let target = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(target)?;
+    let target = capsid_host::create_private(target)?;
     capsid_host::clone_file(&source, &target)?;
     Ok(target.sync_all()?)
 }
@@ -152,7 +149,7 @@ pub fn resume(
     fork: bool,
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
-    let api = vm.join("api.sock");
+    let api = vm.join(API_SOCKET);
     capsid_host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
         Ok::<_, io::Error>(api.try_exists()?.then_some(()))
     })?
@@ -167,9 +164,9 @@ pub fn resume(
     };
     firecracker::load_snapshot(
         &api,
-        &file("restore-machine"),
-        &file("restore-memory"),
-        &file("vsock.sock"),
+        &file(RESTORE_MACHINE),
+        &file(RESTORE_MEMORY),
+        &file(VSOCK_SOCKET),
     )?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.

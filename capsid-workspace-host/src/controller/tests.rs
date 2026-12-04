@@ -8,11 +8,12 @@ use capsid_model::{
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
 use capsid_runtime::Channel;
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::{
+    NewInstance,
+    testing::{Result, valid_name},
+};
 
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;

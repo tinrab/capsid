@@ -206,11 +206,12 @@ impl AsyncWrite for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DEFAULT_SOCKET;
 
     fn endpoint(destination: &str) -> Endpoint {
         Endpoint {
             destination: destination.into(),
-            socket: "/run/capsid/api.sock".into(),
+            socket: DEFAULT_SOCKET.into(),
             remote_capsid: "capsid".into(),
             config: None,
         }

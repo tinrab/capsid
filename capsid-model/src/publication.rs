@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -92,6 +93,40 @@ impl Http {
     }
 }
 
+named_enum! {
+    // Why an HTTP publisher refused or lost a request, as counted in its inspection.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Failure {
+        ConnectionLimit = "connection_limit",
+        ConnectionClosed = "connection_closed",
+        ConnectionDeadline = "connection_deadline",
+        HttpVersion = "http_version",
+        HttpUpgrade = "http_upgrade",
+        OriginFormRequired = "origin_form_required",
+        BodyLimit = "body_limit",
+        Admission = "admission",
+        RequestBody = "request_body",
+        BodyTimeout = "body_timeout",
+        ServiceUnavailable = "service_unavailable",
+        ActivationTimeout = "activation_timeout",
+        RequestTrailers = "request_trailers",
+        UpstreamFailed = "upstream_failed",
+        UpstreamTimeout = "upstream_timeout",
+        GuestHandshake = "guest_handshake",
+        HttpHandshake = "http_handshake",
+        InvalidHeaders = "invalid_headers",
+        UpstreamDriver = "upstream_driver",
+        UpstreamCanceled = "upstream_canceled",
+        UpstreamIncomplete = "upstream_incomplete",
+        UpstreamParse = "upstream_parse",
+        UpstreamRequest = "upstream_request",
+        UpstreamClosed = "upstream_closed",
+        UpstreamHeaders = "upstream_headers",
+        UpstreamBody = "upstream_body",
+        ResponseTimeout = "response_timeout",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpInspection {
     pub limits: Http,
@@ -104,7 +139,7 @@ pub struct HttpInspection {
 
     pub active: BTreeMap<AttemptId, u32>,
 
-    pub failures: BTreeMap<String, u64>,
+    pub failures: BTreeMap<Failure, u64>,
 
     pub last_error: Option<String>,
 }
@@ -162,5 +197,58 @@ impl Route {
     pub fn follows(&self, previous: Option<&Self>) -> bool {
         self.version == versions::STATE_RECORD
             && previous.is_none_or(|old| self.generation > old.generation || self == old)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> PublicationTarget {
+        PublicationTarget {
+            revision: RevisionId::new(),
+            instance: InstanceId::new(),
+            attempt: AttemptId::new(),
+        }
+    }
+
+    #[test]
+    fn test_route_generations_reject_backwards_and_same_generation_target_changes() {
+        let current = Route {
+            version: versions::STATE_RECORD,
+            generation: 4,
+            targets: vec![target()],
+        };
+        assert!(current.follows(Some(&current)));
+        assert!(
+            !Route {
+                generation: 3,
+                ..current.clone()
+            }
+            .follows(Some(&current))
+        );
+        assert!(
+            !Route {
+                targets: Vec::new(),
+                ..current.clone()
+            }
+            .follows(Some(&current))
+        );
+        assert!(
+            Route {
+                generation: 5,
+                targets: Vec::new(),
+                ..current.clone()
+            }
+            .follows(Some(&current))
+        );
+        assert!(
+            !Route {
+                version: versions::STATE_RECORD + 1,
+                generation: 5,
+                ..current.clone()
+            }
+            .follows(Some(&current))
+        );
     }
 }

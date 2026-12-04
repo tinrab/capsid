@@ -15,7 +15,7 @@ use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, PublishedPort, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
-    management::{self as remote, Desired},
+    management as remote,
     run::{RunIntent, RunResponse},
 };
 use capsid_placement::node::Capability;
@@ -326,10 +326,7 @@ impl Request for ManagementAccepted {
 
     fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<bool> {
         let lease = store.find_management_lease(self.attempt)?;
-        if lease.intent.desired != Desired::Open
-            || lease.state.terminated()
-            || wall >= lease.intent.expires_at
-        {
+        if !lease.intent.open_at(wall) || lease.state.terminated() {
             return Err(Error::conflict(
                 "management request closed before copy; retry the original copy identity to inspect its outcome",
             ));
@@ -441,22 +438,13 @@ fn tcp_attach(
     })
 }
 
-fn run(
-    Context {
-        root,
-        worker,
-        store,
-        images,
-        secret_key,
-        ..
-    }: Context<'_>,
-    request: RunRequest,
-) -> Result<RunResponse> {
+fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
+    let (root, store) = (context.root, &*context.store);
     if store.get_creation(request.request_id)?.is_none()
         && store.get_run_intent(request.request_id)?.is_none()
     {
         store.check_secret_bindings(
-            secret_key,
+            context.secret_key,
             &request.run.launch.secret_environment,
             &request.run.launch.environment,
         )?;
@@ -485,10 +473,7 @@ fn run(
         require_unpublished(&request.run.launch.published_ports)?;
     }
     runs::start(
-        root,
-        worker,
-        store,
-        images,
+        &mut context,
         request.request_id,
         request.run,
         request.worker,
@@ -839,7 +824,7 @@ fn local_copy_target(
         let attempt = management.start(instance, id, worker, &store.list_instances()?)?;
         return Ok(CopyTarget::Managed {
             attempt,
-            staging: root.join("management").join(attempt.to_string()),
+            staging: root.management_attempt(attempt),
         });
     }
 

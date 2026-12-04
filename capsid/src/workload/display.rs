@@ -35,7 +35,7 @@ pub(crate) fn workloads(
         writeln!(
             out,
             "{}{}\t{}\t{}\t{}",
-            ProjectNames::capsid(projects, workload.project),
+            ProjectNames::cell(projects, workload.project),
             workload.name,
             workload.id,
             workload.revision,
@@ -109,14 +109,10 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
 
     if let Some(autoscale) = &inspection.autoscale {
         if let Some(lifecycle) = &autoscale.http_lifecycle {
-            writeln!(out, "http_lifecycle\t{}", serde_json::to_string(lifecycle)?)?;
+            writeln!(out, "http_lifecycle\t{lifecycle}")?;
         }
 
-        writeln!(
-            out,
-            "autoscale\t{}",
-            serde_json::to_string(&autoscale.control.progress)?
-        )?;
+        writeln!(out, "autoscale\t{}", autoscale.control.progress)?;
     }
 
     for entry in &inspection.replicas {

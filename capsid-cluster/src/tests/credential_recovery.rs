@@ -5,7 +5,10 @@ use std::{
 };
 
 use capsid_authority::Authority;
+use capsid_cluster_protocol::Enrollment;
+use capsid_cluster_registry::Registry;
 use capsid_host::StateLayout;
+use capsid_host::testing::free_address;
 use capsid_identity::{
     CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
 };
@@ -13,17 +16,12 @@ use capsid_membership::{
     credential_recovery::{Pending, *},
     lock,
 };
+use capsid_membership::{load_membership, verify};
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis};
+use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
-use crate::Service;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_protocol::{Enrollment, digest};
-use capsid_cluster_registry::Registry;
-use capsid_host::testing::free_address;
-use capsid_membership::{load_membership, verify};
+use crate::{Service, testing::Result};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_as(age, Role::Worker).await
@@ -62,7 +60,11 @@ async fn fixture_transport(
         .await?;
     let identity = Identity::load(root.path())?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
-    journal.join_cluster(info.id, &digest(info.ca_certificate.as_bytes()), role)?;
+    journal.join_cluster(
+        info.id,
+        &ContentDigest::of(info.ca_certificate.as_bytes()),
+        role,
+    )?;
     let node = journal.node_id()?;
     drop(journal);
     let key = SigningRequest::generate()?;
@@ -81,7 +83,7 @@ async fn fixture_transport(
     )?;
     if peer {
         let peer = capsid_p2p::Identity::load(&worker.peer())?;
-        let request = capsid_membership::peers::BindRequest::sign(
+        let request = capsid_cluster_protocol::BindRequest::sign(
             &peer,
             &certificate.member,
             RequestId::new(),

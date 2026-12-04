@@ -1,12 +1,12 @@
 use std::{
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
+use capsid_error::{Error, Result};
+use capsid_host::lock;
 use capsid_model::{NodeId, access::Principal};
 use capsid_p2p::PeerId;
-
-use capsid_error::{Error, Result};
 
 // Longer than a delegation's grant, so a client that received one in time can
 // still open its stream.
@@ -45,7 +45,7 @@ impl Delegations {
         peer: PeerId,
         now: Instant,
     ) -> Result<()> {
-        let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut issued = lock(&self.issued);
         issued.retain(|entry| now.saturating_duration_since(entry.at) < LIFETIME);
         if issued.len() >= MAX_DELEGATIONS {
             return Err(Error::busy("too many open delegations; retry later"));
@@ -67,7 +67,7 @@ impl Delegations {
         peer: PeerId,
         now: Instant,
     ) -> Result<()> {
-        let issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
+        let issued = lock(&self.issued);
         if issued.iter().any(|entry| {
             entry.principal == *principal
                 && entry.proxy == proxy

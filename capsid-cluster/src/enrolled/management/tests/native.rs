@@ -8,6 +8,7 @@ use std::{
 };
 
 use capsid_artifact::image::PreparedImage;
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_database::StoreError;
 use capsid_error::{self as error, Error};
@@ -25,18 +26,13 @@ use capsid_placement::node::Capability;
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{Channel, Drivers, Firecracker};
 use capsid_store::{ControllerStore, NewInstance};
+use capsid_worker::WorkerConfig;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
     image, management, protocol,
 };
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_worker::WorkerConfig;
-
-use crate::enrolled::Enrolled;
+use crate::{enrolled::Enrolled, testing::Result};
 
 struct Owned {
     root: PathBuf,
@@ -385,7 +381,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let mut journal = WorkerJournal::open(&worker_root.worker_db())?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
+    journal.join_cluster(cluster, &ContentDigest::of(b"c"), Role::Worker)?;
     let agent = journal.begin_agent()?.tag;
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let spec: InstanceSpec = serde_json::from_value(

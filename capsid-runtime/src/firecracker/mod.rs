@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
 
+// The Firecracker release that prepared images and `capsid doctor` expect.
+pub const VERSION: &str = "1.17.0";
+
 // File names inside a VM root, which a jailed VMM sees at its chroot root.
 pub const KERNEL: &str = "vmlinux";
 
@@ -32,7 +35,23 @@ pub const API_SOCKET: &str = "api.sock";
 
 pub const VSOCK_SOCKET: &str = "vsock.sock";
 
-const JAIL_ROOT: &str = "root";
+// The directory a capture writes its snapshot into, and the snapshot copies
+// a restore loads from.
+pub const CHECKPOINT_STAGE: &str = "checkpoint-stage";
+
+pub const RESTORE_MEMORY: &str = "restore-memory";
+
+pub const RESTORE_MACHINE: &str = "restore-machine";
+
+pub const RESTORE_PRIVATE: &str = "restore-private";
+
+// The guest memory and machine state files of a Firecracker snapshot, in a
+// stage, a checkpoint, a template, or a boot snapshot.
+pub const SNAPSHOT_MEMORY: &str = "memory";
+
+pub const SNAPSHOT_MACHINE: &str = "machine";
+
+pub const JAIL_ROOT: &str = "root";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

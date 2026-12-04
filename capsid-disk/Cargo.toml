@@ -17,10 +17,10 @@ capsid-attempt.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+capsid-model.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
-uuid = { workspace = true, features = ["v4", "serde"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

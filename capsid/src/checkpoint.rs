@@ -167,7 +167,7 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
                 .await?;
             // A fork on another worker waits while the checkpoint travels
             // there through the controllers.
-            instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT)
+            instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, json)
                 .await?;
             output::show(json, &creation, |out| {
                 writeln!(out, "{}", creation.instance.spec.name)

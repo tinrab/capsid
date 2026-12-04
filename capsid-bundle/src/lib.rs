@@ -1,17 +1,23 @@
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, SeekFrom},
     net::Shutdown,
-    path::{Path, PathBuf},
+    path::Path,
     thread,
     time::{Duration, SystemTime},
 };
 
+use capsid_error::{Error, Result};
 use capsid_file::Snapshot;
-use capsid_host::StateLayout;
+use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
-    AttemptId, RequestId,
+    AttemptId, MIB, RequestId,
     bundle::{Bundle, MAX_BYTES, MAX_ENTRIES, Mount},
 };
 use capsid_protocol::{
@@ -20,14 +26,14 @@ use capsid_protocol::{
     ports, read_frame, write_frame,
 };
 use capsid_runtime::Channel;
-use capsid_store::ControllerStore;
-
-use capsid_error::{Error, Result};
 
 // A pushed bundle is unreferenced until the run that names it is created.
 pub const SWEEP_GRACE: Duration = Duration::from_secs(600);
 
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+// The stored stream frames every entry, so it is longer than the content.
+pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
 
 pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
     let directory = root.bundles();
@@ -40,9 +46,10 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
         }
 
         if snapshot.size_bytes() > MAX_BYTES || snapshot.tree().entries.len() > MAX_ENTRIES {
-            return Err(Error::quota(
-                "a bundle holds at most 64 MiB in 4096 entries; put data in a volume",
-            ));
+            return Err(Error::quota(format!(
+                "a bundle holds at most {} MiB in {MAX_ENTRIES} entries; put data in a volume",
+                MAX_BYTES / MIB
+            )));
         }
 
         let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
@@ -60,9 +67,6 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
     describe(id, &path)
 }
 
-// The stored stream frames every entry, so it is longer than the content.
-pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
-
 pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
     let mut file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
     if offset > file.metadata()?.len() {
@@ -75,42 +79,11 @@ pub fn read_chunk(root: &Path, id: &ContentDigest, offset: u64, limit: usize) ->
     Ok(bytes)
 }
 
-pub fn controller_references(store: &ControllerStore) -> Result<BTreeSet<ContentDigest>> {
-    let mut referenced: BTreeSet<_> = store
-        .list_bundles()?
-        .into_iter()
-        .map(|bundle| bundle.id)
-        .collect();
-    for instance in store.list_instances()? {
-        referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
-    }
-
-    for run in store.list_pending_runs()? {
-        referenced.extend(run.run.launch.bundles.into_iter().map(|mount| mount.bundle));
-    }
-
-    for workload in store.list_workloads()? {
-        for revision in store.list_workload_revisions(workload.id)? {
-            referenced.extend(
-                revision
-                    .spec
-                    .launch
-                    .bundles
-                    .into_iter()
-                    .map(|mount| mount.bundle),
-            );
-        }
-    }
-    Ok(referenced)
-}
-
 // Removes stored bundles that nothing references and that are older than the
 // grace period, and returns how many it removed.
 pub fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
-    let entries = match fs::read_dir(root.bundles()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
+    let Some(entries) = fs::read_dir(root.bundles()).ignore_not_found()? else {
+        return Ok(0);
     };
     let cutoff = SystemTime::now()
         .checked_sub(SWEEP_GRACE)
@@ -129,20 +102,16 @@ pub fn sweep(root: &Path, referenced: &BTreeSet<ContentDigest>) -> Result<usize>
             continue;
         }
 
-        match fs::remove_file(entry.path()) {
-            Ok(()) => removed += 1,
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if fs::remove_file(entry.path()).ignore_not_found()?.is_some() {
+            removed += 1;
         }
     }
     Ok(removed)
 }
 
 pub fn remove(root: &Path, id: &ContentDigest) -> Result<()> {
-    match fs::remove_file(root.bundle(id)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    fs::remove_file(root.bundle(id)).ignore_not_found()?;
+    Ok(())
 }
 
 pub fn check(root: &Path, mounts: &[Mount]) -> Result<()> {
@@ -183,6 +152,7 @@ pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount
         let sending = scope.spawn(|| {
             let result = io::copy(&mut file, &mut sender);
             if result.is_err() {
+                // Unblocks the reply read below; the copy error is reported.
                 let _ = sender.shutdown(Shutdown::Both);
             }
             result
@@ -210,7 +180,7 @@ pub fn deliver(channel: &Channel, attempt: AttemptId, root: &Path, mount: &Mount
     Ok(())
 }
 
-fn describe(id: &ContentDigest, path: &PathBuf) -> Result<Bundle> {
+fn describe(id: &ContentDigest, path: &Path) -> Result<Bundle> {
     Ok(Bundle {
         id: id.clone(),
         size_bytes: fs::metadata(path)
@@ -243,6 +213,3 @@ fn refused(mount: &Mount, reply: Response) -> Error {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

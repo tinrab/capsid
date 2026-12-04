@@ -1,13 +1,12 @@
 use std::{num::NonZeroU16, os::unix::net::UnixStream, path::Path};
 
+use capsid_attempt::{Snapshot, SupervisorConfig};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
 use capsid_protocol::{forwarding, read_frame, write_frame};
 use capsid_runtime::Channel;
 use capsid_worker_journal::WorkerJournal;
-
-use capsid_attempt::{Snapshot, SupervisorConfig};
-use capsid_error::{Error, Result};
 
 // A guest port that a remote worker asked this worker to open.
 pub struct Backend {

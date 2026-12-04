@@ -1,3 +1,5 @@
+use capsid_controller::{Context, Request};
+use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId, TokenId,
     access::{Bearer, CreateTokenRequest, Created, Grant, Permission, Principal, Token},
@@ -7,9 +9,6 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
-
-use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
 
 // Who sent a request and the project it acts in; `project` is `None` when a
 // cluster admin selected every project.

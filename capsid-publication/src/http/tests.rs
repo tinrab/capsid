@@ -9,6 +9,7 @@ use std::{
 };
 
 use capsid_host::testing::free_address;
+use capsid_model::versions;
 use capsid_relay::StopFlag;
 use capsid_runtime::Channel;
 
@@ -87,13 +88,14 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::create(Backends::create(vec![Endpoint {
+    let routing = Routing::new(Backends::create(vec![Endpoint {
         upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -126,13 +128,14 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::create(Backends::create(vec![Endpoint {
+    let routing = Routing::new(Backends::create(vec![Endpoint {
         upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -226,6 +229,7 @@ fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() ->
         Routing::default(),
     )?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 4,
         accepting: true,
     });
@@ -248,13 +252,14 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::create(Backends::create(vec![Endpoint {
+    let routing = Routing::new(Backends::create(vec![Endpoint {
         upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing.clone())?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -307,7 +312,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         attempt: AttemptId::new(),
         ..first.clone()
     };
-    let routing = Routing::create(Backends::create(vec![first.clone()])?);
+    let routing = Routing::new(Backends::create(vec![first.clone()])?);
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
@@ -316,6 +321,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing.clone())?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -361,7 +367,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Routing::create(Backends::create(vec![Endpoint {
+    let routing = Routing::new(Backends::create(vec![Endpoint {
         upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
@@ -372,6 +378,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
     ports.policy(&Policy {
+        version: versions::STATE_RECORD,
         generation: 1,
         accepting: true,
     });
@@ -409,8 +416,8 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
             .snapshot()
             .failures
             .iter()
-            .any(|(category, count)| category.contains("deadline")
-                || category == "response_timeout" && *count > 0)
+            .any(|(failure, count)| failure.as_str().contains("deadline")
+                || *failure == Failure::ResponseTimeout && *count > 0)
     );
     backend
         .join()

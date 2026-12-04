@@ -7,10 +7,8 @@ use capsid_model::{
     time::BootId,
     versions,
 };
-use serde::{Deserialize, Serialize};
-
 use capsid_placement::node::{Capability, Report};
-use capsid_store::WorkerPresence;
+use serde::{Deserialize, Serialize};
 
 pub const LIVE_MS: u64 = 10_000;
 
@@ -18,8 +16,11 @@ pub const LIVE_MS: u64 = 10_000;
 #[serde(deny_unknown_fields)]
 pub struct Connect {
     pub protocol: u32,
+
     pub agent: AgentTag,
+
     pub boot_id: BootId,
+
     pub last_controller_epoch: u64,
 }
 
@@ -27,6 +28,7 @@ pub struct Connect {
 #[serde(deny_unknown_fields)]
 pub struct Connected {
     pub protocol: u32,
+
     pub session: WorkerSession,
 }
 
@@ -34,8 +36,11 @@ pub struct Connected {
 #[serde(deny_unknown_fields)]
 pub struct Heartbeat {
     pub protocol: u32,
+
     pub session: WorkerSession,
+
     pub sequence: NonZeroU64,
+
     pub report: Report,
 }
 
@@ -43,20 +48,25 @@ pub struct Heartbeat {
 #[serde(deny_unknown_fields)]
 pub struct Disconnect {
     pub protocol: u32,
+
     pub session: WorkerSession,
+
     pub sequence: NonZeroU64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
+    pub protocol: u32,
+
+    pub session: WorkerSession,
+
+    pub sequence: NonZeroU64,
+
     pub volumes: bool,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
-    pub protocol: u32,
-    pub session: WorkerSession,
-    pub sequence: NonZeroU64,
 }
 
 impl Ack {
@@ -67,11 +77,11 @@ impl Ack {
         controllers: Vec<Endpoint>,
     ) -> Self {
         Self {
-            volumes,
-            controllers,
             protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence,
+            volumes,
+            controllers,
         }
     }
 
@@ -128,13 +138,5 @@ impl Node {
                 .report
                 .as_ref()
                 .is_some_and(|report| required.iter().all(|capability| report.has(*capability)))
-    }
-
-    pub fn worker_presence(&self) -> Option<WorkerPresence> {
-        (self.role == Role::Worker).then(|| WorkerPresence {
-            node: self.id,
-            online: self.availability == Availability::Online,
-            reported: self.report.is_some(),
-        })
     }
 }

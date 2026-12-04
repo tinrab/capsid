@@ -1,4 +1,6 @@
-use capsid_cluster_protocol::digest;
+use std::fs::File;
+
+use capsid_protocol::ContentDigest;
 
 use super::*;
 
@@ -46,8 +48,8 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
     )?;
     assert_eq!(first.info.id, second.info.id);
     assert_eq!(
-        digest(first.ca_key.as_bytes()),
-        digest(second.ca_key.as_bytes())
+        ContentDigest::of(first.ca_key.as_bytes()),
+        ContentDigest::of(second.ca_key.as_bytes())
     );
     assert!(
         initialize(
@@ -102,8 +104,8 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
     )?;
     assert_eq!(resumed.info.id, initial.info.id);
     assert_eq!(
-        digest(resumed.ca_key.as_bytes()),
-        digest(initial.ca_key.as_bytes())
+        ContentDigest::of(resumed.ca_key.as_bytes()),
+        ContentDigest::of(initial.ca_key.as_bytes())
     );
     assert!(!root.path().cluster_bootstrap().exists());
     Registry::open(

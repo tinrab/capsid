@@ -1,17 +1,10 @@
 mod routes;
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::diagnostic;
+use capsid_host::{ServiceTask, diagnostic, net};
 use capsid_model::{
     AttemptId, Instance, ProcessIdentity, Runtime, RuntimeMode, api::route, cluster::WorkerSession,
     ledger::MAX_ENTRY_BYTES,
@@ -27,7 +20,6 @@ use hyper_util::{
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
-    task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -36,11 +28,10 @@ use crate::calls;
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
-pub const LEASE_HEADER: &str = "x-capsid-lease";
-
 const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
 
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
+
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,20 +55,7 @@ pub enum Endpoint {
 pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
-    stop: CancellationToken,
-    task: JoinHandle<()>,
-}
-
-struct Listener {
-    stop: CancellationToken,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.stop.cancel();
-        self.task.abort();
-    }
+    task: ServiceTask<Error>,
 }
 
 #[derive(Clone)]
@@ -95,10 +73,8 @@ impl Service {
     pub fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
         let (instances, mut updates) = watch::channel(Vec::<Instance>::new());
         let (session, current) = watch::channel(None);
-        let stop = CancellationToken::new();
-        let stopping = stop.clone();
-        let task = tokio::spawn(async move {
-            let mut listeners = BTreeMap::<AttemptId, Listener>::new();
+        let task = ServiceTask::<Error>::spawn("guest gateway", move |stopping| async move {
+            let mut listeners = BTreeMap::<AttemptId, ServiceTask<Error>>::new();
             let permits = Arc::new(Semaphore::new(GLOBAL_CONNECTIONS));
             loop {
                 tokio::select! {
@@ -131,7 +107,7 @@ impl Service {
                     } else {
                         rustix::process::geteuid().as_raw()
                     };
-                    let listener = match bind(&path, uid) {
+                    let listener = match net::bind_socket_for(&path, uid) {
                         Ok(listener) => listener,
                         Err(error) => {
                             diagnostic::error!(
@@ -142,7 +118,6 @@ impl Service {
                             continue;
                         }
                     };
-                    let token = stopping.child_token();
                     let attempt = instance.attempt;
                     let context = Arc::new(Context {
                         root: root.clone(),
@@ -155,21 +130,20 @@ impl Service {
                         instance,
                         process,
                     });
-                    let task = tokio::spawn(accept(
-                        listener,
-                        path,
-                        context,
-                        Arc::clone(&permits),
-                        token.clone(),
-                    ));
-                    listeners.insert(attempt, Listener { stop: token, task });
+                    let permits = Arc::clone(&permits);
+                    let task =
+                        ServiceTask::spawn("guest gateway listener", move |stop| async move {
+                            accept(listener, path, context, permits, stop).await;
+                            Ok(())
+                        });
+                    listeners.insert(attempt, task);
                 }
             }
+            Ok(())
         });
         Self {
             handle: InstanceFeed::new(instances),
             session,
-            stop,
             task,
         }
     }
@@ -182,35 +156,11 @@ impl Service {
         self.session.send_replace(session);
     }
 
-    pub async fn shutdown(mut self) {
-        self.stop.cancel();
-        let _ = (&mut self.task).await;
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.stop.cancel();
-        self.task.abort();
-    }
-}
-
-fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
-    if path.try_exists()? {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::internal("guest gateway path is not an owned socket"));
+    pub async fn shutdown(self) {
+        if let Err(error) = self.task.shutdown().await {
+            diagnostic::error!("guest gateway: {}", error.report());
         }
-
-        fs::remove_file(path)?;
     }
-
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    if uid != rustix::process::geteuid().as_raw() {
-        chown(path, Some(uid), Some(uid))?;
-    }
-    Ok(listener)
 }
 
 async fn accept(
@@ -220,30 +170,18 @@ async fn accept(
     permits: Arc<Semaphore>,
     stop: CancellationToken,
 ) {
-    let mut connections = JoinSet::new();
-    loop {
-        tokio::select! {
-            _ = stop.cancelled() => break,
-            result = listener.accept() => {
-                let Ok((stream, _)) = result else { break };
-                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                    diagnostic::warning!("guest gateway: connection limit reached");
-                    continue;
-                };
-                let context = Arc::clone(&context);
-                connections.spawn(async move {
-                    let _permit = permit;
-                    if let Err(error) = serve(context, stream).await {
-                        diagnostic::error!("guest gateway: {}", error.report());
-                    }
-                });
-            }
-            _ = connections.join_next(), if !connections.is_empty() => {}
-        }
+    let result = net::serve_with_permits(
+        listener,
+        permits,
+        stop,
+        "guest gateway connection failed",
+        || diagnostic::warning!("guest gateway: connection limit reached"),
+        move |stream| serve(Arc::clone(&context), stream),
+    )
+    .await;
+    if let Err(error) = result {
+        diagnostic::error!("guest gateway: {error}");
     }
-
-    connections.abort_all();
-    while connections.join_next().await.is_some() {}
     let _ = fs::remove_file(path);
 }
 

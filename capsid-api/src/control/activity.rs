@@ -54,6 +54,7 @@ impl Request for List {
 
 #[cfg(test)]
 mod tests {
+    use capsid_controller::{Core, execute};
     use capsid_model::{
         ProjectId, RequestId, TokenId,
         access::{Grant, Principal, Role},
@@ -63,11 +64,7 @@ mod tests {
     };
 
     use super::List;
-    use crate::tokens::Caller;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = Result<T, E>;
-
-    use capsid_controller::{Core, execute};
+    use crate::{testing::Result, tokens::Caller};
 
     fn entry(principal: &Principal, project: ProjectId) -> Entry {
         Entry {
@@ -90,7 +87,7 @@ mod tests {
         principal: &Principal,
         grant: Grant,
         selected: Option<ProjectId>,
-    ) -> TestResult<Caller> {
+    ) -> Result<Caller> {
         let project = match grant {
             Grant::Project { project, .. } => Some(core.store.get_project(project)?),
             Grant::Cluster => selected.map(|id| core.store.get_project(id)).transpose()?,
@@ -109,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn test_activity_shows_cluster_admins_everything_and_others_their_share() -> TestResult {
+    fn test_activity_shows_cluster_admins_everything_and_others_their_share() -> Result {
         let root = tempfile::tempdir()?;
         let mut core = capsid_controller::testing::core(&root.path().join("node"))?;
         let team = core

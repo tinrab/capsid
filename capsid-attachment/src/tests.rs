@@ -11,11 +11,11 @@ use capsid_store::{
     testing::{management::Fixture, reporting, small_spec, store},
 };
 
+use capsid_error as error;
+
 use super::*;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_error as error;
 
 fn target() -> Target {
     Target {
@@ -120,7 +120,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     let destination = target();
     let selected = session(destination.node);
     let mut tasks = Vec::new();
-    for _ in 0..workspace::NODE_LIMIT {
+    for _ in 0..MAX_DATA_STREAMS_PER_NODE {
         let owner = Arc::clone(&broker);
         let target = destination.clone();
         tasks.push(tokio::spawn(async move {
@@ -152,7 +152,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, destination.clone()).await);
     }
-    assert_eq!(broker.usage()?.workspace_data, workspace::NODE_LIMIT);
+    assert_eq!(broker.usage()?.workspace_data, MAX_DATA_STREAMS_PER_NODE);
     assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
     let control = broker.poll(
         selected,
@@ -309,17 +309,14 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
             .is_empty()
     );
     drop(channel);
-    assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
+    assert!(capsid_host::lock(&broker.entries).is_empty());
     assert!(claimed.cancel.is_cancelled());
     let expired = queued(&broker, target).await;
     let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
     )?;
-    broker
-        .entries
-        .lock()
-        .map_err(|_| "lock")?
+    capsid_host::lock(&broker.entries)
         .get_mut(&tickets[0].id)
         .ok_or("missing ticket")?
         .deadline = Instant::now();
@@ -380,7 +377,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     }
     other.abort();
     let _ = other.await;
-    assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
+    assert!(capsid_host::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     assert!(
         broker
@@ -523,7 +520,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .err()
         .ok_or("expected byte bound")?;
     assert_eq!(error.category(), Category::InvalidInput);
-    assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
+    assert!(capsid_host::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }
@@ -654,7 +651,7 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
             .await??
             .is_err()
     );
-    assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
+    assert!(capsid_host::lock(&broker.entries).is_empty());
     broker.shutdown().await;
     Ok(())
 }

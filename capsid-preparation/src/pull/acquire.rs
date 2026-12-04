@@ -1,20 +1,20 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::mpsc::{self, SyncSender},
 };
 
-use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind};
+use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind, dedup_objects};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
-use capsid_model::TransferId;
+use capsid_model::{MIB, TransferId};
 use capsid_protocol::ContentDigest;
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
-use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
+use crate::pull::{PLAN_LIMIT, Pinned, PullOperation, SOURCE_LIMIT, controller::Event};
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {
@@ -38,8 +38,7 @@ fn source_objects(image: &ResolvedImage) -> Result<Vec<ObjectSpec>> {
         objects.push(object(layer.digest.as_ref(), layer.size.get())?);
     }
 
-    objects.sort_by(|a, b| a.digest.hex().cmp(b.digest.hex()));
-    objects.dedup_by(|a, b| a.digest == b.digest);
+    dedup_objects(&mut objects)?;
     Ok(objects)
 }
 
@@ -90,7 +89,7 @@ fn pinned(
     root: &Path,
     cache: &ArtifactCache,
     job: &PullOperation,
-    selection: &Selection,
+    selection: &Pinned,
 ) -> Result<(ResolvedImage, Writer)> {
     let mut objects = selection.objects.clone();
     objects.push(selection.plan.clone());
@@ -107,7 +106,7 @@ fn pinned(
     if image.reference() != &job.request.reference
         || image.root().digest.as_ref() != selection.root.to_string()
         || image.manifest().digest.as_ref() != selection.manifest.to_string()
-        || serde_json::to_vec(&source_objects(&image)?)? != serde_json::to_vec(&selection.objects)?
+        || source_objects(&image)? != selection.objects
     {
         return Err(Error::internal(
             "pinned registry resolution identity mismatch",
@@ -122,11 +121,14 @@ async fn resolve(
     cache: &ArtifactCache,
     session: &mut RegistrySession,
     events: &SyncSender<Event>,
-) -> Result<(ResolvedImage, Selection, Writer)> {
+) -> Result<(ResolvedImage, Pinned, Writer)> {
     let image = session.resolve().await?;
     let bytes = serde_json::to_vec(&image)?;
     if bytes.len() as u64 > PLAN_LIMIT {
-        return Err(Error::internal("registry resolution exceeds 40 MiB"));
+        return Err(Error::internal(format!(
+            "registry resolution exceeds {} MiB",
+            PLAN_LIMIT / MIB
+        )));
     }
 
     let plan = ObjectSpec {
@@ -137,12 +139,8 @@ async fn resolve(
     let mut reserved = objects.clone();
     reserved.push(plan.clone());
     let writer = cache.reserve(TransferId::new(), reserved, None, WriterKind::Preparation)?;
-    let path = writer.staging()?.join(format!("{}.tmp", plan.digest.hex()));
-    let mut file = File::create(&path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    writer.publish(&plan, &path)?;
-    let selection = Selection {
+    writer.write(&plan, &bytes)?;
+    let selection = Pinned {
         plan,
         root: image.root().digest.to_string().parse()?,
         manifest: image.manifest().digest.to_string().parse()?,
@@ -169,22 +167,14 @@ async fn fetch(
             entry.descriptor.size.get(),
         )?;
         if !verified(&cas(root, &object), &object)? {
-            let path = writer
-                .staging()?
-                .join(format!("{}.tmp", object.digest.hex()));
-            let mut file = File::create(&path)?;
-            file.write_all(&entry.bytes)?;
-            file.sync_all()?;
-            writer.publish(&object, &path)?;
+            writer.write(&object, &entry.bytes)?;
         }
     }
 
     for layer in image.layers()? {
         let object = object(layer.digest.as_ref(), layer.size.get())?;
         if !verified(&cas(root, &object), &object)? {
-            let path = writer
-                .staging()?
-                .join(format!("{}.tmp", object.digest.hex()));
+            let path = writer.staging_file(&object)?;
             session.download(&layer, &path).await?;
             writer.publish(&object, &path)?;
         }
@@ -198,7 +188,7 @@ fn pack(
     root: &Path,
     cache: &ArtifactCache,
     image: &ResolvedImage,
-    selection: &Selection,
+    selection: &Pinned,
     writer: &Writer,
 ) -> Result<(ObjectSpec, Writer)> {
     let layout = writer.staging()?.join("layout");
@@ -224,9 +214,7 @@ fn pack(
         None,
         WriterKind::Preparation,
     )?;
-    let path = publication
-        .staging()?
-        .join(format!("{}.tmp", archive.digest.hex()));
+    let path = publication.staging_file(&archive)?;
     file.rewind()?;
     let mut output = File::create(&path)?;
     io::copy(&mut file, &mut output)?;

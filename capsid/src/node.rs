@@ -4,7 +4,10 @@ use capsid_cluster as cluster;
 use capsid_error::Result;
 use capsid_membership::peers;
 use capsid_model::{api::route, cluster::Role};
+use capsid_p2p::PeerId;
+use capsid_placement::node::Report;
 use clap::Subcommand;
+use serde::Serialize;
 
 use crate::{
     cli::{Scope, StateDirArgs},
@@ -47,7 +50,7 @@ pub(crate) enum HostCommand {
         peer_state_dir: PathBuf,
 
         #[arg(long)]
-        expected: capsid_p2p::PeerId,
+        expected: PeerId,
 
         #[arg(long, default_value = "worker")]
         role: Role,
@@ -93,6 +96,11 @@ pub(crate) enum HostCommand {
     Membership(membership::Command),
 }
 
+#[derive(Serialize)]
+struct Joined {
+    member: u64,
+}
+
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
@@ -110,7 +118,7 @@ pub(crate) async fn run(
     match command {
         Command::Inspect => {
             session::run(target, async |client| {
-                let node: capsid_placement::node::Report = client.get(route::NODE).await?;
+                let node: Report = client.get(route::NODE).await?;
                 output::describe(json, &node)?;
                 Ok(ExitCode::SUCCESS)
             })
@@ -164,7 +172,9 @@ async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
         } => {
             let member =
                 cluster::join_controller(&state_dir, &enrollment_file, address, api_listen).await?;
-            writeln!(output::stdout(), "joined as controller member {member}")?;
+            output::show(json, &Joined { member }, |out| {
+                writeln!(out, "joined as controller member {member}")
+            })?;
         }
         HostCommand::Membership(command) => {
             return membership::run(command, Role::Worker, json).await;

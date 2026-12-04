@@ -113,7 +113,7 @@ impl Worker {
 
         fault::point(&self.root, "history_collecting", attempt.id)?;
         disk::collect_attempt(&self.root, attempt.id)?;
-        for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
+        for parent in [self.root.attempts(), self.root.firecracker_jails()] {
             let path = parent.join(attempt.id.to_string());
             match fs::remove_dir_all(&path) {
                 Ok(()) => capsid_host::sync_directory(&parent)?,
@@ -142,13 +142,10 @@ mod tests {
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
     use capsid_runtime::{Drivers, Firecracker};
-    use capsid_store::NewInstance;
+    use capsid_store::{NewInstance, testing::Result};
     use capsid_worker_journal::HISTORY_CAPACITY;
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
     use crate::WorkerConfig;
 
     #[test]

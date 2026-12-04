@@ -1,6 +1,8 @@
 use std::path::Path;
 
+use capsid_controller::{Context, Request};
 use capsid_database::{Resource, StoreError};
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, JobRunId, RequestId, Valid,
     autoscale::{self, queue},
@@ -11,11 +13,8 @@ use capsid_model::{
         Workload,
     },
 };
-use capsid_store::ControllerStore;
-
-use capsid_controller::{Context, Request};
-use capsid_error::Result;
 use capsid_network as network;
+use capsid_store::ControllerStore;
 use capsid_workload::{controller, sources};
 
 // The inspection a mutation answers with, carrying what its request selected.
@@ -25,7 +24,7 @@ fn submission(
     workload: Workload,
     request: RequestId,
 ) -> Result<Inspection> {
-    let mut inspection = controller::inspect(root, store, workload)?;
+    let mut inspection = controller::inspect(store, root, workload)?;
     inspection.submission = store.get_workload_selection(request)?;
     inspection.job_submission = job_submission(store, &inspection, request)?;
     Ok(inspection)
@@ -56,22 +55,20 @@ impl Request for Deploy {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let Context {
-            root,
-            worker,
-            store,
-            secret_key,
-            ..
-        } = context;
         let request = self.request;
         let spec = Valid::create(request.spec)?;
         let template = &spec.template;
-        worker.validate_egress(template.launch.egress)?;
-        if let Some(workload) = store.replay_deploy_workload(request.request_id, &spec)? {
-            return submission(root, store, workload, request.request_id);
+        context.worker.validate_egress(template.launch.egress)?;
+        if let Some(workload) = context
+            .store
+            .replay_deploy_workload(request.request_id, &spec)?
+        {
+            return submission(context.root, context.store, workload, request.request_id);
         }
 
-        store.validate_private_attachment(template.launch.private_network.as_ref())?;
+        context
+            .store
+            .validate_private_attachment(template.launch.private_network.as_ref())?;
         if template.launch.private_network.is_some()
             && matches!(template.placement, Placement::Local)
         {
@@ -79,24 +76,24 @@ impl Request for Deploy {
         }
 
         if !template.launch.secret_environment.is_empty() {
-            store.check_secret_bindings(
-                secret_key,
+            context.store.check_secret_bindings(
+                context.secret_key,
                 &template.launch.secret_environment,
                 &template.launch.environment,
             )?;
         }
 
         if !template.launch.published_ports.is_empty() {
-            match store.find_workload(&template.name) {
+            match context.store.find_workload(&template.name) {
                 Ok(_) => {}
                 Err(StoreError::NotFound {
                     resource: Resource::Workload,
                     ..
                 }) => {
-                    worker.admission_mut().publication_memory_mib =
-                        store.publication_memory_mib()?;
-                    worker.admit_publication(
-                        &store.list_instances()?,
+                    context.worker.admission_mut().publication_memory_mib =
+                        context.store.publication_memory_mib()?;
+                    context.worker.admit_publication(
+                        &context.store.list_instances()?,
                         template.http.as_ref().map_or(0, Http::memory_mib),
                     )?;
                 }
@@ -104,9 +101,12 @@ impl Request for Deploy {
             }
         }
 
-        let source = sources::select_template(root, worker, store, &spec)?;
-        let workload = store.deploy_workload_with_source(request.request_id, spec, source)?;
-        submission(root, store, workload, request.request_id)
+        let source = sources::select_template(&context, &spec)?;
+        let workload =
+            context
+                .store
+                .deploy_workload_with_source(request.request_id, spec, source)?;
+        submission(context.root, context.store, workload, request.request_id)
     }
 }
 
@@ -128,7 +128,7 @@ impl Request for Get {
     type Reply = Inspection;
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
-        controller::inspect(root, store, store.find_workload(&self.target)?)
+        controller::inspect(store, root, store.find_workload(&self.target)?)
     }
 }
 
@@ -199,7 +199,7 @@ impl Request for JobRetry {
         }: Context<'_>,
     ) -> Result<Inspection> {
         let workload = store.retry_job(&self.target, &self.request, &boot)?;
-        let mut inspection = controller::inspect(root, store, workload)?;
+        let mut inspection = controller::inspect(store, root, workload)?;
         inspection.job_submission = job_submission(store, &inspection, self.request.request_id)?;
         Ok(inspection)
     }
@@ -224,7 +224,7 @@ impl Request for Rollback {
         let request = self.request;
         let workload =
             store.rollback_workload(&self.target, request.request_id, request.revision)?;
-        let mut inspection = controller::inspect(root, store, workload)?;
+        let mut inspection = controller::inspect(store, root, workload)?;
         inspection.submission = store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
@@ -252,7 +252,7 @@ impl Request for Scale {
                 Some(workload) => workload,
                 None => store.scale_workload(&target, request.request_id, request.replicas)?,
             };
-        let mut inspection = controller::inspect(root, store, workload)?;
+        let mut inspection = controller::inspect(store, root, workload)?;
         inspection.submission = store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
@@ -273,7 +273,7 @@ impl Request for Autoscale {
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let workload = store.put_autoscale(&self.target, &self.mutation)?;
-        controller::inspect(root, store, workload)
+        controller::inspect(store, root, workload)
     }
 }
 
@@ -341,6 +341,6 @@ impl Request for Remove {
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let workload = store.remove_workload(&self.target, self.request.request_id)?;
-        controller::inspect(root, store, workload)
+        controller::inspect(store, root, workload)
     }
 }

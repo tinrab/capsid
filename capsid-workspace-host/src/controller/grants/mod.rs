@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attachment::Broker;
+
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -17,9 +19,9 @@ use capsid_protocol::{
     workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
 };
 use capsid_store::{ControllerStore, GrantReport};
-use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use tokio::runtime::Handle;
 
-use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
+use crate::controller::{CAPACITY, RETRY_DELAY, Route, Side, exchange, select_route, tasks::Tasks};
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -40,18 +42,10 @@ struct Work {
     action: Action,
 }
 
-struct Pending {
-    work: Work,
-    result: oneshot::Receiver<Result<StorageResult>>,
-    task: JoinHandle<()>,
-}
-
 pub(crate) struct Controller {
-    handle: Handle,
     broker: Arc<Broker>,
-    pending: BTreeMap<WorkspaceAttachmentId, Pending>,
+    tasks: Tasks<WorkspaceAttachmentId, Work, StorageResult>,
     next: BTreeMap<WorkspaceAttachmentId, Instant>,
-    cursor: usize,
 }
 
 fn running(instance: &Instance) -> bool {
@@ -67,7 +61,7 @@ fn issued(grant: Grant) -> Option<AttemptId> {
     }
 }
 
-pub fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
+pub(crate) fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
     GrantSpec {
         workspace: value.workspace,
         attachment: value.id,
@@ -83,11 +77,9 @@ pub fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
 impl Controller {
     pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
-            handle,
             broker,
-            pending: BTreeMap::new(),
+            tasks: Tasks::new(handle),
             next: BTreeMap::new(),
-            cursor: 0,
         }
     }
 
@@ -101,18 +93,18 @@ impl Controller {
             return Ok(());
         }
 
-        let start = self.cursor % values.len();
+        let start = self.tasks.first(values.len());
         // Revoke and new grant work precedes periodic status reads.
         for priority in 0..3 {
             for index in 0..values.len() {
-                if self.pending.len() >= CAPACITY {
+                if self.tasks.len() >= CAPACITY {
                     return Ok(());
                 }
 
                 let position = (start + index) % values.len();
                 let (value, storage) = self.settle(context, values[position].id)?;
                 if self.due(context, &value, &storage, priority) {
-                    self.cursor = position + 1;
+                    self.tasks.advance(position);
                     self.start(context, value, &storage)?;
                 }
             }
@@ -121,32 +113,18 @@ impl Controller {
     }
 
     fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let completed: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(id, job)| job.task.is_finished().then_some(*id))
-            .collect();
-        for id in completed {
-            let Some(mut job) = self.pending.remove(&id) else {
-                continue;
-            };
-            let result = job
-                .result
-                .try_recv()
-                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
-                .and_then(|result| result);
-            job.task.abort();
-            let result = result.and_then(|result| apply(context.store, &job.work, result));
+        for (id, work, result) in self.tasks.finished() {
+            let result = result.and_then(|result| apply(context.store, &work, result));
             if let Err(error) = &result {
                 context.store.block_workspace_attachment(
                     id,
-                    job.work.attachment.execution.id,
-                    job.work.attachment.execution.grant,
-                    reason::of(&error),
+                    work.attachment.execution.id,
+                    work.attachment.execution.grant,
+                    reason::of(error),
                 )?;
             }
 
-            let delay = if result.is_ok() && matches!(job.work.action, Action::Inspect) {
+            let delay = if result.is_ok() && matches!(work.action, Action::Inspect) {
                 OBSERVE_INTERVAL
             } else {
                 RETRY_DELAY
@@ -207,15 +185,12 @@ impl Controller {
         priority: u8,
     ) -> bool {
         grant_priority(value.execution.grant) == Some(priority)
-            && !self.pending.contains_key(&value.id)
+            && !self.tasks.contains(&value.id)
             && self
                 .next
                 .get(&value.id)
                 .is_none_or(|until| context.now >= *until)
-            && !self
-                .pending
-                .values()
-                .any(|job| job.work.storage == storage.id)
+            && !self.tasks.works().any(|work| work.storage == storage.id)
     }
 
     fn start(
@@ -224,7 +199,7 @@ impl Controller {
         mut value: Attachment,
         storage: &Instance,
     ) -> Result<()> {
-        let route = match select_route(context.root, context.store, storage) {
+        let route = match select_route(context.store, context.root, storage, Side::Storage) {
             Ok(route) => route,
             Err(error) => {
                 context.store.block_workspace_attachment(
@@ -266,23 +241,14 @@ impl Controller {
             route,
             action,
         };
-        let (reply, result) = oneshot::channel();
+        let id = work.attachment.id;
         let selected = work.clone();
         let broker = Arc::clone(&self.broker);
-        let directory = context.root.to_owned();
-        let task = self.handle.spawn(async move {
-            let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
-                .await
-                .map_err(|_| {
-                    Error::timed_out(
-                        "workspace grant response timed out; authority remains reserved",
-                    )
-                })
-                .and_then(|result| result);
-            let _ = reply.send(result);
-        });
-        self.pending
-            .insert(work.attachment.id, Pending { work, result, task });
+        let root = context.root.to_owned();
+        self.tasks
+            .spawn(id, work, "workspace grant response", async move {
+                run(&selected, broker, &root).await
+            });
         Ok(())
     }
 }
@@ -345,13 +311,13 @@ fn observe_terminations(context: &mut Context<'_>) -> Result<()> {
             }
 
             let mut instance = context.store.find_instance(id)?;
-            let terminated = if instance.worker.is_none() {
-                instance.attempt = attempt;
-                context.worker.instance_terminated(&instance)?
-            } else {
-                instance.attempt == attempt && context.store.remote_restart_ready(&instance)?
-            };
-            if terminated {
+            // A remote worker proves termination only for its current attempt.
+            if instance.worker.is_some() && instance.attempt != attempt {
+                continue;
+            }
+
+            instance.attempt = attempt;
+            if context.instance_terminated(&instance)? {
                 context.store.observe_workspace_termination(id, attempt)?;
             }
         }
@@ -369,17 +335,9 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageRes
     if let Some(name) = name
         && !matches!(result, StorageResult::Error { .. })
     {
-        fault::reply(root, name, &work.attachment.execution.id.to_string()).await?;
+        fault::reply(root, name, &work.attachment.execution.id).await?;
     }
     Ok(result)
-}
-
-impl Drop for Controller {
-    fn drop(&mut self) {
-        for job in self.pending.values() {
-            job.task.abort();
-        }
-    }
 }
 
 async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {

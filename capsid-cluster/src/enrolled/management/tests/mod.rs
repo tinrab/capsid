@@ -6,19 +6,16 @@ use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
     execution::Delivery,
+    management::Desired,
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_runtime::Drivers;
 use capsid_store::NewInstance;
-
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
 use capsid_worker::WorkerConfig;
 
-use crate::enrolled::Enrolled;
+use super::*;
+use crate::{enrolled::Enrolled, testing::Result};
 
 fn drivers() -> Drivers {
     capsid_runtime::testing::drivers()

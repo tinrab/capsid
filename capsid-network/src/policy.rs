@@ -1,9 +1,14 @@
 use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 
-use serde::Deserialize;
-
 use capsid_attempt::network::BLOCKED;
 use capsid_error::{Error, Result};
+use serde::Deserialize;
+
+// The table and set names that `rules/node.nft` and `rules/protection.nft`
+// declare; ownership checks and slot selection look them up by these names.
+pub(crate) const TABLE_PREFIX: &str = "capsid_";
+pub(crate) const LEASE_SET: &str = "lease4";
+pub(crate) const PROTECTED_SET: &str = "protected4";
 
 const EGRESS: &str = include_str!("../rules/egress.nft");
 const EGRESS_PROTECTED: &str = include_str!("../rules/egress-protected.nft");

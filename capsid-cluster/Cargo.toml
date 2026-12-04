@@ -21,6 +21,7 @@ capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-bundle.workspace = true
+capsid-checkpoint.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
@@ -57,7 +58,6 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 kvm-ioctls.workspace = true
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -66,13 +66,9 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",
     "net",
-    "fs",
     "io-util",
     "sync",
     "time",
-    "signal",
-    "process",
-    "io-std",
 ] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
@@ -81,6 +77,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
+capsid-attachment = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-publication.workspace = true
@@ -88,6 +85,7 @@ capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
 capsid-workload.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

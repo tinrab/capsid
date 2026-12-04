@@ -1,24 +1,22 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
-use capsid_cluster_protocol::{Enrollment, Renewal, Route, digest, sessions::Availability};
+use capsid_cluster_protocol::{Enrollment, Renewal, Route, sessions::Availability};
+use capsid_cluster_registry::{Registry, placement::require_worker};
 use capsid_host::StateLayout;
+use capsid_host::testing::free_address;
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
+use capsid_membership::{RENEW_BEFORE, load_membership};
 use capsid_model::{
     Category, Runtime as InstanceRuntime,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_placement::node::Capacity;
+use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
 use super::*;
-use crate::Service;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_registry::{Registry, placement::require_worker};
-use capsid_host::testing::free_address;
-use capsid_membership::{RENEW_BEFORE, load_membership};
+use crate::{Service, testing::Result};
 
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
     let root = tempfile::tempdir()?;
@@ -36,7 +34,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
-        &digest(info.ca_certificate.as_bytes()),
+        &ContentDigest::of(info.ca_certificate.as_bytes()),
         Role::Worker,
     )?;
     let node = journal.node_id()?;
@@ -136,7 +134,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
 {
     let (root, service, worker, report) = fixture(Duration::from_secs(24 * 3600 - 1800)).await?;
     let before = load_membership(&worker, Role::Worker)?;
-    let old_key = digest(before.key.as_bytes());
+    let old_key = ContentDigest::of(before.key.as_bytes());
     let mut client = ClientState::open(&worker)?;
     let first = client.tick(report.clone()).await?;
     let after = load_membership(&worker, Role::Worker)?;
@@ -145,7 +143,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         after.certificate.member.certificate_sha256,
         before.certificate.member.certificate_sha256
     );
-    assert_ne!(digest(after.key.as_bytes()), old_key);
+    assert_ne!(ContentDigest::of(after.key.as_bytes()), old_key);
     assert!(!worker.renewal_pending().exists());
     assert_eq!(service.nodes().await?[0].availability, Availability::Online);
     service.shutdown().await;
@@ -251,7 +249,10 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
             .category(),
         Category::PermissionDenied
     );
-    assert_eq!(digest(&fs::read(worker.membership())?), digest(&original));
+    assert_eq!(
+        ContentDigest::of(&fs::read(worker.membership())?),
+        ContentDigest::of(&original)
+    );
     assert!(!worker.renewal_pending().exists());
     assert_eq!(
         service.nodes().await?[0].availability,

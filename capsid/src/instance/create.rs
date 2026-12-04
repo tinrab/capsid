@@ -18,14 +18,21 @@ use capsid_model::{
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
-    run::{RunResponse, RunStage},
+    run::{self, RunResponse, RunStage},
     validate_secret_bindings, volume, workspace,
 };
-use capsid_protocol::{ReadinessProbe, StopSignal};
+use capsid_protocol::{ContentDigest, ReadinessProbe, StopSignal};
 use clap::Args;
 
-use super::logs::{self, Follow};
-use crate::{cli::RequestArgs, egress, output, private_network, secret, wait};
+use crate::{
+    cli::RequestArgs,
+    egress,
+    instance::{
+        logs::{self, Follow},
+        wait_operation,
+    },
+    output, private_network, secret, wait,
+};
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(420);
 
@@ -220,7 +227,7 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
         .operation
         .attempt
         .or(Some(creation.instance.attempt));
-    super::wait_operation(client, creation.operation.clone()).await?;
+    wait_operation(client, creation.operation.clone(), json).await?;
     if detach {
         output::show(json, &creation, |out| {
             writeln!(out, "{}", creation.instance.spec.name)
@@ -244,6 +251,7 @@ pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<Ex
             serial: false,
             stop_on_interrupt: true,
             attempt,
+            json,
         },
     )
     .await?;
@@ -377,9 +385,24 @@ fn run_spec(
     }
 }
 
+// Uploads a prepared image directory to the daemon, artifacts first.
+async fn import(client: &Client, path: &Path) -> Result<(ContentDigest, PreparedImage)> {
+    let image = PreparedImage::load(path)?;
+    for artifact in [&image.kernel, &image.runtime, &image.application] {
+        client
+            .upload_artifact(&artifact.digest, &artifact.path, artifact.size_bytes)
+            .await?;
+    }
+
+    let id = client
+        .publish_prepared_image(image.transfer_manifest()?)
+        .await?;
+    Ok((id, image))
+}
+
 // A prepared image carries its own process defaults; flags override them.
 async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<InstanceSpec> {
-    let (image, prepared) = PreparedImage::import(client, path).await?;
+    let (image, prepared) = import(client, path).await?;
     let mut process = prepared.process;
     if settings.readiness.is_some() {
         process.readiness = settings.readiness;
@@ -489,7 +512,7 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                 RunResponse::Pending(intent) => intent,
             };
             match intent.state {
-                capsid_model::run::State::Pending { stage } if previous != Some(stage) => {
+                run::State::Pending { stage } if previous != Some(stage) => {
                     match (stage, intent.worker) {
                         (RunStage::Capacity, Some(worker)) => eprintln!(
                             "run request {request}: waiting for capacity on worker {worker}"
@@ -500,12 +523,12 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                     previous = Some(stage);
                     Ok(None)
                 }
-                capsid_model::run::State::Pending { .. } => Ok(None),
-                capsid_model::run::State::Failed { reason } => Err(Error::internal(reason)),
-                capsid_model::run::State::Cancelled => Err(Error::conflict(
+                run::State::Pending { .. } => Ok(None),
+                run::State::Failed { reason } => Err(Error::internal(reason)),
+                run::State::Cancelled => Err(Error::conflict(
                     "run request was cancelled; use a new request ID for a new launch",
                 )),
-                capsid_model::run::State::Created { .. } => Err(Error::internal(
+                run::State::Created { .. } => Err(Error::internal(
                     "run request committed without its creation result",
                 )),
             }

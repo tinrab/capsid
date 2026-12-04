@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -24,6 +25,9 @@ pub const MAX_WAITERS: u32 = 64;
 pub const MAX_WAIT_MS: u64 = 20_000;
 
 pub const MAX_LEASE_MS: u64 = 86_400_000;
+
+// Consecutive member failures after which replenishment waits for a resume.
+pub const MAX_REPLENISH_FAILURES: u32 = 5;
 
 fn total_default() -> u16 {
     2
@@ -231,24 +235,18 @@ pub struct Selection {
     pub expires_at: UnixMillis,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum End {
-    Released,
-
-    Expired,
-
-    Exited,
-
-    Uncertain,
-
-    Removed,
-
-    Cancelled,
-
-    TimedOut,
-
-    Unavailable,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum End {
+        Released = "released",
+        Expired = "expired",
+        Exited = "exited",
+        Uncertain = "uncertain",
+        Removed = "removed",
+        Cancelled = "cancelled",
+        TimedOut = "timed_out",
+        Unavailable = "unavailable",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,9 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Target;
 
-pub const GLOBAL_LIMIT: usize = 128;
-pub const NODE_LIMIT: usize = 64;
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {

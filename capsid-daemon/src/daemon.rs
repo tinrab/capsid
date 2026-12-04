@@ -1,5 +1,5 @@
 use std::{
-    env, fs, future,
+    env, fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,11 +17,12 @@ use capsid_cluster::{
 use capsid_controller::{Channel, Core};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{FileLock, StateLayout, secret::HostKey};
+use capsid_host::{FileLock, Shutdown, StateLayout, secret::HostKey};
 use capsid_model::RuntimeMode;
-use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
+use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_recovery as recovery;
 use capsid_registry::RegistryOptions;
+use capsid_relocation::template;
 use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
 use capsid_volume as volume;
@@ -31,7 +32,7 @@ use capsid_worker::{
 };
 use capsid_workload as workload;
 use capsid_workspace_host as workspace;
-use tokio::{signal::unix::SignalKind, sync::Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::actor::Actor;
 
@@ -96,7 +97,7 @@ pub async fn serve(config: Config) -> Result<()> {
     )?;
     let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
     recovery::check_worker_history(&root)?;
-    let cache = ArtifactCache::configure(&root, cache_limit_bytes)?;
+    let cache = ArtifactCache::create(&root, cache_limit_bytes)?;
     let controllers = Controllers::open(
         &root,
         mode,
@@ -107,6 +108,7 @@ pub async fn serve(config: Config) -> Result<()> {
     )?
     .recover(&store)?;
     let listener = api::bind(&socket).await?;
+    let mut shutdown = Shutdown::listen()?;
     cluster.resume(worker.inspect_node()?.id).await?;
     let (controller, receiver) = Channel::create();
     let commits = store.ledger_commits();
@@ -135,7 +137,7 @@ pub async fn serve(config: Config) -> Result<()> {
             leadership,
             api_listen,
         },
-        shutdown_signal(),
+        async move { shutdown.requested().await },
     )
     .await;
     cluster.shutdown().await;
@@ -200,10 +202,10 @@ fn open_worker(
 struct Controllers {
     images: preparation::Controller,
     management: management::Controller,
-    publishers: workload::Publishers,
+    publishers: workload::publishers::Publishers,
     volumes: volume::Controller,
-    pulls: pull::Controller,
-    pruner: pruning::Controller,
+    pulls: Puller,
+    pruner: Pruner,
 }
 
 impl Controllers {
@@ -229,10 +231,10 @@ impl Controllers {
             images.management_runtime(),
             Disposal::Release,
         )?;
-        let publishers = workload::Publishers::open(root, drivers.executable.clone())?;
+        let publishers = workload::publishers::Publishers::open(root, drivers.executable.clone())?;
         let volumes = volume::Controller::open(root, mode, drivers)?;
-        let pulls = pull::Controller::open(root, registry)?;
-        let pruner = pruning::Controller::open(root)?;
+        let pulls = Puller::open(root, registry)?;
+        let pruner = Pruner::open(root)?;
         Ok(Self {
             images,
             management,
@@ -270,16 +272,17 @@ impl Controllers {
                 pulls: self.pulls,
                 pruner: self.pruner,
                 management: self.management,
-                pool_claims: capsid_controller::Pending::default(),
+                pool_claims: capsid_controller::PoolClaimWaiters::default(),
                 secret_key,
             },
             publishers: self.publishers,
             volumes: self.volumes,
             workspaces,
             autoscale: workload::autoscale::Controller::new(),
-            templates: capsid_relocation::template::Controller::new(),
+            templates: template::Controller::new(),
             key_checked,
             leading: false,
+            bundles_swept: None,
         }
     }
 }
@@ -330,20 +333,4 @@ fn load_secret_key(path: Option<&Path>, root: &Path) -> Result<Option<Arc<HostKe
         ));
     }
     Ok(Some(Arc::new(HostKey::load(path)?)))
-}
-
-async fn shutdown_signal() {
-    let mut terminate = tokio::signal::unix::signal(SignalKind::terminate()).ok();
-    let terminated = async {
-        match &mut terminate {
-            Some(signal) => {
-                signal.recv().await;
-            }
-            None => future::pending::<()>().await,
-        }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        () = terminated => {}
-    }
 }

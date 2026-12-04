@@ -1,8 +1,9 @@
-use std::{fs, os::unix::fs::MetadataExt};
+use std::fs;
 
 use capsid_error::{Error, Result};
+use capsid_host::find_executable;
 
-use super::Uplink;
+use crate::Uplink;
 
 const CAP_NET_ADMIN: u32 = 12;
 const CAP_SYS_ADMIN: u32 = 21;
@@ -49,12 +50,7 @@ pub fn preflight_private() -> Result<()> {
 }
 
 pub(crate) fn require(mode: Mode) -> Result<()> {
-    let status = fs::read_to_string("/proc/self/status")?;
-    let capabilities = status
-        .lines()
-        .find_map(|line| line.strip_prefix("CapEff:\t"))
-        .and_then(|value| u64::from_str_radix(value, 16).ok())
-        .unwrap_or(0);
+    let capabilities = capsid_host::effective_capabilities()?;
     let needed = (1 << CAP_NET_ADMIN) | (1 << CAP_SYS_ADMIN);
     if capabilities & needed != needed {
         let advice = match mode {
@@ -75,13 +71,8 @@ pub(crate) fn require(mode: Mode) -> Result<()> {
         ));
     }
 
-    let path = std::env::var_os("PATH").unwrap_or_default();
     for name in TOOLS {
-        let installed = std::env::split_paths(&path).any(|directory| {
-            fs::metadata(directory.join(name))
-                .is_ok_and(|metadata| metadata.is_file() && metadata.mode() & 0o111 != 0)
-        });
-        if !installed {
+        if find_executable(name).is_none() {
             return Err(Error::unsupported(format!(
                 "{} requires host tool {name}; enter nix develop or install the compute-node tools",
                 mode.as_str()

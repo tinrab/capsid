@@ -1,13 +1,17 @@
 use std::path::Path;
 
-use capsid_model::{Validate, workload::Spec};
-
 use capsid_error::Result;
+use capsid_model::{Error as ModelError, Validate};
+use serde::de::DeserializeOwned;
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
-pub fn read_definition(path: &Path) -> Result<Spec> {
-    let spec: Spec = capsid_host::read_toml(path, MAX_DEFINITION_BYTES)?;
+// Reads a workload, job-group, or pool definition from a TOML file.
+pub fn read_definition<T>(path: &Path) -> Result<T>
+where
+    T: DeserializeOwned + Validate<Error = ModelError>,
+{
+    let spec: T = capsid_host::read_toml(path, MAX_DEFINITION_BYTES)?;
     spec.validate()?;
     Ok(spec)
 }
@@ -16,11 +20,30 @@ pub fn read_definition(path: &Path) -> Result<Spec> {
 mod tests {
     use std::fs;
 
-    use capsid_model::workload::Kind;
+    use capsid_model::{
+        pool,
+        workload::{Kind, Spec},
+    };
+    use capsid_store::testing::Result;
 
     use super::*;
 
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    #[test]
+    fn test_a_pool_definition_reads_from_toml_with_defaults() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("pool.toml");
+        fs::write(&path, "name = \"builders\"\ntemplate = \"base\"\n")?;
+        let read: pool::Spec = read_definition(&path)?;
+        assert_eq!(read.name, "builders");
+        assert_eq!(read.template, "base");
+        assert_eq!(read.max_total, 2);
+        fs::write(
+            &path,
+            "name = \"builders\"\ntemplate = \"base\"\nmax_total = 0\n",
+        )?;
+        assert!(read_definition::<pool::Spec>(&path).is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_example_definitions_parse_and_validate() -> Result {
@@ -33,7 +56,7 @@ mod tests {
                     .extension()
                     .is_some_and(|extension| extension == "toml")
                 {
-                    read_definition(&path)?;
+                    read_definition::<Spec>(&path)?;
                     checked += 1;
                 }
             }
@@ -100,15 +123,15 @@ mod tests {
                 &path,
                 format!("name='web'\nkind='service'\nimage='hello'\n{suffix}"),
             )?;
-            assert!(read_definition(&path).is_err(), "accepted {suffix}");
+            assert!(read_definition::<Spec>(&path).is_err(), "accepted {suffix}");
         }
         fs::write(&path, "name='web'\nkind='unsupported'\nimage='hello'")?;
-        assert!(read_definition(&path).is_err());
+        assert!(read_definition::<Spec>(&path).is_err());
         fs::write(
             &path,
             "name='batch'\nkind='job'\nimage='hello'\n[job]\nretry='on_failure'\nmax_attempts=3",
         )?;
-        assert_eq!(read_definition(&path)?.template.kind, Kind::Job);
+        assert_eq!(read_definition::<Spec>(&path)?.template.kind, Kind::Job);
         Ok(())
     }
 }

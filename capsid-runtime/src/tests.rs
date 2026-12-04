@@ -1,7 +1,32 @@
-use capsid_model::EgressPolicy;
-use capsid_protocol::boot::Network;
+use std::{fs, os::unix::fs::MetadataExt};
 
-use super::guest_network;
+use capsid_model::EgressPolicy;
+use capsid_protocol::{ContentDigest, boot::Network};
+
+use crate::{Artifact, guest_network, testing::Result};
+
+#[test]
+fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result {
+    let input = tempfile::tempdir()?;
+    let output = tempfile::tempdir_in("/dev/shm")?;
+    assert_ne!(
+        fs::metadata(input.path())?.dev(),
+        fs::metadata(output.path())?.dev()
+    );
+    let path = input.path().join("runtime");
+    let bytes = vec![0x5a; 256 * 1024];
+    fs::write(&path, &bytes)?;
+    let asset = Artifact {
+        path: path.clone(),
+        digest: ContentDigest::of(&bytes),
+        size_bytes: bytes.len() as u64,
+    };
+    asset.install(&output.path().join("verified"))?;
+    assert_eq!(fs::read(output.path().join("verified"))?, bytes);
+    fs::write(&path, vec![0x6b; bytes.len()])?;
+    assert!(asset.install(&output.path().join("changed")).is_err());
+    Ok(())
+}
 
 #[test]
 fn test_egress_takes_the_default_route_and_private_services_alone_take_their_range() {

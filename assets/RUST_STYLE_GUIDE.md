@@ -14,41 +14,61 @@ Use the libraries and runtime model established by the component you are changin
 
 ## Project conventions
 
-These choices apply across the workspace. Where older code differs, change it to match when you touch it.
+These choices apply across the workspace.
+Where older code differs, change it to match when you touch it.
+`cargo xtask no-slop` enforces the ones that syntax alone can check.
 
 - **Platform.** Capsid builds for Linux only. Do not gate individual items on `target_os`.
-- **Errors.** Each library crate has one `thiserror` `Error` enum and `pub type Result<T, E = Error>`. In `capsid`, a failure that reaches the API carries an `error::Category`; subsystems with real structure define their own enum that converts into it. `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts. An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
-  Error text sent across a boundary is cut with `capsid_protocol::truncate` or `Report::truncated`, with the limit that boundary owns.
-- **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection. Upserts are `put_*`. Fallible constructors are `create`.
+- **Errors.** The error type follows the layer.
+  Crates in the bottom three layers (shared definitions, guest programs, host primitives) each own one `thiserror` `Error` in `error.rs` with `pub type Result<T, E = Error>`.
+  Storage crates return `capsid_database::{Result, StoreError}`.
+  Node-runtime, cluster, controller, and binary crates return `capsid_error::{Error, Result}`, whose `Category` (from `capsid_model`) decides the HTTP status through `Error::status()`; `Error::is_infrastructure()` tells a poller whether to retry.
+  `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts.
+  An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
+  Error text sent across a boundary is cut with `capsid_protocol::truncate` or `Report::truncated`, with the limit that boundary owns, and text stored in a record goes through `reason::of`.
+- **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection.
+  An update of an existing record is `update_*` and fails when no row changed; an insert-or-replace is `put_*`. Fallible constructors are `create`.
 - **Time.** Use `Duration` and `Instant` inside a process.
-  A wall-clock instant in a record, a wire message, or an SQL column is a `capsid_model::time::UnixMillis`, which serializes as milliseconds since the epoch.
-  A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots.
+  A wall-clock instant in a record, a wire message, or an SQL column is a `capsid_model::time::UnixMillis`, named with an `_at` suffix, which serializes as milliseconds since the epoch.
+  A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots. Name a `BootTime` binding `boot`, never `now`.
   Any other millisecond value in a record or wire message is a `u64` field ending in `_ms`, and retry delays come from `Backoff { initial_ms, max_ms }`.
-  Pass the current time into code that needs it instead of reading the clock inside store methods; a controller request reads `now`, `wall`, and `boot` from its `controller::Context`.
-- **IDs and names.** Typed IDs are UUID newtypes in `capsid_protocol::ids`, re-exported from `capsid-model`; their SQL conversions are behind `capsid-protocol`'s `sql` feature.
-  Pass an ID as its type; do not turn it into a string to look a record up or to bind it in SQL.
+  Pass the current time into code that needs it instead of reading the clock inside store or registry methods; a controller request reads `now`, `wall`, and `boot` from its `capsid_controller::Context`.
+- **IDs and names.** Typed IDs are UUID newtypes made with `capsid_protocol`'s `identity!` macro and re-exported from `capsid_model`; their SQL conversions are behind `capsid-protocol`'s `sql` feature.
+  Pass an ID as its type, never as a string, to look a record up or to bind it in SQL.
   A user-chosen name is a `capsid_model::Name`, which validates when it is created.
   A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
-  The store looks a record up by ID or name through `store::Target<Id>`.
+  The store looks a record up by ID or name through `capsid_database::target::Target<Id>`; its methods take `impl Into<Target<Id>>`.
 - **Validation.** A spec that implements `capsid_model::Validate` is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
   Control messages and store methods take `Valid<T>` and do not validate it again.
+  Wire messages in `capsid-protocol` validate themselves with an inherent `validate()` where they are decoded.
   The store still validates what reaches it from outside the API: records read back from the database, worker reports, and guest input.
-- **Idempotency.** A mutation that carries a `RequestId` replays through `store::receipts::replay`, which returns the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
+- **Idempotency.** A mutation that carries a `RequestId` replays through the store's receipts: the store's `replay_*` methods return the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
 - **API routes.** Each daemon API path is declared once in `capsid_model::api::route`: the axum router uses its pattern constants and `capsid-client` uses its builders.
   Do not write `"/v1/…"` literals.
-- **Controller.** The control actor runs each `controller::Request` against one `controller::Context`, which holds the store, the worker, the image, pull, pruning, and management controllers, and the request's time.
-  Other tasks reach the actor only through `controller::Channel` or the `ExecutionHandle` it hands out.
-- **State paths.** Paths under the state root come from `capsid_host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the store, the worker, the image, pull, pruning, and management controllers, and the request's time.
+  Each operation has its own request type with a typed reply.
+  Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
+  Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
+- **State paths.** Paths under the state root come from `capsid_host::StateLayout` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
   Do not join literal file or directory names onto the root.
+  Lock files are taken through `capsid_host::try_lock_file` and its siblings, which return a `FileLock` guard and refuse links, FIFOs, and loose permissions.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.
   Byte fields in JSON are base64 strings, serialized with the `capsid_protocol::encoding` module.
-- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests. Shared fixtures and the test `Result` alias live in the crate's `testing` module.
+- **Crate roots.** Modules are private, and `lib.rs` re-exports the crate's API with explicit `pub use`.
+  `pub mod` is for a namespace that callers name as one, such as `route::` or `testing`. Never expose an item both ways.
+  `lib.rs` holds declarations, re-exports, and small shared definitions; a long implementation lives in a named module.
+- **Derives.** Write derives in the order `Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize`, then any others.
+- **Manifests.** Sort each dependency table alphabetically, and keep test-only dependencies in `[dev-dependencies]`.
+  Request only the features a crate uses.
+- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests.
+  Shared fixtures and the test `Result` alias live once in the crate's `testing` module; a `testing` feature exposes fixtures that other crates' tests use. Tests live in the crate that owns the code they test.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
-- **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
-  On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, an await whose timeout is an error goes through `capsid_host::with_deadline`, and an exclusive lock file is taken with `capsid_host::try_lock_file`.
-- **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `capsid_host::lock`, `read`, and `write`, the guest programs through `capsid_guest::lock`, and `capsid-raft` and `capsid-p2p`, which sit below capsid-host, call `unwrap_or_else(PoisonError::into_inner)`.
+- **Concurrency.** Network servers are Tokio tasks that serve their listener through `capsid_host::net::serve_connections` or `serve_with_permits`, under a `ServiceTask` with `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
+  On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
+- **Logging.** Host library crates report background failures through `capsid_host::diagnostic::{error, warning}` and never print; the CLI prints its output, and guest programs write to stderr, which is their console log.
+- **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `capsid_host::sync::{lock, read, write}`, the guest programs through `capsid_guest::lock`, and `capsid-raft`, `capsid-client`, and `capsid-p2p` call `unwrap_or_else(PoisonError::into_inner)`.
   Tokio catches a task's panic and the process keeps serving, so an error on every later lock would fail each request until a restart; holders keep the guarded data consistent between statements instead.
 
 ## Contents
@@ -95,7 +115,7 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 | `just check`                               | Type-check all workspace targets and features with the lockfile.                                                                         |
 | `just build`                               | Build the workspace with normal features and the lockfile.                                                                               |
 | `just build --release`                     | Build the workspace in release mode.                                                                                                     |
-| `just test`                                | Run workspace tests and doctests with all features and the lockfile.                                                                     |
+| `just test`                                | Run workspace tests and doctests with all features and the lockfile, then the host-only Python tests.                                    |
 | `just test private_network`                | Run Rust tests matching a filter.                                                                                                        |
 | `just run --help`                          | Run the `capsid` package's `capsid` executable.                                                                                          |
 | `just fixtures`                            | Build the fixtures the acceptance suites read; each rebuilds only when its inputs change.                                                |
@@ -105,7 +125,7 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 
 `build`, `test`, `run`, `fixtures`, and `test-all` accept additional arguments, such as `--only network` or `--force python`. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
-[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy. Keep command descriptions aligned with the recipes. The justfile lists guest builds and acceptance drivers.
+[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy. Keep command descriptions aligned with the recipes. The justfile has a recipe for every acceptance suite.
 
 ## Lint policy
 
@@ -209,23 +229,23 @@ Elide lifetimes when Rust's rules express the intended relationship. A local `'a
 Group module-level imports in this order, with a blank line between groups:
 
 1. `std`, `core`, and `alloc`.
-2. External crates.
-3. Items from the current crate.
+2. External crates, including the other `capsid_*` crates.
+3. Items from the current crate, through `crate::` or `super::`.
 
-Within a group, use the formatter's ordering. Import siblings together, but keep each `use` statement rooted in one immediate parent module. Do not nest multiple module paths inside a large brace tree.
+Within a group, use the formatter's ordering. Write one `use` per root crate, with the items it needs nested in braces.
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
 
 use capsid_model::{AttemptId, InstanceId};
 use tokio::task::JoinHandle;
 
-use crate::worker::Worker;
+use crate::reconcile::Reconciler;
 ```
-
-The last import is an excerpt from code inside the `capsid` crate.
 
 Prefer explicit imports. Existing split implementation modules may use `super::*` when their parent defines the shared context. Inline test modules may also use `use super::*`. Keep enum-variant imports narrowly scoped. Do not introduce a project-wide prelude or reorganize unrelated imports. Public re-exports must enumerate their intended items.
 
@@ -234,9 +254,7 @@ Prefer explicit imports. Existing split implementation modules may use `super::*
 Import ordinary type names so signatures read clearly. Call functions from other modules through their module name when the origin would otherwise disappear.
 
 ```rust
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::{fs, io, path::Path};
 
 fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
@@ -1072,7 +1090,7 @@ Keep a custom macro's expansion predictable. Do not hide a surprising `return`, 
 
 The workspace denies unsafe code. Use safe wrappers from existing system crates before considering an exception. Scope any necessary lint exception narrowly and document why the safe interfaces are insufficient. Keep each unsafe block as small as practical. Give it a `// SAFETY:` comment explaining why the required conditions hold at that operation.
 
-An unsafe function still needs explicit unsafe blocks around unsafe operations. Its `# Safety` documentation explains the caller's obligations; the local comments explain how the implementation satisfies the operations it performs.
+An unsafe function still needs explicit unsafe blocks around unsafe operations. A `// SAFETY:` comment at the function states the caller's obligations; the comments at each block explain how the implementation satisfies the operations it performs.
 
 Treat the safe code that maintains an unsafe abstraction's invariants as part of its safety argument. Do not assume that a safe function inside the same module is irrelevant to soundness. Keep unsafe trait implementations, attributes, and foreign declarations equally explicit about their obligations. [Unsafe abstractions][nomicon] [Unsafe operations in unsafe functions][unsafe-op]
 

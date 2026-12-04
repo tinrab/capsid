@@ -1,12 +1,17 @@
 use std::{net::SocketAddr, time::Duration};
 
-use capsid_cluster_protocol::{Enrollment, Grant, digest};
+use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
 use capsid_error::{Error, Result};
 use capsid_identity::{CERT_TTL, Certificate, Identity};
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
+use capsid_protocol::ContentDigest;
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{Registry, certificates::Receipt, ensure_capacity};
+use crate::{
+    Registry,
+    certificates::{Receipt, insert_certificate},
+    ensure_capacity,
+};
 
 const MAX_TOKENS: u32 = 4096;
 
@@ -14,21 +19,23 @@ const MAX_NODES: u32 = 1024;
 
 const MAX_TOKEN_TTL_SECONDS: u32 = 3600;
 
-const TOKEN_LENGTH: usize = 64;
-
 struct TokenRecord {
     role: Role,
+
     expires: UnixMillis,
+
     accepted: Option<Accepted>,
 }
 
 struct Accepted {
     node: NodeId,
-    csr_hash: Option<String>,
+
+    csr_hash: Option<ContentDigest>,
+
     certificate: Option<String>,
 }
 
-fn token_record(tx: &Transaction<'_>, hash: &str) -> Result<Option<TokenRecord>> {
+fn token_record(tx: &Transaction<'_>, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
     Ok(tx
         .query_row(
             "SELECT role,expires,node,csr_hash,certificate FROM tokens WHERE hash=?1",
@@ -61,7 +68,7 @@ impl Registry {
         api: Option<SocketAddr>,
         current: UnixMillis,
     ) -> Result<u64> {
-        let hash = digest(token.as_bytes());
+        let hash = ContentDigest::of(token.as_bytes());
         let tx = self.connection.write()?;
         let retained: Option<(i64, NodeId, String)> = tx
             .query_row(
@@ -121,7 +128,9 @@ impl Registry {
 
     pub fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {
         if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&ttl) {
-            return Err(Error::invalid("enrollment TTL must be 1..=3600 seconds"));
+            return Err(Error::invalid(format!(
+                "enrollment TTL must be 1..={MAX_TOKEN_TTL_SECONDS} seconds"
+            )));
         }
 
         let token = format!(
@@ -141,7 +150,7 @@ impl Registry {
         )?;
         tx.execute(
             "INSERT INTO tokens(hash,role,expires) VALUES(?1,?2,?3)",
-            params![digest(token.as_bytes()), role, expires_at],
+            params![ContentDigest::of(token.as_bytes()), role, expires_at],
         )?;
         tx.commit()?;
         let mut cluster = self.identity.info.clone();
@@ -160,14 +169,14 @@ impl Registry {
         }
 
         let tx = self.connection.write()?;
-        let hash = digest(request.token.as_bytes());
+        let hash = ContentDigest::of(request.token.as_bytes());
         let token = token_record(&tx, &hash)?
             .ok_or_else(|| Error::denied("enrollment credential is unknown"))?;
         if token.role != request.role {
             return Err(Error::denied("enrollment credential has a different role"));
         }
 
-        let csr = digest(&request.csr);
+        let csr = ContentDigest::of(&request.csr);
         if let Some(accepted) = token.accepted {
             return replay_enrollment(&tx, request, &csr, accepted);
         }
@@ -178,16 +187,13 @@ impl Registry {
 
         let certificate = Self::issue_enrollment(&self.identity, &tx, request, current)?;
         let record = serde_json::to_string(&certificate)?;
-        tx.execute(
-            "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                certificate.member.certificate_sha256,
-                request.node,
-                Receipt::Join(hash.clone()),
-                csr,
-                certificate.member.expires_at,
-                record
-            ],
+        insert_certificate(
+            &tx,
+            &certificate,
+            request.node,
+            &Receipt::Join(hash.clone()),
+            &csr,
+            &record,
         )?;
         tx.execute(
             "UPDATE tokens SET node=?1,csr_hash=?2,certificate=?3 WHERE hash=?4",
@@ -234,10 +240,10 @@ impl Registry {
 fn replay_enrollment(
     tx: &Transaction<'_>,
     request: &Enrollment,
-    csr: &str,
+    csr: &ContentDigest,
     accepted: Accepted,
 ) -> Result<Certificate> {
-    if accepted.node != request.node || accepted.csr_hash.as_deref() != Some(csr) {
+    if accepted.node != request.node || accepted.csr_hash.as_ref() != Some(csr) {
         return Err(Error::denied(
             "enrollment credential was already consumed by another request",
         ));

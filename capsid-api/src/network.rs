@@ -2,7 +2,7 @@ use std::{
     io,
     net::SocketAddr,
     os::fd::AsFd,
-    path::{Path, PathBuf},
+    path::Path,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -29,6 +29,10 @@ const MAX_CONNECTIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const IDENTITY_POLL: Duration = Duration::from_secs(2);
+
+// A failing accept, such as one out of descriptors, waits this long before
+// the next instead of spinning.
+const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 
 // A TLS connection that holds its slot until it closes.
 pub(crate) struct Connection {
@@ -104,8 +108,8 @@ async fn accept(
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
-                diagnostic::warning!("network API accept: {error}");
-                tokio::time::sleep(HANDSHAKE_TIMEOUT / 10).await;
+                diagnostic::warning!("network API accept: {}", error.report());
+                tokio::time::sleep(ACCEPT_BACKOFF).await;
                 continue;
             }
         };
@@ -159,9 +163,8 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, List
 // Waits until this node holds the controller identity that signs the API
 // certificate, which happens when it initializes or joins a cluster.
 pub(crate) async fn identity(root: &Path) -> Identity {
-    let root = PathBuf::from(root);
     loop {
-        match Identity::load_if_present(&root) {
+        match Identity::load_if_present(root) {
             Ok(Some(identity)) => return identity,
             Ok(None) => {}
             Err(error) => {

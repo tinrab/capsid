@@ -1,11 +1,10 @@
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 use capsid_model::{
     RequestId, Valid,
     ledger::{AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
-
-use capsid_controller::{Context, Request};
-use capsid_error::Result;
-use capsid_guest_gateway::{self as guest, GuestCall, GuestReply};
 
 pub(crate) struct Create {
     pub request_id: RequestId,

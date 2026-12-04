@@ -11,8 +11,6 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_store::ControllerStore;
 
-use super::dispatch::Reply;
-
 pub fn require(
     store: &ControllerStore,
     root: &Path,
@@ -32,8 +30,41 @@ pub fn require(
 }
 
 // Every refusal reads the same, so a worker learns nothing about other scopes.
-fn denied() -> Error {
+pub(crate) fn denied() -> Error {
     Error::denied("enrolled network authority denied")
+}
+
+pub(crate) struct EgressCall {
+    pub request: AuthorityRequest,
+    pub channel: Channel,
+}
+
+impl EgressCall {
+    pub(crate) fn termination(&self) -> Option<AttemptId> {
+        match &self.request.action {
+            Action::Terminated { owner, .. } => Some(owner.attempt),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) enum Reply {
+    Grant(Handle),
+    Account(grants::Response),
+    Credential(Vec<u8>),
+    Done,
+}
+
+impl Reply {
+    pub(crate) fn encode(self) -> Result<Vec<u8>> {
+        Ok(match self {
+            Self::Grant(handle) => serde_json::to_vec(&handle)?,
+            Self::Account(response) => serde_json::to_vec(&response)?,
+            // The credential endpoint returns only bounded raw bytes, never JSON values.
+            Self::Credential(bytes) => bytes,
+            Self::Done => serde_json::to_vec(&())?,
+        })
+    }
 }
 
 struct Owner<'a> {
@@ -43,7 +74,7 @@ struct Owner<'a> {
     now: i64,
 }
 
-pub fn execute(
+pub(crate) fn execute(
     worker: Worker<'_>,
     request: AuthorityRequest,
     channel: Channel,
@@ -147,8 +178,7 @@ impl Owner<'_> {
         let value =
             self.store
                 .egress_credential(&request.handle, request.operation, key, self.now)?;
-        // This endpoint returns only bounded raw bytes, never JSON values.
-        Ok(Reply::Bytes(value.expose().to_vec()))
+        Ok(Reply::Credential(value.expose().to_vec()))
     }
 
     fn terminated(&mut self, scope: Scope, proof: Termination) -> Result<Reply> {
@@ -175,7 +205,7 @@ impl Owner<'_> {
                     .iter()
                     .any(|attempt| attempt.id == scope.attempt)
                 {
-                    return Ok(Reply::Empty);
+                    return Ok(Reply::Done);
                 }
                 return Err(denied());
             }
@@ -186,7 +216,7 @@ impl Owner<'_> {
         }
 
         self.store.confirm_egress_termination(&scope, self.now)?;
-        Ok(Reply::Empty)
+        Ok(Reply::Done)
     }
 }
 

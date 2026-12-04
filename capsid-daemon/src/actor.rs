@@ -4,16 +4,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_host::diagnostic;
-use capsid_placement::reservation::Reservations;
-use capsid_protocol::ErrorReport;
-
+use capsid_bundle as bundle;
 use capsid_controller::{Context, Core, Job};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::children;
+use capsid_host::diagnostic;
 use capsid_job::{self as job, runs};
-use capsid_preparation::{pruning, pull};
+use capsid_placement::reservation::Reservations;
+use capsid_preparation::pull;
+use capsid_protocol::ErrorReport;
 use capsid_relocation::{self as relocation, capture, restart};
+use capsid_supervisor::snapshot;
 use capsid_volume as volume;
 use capsid_workload::{self as workload, pool};
 use capsid_workspace_host as workspace;
@@ -22,19 +23,27 @@ const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Actor {
     pub core: Core,
-    pub publishers: workload::Publishers,
+    pub publishers: workload::publishers::Publishers,
     pub volumes: volume::Controller,
     pub workspaces: workspace::Controller,
     pub autoscale: workload::autoscale::Controller,
     pub templates: relocation::template::Controller,
     pub key_checked: bool,
     pub leading: bool,
+    pub bundles_swept: Option<Instant>,
 }
 
 fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
     if let Err(error) = result {
         diagnostic::error!("{step}: {}", error.report());
     }
+}
+
+// Removes the code bundles and boot snapshots that nothing references.
+fn sweep(context: &Context<'_>) -> Result<()> {
+    bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
+    snapshot::sweep(context.root)?;
+    Ok(())
 }
 
 impl Actor {
@@ -106,6 +115,7 @@ impl Actor {
             workspaces,
             autoscale,
             templates,
+            bundles_swept,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -126,10 +136,11 @@ impl Actor {
         };
         report("service publications", publishers.poll(&mut context));
         report("guest children", children::reap(context.store));
-        report(
-            "cache pruning",
-            pruning::poll(context.pruner, context.images, context.root, context.store),
-        );
+        report("cache pruning", context.pruner.poll(context.images));
+        if bundles_swept.is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL) {
+            *bundles_swept = Some(Instant::now());
+            report("unused bundles and snapshots", sweep(&context));
+        }
         let helpers = context.refresh_admission();
         report("registry acquisition", poll_pulls(&mut context));
         context.worker.admission_mut().acquisitions = context.pulls.reservations();
@@ -150,7 +161,7 @@ impl Actor {
             context.worker.collect_history(context.store),
         );
         report("autoscale reconciliation", autoscale.poll(&mut context));
-        report("automatic restart", restart::controller::poll(&mut context));
+        report("automatic restart", restart::poll(&mut context));
         if let Ok(helpers) = helpers {
             let reserved = Reservations {
                 memory_mib: publication_memory,
@@ -205,10 +216,7 @@ fn reconcile_pools(context: &mut Context<'_>) {
         // Failed cancellation must not allow an unowned waiter to dispatch.
         Err(error) => diagnostic::error!("sandbox pool cancellation: {}", error.report()),
         Ok(()) => {
-            report(
-                "sandbox pool reconciliation",
-                pool::controller::poll(context),
-            );
+            report("sandbox pool reconciliation", pool::poll(context));
             report(
                 "sandbox pool replies",
                 context.pool_claims.finish(context.store),

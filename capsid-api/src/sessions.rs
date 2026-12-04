@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 
 use capsid_error::{Error, Result};
+use capsid_host::lock;
 use capsid_model::ProjectId;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -21,12 +22,12 @@ pub(crate) struct Sessions {
 
 impl Sessions {
     pub(crate) fn open(&self, project: ProjectId) -> u64 {
-        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = lock(&self.open);
         open.get(&project).copied().unwrap_or(0)
     }
 
     fn take(self: &Arc<Self>, project: ProjectId, limit: u64) -> Option<Slot> {
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = lock(&self.open);
         let count = open.entry(project).or_insert(0);
         if *count >= limit {
             return None;
@@ -47,11 +48,7 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut open = self
-            .sessions
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut open = lock(&self.sessions.open);
         if let Some(count) = open.get_mut(&self.project) {
             *count = count.saturating_sub(1);
             if *count == 0 {

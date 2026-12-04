@@ -262,7 +262,7 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Re
 #[test]
 fn test_not_started_snapshot_proves_no_vmm_was_created() -> Result {
     let (_files, mut worker, instance, snapshot) = uncreated_attempt(Default::default())?;
-    worker.confirm_stopped(&instance, &Some(snapshot))?;
+    worker.confirm_stopped(&instance, Some(&snapshot))?;
     Ok(())
 }
 
@@ -270,7 +270,7 @@ fn test_not_started_snapshot_proves_no_vmm_was_created() -> Result {
 fn test_starting_without_a_child_identity_retains_uncertain_execution() -> Result {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Starting;
-    assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
+    assert!(worker.confirm_stopped(&instance, Some(&snapshot)).is_err());
     Ok(())
 }
 

@@ -1,11 +1,10 @@
+use capsid_attachment::workspace::Source;
+use capsid_controller::{Context, InstanceUse, Request};
+use capsid_error::Result;
 use capsid_model::{
     RequestId, WorkspaceAttachmentId,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
-
-use capsid_attachment::workspace::Source;
-use capsid_controller::{Context, InstanceUse, Request};
-use capsid_error::Result;
 use capsid_workspace_host::data::{self, Plan};
 
 pub(crate) struct DataPlan {
@@ -16,7 +15,7 @@ impl Request for DataPlan {
     type Reply = Plan;
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Plan> {
-        data::select(root, store, self.source, None)
+        data::select(store, root, self.source, None)
     }
 }
 

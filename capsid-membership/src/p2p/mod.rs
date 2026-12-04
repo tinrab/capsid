@@ -1,30 +1,45 @@
 mod authority;
 
-use std::{
-    collections::BTreeSet,
-    future, io, mem,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeSet, future, io, mem, path::Path, time::Duration};
 
 pub use authority::{Origin, with_authority};
 use capsid_client::Attachment;
-use capsid_host::{StateLayout, diagnostic};
-use capsid_identity::{Info, private_read};
+use capsid_cluster_protocol::{
+    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
+};
+use capsid_error::{Error, Result};
+use capsid_host::{IgnoreNotFound, StateLayout, diagnostic, present};
+use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
 use capsid_model::{ClusterId, versions};
-use capsid_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
+use capsid_network::protection;
+use capsid_p2p::{
+    Config, Identity, Incoming, LocalReply, LocalRequest, LocalServer, Management,
+    MemoryReservation, PeerId, Runtime, Status,
+};
 use capsid_placement::{node::Ingress, reservation::Reservations};
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use capsid_cluster_protocol::{
-    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination, present,
-};
-use capsid_error::{Error, Result};
-use capsid_network::protection;
+use crate::peers::check_activation;
+
+// A new controller's profile names this domain until its cluster exists.
+const AUTO_DOMAIN: &str = "auto";
+
+const MAX_PROFILE_BYTES: usize = 64 * 1024;
 
 pub fn configured(root: &Path) -> Result<bool> {
-    present(&root.peer_config())
+    Ok(present(&root.peer_config())?)
+}
+
+// The cluster a controller's peer runtime belongs to, from its identity or
+// bootstrap record.
+pub(crate) fn controller_trust(root: &Path) -> Result<Option<Info>> {
+    for path in [root.cluster_identity(), root.cluster_bootstrap()] {
+        if let Some(identity) = private_read::<ClusterIdentity>(&path).ignore_not_found()? {
+            return Ok(Some(identity.info));
+        }
+    }
+    Ok(None)
 }
 
 pub async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
@@ -34,12 +49,7 @@ pub async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
             "worker data route is unavailable or unsupported",
         ));
     }
-    connect_destination(
-        Some(&local_directory(root)),
-        ingress.destination(),
-        DATA_PROTOCOL,
-    )
-    .await
+    connect_destination(Some(&root.peer()), ingress.destination(), DATA_PROTOCOL).await
 }
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -57,7 +67,7 @@ pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
     }
 
     let derived = Management {
-        domain: "auto".into(),
+        domain: AUTO_DOMAIN.into(),
         protocols: BTreeSet::from([
             CONTROL_PROTOCOL.into(),
             BULK_PROTOCOL.into(),
@@ -81,7 +91,7 @@ pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
         }
     };
     config.validate()?;
-    if serde_json::to_vec(&config)?.len() > 64 * 1024 {
+    if serde_json::to_vec(&config)?.len() > MAX_PROFILE_BYTES {
         return Err(Error::invalid(
             "capsid peer profile exceeds its persistent size limit",
         ));
@@ -89,9 +99,10 @@ pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
     Ok(config)
 }
 
-pub struct PreparedProfile {
+pub(crate) struct PreparedProfile {
     pub config: Config,
-    pub memory: capsid_p2p::MemoryReservation,
+
+    pub memory: MemoryReservation,
 }
 
 // Whether a node's peer runtime must also carry data streams for its workloads.
@@ -101,7 +112,7 @@ pub enum PeerTraffic {
     Data,
 }
 
-pub fn prepare_profile(
+pub(crate) fn prepare_profile(
     config: &Config,
     cluster: &Info,
     peer: PeerId,
@@ -115,7 +126,11 @@ pub fn prepare_profile(
     Ok(PreparedProfile { config, memory })
 }
 
-pub fn install_prepared(root: &Path, identity: &Identity, profile: &PreparedProfile) -> Result<()> {
+pub(crate) fn install_prepared(
+    root: &Path,
+    identity: &Identity,
+    profile: &PreparedProfile,
+) -> Result<()> {
     if !present(&root.peer_identity())? {
         identity.persist_new(&root.peer())?;
     }
@@ -125,7 +140,7 @@ pub fn install_prepared(root: &Path, identity: &Identity, profile: &PreparedProf
     )?)
 }
 
-fn require_memory(memory: capsid_p2p::MemoryReservation) -> Result<()> {
+fn require_memory(memory: MemoryReservation) -> Result<()> {
     let available = capsid_host::host_memory()?.available_mib;
     if !Reservations::default().fits_memory(available, memory.memory_mib) {
         return Err(Error::busy("insufficient host memory for peer networking"));
@@ -148,19 +163,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
         ));
     }
 
-    let trust = [root.cluster_identity(), root.cluster_bootstrap()]
-        .into_iter()
-        .find_map(|path| match present(&path) {
-            Ok(true) => Some(
-                private_read::<capsid_identity::Identity>(&path)
-                    .map(|v| v.info)
-                    .map_err(Error::from),
-            ),
-            Ok(false) => None,
-            Err(error) => Some(Err(error)),
-        })
-        .transpose()?;
-    if let Some(cluster) = trust {
+    if let Some(cluster) = controller_trust(root)? {
         cluster.validate()?;
         if cluster.libp2p != Some(identity.peer_id()) {
             return Err(Error::invalid(
@@ -178,7 +181,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     } else if config
         .management
         .as_ref()
-        .is_none_or(|m| m.domain != "auto")
+        .is_none_or(|m| m.domain != AUTO_DOMAIN)
     {
         return Err(Error::invalid(
             "new controller peer profiles require the auto cluster domain",
@@ -188,7 +191,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     if retained {
         let retained: Config = private_read(&root.peer_config())?;
         if serde_json::to_vec(&retained)? != serde_json::to_vec(&config)? {
-            return Err(Error::internal(
+            return Err(Error::conflict(
                 "retained Capsid peer profile differs; restart with its original profile",
             ));
         }
@@ -199,7 +202,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
         || present(&root.cluster_bootstrap())?
         || present(&root.membership())?
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "select libp2p before cluster bootstrap or node enrollment",
         ));
     }
@@ -211,7 +214,7 @@ pub fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     Ok(capsid_host::atomic_json(&root.peer_config(), &config)?)
 }
 
-pub fn peer_memory_reservation(root: &Path) -> Result<Option<capsid_p2p::MemoryReservation>> {
+pub fn peer_memory_reservation(root: &Path) -> Result<Option<MemoryReservation>> {
     if !configured(root)? {
         return Ok(None);
     }
@@ -220,7 +223,7 @@ pub fn peer_memory_reservation(root: &Path) -> Result<Option<capsid_p2p::MemoryR
     Ok(Some(config.memory_reservation()?))
 }
 
-pub fn runtime_belongs_to(status: &capsid_p2p::Status, peer: PeerId, cluster: ClusterId) -> bool {
+pub(crate) fn runtime_belongs_to(status: &Status, peer: PeerId, cluster: ClusterId) -> bool {
     status.peer == peer
         && status
             .management
@@ -275,29 +278,29 @@ impl Network {
             return Ok(None);
         }
 
-        let directory = local_directory(root);
+        let directory = root.peer();
         let identity = Identity::load(&directory)?;
         let connection = capsid_host::with_deadline(
             LOCAL_TIMEOUT,
             "local peer runtime connection",
-            capsid_p2p::connect_control(&directory, &capsid_p2p::LocalRequest::Inspect),
+            capsid_p2p::connect_control(&directory, &LocalRequest::Inspect),
         )
         .await?;
         match connection {
             Ok(mut stream) => {
-                let reply: capsid_p2p::LocalReply = capsid_host::with_deadline(
+                let reply: LocalReply = capsid_host::with_deadline(
                     LOCAL_TIMEOUT,
                     "local peer runtime inspection",
                     capsid_p2p::receive_local(&mut stream),
                 )
                 .await??;
-                let capsid_p2p::LocalReply::Inspected(inspection) = reply else {
+                let LocalReply::Inspected(inspection) = reply else {
                     return Err(Error::internal("local peer runtime rejected inspection"));
                 };
                 if !runtime_belongs_to(&inspection.status, identity.peer_id(), cluster.id)
                     || inspection.status.stopped
                 {
-                    return Err(Error::internal(
+                    return Err(Error::conflict(
                         "local peer runtime differs from this node's enrolled transport",
                     ));
                 }
@@ -339,13 +342,9 @@ impl Network {
         let directory = root.peer();
         let mut config: Config = private_read(&root.peer_config())?;
         let identity = Identity::load(&directory)?;
-        super::peers::check_activation(root, cluster.id, identity.peer_id())?;
+        check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams = resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
-        let memory = config.memory_reservation()?;
-        let available = capsid_host::host_memory()?.available_mib;
-        if !Reservations::default().fits_memory(available, memory.memory_mib) {
-            return Err(Error::busy("insufficient host memory for peer networking"));
-        }
+        require_memory(config.memory_reservation()?)?;
 
         protection::publish(root, [], None)?;
         let mut runtime = Runtime::start(identity, config, None)?;
@@ -400,7 +399,7 @@ pub async fn incoming(network: &mut Option<Network>) -> Option<Incoming> {
     }
 }
 
-pub fn resolve_peer_profile(
+pub(crate) fn resolve_peer_profile(
     config: &mut Config,
     cluster: &Info,
     peer: PeerId,
@@ -408,7 +407,7 @@ pub fn resolve_peer_profile(
 ) -> Result<Option<usize>> {
     let controller = cluster
         .libp2p
-        .ok_or_else(|| Error::internal("cluster does not select peer management"))?;
+        .ok_or_else(|| Error::invalid("cluster does not select peer management"))?;
     *config = normalize_peer_profile(config)?;
     if config.peers.iter().any(|entry| entry.id == peer) {
         return Err(Error::invalid(
@@ -421,8 +420,8 @@ pub fn resolve_peer_profile(
         .management
         .as_mut()
         .ok_or_else(|| Error::internal("capsid peer profile has no management domain"))?;
-    if management.domain != "auto" && management.domain != domain {
-        return Err(Error::internal(
+    if management.domain != AUTO_DOMAIN && management.domain != domain {
+        return Err(Error::invalid(
             "capsid peer profile belongs to a different cluster",
         ));
     }
@@ -435,7 +434,7 @@ pub fn resolve_peer_profile(
                 && peer.protocols.contains(BULK_PROTOCOL)
         })
     {
-        return Err(Error::internal(
+        return Err(Error::invalid(
             "capsid peer profile does not authorize its enrolled controller",
         ));
     }
@@ -460,8 +459,4 @@ pub fn resolve_peer_profile(
         return Err(Error::invalid(DATA_UNAVAILABLE));
     }
     Ok(data_streams)
-}
-
-pub fn local_directory(root: &Path) -> PathBuf {
-    root.peer()
 }

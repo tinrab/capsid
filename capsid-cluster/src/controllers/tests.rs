@@ -8,6 +8,7 @@ use std::{
 use capsid_authority::Authority;
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
+use capsid_host::testing::free_address;
 use capsid_model::{
     InstanceSpec, LeaseToken, RequestId, Valid,
     ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
@@ -17,11 +18,7 @@ use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use serde_json::json;
 
 use super::*;
-use crate::Service;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_host::testing::free_address;
+use crate::{Service, testing::Result};
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)

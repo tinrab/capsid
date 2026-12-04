@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_controller::{Core, Request, execute};
 use capsid_egress::{
     access::{Definition, Destination, Operation},
     grants::{
@@ -18,20 +19,19 @@ use capsid_worker_journal::WorkerJournal;
 use serde_json::json;
 
 use super::*;
-use crate::control::{
-    egress::{InspectGrant, Local, Operations, Status},
-    instances::{Create, Run},
+use crate::{
+    control::{
+        egress::{InspectGrant, Local, Operations, Status},
+        instances::{Create, Run},
+    },
+    testing::Result,
 };
 
-type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_controller::{Core, Request, execute};
-
-fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply> {
+fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
     execute(request, core.context()?)
 }
 
-fn remove(core: &mut Core, created: &Creation) -> Result<()> {
+fn remove(core: &mut Core, created: &Creation) -> Result<(), Error> {
     core.store.observe_instance(
         created.instance.id,
         created.instance.attempt,
@@ -48,7 +48,7 @@ fn remove(core: &mut Core, created: &Creation) -> Result<()> {
 }
 
 #[test]
-fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> TestResult {
+fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
@@ -96,7 +96,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> TestResult
 }
 
 #[test]
-fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> TestResult {
+fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
@@ -142,7 +142,7 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
 }
 
 #[test]
-fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> TestResult {
+fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
@@ -216,7 +216,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
 }
 
 #[test]
-fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> TestResult {
+fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;

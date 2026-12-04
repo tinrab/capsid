@@ -2,7 +2,8 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
-use capsid_membership::credential_recovery::PendingRequest;
+use capsid_identity::private_read;
+use capsid_membership::credential_recovery::{self, PendingRequest};
 use capsid_model::cluster::Role;
 use clap::Subcommand;
 
@@ -71,9 +72,7 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             } else {
                 PendingRequest::Resume
             };
-            let request = capsid_membership::credential_recovery::recovery_request(
-                &state_dir, pending, role,
-            )?;
+            let request = credential_recovery::recovery_request(&state_dir, pending, role)?;
             file.publish(&request)?;
             writeln!(
                 output::stdout(),
@@ -86,8 +85,8 @@ pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<Exit
             state_dir,
             certificate,
         } => {
-            let certificate = RecoveryCertificate::read(&certificate)?;
-            capsid_membership::credential_recovery::recover(&state_dir, certificate, role).await?
+            let certificate: RecoveryCertificate = private_read(&certificate)?;
+            credential_recovery::recover(&state_dir, certificate, role).await?
         }
     };
     output::describe(json, &info)?;

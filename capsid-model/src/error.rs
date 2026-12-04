@@ -1,34 +1,25 @@
 use std::{borrow::Cow, io};
 
-use capsid_protocol::{DigestError, Error as ProtocolError, image::FailureCategory};
+use capsid_protocol::{DigestError, Error as ProtocolError, image::FailureCategory, named_enum};
 use serde::{Deserialize, Serialize};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    NotFound,
-
-    Conflict,
-
-    Busy,
-
-    QuotaExceeded,
-
-    StorageFull,
-
-    InvalidInput,
-
-    PermissionDenied,
-
-    Unauthenticated,
-
-    TimedOut,
-
-    Unsupported,
-
-    Internal,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Category {
+        NotFound = "not_found",
+        Conflict = "conflict",
+        Busy = "busy",
+        QuotaExceeded = "quota_exceeded",
+        StorageFull = "storage_full",
+        InvalidInput = "invalid_input",
+        PermissionDenied = "permission_denied",
+        Unauthenticated = "unauthenticated",
+        TimedOut = "timed_out",
+        Unsupported = "unsupported",
+        Internal = "internal",
+    }
 }
 
 impl Category {

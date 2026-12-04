@@ -1,10 +1,9 @@
-use std::path::Path;
-
 use capsid_error::{Error, Result};
+use capsid_host::AttemptDir;
 use capsid_model::{AttemptId, time::BootTime, versions};
 use serde::{Deserialize, Serialize};
 
-use super::snapshot::Use;
+use crate::snapshot::Use;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +12,7 @@ struct Timeline {
     attempt: AttemptId,
     preparation_started: BootTime,
     files_ready: Option<BootTime>,
-    vmm_started: Option<BootTime>,
+    runtime_started: Option<BootTime>,
     management_ready: Option<BootTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<Use>,
@@ -22,20 +21,20 @@ struct Timeline {
 pub(crate) enum Boundary {
     Preparation,
     FilesReady,
-    VmmStarted,
+    RuntimeStarted,
     ManagementReady,
 }
 
-pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Result<()> {
+pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Boundary) -> Result<()> {
     let now = capsid_host::boot_time()?;
-    let path = directory.join("startup.json");
+    let path = directory.startup();
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
         Timeline {
             version: versions::STATE_RECORD,
             attempt,
             preparation_started: now.clone(),
             files_ready: None,
-            vmm_started: None,
+            runtime_started: None,
             management_ready: None,
             snapshot: None,
         }
@@ -54,7 +53,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
     match boundary {
         Boundary::Preparation => {}
         Boundary::FilesReady => timeline.files_ready = Some(now),
-        Boundary::VmmStarted => timeline.vmm_started = Some(now),
+        Boundary::RuntimeStarted => timeline.runtime_started = Some(now),
         Boundary::ManagementReady => {
             if timeline.management_ready.is_some() {
                 return Ok(());
@@ -67,8 +66,8 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
 }
 
 // Records whether the attempt restored a boot snapshot or captured one.
-pub(crate) fn snapshot(directory: &Path, attempt: AttemptId, used: Use) -> Result<()> {
-    let path = directory.join("startup.json");
+pub(crate) fn snapshot(directory: &AttemptDir, attempt: AttemptId, used: Use) -> Result<()> {
+    let path = directory.startup();
     let mut timeline = capsid_host::read_json::<Timeline>(&path)?;
     if timeline.attempt != attempt {
         return Err(Error::internal("startup timing ownership changed"));

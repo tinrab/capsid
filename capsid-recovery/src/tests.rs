@@ -1,14 +1,17 @@
+use std::fs::OpenOptions;
+
 use capsid_host::StateLayout;
 use capsid_model::{
     management::{Observation, State},
     worker::WorkerRecord,
 };
-use capsid_store::{NewInstance, testing::management::Fixture};
+use capsid_store::{
+    NewInstance,
+    testing::{Result, management::Fixture},
+};
 use rusqlite::Connection;
 
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> Result {
@@ -43,10 +46,10 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
 
 pub(crate) fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
-    fs::write(root.path().join("daemon.lock"), b"")?;
+    fs::write(root.path().daemon_lock(), b"")?;
     ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
-    let images = Connection::open(root.path().join("images.db"))?;
+    let images = Connection::open(root.path().images_db())?;
     images
         .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")?;
     images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
@@ -63,8 +66,8 @@ fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> Res
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(root.path().join("daemon.lock"))?;
-    lock.try_lock().map_err(io::Error::other)?;
+        .open(root.path().daemon_lock())?;
+    lock.try_lock()?;
     assert!(inspect(root.path()).is_err());
     Ok(())
 }
@@ -134,14 +137,10 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
 #[test]
 fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     let root = node()?;
-    let images = Connection::open(root.path().join("images.db")).map_err(io::Error::other)?;
-    images
-        .pragma_update(None, "user_version", 999)
-        .map_err(io::Error::other)?;
+    let images = Connection::open(root.path().images_db())?;
+    images.pragma_update(None, "user_version", 999)?;
     assert!(inspect(root.path()).is_err());
-    images
-        .pragma_update(None, "user_version", versions::STORE_SCHEMA)
-        .map_err(io::Error::other)?;
+    images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     fs::create_dir(root.path().join("disk-leases"))?;
     std::os::unix::fs::symlink("missing", root.path().join("disk-leases/fake.json"))?;
     assert!(inspect(root.path()).is_err());
@@ -156,8 +155,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let spec: capsid_model::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":capsid_store::testing::image_id('0'),"argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))
-    .map_err(io::Error::other)?;
+    }))?;
     let instance = controller
         .create_instance(NewInstance::new(capsid_model::RequestId::new(), spec))?
         .instance;

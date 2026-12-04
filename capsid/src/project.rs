@@ -1,24 +1,16 @@
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{collections::BTreeMap, process::ExitCode};
 
-use capsid_client::{Client, Credentials, Server};
+use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ProjectId, TokenId,
-    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, Whoami},
-    activity::Entry,
+    ProjectId,
+    access::Whoami,
     api::route,
     cluster::Labels,
     project::{
         CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota, RuntimeChoice,
         UpdateRequest, parse_mib,
     },
-    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -134,110 +126,6 @@ pub(crate) enum Command {
     },
 }
 
-#[derive(Subcommand)]
-pub(crate) enum TokenCommand {
-    // Creates a token for the selected project, or a cluster admin token.
-    Create {
-        name: String,
-
-        #[arg(long, default_value = "member", conflicts_with = "cluster")]
-        role: Role,
-
-        #[arg(long)]
-        cluster: bool,
-
-        // Lifetime such as 30d, 12h, or 90m.
-        #[arg(long, value_parser = parse_ttl)]
-        ttl: Option<u64>,
-
-        // Writes a credentials file for `capsid context add --credentials` or
-        // CAPSID_CREDENTIALS instead of printing the token.
-        #[arg(long)]
-        credentials: Option<PathBuf>,
-
-        // A controller's network API as NODE=HOST:PORT; by default the
-        // credentials name the controller that answers.
-        #[arg(long = "server", value_parser = parse_server, requires = "credentials")]
-        servers: Vec<Server>,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
-
-    Ls,
-
-    Inspect {
-        target: String,
-    },
-
-    Revoke {
-        target: String,
-    },
-}
-
-const MINUTE: Duration = Duration::from_secs(60);
-
-const HOUR: Duration = Duration::from_secs(60 * 60);
-
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn parse_ttl(value: &str) -> Result<u64> {
-    let invalid =
-        || Error::invalid("a lifetime is a number of days, hours, or minutes, such as 30d");
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
-    let number: u64 = number.parse().map_err(|_| invalid())?;
-    let unit = match unit {
-        "d" => DAY,
-        "h" => HOUR,
-        "m" => MINUTE,
-        _ => return Err(invalid()),
-    };
-    u64::try_from(unit.as_millis())
-        .ok()
-        .and_then(|unit| unit.checked_mul(number))
-        .ok_or_else(invalid)
-}
-
-fn parse_server(value: &str) -> Result<Server> {
-    let (node, address) = value
-        .split_once('=')
-        .ok_or_else(|| Error::invalid("a server is NODE=HOST:PORT"))?;
-    Ok(Server {
-        node: node.parse()?,
-        address: address.to_owned(),
-    })
-}
-
-// The servers a credentials file names: the ones given, or the network API of
-// the controller that answered.
-async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
-    if !given.is_empty() {
-        return Ok(given);
-    }
-
-    let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let servers: Vec<Server> = whoami
-        .api_endpoints
-        .into_iter()
-        .map(|endpoint| Server {
-            node: endpoint.node,
-            address: endpoint.address,
-        })
-        .collect();
-    let unspecified = servers.iter().any(|server| {
-        server
-            .address
-            .parse::<std::net::SocketAddr>()
-            .is_ok_and(|address| address.ip().is_unspecified())
-    });
-    if servers.is_empty() || unspecified {
-        return Err(Error::invalid(
-            "this controller has no reachable API address; name controllers with --server NODE=HOST:PORT",
-        ));
-    }
-    Ok(servers)
-}
-
 fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<UpdateRequest> {
     let mut limits: Vec<(Limit, Option<u64>)> = quota
         .limits()
@@ -275,7 +163,7 @@ fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<Up
 }
 
 // The project named on the command line, or the selected one.
-async fn current(client: &Client, target: Option<String>) -> Result<String> {
+pub(crate) async fn current(client: &Client, target: Option<String>) -> Result<String> {
     if let Some(target) = target {
         return Ok(target);
     }
@@ -385,7 +273,7 @@ impl ProjectNames {
         if names.is_some() { "PROJECT\t" } else { "" }
     }
 
-    pub(crate) fn capsid(names: Option<&Self>, project: ProjectId) -> String {
+    pub(crate) fn cell(names: Option<&Self>, project: ProjectId) -> String {
         names.map_or_else(String::new, |names| {
             let name = names
                 .0
@@ -394,238 +282,5 @@ impl ProjectNames {
                 .unwrap_or_else(|| project.to_string());
             format!("{name}\t")
         })
-    }
-}
-
-pub(crate) async fn token(command: TokenCommand, client: &Client, json: bool) -> Result<ExitCode> {
-    match command {
-        TokenCommand::Create {
-            name,
-            role,
-            cluster,
-            ttl,
-            credentials,
-            servers: given,
-            request,
-        } => {
-            let (project, role) = if cluster {
-                (None, None)
-            } else {
-                (Some(current(client, None).await?), Some(role))
-            };
-            let request = CreateTokenRequest {
-                request_id: request.announce("token", json),
-                name,
-                project,
-                role,
-                ttl_ms: ttl.unwrap_or(DEFAULT_TOKEN_TTL_MS),
-            };
-            let project = request.project.clone();
-            let created: Created = client.post(route::TOKENS, &request).await?;
-            if let Some(path) = credentials {
-                let info: serde_json::Value = client.get(route::CLUSTER).await?;
-                let ca = info
-                    .get("ca_certificate")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))?;
-                Credentials::new(
-                    ca.to_owned(),
-                    servers(client, given).await?,
-                    created.bearer.clone(),
-                    project,
-                )
-                .write(&path)?;
-                eprintln!(
-                    "Token {} ({}) written to {}",
-                    created.token.name,
-                    created.token.id,
-                    path.display()
-                );
-                output::describe(json, &created.token)?;
-            } else if json {
-                output::describe(json, &created)?;
-            } else {
-                eprintln!(
-                    "Token {} ({}); the secret below is shown only once",
-                    created.token.name, created.token.id
-                );
-                println!("{}", created.bearer);
-            }
-        }
-        TokenCommand::Ls => {
-            let tokens: Vec<Token> = client.get(route::TOKENS).await?;
-            output::describe(json, &tokens)?;
-        }
-        TokenCommand::Inspect { target } => {
-            let token: Token = client.get(&route::token(target)).await?;
-            output::describe(json, &token)?;
-        }
-        TokenCommand::Revoke { target } => {
-            let token: Token = client
-                .post(&route::token_revoke(target), &serde_json::json!({}))
-                .await?;
-            output::describe(json, &token)?;
-        }
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-#[derive(Args)]
-pub(crate) struct ActivityArgs {
-    #[arg(long)]
-    token: Option<TokenId>,
-
-    // How far back to read, such as 2h or 7d.
-    #[arg(long, value_parser = parse_ttl)]
-    since: Option<u64>,
-
-    #[arg(long)]
-    limit: Option<u32>,
-}
-
-pub(crate) async fn activity(args: ActivityArgs, client: &Client, json: bool) -> Result<ExitCode> {
-    let mut query = Vec::new();
-    if let Some(token) = args.token {
-        query.push(format!("token={token}"));
-    }
-
-    if let Some(since) = args.since {
-        let since = UnixMillis::now().as_ms().saturating_sub(since);
-        query.push(format!("since={since}"));
-    }
-
-    if let Some(limit) = args.limit {
-        query.push(format!("limit={limit}"));
-    }
-
-    let path = if query.is_empty() {
-        route::ACTIVITY.to_owned()
-    } else {
-        format!("{}?{}", route::ACTIVITY, query.join("&"))
-    };
-    let entries: Vec<Entry> = client.get(&path).await?;
-    output::show(json, &entries, |out| {
-        writeln!(out, "TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST_ID\tSTATUS")?;
-        for entry in &entries {
-            writeln!(
-                out,
-                "{}\t{}\t{}\t{} {}\t{}\t{}",
-                entry.at.timestamp(),
-                entry.principal,
-                entry.project_name.as_deref().unwrap_or("-"),
-                entry.method,
-                entry.path,
-                entry
-                    .request_id
-                    .map_or_else(|| "-".to_owned(), |id| id.to_string()),
-                entry.status
-            )?;
-        }
-        Ok(())
-    })?;
-    Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) async fn whoami(client: &Client, kept: Option<&Path>, json: bool) -> Result<ExitCode> {
-    let whoami: Whoami = client.get(route::WHOAMI).await?;
-    if let Some(path) = kept
-        && refresh_servers(path, &whoami)?
-    {
-        eprintln!("updated the context's controller endpoints");
-    }
-
-    output::describe(json, &whoami)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-// Rewrites the servers of kept credentials to the controllers' current API
-// endpoints; returns whether they changed.
-fn refresh_servers(path: &Path, whoami: &Whoami) -> Result<bool> {
-    if whoami.api_endpoints.is_empty() {
-        return Ok(false);
-    }
-
-    let mut credentials = Credentials::read(path)?;
-    let servers: Vec<Server> = whoami
-        .api_endpoints
-        .iter()
-        .map(|endpoint| Server {
-            node: endpoint.node,
-            address: endpoint.address.clone(),
-        })
-        .collect();
-    if credentials.servers == servers {
-        return Ok(false);
-    }
-
-    credentials.servers = servers;
-    // Replaced whole, with the same owner-only mode the first copy has.
-    capsid_host::atomic_json(path, &credentials)?;
-    Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt};
-
-    use capsid_client::{Credentials, Server};
-    use capsid_model::{
-        NodeId,
-        access::{ApiEndpoint, Principal, Whoami},
-    };
-
-    use super::refresh_servers;
-    use crate::testing::Result;
-
-    #[test]
-    fn test_whoami_rewrites_kept_credentials_when_the_controllers_change() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("team.json");
-        let old = Server {
-            node: NodeId::new(),
-            address: "192.0.2.10:7443".into(),
-        };
-        Credentials::new(
-            "certificate".into(),
-            vec![old],
-            "capsid_secret".into(),
-            None,
-        )
-        .write(&path)?;
-        let endpoints = vec![
-            ApiEndpoint {
-                node: NodeId::new(),
-                address: "192.0.2.11:7443".into(),
-            },
-            ApiEndpoint {
-                node: NodeId::new(),
-                address: "192.0.2.12:7443".into(),
-            },
-        ];
-        let whoami = Whoami {
-            principal: Principal::Root,
-            project: None,
-            role: None,
-            cluster_admin: true,
-            expires_at: None,
-            controller: None,
-            api_endpoints: endpoints.clone(),
-        };
-        assert!(refresh_servers(&path, &whoami)?);
-        let kept = Credentials::read(&path)?;
-        assert_eq!(kept.token, "capsid_secret");
-        assert_eq!(
-            kept.servers
-                .iter()
-                .map(|server| (server.node, server.address.as_str()))
-                .collect::<Vec<_>>(),
-            endpoints
-                .iter()
-                .map(|endpoint| (endpoint.node, endpoint.address.as_str()))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
-        assert!(!refresh_servers(&path, &whoami)?);
-        Ok(())
     }
 }

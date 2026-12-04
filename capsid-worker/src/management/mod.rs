@@ -126,9 +126,9 @@ impl Controller {
         assets: Option<ManagementRuntime>,
         disposal: Disposal,
     ) -> Result<Self> {
-        let directory = root.join("management");
+        let directory = root.management();
         capsid_host::private_directory(&directory)?;
-        let garbage = root.join("management-gc");
+        let garbage = root.management_garbage();
         capsid_host::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
@@ -205,7 +205,7 @@ impl Controller {
     }
 
     fn directory(&self, id: AttemptId) -> PathBuf {
-        self.root.join("management").join(id.to_string())
+        self.root.management_attempt(id)
     }
 
     fn save(&self, job: &Job) -> Result<()> {
@@ -383,9 +383,8 @@ impl Controller {
         Ok(match instance.spec.runtime {
             Runtime::Firecracker => self
                 .root
-                .join("instances")
-                .join(instance.id.to_string())
-                .join("private.ext4")
+                .instance(instance.id)
+                .private_disk()
                 .try_exists()?,
             Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
         })
@@ -512,7 +511,7 @@ impl Controller {
             capsid_host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
-                    requested_ms: UnixMillis::now().as_ms(),
+                    requested_at: UnixMillis::now(),
                     grace_ms: 0,
                 },
             )?;
@@ -629,7 +628,7 @@ impl Controller {
             fs::remove_dir_all(&directory)?;
         }
 
-        let jail = self.root.join("jails/firecracker").join(id.to_string());
+        let jail = self.root.jail(id);
         if jail.try_exists()? {
             fs::remove_dir_all(jail)?;
         }
@@ -651,15 +650,15 @@ impl Controller {
     fn discard(&self, job: &Job) -> Result<bool> {
         let id = job.config.attempt;
         let active = self.directory(id);
-        let garbage = self.root.join("management-gc").join(id.to_string());
+        let garbage = self.root.management_garbage().join(id.to_string());
         if active.try_exists()? {
             if garbage.try_exists()? {
                 return Err(Error::internal("management garbage identity collision"));
             }
 
             fs::rename(active, &garbage)?;
-            capsid_host::sync_directory(self.root.join("management"))?;
-            capsid_host::sync_directory(self.root.join("management-gc"))?;
+            capsid_host::sync_directory(self.root.management())?;
+            capsid_host::sync_directory(self.root.management_garbage())?;
         }
 
         if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {

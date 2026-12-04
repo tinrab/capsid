@@ -1,13 +1,15 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
-use capsid_model::volume::Filesystem;
-
 use capsid_error::{Error, Result};
+use capsid_host::IgnoreNotFound;
+use capsid_model::volume::Filesystem;
+use rustix::fs::{FallocateFlags, fallocate};
+use uuid::Uuid;
 
 // Creates a private backing file with its whole size physically allocated.
 pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
@@ -17,7 +19,7 @@ pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes)?;
+    fallocate(&file, FallocateFlags::empty(), 0, bytes)?;
     file.sync_all()?;
     Ok(file)
 }
@@ -25,7 +27,7 @@ pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
 // Some mkfs implementations discard or sparsify a fresh file, so a formatted
 // backing reasserts its allocation before it is published.
 pub fn reserve(file: &File, bytes: u64, what: &'static str) -> Result<()> {
-    rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, bytes)?;
+    fallocate(file, FallocateFlags::empty(), 0, bytes)?;
     file.sync_all()?;
     if file.metadata()?.blocks().saturating_mul(512) < bytes {
         return Err(Error::internal(format!(
@@ -35,6 +37,23 @@ pub fn reserve(file: &File, bytes: u64, what: &'static str) -> Result<()> {
     Ok(())
 }
 
+// The bytes that the files at paths already occupy on disk, so a reservation
+// charges only what staging has yet to allocate; a missing file counts as
+// none.
+pub fn allocated_bytes(paths: &[PathBuf]) -> Result<u64> {
+    let mut allocated = 0_u64;
+    for path in paths {
+        match fs::symlink_metadata(path).ignore_not_found()? {
+            Some(metadata) if metadata.is_file() => {
+                allocated = allocated.saturating_add(metadata.blocks().saturating_mul(512));
+            }
+            Some(_) => return Err(Error::internal("disk staging is not a regular file")),
+            None => {}
+        }
+    }
+    Ok(allocated)
+}
+
 pub struct Ext4<'a> {
     pub filesystem: Filesystem,
 
@@ -42,7 +61,7 @@ pub struct Ext4<'a> {
 
     pub gid: u32,
 
-    pub uuid: Option<String>,
+    pub uuid: Option<Uuid>,
 
     pub source: Option<&'a Path>,
 }
@@ -65,8 +84,8 @@ impl Ext4<'_> {
         );
         let mut command = Command::new("mkfs.ext4");
         command.args(["-q", "-F"]);
-        if let Some(uuid) = &self.uuid {
-            command.arg("-U").arg(uuid);
+        if let Some(uuid) = self.uuid {
+            command.arg("-U").arg(uuid.to_string());
         }
 
         if self.filesystem == Filesystem::Ext4Quota {

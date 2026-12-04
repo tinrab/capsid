@@ -16,10 +16,9 @@ include.workspace = true
 capsid-error.workspace = true
 capsid-file.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
-capsid-store.workspace = true
 tempfile.workspace = true
 
 [lints]

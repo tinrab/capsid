@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::OpenOptions, path::Path};
+use std::{collections::BTreeMap, fs::OpenOptions, path::Path, process};
 
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -8,11 +8,9 @@ use capsid_model::{
     versions,
 };
 
-use super::{
-    connection_sample, mirror, stopped,
-    wire::{self, ConnectionMetrics, Snapshot},
+use crate::{
+    ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route, testing::Result,
 };
-use crate::testing::Result;
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -22,48 +20,8 @@ fn target() -> PublicationTarget {
     }
 }
 
-#[test]
-fn test_route_generations_reject_backwards_and_same_generation_target_changes() {
-    let current = Route {
-        version: versions::STATE_RECORD,
-        generation: 4,
-        targets: vec![target()],
-    };
-    assert!(current.follows(Some(&current)));
-    assert!(
-        !Route {
-            generation: 3,
-            ..current.clone()
-        }
-        .follows(Some(&current))
-    );
-    assert!(
-        !Route {
-            targets: Vec::new(),
-            ..current.clone()
-        }
-        .follows(Some(&current))
-    );
-    assert!(
-        Route {
-            generation: 5,
-            targets: Vec::new(),
-            ..current.clone()
-        }
-        .follows(Some(&current))
-    );
-    assert!(
-        !Route {
-            version: versions::STATE_RECORD + 1,
-            generation: 5,
-            ..current.clone()
-        }
-        .follows(Some(&current))
-    );
-}
-
 fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
-    let old = wire::load_route(&root.publisher(id).route()).ok();
+    let old = load_route(&root.publisher(id).route()).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());
     }
@@ -72,7 +30,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
         generation: old.map_or(0, |old| old.generation + 1),
         targets,
     };
-    Ok(mirror(root, id, &route)?)
+    Ok(PublisherState::new(root, id).mirror(&route)?)
 }
 
 #[test]
@@ -81,7 +39,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let id = WorkloadId::new();
     capsid_host::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
-    let route = wire::load_route(&root.path().publisher(id).route())?;
+    let route = load_route(&root.path().publisher(id).route())?;
     let now = BootTime {
         boot_id: capsid_host::boot_id()?,
         ms: 1_000,
@@ -95,7 +53,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: now.boot_id.clone(),
-        process: capsid_host::process_identity(std::process::id())?,
+        process: capsid_host::process_identity(process::id())?,
         generation: route.generation,
         bound: true,
         targets: route.targets,
@@ -135,8 +93,9 @@ fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
         .create_new(true)
         .open(path)?;
     lock.lock()?;
-    assert!(!stopped(root.path(), id)?);
+    let state = PublisherState::new(root.path(), id);
+    assert!(!state.stopped()?);
     drop(lock);
-    assert!(stopped(root.path(), id)?);
+    assert!(state.stopped()?);
     Ok(())
 }

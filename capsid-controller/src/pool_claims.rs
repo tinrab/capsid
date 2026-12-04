@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use capsid_database::StoreError;
+use capsid_error::Result;
 use capsid_model::{
     RequestId,
     pool::{Claim, ClaimState, End},
@@ -12,11 +12,11 @@ use crate::Reply;
 const MAX_PENDING_REPLIES: usize = 128;
 
 #[derive(Default)]
-pub struct Pending {
+pub struct PoolClaimWaiters {
     replies: HashMap<RequestId, Vec<Reply<Claim>>>,
 }
 
-impl Pending {
+impl PoolClaimWaiters {
     pub fn full(&self) -> bool {
         self.replies.values().map(Vec::len).sum::<usize>() >= MAX_PENDING_REPLIES
     }
@@ -37,7 +37,7 @@ impl Pending {
             .collect()
     }
 
-    pub fn cancel_disconnected(&mut self, store: &mut ControllerStore) -> Result<(), StoreError> {
+    pub fn cancel_disconnected(&mut self, store: &mut ControllerStore) -> Result<()> {
         for request in self.disconnected() {
             store.end_pool_claim(request, End::Cancelled, None)?;
             self.replies.remove(&request);
@@ -49,7 +49,7 @@ impl Pending {
         Ok(())
     }
 
-    pub fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
+    pub fn finish(&mut self, store: &ControllerStore) -> Result<()> {
         let requests: Vec<_> = self.replies.keys().copied().collect();
         for request in requests {
             let claim = store.find_pool_claim(request)?;
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn test_pool_disconnected_replies_need_no_control_queue_capacity() {
-        let mut pending = Pending::default();
+        let mut pending = PoolClaimWaiters::default();
         for _ in 0..MAX_PENDING_REPLIES {
             let (reply, response) = oneshot::channel();
             pending.hold(RequestId::new(), reply);
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn test_pool_duplicate_waiters_cancel_only_after_every_caller_disconnects() {
-        let mut pending = Pending::default();
+        let mut pending = PoolClaimWaiters::default();
         let request = RequestId::new();
         let (first, first_response) = oneshot::channel();
         let (second, second_response) = oneshot::channel();

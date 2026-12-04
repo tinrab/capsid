@@ -6,17 +6,14 @@ use std::{
     path::Path,
 };
 
-use capsid_client::Client;
-use capsid_error::{self as error, ImageError};
+use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
-use capsid_model::{ARCHITECTURE, InstanceSpec, RunSpec, Runtime, validate_secret_bindings};
-use capsid_protocol::{ContentDigest, read_bounded, validate_process_input};
-use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime};
+use capsid_model::{ARCHITECTURE, Runtime};
+use capsid_protocol::{ContentDigest, ProcessSettings, read_bounded, validate_process_input};
+use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime, firecracker};
 use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, ObjectSpec, Writer};
-
-pub const FIRECRACKER_VERSION: &str = "1.17.0";
 
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
@@ -43,50 +40,46 @@ struct Manifest {
     application: Artifact,
     argv: Vec<String>,
     env: BTreeMap<String, String>,
-    process: capsid_protocol::ProcessSettings,
+    process: ProcessSettings,
 }
 
 pub fn transfer_manifest(
     [kernel, runtime, application]: [&Artifact; 3],
     argv: Vec<String>,
     env: BTreeMap<String, String>,
-    process: capsid_protocol::ProcessSettings,
+    process: ProcessSettings,
 ) -> Result<Vec<u8>, ImageError> {
+    Ok(encode_manifest(
+        [
+            kernel.transport(),
+            runtime.transport(),
+            application.transport(),
+        ],
+        argv,
+        env,
+        process,
+    )?)
+}
+
+// Writes the artifacts' paths as given; a transferred manifest names them by digest.
+pub(crate) fn encode_manifest(
+    [kernel, runtime, application]: [Artifact; 3],
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    process: ProcessSettings,
+) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&Manifest {
         schema_version: MANIFEST_SCHEMA,
         architecture: ARCHITECTURE.to_owned(),
         guest_protocol_version: capsid_protocol::VERSION,
-        firecracker_version: FIRECRACKER_VERSION.to_owned(),
-        kernel: kernel.transport(),
-        runtime: runtime.transport(),
-        application: application.transport(),
+        firecracker_version: firecracker::VERSION.to_owned(),
+        kernel,
+        runtime,
+        application,
         argv,
         env,
         process,
     })
-    .map_err(ImageError::from)
-}
-
-#[cfg(any(test, feature = "testing"))]
-pub fn test_manifest(path: &str, digest: &ContentDigest, size_bytes: u64, argv: &str) -> Vec<u8> {
-    let artifact = || Artifact {
-        path: path.into(),
-        digest: digest.clone(),
-        size_bytes,
-    };
-    serde_json::to_vec(&Manifest {
-        schema_version: MANIFEST_SCHEMA,
-        architecture: ARCHITECTURE.to_owned(),
-        guest_protocol_version: capsid_protocol::VERSION,
-        firecracker_version: FIRECRACKER_VERSION.to_owned(),
-        kernel: artifact(),
-        runtime: artifact(),
-        application: artifact(),
-        argv: vec![argv.to_owned()],
-        env: BTreeMap::new(),
-        process: Default::default(),
-    })
-    .unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +94,7 @@ pub struct PreparedImage {
 
     pub env: BTreeMap<String, String>,
 
-    pub process: capsid_protocol::ProcessSettings,
+    pub process: ProcessSettings,
 }
 
 impl PreparedImage {
@@ -140,21 +133,6 @@ impl PreparedImage {
             env: manifest.env,
             process: manifest.process,
         })
-    }
-
-    // Uploads a prepared image directory to the daemon, artifacts first.
-    pub async fn import(client: &Client, path: &Path) -> error::Result<(ContentDigest, Self)> {
-        let image = Self::load(path)?;
-        for artifact in [&image.kernel, &image.runtime, &image.application] {
-            client
-                .upload_artifact(&artifact.digest, &artifact.path, artifact.size_bytes)
-                .await?;
-        }
-
-        let id = client
-            .publish_prepared_image(image.transfer_manifest()?)
-            .await?;
-        Ok((id, image))
     }
 }
 
@@ -287,7 +265,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     if manifest.schema_version != MANIFEST_SCHEMA
         || manifest.guest_protocol_version != capsid_protocol::VERSION
         || manifest.architecture != ARCHITECTURE
-        || manifest.firecracker_version != FIRECRACKER_VERSION
+        || manifest.firecracker_version != firecracker::VERSION
     {
         return Err(ImageError::Unsupported);
     }
@@ -300,69 +278,6 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
 
     manifest.process.validate()?;
     Ok(manifest)
-}
-
-pub fn process_defaults(
-    defaults: &capsid_protocol::image::ImageDefaults,
-) -> Result<capsid_protocol::ProcessSettings, ImageError> {
-    let settings = capsid_protocol::ProcessSettings {
-        user: defaults.user.clone(),
-        working_directory: defaults.working_directory.clone(),
-        stop_signal: defaults.stop_signal.parse()?,
-        readiness: None,
-    };
-    settings.validate()?;
-    Ok(settings)
-}
-
-pub fn resolve_run(
-    input: &RunSpec,
-    prepared: &ContentDigest,
-    defaults: &capsid_protocol::image::ImageDefaults,
-) -> Result<InstanceSpec, ImageError> {
-    let launch = &input.launch;
-    let mut process = process_defaults(defaults)?;
-    process.readiness = launch.readiness.clone();
-    if let Some(value) = &launch.user {
-        process.user.clone_from(value);
-    }
-
-    if let Some(value) = &launch.working_directory {
-        process.working_directory.clone_from(value);
-    }
-
-    if let Some(signal) = launch.stop_signal {
-        process.stop_signal = signal;
-    }
-
-    process.validate()?;
-    validate_secret_bindings(&launch.secret_environment, &launch.environment)?;
-    let mut environment = defaults.environment.clone();
-    environment.retain(|name, _| !launch.secret_environment.contains_key(name));
-    environment.extend(launch.environment.clone());
-    Ok(InstanceSpec {
-        name: input.name.clone(),
-        image: prepared.clone(),
-        argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
-        environment,
-        secret_environment: launch.secret_environment.clone(),
-        process,
-        restart: launch.restart,
-        lifetime_ms: launch.lifetime_ms,
-        auto_remove: input.auto_remove,
-        workspaces: Vec::new(),
-        mounts: Vec::new(),
-        bundles: launch.bundles.clone(),
-        template: None,
-        published_ports: launch.published_ports.clone(),
-        private_network: launch.private_network.clone(),
-        egress: launch.egress,
-        ledgers: launch.ledgers.clone(),
-        children: launch.children.clone(),
-        resources: launch.resources.clone(),
-        runtime: launch.runtime,
-        isolation: launch.isolation,
-    })
 }
 
 pub fn transfer_objects(id: &ContentDigest, bytes: &[u8]) -> Result<Vec<ObjectSpec>, ImageError> {
@@ -379,21 +294,18 @@ pub fn import_manifest(
     id: &ContentDigest,
     bytes: &[u8],
     publication: &Writer,
-) -> Result<(), ImageError> {
+) -> Result<()> {
     let manifest = transport_manifest(id, bytes)?;
     let destination = root.image(id);
     if destination.exists() {
         let path = destination.manifest();
         if ContentDigest::of(&read_manifest_file(&path)?) != *id {
-            return Err(ImageError::ManifestDigest);
+            return Err(ImageError::ManifestDigest.into());
         }
-        return verify_prepared(&manifest, &destination);
+        return Ok(verify_prepared(&manifest, &destination)?);
     }
 
-    let staging = publication
-        .staging()
-        .map_err(|source| io_error(root)(source.into_io()))?
-        .join("image");
+    let staging = publication.image_staging()?;
     let build = (|| -> io::Result<()> {
         fs::create_dir(&staging)?;
         for artifact in manifest.artifacts() {
@@ -414,14 +326,14 @@ pub fn import_manifest(
         .map_err(io_error(&staging))
         .and_then(|()| verify_prepared(&manifest, &staging));
     if let Err(error) = result {
+        // The writer's staging directory goes with its lease, so a failed
+        // removal only keeps the space until then; the build error matters.
         let _ = fs::remove_dir_all(&staging);
-        return Err(error);
+        return Err(error.into());
     }
 
-    publication
-        .publish_manifest(id, &staging)
-        .map_err(|source| io_error(&destination)(source.into_io()))?;
-    verify_prepared(&manifest, &destination)
+    publication.publish_manifest(id, &staging)?;
+    Ok(verify_prepared(&manifest, &destination)?)
 }
 
 fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageError> {
@@ -484,8 +396,7 @@ mod tests {
     use capsid_runtime::ArtifactError;
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     fn fixture(root: &Path) -> Result<PathBuf> {
         let path = root.join("data");
@@ -500,7 +411,7 @@ mod tests {
             schema_version: MANIFEST_SCHEMA,
             architecture: ARCHITECTURE.to_owned(),
             guest_protocol_version: capsid_protocol::VERSION,
-            firecracker_version: FIRECRACKER_VERSION.to_owned(),
+            firecracker_version: firecracker::VERSION.to_owned(),
             kernel: artifact(),
             runtime: artifact(),
             application: artifact(),
@@ -646,29 +557,6 @@ mod tests {
             PreparedImage::load(&path),
             Err(ImageError::Artifact(ArtifactError::Path))
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result {
-        let input = tempfile::tempdir()?;
-        let output = tempfile::tempdir_in("/dev/shm")?;
-        assert_ne!(
-            std::os::unix::fs::MetadataExt::dev(&fs::metadata(input.path())?),
-            std::os::unix::fs::MetadataExt::dev(&fs::metadata(output.path())?)
-        );
-        let path = input.path().join("runtime");
-        let bytes = vec![0x5a; 256 * 1024];
-        fs::write(&path, &bytes)?;
-        let asset = Artifact {
-            path: path.clone(),
-            digest: ContentDigest::of(&bytes),
-            size_bytes: bytes.len() as u64,
-        };
-        asset.install(&output.path().join("verified"))?;
-        assert_eq!(fs::read(output.path().join("verified"))?, bytes);
-        fs::write(&path, vec![0x6b; bytes.len()])?;
-        assert!(asset.install(&output.path().join("changed")).is_err());
         Ok(())
     }
 }

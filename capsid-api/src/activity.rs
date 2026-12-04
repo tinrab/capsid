@@ -9,6 +9,7 @@ use axum::{
     routing::get,
 };
 use capsid_error::Result;
+use capsid_host::diagnostic;
 use capsid_model::{
     Category, RequestId,
     access::Permission,
@@ -16,6 +17,7 @@ use capsid_model::{
     api::route,
     time::UnixMillis,
 };
+use capsid_protocol::ErrorReport;
 
 use super::{ApiState, access, control::activity as control};
 use crate::tokens::Caller;
@@ -83,7 +85,7 @@ fn entry(caller: &Caller, method: &Method, answered: Answered) -> Entry {
 pub(crate) async fn record(state: ApiState, request: Request, next: Next) -> Response {
     observe(request, next, |entry| {
         if let Err(error) = state.controller.send(control::Record { entry }) {
-            capsid_host::diagnostic_warning!("API activity was not recorded: {error}");
+            diagnostic::warning!("API activity was not recorded: {}", error.report());
         }
     })
     .await
@@ -144,9 +146,7 @@ mod tests {
     };
 
     use super::{Answered, entry, note_request, observe, recorded};
-    use crate::tokens::Caller;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::{testing::Result, tokens::Caller};
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {

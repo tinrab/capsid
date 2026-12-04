@@ -86,6 +86,9 @@ pub trait Delegate: Send + Sync {
     ) -> Handoff<'a, DelegatedCopy>;
 }
 
+// The daemon's API socket when a host runs it as a system service.
+pub const DEFAULT_SOCKET: &str = "/run/capsid/api.sock";
+
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);

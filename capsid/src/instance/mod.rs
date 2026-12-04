@@ -14,7 +14,7 @@ use capsid_model::{
     OperationKind, OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
     relocation::{MoveRequest, Relocation, State, VolumeMove},
-    run::{RunIntent, RunResponse},
+    run::{RunIntent, RunResponse, State as RunState},
     time::UnixMillis,
 };
 use clap::Subcommand;
@@ -141,7 +141,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             }
 
             let bytes = client.get_bytes(&path).await?;
-            std::io::stdout().lock().write_all(&bytes)?;
+            output::stdout().lock().write_all(&bytes)?;
         }
         Command::Exec(args) => return exec::run(args, client, json).await,
         Command::Cp(args) => copy::run(args, client, json).await?,
@@ -161,11 +161,11 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         } => return start(client, &target, attach, request, json).await,
         Command::Stop { target, request } => {
             let request_id = request.announce("stop", json);
-            change(client, &target, Change::Stop, request_id, None).await?;
+            change(client, &target, Change::Stop, request_id, None, json).await?;
         }
         Command::Rm { target, request } => {
             let request_id = request.announce("removal", json);
-            change(client, &target, Change::Remove, request_id, None).await?;
+            change(client, &target, Change::Remove, request_id, None, json).await?;
         }
         Command::Move {
             target,
@@ -284,7 +284,7 @@ fn relocation_state(state: &State) -> String {
 async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
     let path = route::run_cancel(request);
     let intent: RunIntent = client.post(&path, &()).await?;
-    if intent.state != capsid_model::run::State::Cancelled {
+    if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
     }
 
@@ -350,7 +350,7 @@ async fn list(client: &Client, json: bool) -> Result<()> {
             writeln!(
                 out,
                 "{}{}\t{}\t{}\t{}\t{}\t{}",
-                ProjectNames::capsid(projects, instance.project),
+                ProjectNames::cell(projects, instance.project),
                 instance.spec.name,
                 state_name(&instance.observed),
                 runtime_name(instance),
@@ -378,7 +378,7 @@ async fn start(
     }
 
     let request_id = request.announce("start", json);
-    let operation = change(client, target, Change::Start, request_id, None).await?;
+    let operation = change(client, target, Change::Start, request_id, None, json).await?;
     if attach {
         return logs::follow(
             client,
@@ -388,6 +388,7 @@ async fn start(
                 serial: false,
                 stop_on_interrupt: true,
                 attempt: operation.attempt,
+                json,
             },
         )
         .await;
@@ -412,6 +413,7 @@ pub(crate) async fn change(
     change: Change,
     request_id: RequestId,
     expected_attempt: Option<AttemptId>,
+    json: bool,
 ) -> Result<Operation> {
     let path = change.route(route::selector(target)?);
     let request = InstanceRequest {
@@ -419,17 +421,23 @@ pub(crate) async fn change(
         expected_attempt,
     };
     let operation: Operation = client.post(&path, &request).await?;
-    wait_operation(client, operation).await
+    wait_operation(client, operation, json).await
 }
 
-pub(crate) async fn wait_operation(client: &Client, operation: Operation) -> Result<Operation> {
-    wait_operation_for(client, operation, OPERATION_TIMEOUT).await
+pub(crate) async fn wait_operation(
+    client: &Client,
+    operation: Operation,
+    json: bool,
+) -> Result<Operation> {
+    wait_operation_for(client, operation, OPERATION_TIMEOUT, json).await
 }
 
+// Progress goes to stderr, except under --json.
 pub(crate) async fn wait_operation_for(
     client: &Client,
     operation: Operation,
     timeout: Duration,
+    json: bool,
 ) -> Result<Operation> {
     let id = operation.id;
     let path = route::operation(id);
@@ -459,12 +467,14 @@ pub(crate) async fn wait_operation_for(
                     )));
                 }
 
-                report_pending(&instance, &mut previous);
+                if !json {
+                    report_pending(&instance, &mut previous);
+                }
             }
 
             match &operation.state {
                 OperationState::Complete => {
-                    if operation.action == OperationKind::Create {
+                    if operation.action == OperationKind::Create && !json {
                         eprintln!("instance {}: creation complete", operation.instance);
                     }
                     Ok(Some(operation))
@@ -493,7 +503,7 @@ async fn launch_failure(
     code: Option<Category>,
 ) -> Error {
     if let Some(attempt) = operation.attempt {
-        let path = format!("{}/attempts/{attempt}", route::instance(operation.instance));
+        let path = route::instance_attempt(operation.instance, attempt);
         if let Ok(record) = client.get::<Attempt>(&path).await
             && let ObservedState::Failed {
                 stage,
@@ -542,7 +552,7 @@ fn outcome(observed: &ObservedState) -> String {
     match observed {
         ObservedState::Stopped {
             outcome: Some(outcome),
-        } => format!("{outcome:?}"),
+        } => outcome.to_string(),
         ObservedState::Failed { stage, reason, .. } => startup_failure(*stage, reason),
         ObservedState::Unknown { reason } => format!("execution outcome unknown: {reason}"),
         _ => String::new(),

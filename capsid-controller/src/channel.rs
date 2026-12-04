@@ -5,10 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, access::Principal};
 use tokio::sync::oneshot;
 
-use super::{
-    Job, Request,
-    request::{self, Reply},
-};
+use crate::request::{self, Job, Reply, Request};
 
 const CONTROL_QUEUE: usize = 128;
 
@@ -59,11 +56,12 @@ pub struct ExecutionHandle {
 }
 
 impl ExecutionHandle {
-    pub fn call_blocking<R: Request>(&self, request: R) -> Result<R::Reply> {
-        let sender = self.sender.upgrade().ok_or_else(stopped)?;
-        enqueue(&sender, None, None, request)?
-            .blocking_recv()
-            .map_err(|_| stopped())?
+    pub async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
+        let response = {
+            let sender = self.sender.upgrade().ok_or_else(stopped)?;
+            enqueue(&sender, None, None, request)?
+        };
+        response.await.map_err(|_| stopped())?
     }
 }
 

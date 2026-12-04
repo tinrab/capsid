@@ -1,8 +1,7 @@
-use capsid_host::secret::Value;
-use capsid_model::{RequestId, SecretReference, api::SecretMetadata};
-
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_host::secret::Value;
+use capsid_model::{RequestId, SecretReference, api::SecretMetadata};
 
 pub(crate) struct Put {
     pub name: String,

@@ -1,10 +1,9 @@
 use std::{
     convert::Infallible,
     future::{self, Future},
-    io,
     num::NonZeroU16,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     task::{Context, Poll},
     time::Duration,
 };
@@ -12,22 +11,30 @@ use std::{
 use capsid_client::Framed;
 use capsid_error::{Error, Result};
 use capsid_host::{lock, net::hop};
-use capsid_model::PublishedPort;
-use http_body_util::{BodyExt, Full};
+use capsid_model::{PublishedPort, publication::Failure};
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
+    client::conn::http1,
+    header::{self, HeaderValue},
 };
-use tokio::time::{Instant, Sleep};
+use hyper_util::rt::TokioIo;
+use tokio::{
+    net::UnixStream,
+    time::{Instant, Sleep},
+};
 
-use super::{Admission, Clock, Failure, Shared};
-use crate::routing::{Endpoint, Upstream};
+use crate::{
+    http::{Admission, Clock, Shared},
+    routing::{Endpoint, Upstream},
+};
 
 const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-type Driver = Pin<Box<dyn Future<Output = std::result::Result<(), hyper::Error>> + Send>>;
+type Driver = Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>;
 
-type UploadBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
+type UploadBody = BoxBody<Bytes, Infallible>;
 
 struct Upload {
     bytes: Bytes,
@@ -35,8 +42,8 @@ struct Upload {
 }
 
 impl Upload {
-    fn into_body(self, headers: &mut HeaderMap) -> std::result::Result<UploadBody, StatusCode> {
-        headers.remove(hyper::header::TRAILER);
+    fn into_body(self, headers: &mut HeaderMap) -> Result<UploadBody, StatusCode> {
+        headers.remove(header::TRAILER);
         let body = Full::new(self.bytes);
         let Some(trailers) = self.trailers else {
             return Ok(body.boxed());
@@ -47,13 +54,13 @@ impl Upload {
             .collect::<Vec<_>>()
             .join(", ");
         headers.insert(
-            hyper::header::TRAILER,
+            header::TRAILER,
             names.parse().map_err(|_| StatusCode::BAD_REQUEST)?,
         );
-        headers.remove(hyper::header::CONTENT_LENGTH);
+        headers.remove(header::CONTENT_LENGTH);
         headers.insert(
-            hyper::header::TRANSFER_ENCODING,
-            hyper::header::HeaderValue::from_static("chunked"),
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
         );
         Ok(body
             .with_trailers(future::ready(Some(Ok(trailers))))
@@ -70,19 +77,19 @@ pub(crate) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
-    _admission: Admission,
+    admission: Admission,
     ended: bool,
 }
 
 impl Body for ResponseBody {
     type Data = Bytes;
 
-    type Error = io::Error;
+    type Error = Error;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<Frame<Bytes>, io::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>>>> {
         match self.get_mut() {
             Self::Fixed(body) => Pin::new(body)
                 .poll_frame(cx)
@@ -94,11 +101,10 @@ impl Body for ResponseBody {
 
                 if body.deadline.as_mut().poll(cx).is_ready() {
                     body.ended = true;
-                    body._admission.shared.failure(Failure::ResponseTimeout);
+                    body.admission.shared.failure(Failure::ResponseTimeout);
                     return Poll::Ready(Some(Err(Error::timed_out(
                         "HTTP response deadline expired",
-                    )
-                    .into_io())));
+                    ))));
                 }
 
                 // Drive the socket and Incoming together, without a detached upstream task.
@@ -106,7 +112,7 @@ impl Body for ResponseBody {
                     && let Poll::Ready(result) = driver.as_mut().poll(cx)
                 {
                     if result.is_err() {
-                        body._admission.shared.failure(Failure::UpstreamBody);
+                        body.admission.shared.failure(Failure::UpstreamBody);
                         // Incoming owns HTTP completion and may already contain a complete
                         // body when the transport fails after that message. Drain it first.
                     }
@@ -118,14 +124,15 @@ impl Body for ResponseBody {
                         if frame.is_none() {
                             body.ended = true;
                         }
-                        Poll::Ready(frame.map(|frame| frame.map_err(io::Error::other)))
+                        Poll::Ready(frame.map(|frame| {
+                            frame.map_err(|error| {
+                                Error::internal("upstream HTTP body failed").with_source(error)
+                            })
+                        }))
                     }
-                    Poll::Pending if body.driver.is_none() => {
-                        Poll::Ready(Some(Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            Error::internal("upstream ended before HTTP body"),
-                        ))))
-                    }
+                    Poll::Pending if body.driver.is_none() => Poll::Ready(Some(Err(
+                        Error::internal("upstream ended before HTTP body"),
+                    ))),
                     Poll::Pending => Poll::Pending,
                 }
             }
@@ -153,10 +160,9 @@ fn reject(shared: &Shared, status: StatusCode, failure: Failure) -> Response<Res
         failure.as_str().as_bytes(),
     ))));
     *response.status_mut() = status;
-    response.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static("text/plain"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     response
 }
 
@@ -167,7 +173,7 @@ pub(crate) async fn request(
     binding: PublishedPort,
     clock: Clock,
     request: Request<Incoming>,
-) -> std::result::Result<Response<ResponseBody>, Infallible> {
+) -> Result<Response<ResponseBody>, Infallible> {
     Ok(match handle(&shared, &binding, clock, request).await {
         Ok(response) => response,
         Err((status, failure)) => reject(&shared, status, failure),
@@ -179,7 +185,7 @@ async fn handle(
     binding: &PublishedPort,
     clock: Clock,
     mut request: Request<Incoming>,
-) -> std::result::Result<Response<ResponseBody>, Rejection> {
+) -> Result<Response<ResponseBody>, Rejection> {
     check_request(shared, &request)?;
     let mut lease = shared
         .admit()
@@ -205,7 +211,7 @@ async fn handle(
     let (mut parts, _) = request.into_parts();
     hop::strip(&mut parts.headers)
         .map_err(|_| (StatusCode::BAD_REQUEST, Failure::InvalidHeaders))?;
-    parts.headers.remove(hyper::header::EXPECT);
+    parts.headers.remove(header::EXPECT);
     let body = upload
         .into_body(&mut parts.headers)
         .map_err(|status| (status, Failure::RequestTrailers))?;
@@ -219,16 +225,12 @@ async fn handle(
     .map_err(|_| (StatusCode::BAD_GATEWAY, Failure::UpstreamFailed))
 }
 
-fn check_request(
-    shared: &Shared,
-    request: &Request<Incoming>,
-) -> std::result::Result<(), Rejection> {
+fn check_request(shared: &Shared, request: &Request<Incoming>) -> Result<(), Rejection> {
     if request.version() != Version::HTTP_11 {
         return Err((StatusCode::HTTP_VERSION_NOT_SUPPORTED, Failure::HttpVersion));
     }
 
-    if request.method() == Method::CONNECT || request.headers().contains_key(hyper::header::UPGRADE)
-    {
+    if request.method() == Method::CONNECT || request.headers().contains_key(header::UPGRADE) {
         return Err((StatusCode::NOT_IMPLEMENTED, Failure::HttpUpgrade));
     }
 
@@ -238,7 +240,7 @@ fn check_request(
 
     if request
         .headers()
-        .get(hyper::header::CONTENT_LENGTH)
+        .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .is_some_and(|length| length > u64::from(shared.limits.body_bytes))
@@ -252,9 +254,9 @@ async fn select_target(
     shared: &Shared,
     binding: &PublishedPort,
     lease: &mut Admission,
-) -> std::result::Result<(Endpoint, NonZeroU16), Rejection> {
+) -> Result<(Endpoint, NonZeroU16), Rejection> {
     let deadline = Instant::now() + Duration::from_millis(shared.limits.activation_timeout_ms);
-    let mut cursor = shared.cursor.fetch_add(1, super::Ordering::Relaxed);
+    let mut cursor = shared.cursor.fetch_add(1, Ordering::Relaxed);
     loop {
         match lease.select(binding, &mut cursor) {
             Ok(Some(target)) => return Ok(target),
@@ -276,7 +278,7 @@ async fn collect(
     body: &mut Incoming,
     maximum: u32,
     header_bytes: u32,
-) -> std::result::Result<Upload, StatusCode> {
+) -> Result<Upload, StatusCode> {
     let mut bytes = Vec::new();
     let mut trailers = None;
     while let Some(frame) = body.frame().await {
@@ -320,7 +322,7 @@ async fn collect(
     })
 }
 
-async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> Result<tokio::net::UnixStream> {
+async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> Result<UnixStream> {
     let Upstream::Local(channel) = &endpoint.upstream else {
         return Err(Error::unsupported("HTTP activation is local only"));
     };
@@ -336,9 +338,9 @@ async fn forward(
     let stream = connect(&endpoint, port)
         .await
         .inspect_err(|error| lease.shared.stage_failure(Failure::GuestHandshake, error))?;
-    let (mut client, driver) = hyper::client::conn::http1::Builder::new()
+    let (mut client, driver) = http1::Builder::new()
         .max_buf_size(lease.shared.limits.header_bytes as usize)
-        .handshake(hyper_util::rt::TokioIo::new(Framed::from(stream)))
+        .handshake(TokioIo::new(Framed::from(stream)))
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))
         .inspect_err(|error| lease.shared.stage_failure(Failure::HttpHandshake, error))?;
@@ -388,7 +390,7 @@ async fn forward(
             incoming,
             driver: if finished { None } else { Some(driver) },
             deadline: Box::pin(tokio::time::sleep(duration)),
-            _admission: lease,
+            admission: lease,
             ended: false,
         })),
     ))

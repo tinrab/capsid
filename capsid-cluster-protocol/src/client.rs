@@ -1,13 +1,19 @@
 use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
+use capsid_client::Attachment;
 use capsid_error::{self as error, Error, Result};
 use capsid_host::ServiceTask;
 use capsid_identity::{ControlTransport, Credentials, Info};
-use capsid_model::{NodeId, cluster::Endpoint};
+use capsid_model::{
+    NodeId,
+    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
+    cluster::Endpoint,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
-    client::conn::http1,
+    client::conn::http1::{self, Connection, SendRequest},
+    header::{CONNECTION, CONTENT_TYPE, HOST, UPGRADE},
     http::{HeaderMap, Request, StatusCode},
     upgrade::Upgraded,
 };
@@ -18,13 +24,46 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    ATTACHMENT_PROTOCOL, CREDENTIAL_VERSION, Claim, HttpError, LEADER_HEADER, REQUEST_TIMEOUT,
-    Route, connect,
+    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route,
+    Traffic, connect,
 };
+
+type Exchange = (
+    SendRequest<Full<Bytes>>,
+    Connection<TokioIo<TlsStream<Attachment>>, Full<Bytes>>,
+);
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 
 const MAX_ATTEMPTS: usize = 8;
+
+// Opens the node's transport to a controller and its TLS session, which names
+// the controller by the address it is known at.
+pub async fn connect_tls(
+    root: &Path,
+    info: &Info,
+    target: Endpoint,
+    traffic: Traffic,
+    credentials: Option<Credentials<'_>>,
+) -> Result<TlsStream<Attachment>> {
+    let config = Arc::new(capsid_identity::client(info, credentials)?);
+    let stream = connect(root, info, target, traffic).await?;
+    let name = ServerName::IpAddress(target.address().ip().into());
+    Ok(TlsConnector::from(config).connect(name, stream).await?)
+}
+
+async fn handshake(
+    root: &Path,
+    info: &Info,
+    target: Endpoint,
+    route: Route,
+    credentials: Option<Credentials<'_>>,
+) -> Result<Exchange> {
+    let stream = connect_tls(root, info, target, route.traffic(), credentials).await?;
+    Ok(http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(HttpError::from)?)
+}
 
 pub async fn attachment_connect(
     root: &Path,
@@ -60,16 +99,11 @@ async fn attachment_once(
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
-    let config = Arc::new(capsid_identity::client(info, Some(credentials))?);
     let body = serde_json::to_vec(claim)?;
     capsid_host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
         let route = Route::Attachment;
-        let stream = connect(root, info, target, route.traffic()).await?;
-        let name = ServerName::IpAddress(target.address().ip().into());
-        let stream = TlsConnector::from(config).connect(name, stream).await?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(HttpError::from)?;
+        let (mut sender, connection) =
+            handshake(root, info, target, route, Some(credentials)).await?;
         let connection =
             ServiceTask::<Error>::spawn("worker attachment connection", |_| async move {
                 let _ = connection.with_upgrades().await;
@@ -78,9 +112,9 @@ async fn attachment_once(
         let request = Request::builder()
             .method(route.method())
             .uri(route.path())
-            .header("host", "capsid-cluster")
-            .header("connection", "upgrade")
-            .header("upgrade", ATTACHMENT_PROTOCOL)
+            .header(HOST, CLUSTER_HOST)
+            .header(CONNECTION, "upgrade")
+            .header(UPGRADE, ATTACHMENT_PROTOCOL)
             .body(Full::new(Bytes::from(body)))
             .map_err(HttpError::from)?;
         let mut response = sender
@@ -90,7 +124,7 @@ async fn attachment_once(
         if response.status() != StatusCode::SWITCHING_PROTOCOLS
             || response
                 .headers()
-                .get("upgrade")
+                .get(UPGRADE)
                 .is_none_or(|value| value != ATTACHMENT_PROTOCOL)
         {
             return Err(Error::denied("worker attachment was rejected"));
@@ -179,22 +213,16 @@ async fn request_once(
     route: Route,
     body: &[u8],
 ) -> Result<Vec<u8>> {
-    let config = Arc::new(capsid_identity::client(info, credentials)?);
     let body = Bytes::copy_from_slice(body);
     let exchange = async {
-        let stream = connect(root, info, target, route.traffic()).await?;
-        let name = ServerName::IpAddress(target.address().ip().into());
-        let stream = TlsConnector::from(config).connect(name, stream).await?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(HttpError::from)?;
+        let (mut sender, connection) = handshake(root, info, target, route, credentials).await?;
         let operation = async {
             let request = Request::builder()
                 .method(route.method())
                 .uri(route.path())
-                .header("host", "capsid-cluster")
-                .header("connection", "close")
-                .header("content-type", "application/json")
+                .header(HOST, CLUSTER_HOST)
+                .header(CONNECTION, "close")
+                .header(CONTENT_TYPE, "application/json")
                 .body(Full::new(body))
                 .map_err(HttpError::from)?;
             let response = sender
@@ -206,8 +234,9 @@ async fn request_once(
             let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
             if route == Route::EgressCredential
                 && status == StatusCode::OK
-                && (header(response.headers(), "content-type") != Some("application/octet-stream")
-                    || header(response.headers(), "x-capsid-credential-version")
+                && (header(response.headers(), CONTENT_TYPE.as_str())
+                    != Some("application/octet-stream")
+                    || header(response.headers(), CREDENTIAL_VERSION_HEADER)
                         != Some(CREDENTIAL_VERSION))
             {
                 return Err(Error::internal("invalid enrolled credential response"));

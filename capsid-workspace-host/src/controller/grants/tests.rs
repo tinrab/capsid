@@ -3,12 +3,12 @@ use capsid_model::{
     workspace::{Access, AttachRequest},
 };
 use capsid_runtime::Channel;
-use capsid_store::{NewInstance, testing::valid_name};
+use capsid_store::{
+    NewInstance,
+    testing::{Result, valid_name},
+};
 
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
 use crate::controller::tests::fixture as workspace_fixture;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {

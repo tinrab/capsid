@@ -2,6 +2,9 @@ use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL};
+use capsid_cluster_protocol::{Route, Traffic};
+use capsid_error::{self as error, Error};
+use capsid_host::testing::free_address;
 use capsid_host::{StateLayout, net};
 use capsid_identity::{ControlTransport, MemberInfo};
 use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
@@ -9,15 +12,7 @@ use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis,
 use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 
-use crate::Service;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_protocol::{Route, Traffic};
-use capsid_error::{self as error, Error};
-use capsid_host::testing::free_address;
-
-use crate::ingress_server;
+use crate::{Service, ingress_server, testing::Result};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -143,7 +138,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].node, enrolled.node);
         assert_eq!(bindings[0].peer, worker_peer);
-        let reserved = capsid_membership::peers::BindRequest::sign(
+        let reserved = capsid_cluster_protocol::BindRequest::sign(
             &Identity::load(&controller.peer())?,
             &enrolled,
             RequestId::new(),

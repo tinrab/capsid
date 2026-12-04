@@ -12,23 +12,23 @@ mod uplink;
 use std::path::Path;
 
 use capsid_error::Result;
-use capsid_fault as fault;
 use capsid_model::AttemptId;
+
 pub use cleanup::cleanup;
-pub use daemons::{limit_resources, owned_lease};
-pub use lease::{NetworkLease, NetworkPlan, PROXY_STOP, Uplink};
+pub use daemons::owned_lease;
+pub use lease::{LeaseRecord, NetworkLease, NetworkPlan, Uplink};
 pub use policy::Budget;
 pub use preflight::{preflight, preflight_private};
 
 // A fault-injection point on the way through network setup or teardown.
 #[derive(Clone, Copy)]
-struct Checkpoint<'a> {
+struct FaultPoint<'a> {
     root: &'a Path,
     attempt: AttemptId,
 }
 
-impl Checkpoint<'_> {
+impl FaultPoint<'_> {
     fn reach(self, name: &str) -> Result<()> {
-        fault::point(self.root, name, self.attempt)
+        capsid_fault::point(self.root, name, self.attempt)
     }
 }

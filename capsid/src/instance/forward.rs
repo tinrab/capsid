@@ -6,16 +6,14 @@ use std::{
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::{DesiredState, Instance, InstanceId, ObservedState};
+use capsid_host::Shutdown;
+use capsid_model::{Instance, InstanceId};
 use capsid_protocol::ErrorReport;
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    signal::unix::{SignalKind, signal},
-};
+use tokio::net::{TcpListener, TcpStream};
 
-use super::path;
+use crate::instance::path;
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -53,12 +51,7 @@ pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<()> {
 
 async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> Result<Instance> {
     let instance: Instance = client.get(&path(target)?).await?;
-    if !matches!(
-        instance.observed,
-        ObservedState::Running { application_ready, .. }
-            if application_ready || instance.spec.process.readiness.is_none()
-    ) || instance.desired != DesiredState::Running
-    {
+    if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",
         ));
@@ -79,10 +72,9 @@ async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> Result<Ins
 
 async fn listen(client: &Client, instance: Instance, ports: Ports) -> Result<()> {
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.local)).await?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let mut shutdown = Shutdown::listen()?;
     eprintln!(
-        "Forwarding {} -> instance {} guest port {}",
+        "forwarding {} -> instance {} guest port {}",
         listener.local_addr()?,
         instance.id,
         ports.guest
@@ -90,8 +82,7 @@ async fn listen(client: &Client, instance: Instance, ports: Ports) -> Result<()>
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
-            _ = interrupt.recv() => return Ok(()),
-            _ = terminate.recv() => return Ok(()),
+            () = shutdown.requested() => return Ok(()),
             Some(()) = connections.next(), if !connections.is_empty() => {}
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 let (socket, _) = accepted?;

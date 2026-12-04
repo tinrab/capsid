@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
-use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
+use capsid_attachment::{self as attachment, Broker, Operation};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -8,25 +8,16 @@ use capsid_model::{
     DesiredState, Instance, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
 };
-use capsid_placement::node::Capability;
 use capsid_protocol::{
-    GuestAction, GuestResult, reason,
+    GuestAction, GuestResult, VERSION, reason,
     workspace::{self, MountStatus},
 };
-use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use tokio::sync::oneshot;
+use tokio::{runtime::Handle, task};
 
-use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
-use crate::storage;
+use crate::controller::{RETRY_DELAY, Route, Side, select_route, tasks::Tasks};
 
 const MAX_PENDING: usize = 4;
-
-#[derive(Clone)]
-enum Route {
-    Local(Channel),
-    Remote(Target),
-}
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -44,28 +35,18 @@ struct Work {
     action: Action,
 }
 
-struct Pending {
-    work: Work,
-    result: oneshot::Receiver<Result<Observation>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 pub(crate) struct Controller {
-    handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
-    pending: BTreeMap<WorkspaceAttachmentId, Pending>,
+    tasks: Tasks<WorkspaceAttachmentId, Work, Observation>,
     next: BTreeMap<WorkspaceAttachmentId, Instant>,
-    cursor: usize,
 }
 
 impl Controller {
-    pub(crate) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
+    pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
-            handle,
             broker,
-            pending: BTreeMap::new(),
+            tasks: Tasks::new(handle),
             next: BTreeMap::new(),
-            cursor: 0,
         }
     }
 
@@ -78,9 +59,9 @@ impl Controller {
             return Ok(());
         }
 
-        let start = self.cursor % values.len();
+        let start = self.tasks.first(values.len());
         for index in 0..values.len() {
-            if self.pending.len() >= MAX_PENDING {
+            if self.tasks.len() >= MAX_PENDING {
                 break;
             }
 
@@ -103,7 +84,7 @@ impl Controller {
             let Some(action) = action(context, &value)? else {
                 continue;
             };
-            let route = match route(context, &instance) {
+            let route = match select_route(context.store, context.root, &instance, Side::Client) {
                 Ok(route) => route,
                 Err(error) => {
                     context.store.block_workspace_attachment(
@@ -116,33 +97,18 @@ impl Controller {
                 }
             };
             self.start(context, value, &instance, route, action);
-            self.cursor = position + 1;
+            self.tasks.advance(position);
         }
         Ok(())
     }
 
     fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let finished: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(id, value)| value.task.is_finished().then_some(*id))
-            .collect();
-        for id in finished {
-            let Some(mut job) = self.pending.remove(&id) else {
-                continue;
-            };
-            let result = job
-                .result
-                .try_recv()
-                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
-                .and_then(|value| value)
-                .and_then(|status| apply(context.store, &job.work, status));
-            job.task.abort();
-            if let Err(error) = result {
+        for (id, work, result) in self.tasks.finished() {
+            if let Err(error) = result.and_then(|status| apply(context.store, &work, status)) {
                 context.store.block_workspace_attachment(
                     id,
-                    job.work.attachment.execution.id,
-                    job.work.attachment.execution.grant,
+                    work.attachment.execution.id,
+                    work.attachment.execution.grant,
                     reason::of(&error),
                 )?;
             }
@@ -153,15 +119,15 @@ impl Controller {
     }
 
     fn due(&self, context: &Context<'_>, value: &Attachment) -> bool {
-        !self.pending.contains_key(&value.id)
+        !self.tasks.contains(&value.id)
             && self
                 .next
                 .get(&value.id)
                 .is_none_or(|next| *next <= context.now)
             && !self
-                .pending
-                .values()
-                .any(|job| job.work.attachment.instance == value.instance)
+                .tasks
+                .works()
+                .any(|work| work.attachment.instance == value.instance)
             && value.execution.mount != MountState::Detached
     }
 
@@ -187,23 +153,14 @@ impl Controller {
             route,
             action,
         };
-        let (reply, result) = oneshot::channel();
+        let id = work.attachment.id;
         let selected = work.clone();
         let broker = Arc::clone(&self.broker);
-        let directory = context.root.to_owned();
-        let task = self.handle.spawn(async move {
-            let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
-                .await
-                .map_err(|_| {
-                    Error::timed_out(
-                        "workspace guest operation timed out; mount ownership remains retained",
-                    )
-                })
-                .and_then(|value| value);
-            let _ = reply.send(result);
-        });
-        self.pending
-            .insert(work.attachment.id, Pending { work, result, task });
+        let root = context.root.to_owned();
+        self.tasks
+            .spawn(id, work, "workspace guest operation", async move {
+                run(&selected, broker, &root).await
+            });
     }
 }
 
@@ -244,26 +201,6 @@ fn action(context: &mut Context<'_>, value: &Attachment) -> Result<Option<Action
     Ok(None)
 }
 
-fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
-    let Some(node) = instance.worker else {
-        let (socket, _) = storage::execution_endpoint(context.root, instance)?;
-        return Ok(Route::Local(socket));
-    };
-    let target = Target {
-        node,
-        instance: instance.id,
-        attempt: instance.attempt,
-    };
-    attachment::check(context.store, &target, Access::WorkspaceClient)?;
-    capsid_cluster_registry::placement::require_online_worker(
-        context.store,
-        context.root,
-        node,
-        &[Capability::Attachments, Capability::WorkspaceData],
-    )?;
-    Ok(Route::Remote(target))
-}
-
 async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<Observation> {
     let result = perform(work, broker).await?;
     let name = match work.action {
@@ -272,17 +209,9 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<Observatio
         Action::Probe | Action::Inspect => None,
     };
     if let Some(name) = name {
-        fault::reply(root, name, &work.attachment.execution.id.to_string()).await?;
+        fault::reply(root, name, &work.attachment.execution.id).await?;
     }
     Ok(result)
-}
-
-impl Drop for Controller {
-    fn drop(&mut self) {
-        for job in self.pending.values() {
-            job.task.abort();
-        }
-    }
 }
 
 async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Result<GuestResult> {
@@ -292,7 +221,7 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Resul
             let socket = socket.clone();
             let attempt = work.attachment.execution.attempt;
             Ok(
-                tokio::task::spawn_blocking(move || socket.request(attempt, &request_id, action))
+                task::spawn_blocking(move || socket.request(attempt, &request_id, action))
                     .await??,
             )
         }
@@ -338,7 +267,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
         )
         .await?;
         if let GuestResult::WorkspaceMount {
-            version: capsid_protocol::VERSION,
+            version: VERSION,
             status,
         } = current
         {
@@ -390,7 +319,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
     };
     match control(work, broker, action).await? {
         GuestResult::WorkspaceMount {
-            version: capsid_protocol::VERSION,
+            version: VERSION,
             status,
         } => Ok(Observation::Mount(status)),
         GuestResult::Error { message } => Err(Error::internal(message)),

@@ -4,16 +4,16 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_api::Health;
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::secret::{HostKey, Value};
 use capsid_model::{
     SECRET_NAME, SecretBindings, SecretReference,
-    api::{SecretMetadata, route},
+    api::{Health, SecretMetadata, route},
     validate_secret_bindings,
 };
 use clap::Subcommand;
+use serde::Serialize;
 
 use crate::{
     cli::{RequestArgs, Scope},
@@ -29,6 +29,11 @@ pub(crate) enum Command {
 
     #[command(flatten)]
     Store(StoreCommand),
+}
+
+#[derive(Serialize)]
+struct KeyCreated<'a> {
+    path: &'a Path,
 }
 
 #[derive(Subcommand)]
@@ -65,20 +70,18 @@ pub(crate) async fn run(
     json: bool,
 ) -> Result<ExitCode> {
     match command {
-        Command::Keygen { output } => keygen(&output),
+        Command::Keygen { output } => keygen(&output, json),
         Command::Store(command) => {
             session::run(target, async |client| store(client, command, json).await).await
         }
     }
 }
 
-fn keygen(path: &Path) -> Result<ExitCode> {
+fn keygen(path: &Path, json: bool) -> Result<ExitCode> {
     HostKey::generate(path)?;
-    writeln!(
-        output::stdout(),
-        "host key created on this machine: {}",
-        path.display()
-    )?;
+    output::show(json, &KeyCreated { path }, |out| {
+        writeln!(out, "host key created on this machine: {}", path.display())
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 

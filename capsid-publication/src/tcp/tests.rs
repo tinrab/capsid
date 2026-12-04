@@ -225,7 +225,7 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
     let binding = publication.bindings[0].clone();
     let a = Guest::create(root.path(), b"a:", binding.clone(), false)?;
     let b = Guest::create(root.path(), b"b:", binding, false)?;
-    let routing = Routing::create(Backends::create(vec![
+    let routing = Routing::new(Backends::create(vec![
         a.endpoint.clone(),
         b.endpoint.clone(),
     ])?);
@@ -275,7 +275,7 @@ fn test_route_withdrawal_fences_an_already_captured_handshake() -> Result {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let guest = Guest::create(root.path(), b"old:", publication.bindings[0].clone(), true)?;
-    let routing = Routing::create(Backends::create(vec![guest.endpoint.clone()])?);
+    let routing = Routing::new(Backends::create(vec![guest.endpoint.clone()])?);
     publication.start_routed(routing.clone())?;
     let mut captured = connect(&publication)?;
     captured.write_all(b"request")?;
@@ -309,7 +309,7 @@ fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target
         socket: root.path().join("missing.sock"),
     });
     let healthy = Guest::create(root.path(), b"healthy:", binding, false)?;
-    let routing = Routing::create(Backends::create(vec![
+    let routing = Routing::new(Backends::create(vec![
         unavailable,
         healthy.endpoint.clone(),
     ])?);

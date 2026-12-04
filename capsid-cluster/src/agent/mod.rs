@@ -46,8 +46,6 @@ use crate::{
     ingress_server,
 };
 
-const STATUS: &str = "agent-status.json";
-
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
@@ -108,7 +106,7 @@ pub struct AgentStatus {
 }
 
 pub fn status(root: &Path) -> Result<AgentStatus> {
-    let record: Record = private_read(&root.join(STATUS))?;
+    let record: Record = private_read(&root.agent_status())?;
     let process_live = record.host_boot_id == capsid_host::boot_id()?
         && capsid_host::process_is_live(&record.process)?;
     let connectivity = Connectivity::load(root)?;
@@ -404,7 +402,7 @@ impl Agent {
 
     fn save(&self) -> Result<()> {
         Ok(capsid_host::atomic_json(
-            &self.root.join(STATUS),
+            &self.root.agent_status(),
             &self.record,
         )?)
     }
@@ -539,7 +537,7 @@ impl Services {
             guest_gateway: Some(guest_gateway.handle()),
             private_gateway: connectivity.ingress().then(|| PrivateGateway {
                 kind: GatewayKind::WorkerRelay,
-                socket: private_services::socket(root),
+                socket: root.private_socket(),
             }),
             ..WorkerConfig::new(root.to_owned(), mode, drivers)
         })?;

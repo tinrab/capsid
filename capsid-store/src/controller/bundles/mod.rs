@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use capsid_database::{
     Resource, Result, StoreError,
     records::{self, encode, list},
@@ -71,6 +73,37 @@ impl ControllerStore {
             GROUP BY id ORDER BY id",
             [self.scope],
         )
+    }
+
+    // Every bundle a recorded bundle, instance, pending run, or workload
+    // revision names; the bundle sweep keeps these.
+    pub fn referenced_bundles(&self) -> Result<BTreeSet<ContentDigest>> {
+        let mut referenced: BTreeSet<_> = self
+            .list_bundles()?
+            .into_iter()
+            .map(|bundle| bundle.id)
+            .collect();
+        for instance in self.list_instances()? {
+            referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
+        }
+
+        for run in self.list_pending_runs()? {
+            referenced.extend(run.run.launch.bundles.into_iter().map(|mount| mount.bundle));
+        }
+
+        for workload in self.list_workloads()? {
+            for revision in self.list_workload_revisions(workload.id)? {
+                referenced.extend(
+                    revision
+                        .spec
+                        .launch
+                        .bundles
+                        .into_iter()
+                        .map(|mount| mount.bundle),
+                );
+            }
+        }
+        Ok(referenced)
     }
 }
 

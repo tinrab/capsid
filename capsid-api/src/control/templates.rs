@@ -1,12 +1,11 @@
+use capsid_artifact::ArtifactCache;
+use capsid_controller::{Context, Request};
+use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, IdempotentRequest, ObservedState, RequestId,
     template::{self, Inspection, State},
 };
 use capsid_store::PoolAccess;
-
-use capsid_artifact::ArtifactCache;
-use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
 use capsid_template::files;
 use capsid_worker::IntentStore;
 

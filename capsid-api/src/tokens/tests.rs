@@ -8,8 +8,7 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Caller, authenticate, secret_digest};
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::testing::Result;
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 

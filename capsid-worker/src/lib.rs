@@ -262,15 +262,15 @@ impl Worker {
 
         capsid_host::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
-        for name in [
-            "artifacts",
-            "imports",
-            "images",
-            "attempts",
-            "instances",
-            "jails",
+        for directory in [
+            root.artifacts(),
+            root.imports(),
+            root.images(),
+            root.attempts(),
+            root.instances(),
+            root.jails(),
         ] {
-            capsid_host::private_directory(&root.join(name))?;
+            capsid_host::private_directory(&directory)?;
         }
 
         if let Some(docker) = &mut drivers.docker {

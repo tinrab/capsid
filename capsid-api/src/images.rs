@@ -88,7 +88,7 @@ async fn receive_artifact(
     Ok(Json(ArtifactReceipt {
         artifact: id,
         transfer: receipt.transfer,
-        expires_ms: receipt.expires_ms,
+        expires_ms: receipt.expires_at.as_ms(),
     }))
 }
 

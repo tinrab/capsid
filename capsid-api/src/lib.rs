@@ -10,6 +10,7 @@ mod delegations;
 mod egress;
 mod files;
 mod groups;
+mod health;
 mod images;
 mod instances;
 mod ledgers;
@@ -38,13 +39,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub use access::Transport;
 use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use capsid_artifact::ArtifactCache;
-use capsid_attachment::AttachmentUsage;
 use capsid_authority::Commits;
 use capsid_client::Stream;
 use capsid_cluster::Service;
@@ -52,36 +51,17 @@ use capsid_controller::{self as controller, Request};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
-use serde::{Deserialize, Serialize};
 pub use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
-use crate::tokens::Caller;
+use crate::{access::Transport, tokens::Caller};
 
 pub const UPLOAD_CONCURRENCY: u32 = 2;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Health {
-    pub api_version: u32,
+struct GuestEndpoint {
+    channel: capsid_runtime::Channel,
 
-    pub mode: RuntimeMode,
-
-    pub managed_secret_key_configured: bool,
-
-    #[serde(default)]
-    pub remote_attachment_channels: Option<AttachmentUsage>,
-
-    pub max_published_ports: usize,
-
-    pub max_routed_targets: usize,
-
-    pub historical_attempt_capacity: usize,
-}
-
-pub struct GuestEndpoint {
-    pub channel: capsid_runtime::Channel,
-
-    pub attempt: AttemptId,
+    attempt: AttemptId,
 }
 
 #[derive(Clone)]
@@ -149,9 +129,7 @@ impl ApiState {
             .call_as(caller.scope(), Some(caller.principal.clone()), request)
             .await
     }
-}
 
-impl ApiState {
     // The request's transfer, claimed for its caller.
     fn transfer(&self, headers: &HeaderMap) -> Result<Option<TransferId>> {
         let transfer = headers
@@ -171,11 +149,11 @@ impl ApiState {
     }
 }
 
-pub async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
+async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
     Ok(net::peer_closed(&*descriptor).await?)
 }
 
-pub async fn proxy_session(
+async fn proxy_session(
     upgraded: hyper::upgrade::Upgraded,
     mut guest: impl Stream,
     descriptor: Arc<OwnedFd>,
@@ -187,6 +165,9 @@ pub async fn proxy_session(
         result = client_disconnected(descriptor) => Ok(result?),
     }
 }
+
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests;

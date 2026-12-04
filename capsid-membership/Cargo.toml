@@ -29,23 +29,11 @@ capsid-protocol.workspace = true
 capsid-worker-journal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "fs",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "process",
-    "io-std",
-] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

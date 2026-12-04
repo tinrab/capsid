@@ -1,24 +1,19 @@
 use std::{
-    env::{
-        self,
-        consts::{ARCH, OS},
-    },
+    env::consts::{ARCH, OS},
     error::Error,
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
 
+use capsid_host::{effective_capabilities, find_executable, poll_until};
 use capsid_model::versions;
 use capsid_protocol::ErrorReport;
-use capsid_runtime::docker::Engine;
+use capsid_runtime::{docker::Engine, firecracker};
 use serde::Serialize;
 use thiserror::Error;
-
-use capsid_artifact::image::FIRECRACKER_VERSION;
 
 #[derive(Debug)]
 pub struct DoctorOptions {
@@ -46,6 +41,20 @@ enum ProbeError {
 
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
+
+const KVM_API_VERSION: i32 = 12;
+
+// These fixed host utilities produce small outputs. Bound their execution time
+// so an unavailable system manager cannot hang the whole diagnostic command.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
+
+const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+const MAX_OUTPUT_BYTES: u64 = 8192;
+
+// CHOWN, DAC_OVERRIDE, SETGID, SETUID, SYS_CHROOT, SYS_ADMIN, and MKNOD, the
+// capabilities the jailer needs; the bit numbers are from linux/capability.h.
+const JAILER_CAPABILITIES: [u32; 7] = [0, 1, 6, 7, 18, 21, 27];
 
 fn failed<E: Into<Box<dyn Error + Send + Sync>>>(
     operation: impl Into<String>,
@@ -237,21 +246,9 @@ fn probe_kvm() -> Result<String, ProbeError> {
 }
 
 fn executable(name: &str) -> Result<PathBuf, ProbeError> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+    find_executable(name)
         .ok_or_else(|| ProbeError::Unmet(format!("{name} is not executable on PATH")))
 }
-
-// These fixed host utilities produce small outputs. Bound their execution time
-// so an unavailable system manager cannot hang the whole diagnostic command.
-const KVM_API_VERSION: i32 = 12;
-const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
-const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
     let mut child = Command::new(program)
@@ -262,18 +259,17 @@ fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(failed(program.display().to_string()))?;
-    let status =
-        match capsid_host::poll_until(OUTPUT_TIMEOUT, OUTPUT_POLL_INTERVAL, || child.try_wait()) {
-            Ok(Some(status)) => status,
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ProbeError::Unmet(format!(
-                    "{} timed out or failed to wait: {result:?}",
-                    program.display()
-                )));
-            }
-        };
+    let status = match poll_until(OUTPUT_TIMEOUT, OUTPUT_POLL_INTERVAL, || child.try_wait()) {
+        Ok(Some(status)) => status,
+        result => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ProbeError::Unmet(format!(
+                "{} timed out or failed to wait: {result:?}",
+                program.display()
+            )));
+        }
+    };
     if !status.success() {
         return Err(ProbeError::Unmet(format!(
             "{} exited with {status}",
@@ -284,7 +280,7 @@ fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
     let mut text = String::new();
     if let Some(stdout) = child.stdout.take() {
         stdout
-            .take(8192)
+            .take(MAX_OUTPUT_BYTES)
             .read_to_string(&mut text)
             .map_err(failed(format!("read {} output", program.display())))?;
     }
@@ -309,7 +305,7 @@ fn runtime_binary(name: &str) -> Result<String, ProbeError> {
     } else {
         "Jailer"
     };
-    let expected = format!("{expected_name} v{FIRECRACKER_VERSION}");
+    let expected = format!("{expected_name} v{}", firecracker::VERSION);
     if version.lines().next() != Some(expected.as_str()) {
         return Err(ProbeError::Unmet(format!(
             "expected {expected}; got {version:?}"
@@ -376,9 +372,8 @@ fn privileges() -> Result<String, ProbeError> {
             .find_map(|l| l.strip_prefix(name))
             .map(str::trim)
     };
-    let caps = field("CapEff:").ok_or_else(|| ProbeError::Unmet("missing CapEff".to_owned()))?;
-    let caps = u64::from_str_radix(caps, 16).map_err(failed("parse CapEff"))?;
-    let required = [0, 1, 6, 7, 18, 21, 27]
+    let caps = effective_capabilities().map_err(failed("read CapEff"))?;
+    let required = JAILER_CAPABILITIES
         .iter()
         .fold(0u64, |mask, bit| mask | (1 << bit));
     if !rustix::process::geteuid().is_root() || caps & required != required {

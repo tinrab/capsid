@@ -5,27 +5,24 @@ use std::{
     thread,
 };
 
-use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
-use capsid_error::{self as error, Error, Result};
+use capsid_artifact::{ArtifactCache, ObjectSpec, Writer};
+use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::HostKey;
 use capsid_image_catalog::PullJournal;
-use capsid_model::{Category, Instance, PendingReason, PreparationId, ProjectId, RequestId};
+use capsid_model::{Instance, PendingReason, PreparationId, ProjectId, RequestId};
 use capsid_placement::reservation::Reservations;
-use capsid_protocol::{
-    ErrorReport,
-    image::{FailureCategory, ImageFailure},
-};
+use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
 use capsid_store::ControllerStore;
+use tokio::sync::oneshot;
 
-use super::{
-    ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
-    PullRequest, Selection, State, acquire::acquire, get, registry_login,
-};
-use {
-    crate as preparation,
-    crate::{Availability, ImportRequest},
+use crate::{
+    Availability, Controller, ImportRequest, State as PreparationState,
+    pull::{
+        ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, Pinned,
+        PullOperation, PullRequest, State, acquire::acquire, find, registry_login,
+    },
 };
 
 // The worker's admission as an acquisition sees it: it records what running
@@ -59,26 +56,26 @@ impl Launch<'_> {
 }
 
 pub(crate) enum Event {
-    Resolved(Selection, SyncSender<()>),
+    Resolved(Pinned, SyncSender<()>),
     Acquired(ObjectSpec, Vec<Writer>),
     Failed(ImageFailure),
 }
 
 struct Work {
     worker: thread::JoinHandle<Result<()>>,
-    cancel: tokio::sync::oneshot::Sender<()>,
+    cancel: oneshot::Sender<()>,
     events: Receiver<Event>,
     pending: Option<Event>,
 }
 
-pub struct Controller {
+pub struct Puller {
     root: PathBuf,
     journal: PullJournal,
     client: RegistryClient,
     work: HashMap<RequestId, Work>,
 }
 
-impl Controller {
+impl Puller {
     pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
@@ -110,11 +107,11 @@ impl Controller {
                     "registry acquisition worker panicked",
                 )
             })?
-            .map_err(|error| acquisition_failure(&error))
+            .map_err(|error| error.failure(FailureCategory::Unclassified))
     }
 
-    pub fn get(&self, id: RequestId) -> Result<PullOperation> {
-        get(&self.journal, id)
+    pub fn find(&self, id: RequestId) -> Result<PullOperation> {
+        find(&self.journal, id)
     }
 
     fn save(&self, operation: &PullOperation) -> Result<()> {
@@ -123,12 +120,8 @@ impl Controller {
             .update(operation.request.request_id, operation)?)
     }
 
-    pub fn start(
-        &mut self,
-        request: PullRequest,
-        images: &crate::Controller,
-    ) -> Result<PullOperation> {
-        match self.get(request.request_id) {
+    pub fn start(&mut self, request: PullRequest, images: &Controller) -> Result<PullOperation> {
+        match self.find(request.request_id) {
             Ok(old) if old.request == request => return Ok(old),
             Ok(_) => {
                 return Err(Error::conflict(
@@ -168,7 +161,7 @@ impl Controller {
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut crate::Controller, mut launch: Launch<'_>) -> Result<()> {
+    pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
         for job in self.journal.pending::<PullOperation>()? {
             if !job.pending() {
                 continue;
@@ -188,14 +181,6 @@ impl Controller {
         Ok(())
     }
 
-    fn try_lock_cache(&self) -> Result<Option<CacheLock>> {
-        match ArtifactCache::open(&self.root).try_lock() {
-            Ok(guard) => Ok(Some(guard)),
-            Err(error) if error.category() == Category::Busy => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     fn fail(&self, mut job: PullOperation, failure: ImageFailure) -> Result<()> {
         job.state = State::Failed {
             reason: failure.reason,
@@ -206,14 +191,14 @@ impl Controller {
 
     fn observe_preparation(
         &self,
-        images: &mut crate::Controller,
+        images: &mut Controller,
         mut job: PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
-        let prepared = images.get(preparation)?;
+        let prepared = images.find(preparation)?;
         match prepared.state {
-            preparation::State::Ready { image, .. } => {
-                let Some(_guard) = self.try_lock_cache()? else {
+            PreparationState::Ready { image, .. } => {
+                let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
                     return Ok(());
                 };
                 if job
@@ -240,10 +225,10 @@ impl Controller {
                 job.state = State::Ready;
                 Ok(self.save(&job)?)
             }
-            preparation::State::Failed { reason, category } => {
+            PreparationState::Failed { reason, category } => {
                 self.fail(job, ImageFailure { category, reason })
             }
-            preparation::State::Unknown { reason } => self.fail(
+            PreparationState::Unknown { reason } => self.fail(
                 job,
                 ImageFailure {
                     category: FailureCategory::UnknownOutcome,
@@ -256,7 +241,7 @@ impl Controller {
 
     fn publish(
         &self,
-        images: &mut crate::Controller,
+        images: &mut Controller,
         job: &PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -307,7 +292,7 @@ impl Controller {
         }
     }
 
-    fn receive(&mut self, images: &mut crate::Controller, mut job: PullOperation) -> Result<()> {
+    fn receive(&mut self, images: &mut Controller, mut job: PullOperation) -> Result<()> {
         let id = job.request.request_id;
         let Some(event) = self.next_event(id) else {
             return Ok(());
@@ -331,7 +316,7 @@ impl Controller {
                 Ok(())
             }
             Event::Acquired(archive, pins) => {
-                let Some(_guard) = self.try_lock_cache()? else {
+                let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
                     self.defer(id, Event::Acquired(archive, pins));
                     return Ok(());
                 };
@@ -369,11 +354,11 @@ impl Controller {
     // A lost handoff retries the same immutable import request.
     fn import(
         &self,
-        images: &mut crate::Controller,
+        images: &mut Controller,
         mut job: PullOperation,
         archive: &ObjectSpec,
     ) -> Result<()> {
-        let Some(_guard) = self.try_lock_cache()? else {
+        let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
             return Ok(());
         };
         let prepared = images.import_registry(import_request(&job, archive))?;
@@ -419,7 +404,7 @@ impl Controller {
         )?;
         let id = job.request.request_id;
         let (sender, events) = mpsc::sync_channel(MAX_PENDING_EVENTS);
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let (cancel, cancelled) = oneshot::channel();
         let client = self.client.clone();
         let root = self.root.clone();
         let worker = thread::Builder::new()
@@ -429,7 +414,8 @@ impl Controller {
                     acquire_until_cancelled(&root, &client, &job, credentials, &sender, cancelled)
                         .and_then(|()| fault::point(&root, "pull_worker_finishing", id));
                 if let Err(error) = &result {
-                    let _ = sender.send(Event::Failed(acquisition_failure(error)));
+                    let failure = error.failure(FailureCategory::Unclassified);
+                    let _ = sender.send(Event::Failed(failure));
                 }
                 result
             })?;
@@ -446,7 +432,7 @@ impl Controller {
     }
 }
 
-impl Drop for Controller {
+impl Drop for Puller {
     fn drop(&mut self) {
         let mut workers = Vec::new();
         for (_, work) in self.work.drain() {
@@ -485,7 +471,7 @@ fn acquire_until_cancelled(
     job: &PullOperation,
     credentials: Option<Credentials>,
     events: &SyncSender<Event>,
-    cancelled: tokio::sync::oneshot::Receiver<()>,
+    cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -498,16 +484,6 @@ fn acquire_until_cancelled(
             )),
         }
     })
-}
-
-fn acquisition_failure(error: &Error) -> ImageFailure {
-    match error::find::<capsid_registry::Error>(error) {
-        Some(capsid_registry::Error::Io(inner)) => {
-            ImageFailure::from_io(inner, FailureCategory::Unclassified)
-        }
-        Some(registry) => ImageFailure::new(registry.category(), registry.report()),
-        None => error.failure(FailureCategory::Unclassified),
-    }
 }
 
 #[cfg(test)]
@@ -523,15 +499,14 @@ mod tests {
     use capsid_protocol::ContentDigest;
 
     use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result;
 
     #[test]
     fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {
         let root = tempfile::tempdir()?;
-        let mut jobs = Controller::open(root.path(), RegistryOptions::default())?;
+        let mut jobs = Puller::open(root.path(), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;
-        let selection = Selection {
+        let selection = Pinned {
             plan: ObjectSpec {
                 digest: digest.clone(),
                 bytes: 4,
@@ -542,10 +517,10 @@ mod tests {
         };
         let (sender, events) = mpsc::sync_channel(2);
         let (started, ready) = mpsc::sync_channel(1);
-        let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+        let (cancel, _cancelled) = oneshot::channel();
         let disconnected = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&disconnected);
-        let worker = thread::spawn(move || -> error::Result<()> {
+        let worker = thread::spawn(move || -> capsid_error::Result<()> {
             let (accepted, acknowledgement) = mpsc::sync_channel(1);
             sender
                 .send(Event::Resolved(selection, accepted))

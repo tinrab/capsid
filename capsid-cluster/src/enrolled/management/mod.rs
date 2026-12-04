@@ -6,23 +6,22 @@ use std::{
     time::Duration,
 };
 
+use capsid_artifact::image;
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout, diagnostic};
 use capsid_model::{
     AttemptId,
-    management::{self as protocol, Desired, Intent, Observation, State},
+    management::{self as protocol, Intent, Observation, State},
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, ErrorReport, reason};
 use capsid_runtime::{Channel, ManagementRuntime};
-use capsid_worker_journal::WorkerJournal;
-use tokio_util::sync::CancellationToken;
-
-use capsid_artifact::image;
-use capsid_error::{Error, Result};
 use capsid_worker::{
     Worker,
     management::{self, Controller},
 };
+use capsid_worker_journal::WorkerJournal;
+use tokio_util::sync::CancellationToken;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -266,9 +265,7 @@ impl Coordinator {
 
     fn intent(journal: &WorkerJournal, id: AttemptId) -> Result<Intent> {
         journal
-            .list_management_intents()?
-            .into_iter()
-            .find(|intent| intent.id == id)
+            .get_management_intent(id)?
             .ok_or_else(|| Error::not_found("management ownership not found"))
     }
 
@@ -303,8 +300,7 @@ impl Coordinator {
                         || request.attempt_id != intent.id
                         || request.request_id != intent.request
                         || protocol::action_digest(&request.action)? != intent.action_digest
-                        || intent.desired != Desired::Open
-                        || UnixMillis::now() >= intent.expires_at
+                        || !intent.open_at(UnixMillis::now())
                         || Self::fact(journal, &intent)?.terminated()
                     {
                         return Err(Error::denied(
@@ -395,8 +391,7 @@ impl Coordinator {
             }
 
             let owner = self.owners.get(&intent.id);
-            let closing = intent.desired == Desired::Closed
-                || UnixMillis::now() >= intent.expires_at
+            let closing = !intent.open_at(UnixMillis::now())
                 || owner.is_none_or(Owner::closing)
                 || self.recovered.contains(&intent.id);
             if closing {
@@ -413,10 +408,7 @@ impl Coordinator {
                     "launched management helper lost its recovery metadata; ownership remains fenced",
                 ));
             }
-            if self.recovered.contains(&intent.id)
-                || intent.desired == Desired::Closed
-                || UnixMillis::now() >= intent.expires_at
-            {
+            if self.recovered.contains(&intent.id) || !intent.open_at(UnixMillis::now()) {
                 // The durable launch marker is false. Refuse contradictory disk evidence.
                 for path in [
                     worker.root.attempt(intent.id).to_path_buf(),

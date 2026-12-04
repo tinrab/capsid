@@ -3,20 +3,19 @@ use std::{
     fmt::Display,
     fs,
     num::NonZeroU16,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_identity::{Identity, Info, ScopedGrant, private_read};
 use capsid_model::{
-    AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
+    AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
 };
 use capsid_placement::node::Ingress;
 use serde::{Deserialize, Serialize};
-
-use capsid_error::{Error, Result};
 
 pub const GRANT_TTL: Duration = Duration::from_secs(300);
 
@@ -88,13 +87,15 @@ pub struct Configuration {
 impl Configuration {
     pub fn install(&self, root: &Path) -> Result<()> {
         self.validate()?;
-        let file = path(root, self.workload, self.target.attempt);
+        let file = root
+            .publisher(self.workload)
+            .ingress_route(self.target.attempt);
         capsid_host::private_directory(
             file.parent()
                 .ok_or_else(|| Error::internal("ingress route has no parent"))?,
         )?;
         let bytes = serde_json::to_vec(self)?;
-        if fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
+        if fs::read(&file).ignore_not_found()?.as_deref() != Some(bytes.as_slice()) {
             capsid_host::atomic_json(&file, self)?;
         }
         Ok(())
@@ -143,7 +144,8 @@ pub fn export(
     target: &PublicationTarget,
     ports: &[PublishedPort],
 ) -> Result<Configuration> {
-    let mut config: Configuration = private_read(&path(root, workload, target.attempt))?;
+    let mut config: Configuration =
+        private_read(&root.publisher(workload).ingress_route(target.attempt))?;
     config.validate()?;
     if config.workload != workload
         || config.target != *target
@@ -166,12 +168,6 @@ pub fn export(
         ));
     }
     Ok(config)
-}
-
-pub fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
-    root.publisher(workload)
-        .ingress()
-        .join(format!("{attempt}.json"))
 }
 
 pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) -> Result<()> {
@@ -221,23 +217,18 @@ pub fn prepare(
 ) -> Result<()> {
     let identity = Identity::load(root)?;
     let current = UnixMillis::now();
-    let path = path(root, workload, target.attempt);
+    let path = root.publisher(workload).ingress_route(target.attempt);
     let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
-    match private_read::<Configuration>(&path).map_err(Error::from) {
-        Ok(old)
-            if old.cluster.id == identity.info.id
-                && old.node == node
-                && old.ingress == ingress
-                && old.workload == workload
-                && old.target == *target
-                && old.expires > current + REISSUE_BEFORE
-                && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted =>
-        {
-            return Ok(());
-        }
-        Ok(_) => {}
-        Err(error) if error.category() == Category::NotFound => {}
-        Err(error) => return Err(error),
+    if let Some(old) = private_read::<Configuration>(&path).ignore_not_found()?
+        && old.cluster.id == identity.info.id
+        && old.node == node
+        && old.ingress == ingress
+        && old.workload == workload
+        && old.target == *target
+        && old.expires > current + REISSUE_BEFORE
+        && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted
+    {
+        return Ok(());
     }
 
     let expires = capsid_identity::whole_seconds(current + GRANT_TTL);

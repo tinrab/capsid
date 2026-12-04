@@ -3,18 +3,17 @@ use std::{
     num::NonZeroU16,
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard},
 };
 
 use capsid_client::Attachment;
-use capsid_host::lock;
+use capsid_error::{Error, Result};
+use capsid_host::{lock, read, write};
 use capsid_model::{
     AttemptId, NodeId, PublishedPort, WorkloadId,
     publication::{MAX_ROUTED_ATTEMPTS, PublicationTarget},
 };
 use capsid_runtime::Channel;
-
-use capsid_error::{Error, Result};
 
 // One ready attempt that published connections may be routed to.
 #[derive(Clone)]
@@ -82,14 +81,14 @@ impl Backends {
         Ok(Self { endpoints })
     }
 
-    pub fn has_remote(&self) -> bool {
+    pub(crate) fn has_remote(&self) -> bool {
         self.endpoints
             .iter()
             .any(|endpoint| matches!(endpoint.upstream, Upstream::Remote(_)))
     }
 
     // Round-robin over the endpoints that publish `binding`, advancing `cursor`.
-    pub fn select(
+    pub(crate) fn select(
         &self,
         binding: &PublishedPort,
         cursor: &mut usize,
@@ -98,9 +97,7 @@ impl Backends {
             endpoint
                 .ports
                 .iter()
-                .find(|port| {
-                    port.bind_address == binding.bind_address && port.host_port == binding.host_port
-                })
+                .find(|port| port.same_binding(binding))
                 .map(|port| port.guest_port)
         };
         let count = self
@@ -125,30 +122,30 @@ impl Backends {
 pub struct Routing(Arc<RwLock<Backends>>);
 
 impl Routing {
-    pub fn create(backends: Backends) -> Self {
+    pub fn new(backends: Backends) -> Self {
         Self(Arc::new(RwLock::new(backends)))
     }
 
     pub fn replace(&self, backends: Backends) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = backends;
+        *write(&self.0) = backends;
     }
 
     pub fn clear(&self) {
         self.replace(Backends::default());
     }
 
-    pub fn read(&self) -> RwLockReadGuard<'_, Backends> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, Backends> {
+        read(&self.0)
     }
 }
 
 // Open connections per attempt, so a route writer can wait for a withdrawn
 // attempt to drain.
 #[derive(Clone, Default)]
-pub struct Connections(Arc<Mutex<BTreeMap<AttemptId, u32>>>);
+pub(crate) struct Connections(Arc<Mutex<BTreeMap<AttemptId, u32>>>);
 
 impl Connections {
-    pub fn open(&self, attempt: AttemptId) -> ConnectionCount {
+    pub(crate) fn open(&self, attempt: AttemptId) -> ConnectionCount {
         *lock(&self.0).entry(attempt).or_default() += 1;
         ConnectionCount {
             connections: self.clone(),
@@ -156,12 +153,12 @@ impl Connections {
         }
     }
 
-    pub fn snapshot(&self) -> BTreeMap<AttemptId, u32> {
+    pub(crate) fn snapshot(&self) -> BTreeMap<AttemptId, u32> {
         lock(&self.0).clone()
     }
 }
 
-pub struct ConnectionCount {
+pub(crate) struct ConnectionCount {
     connections: Connections,
     attempt: AttemptId,
 }

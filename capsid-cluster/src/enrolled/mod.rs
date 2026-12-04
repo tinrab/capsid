@@ -16,8 +16,8 @@ use capsid_host::{
     secret::{HostKey, LaunchEnvironment},
 };
 use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
-    logs::RetainedLog, worker::WorkerRecord,
+    Attempt, AttemptId, Instance, InstanceId, MIB, NodeId, ObservedState,
+    checkpoint::RestoreSource, logs::RetainedLog, worker::WorkerRecord,
 };
 use capsid_placement::{
     node::{Capability, Report},
@@ -136,9 +136,17 @@ impl IntentStore for Journal<'_> {
     }
 }
 
+// How the worker thread ends: a graceful stop shuts management helpers down
+// first, and a crash, which tests stage, leaves them for recovery.
+enum Stop {
+    Graceful,
+    #[cfg(test)]
+    Crash,
+}
+
 pub struct Enrolled {
     report: Arc<Mutex<Result<Report>>>,
-    stop: mpsc::SyncSender<bool>,
+    stop: mpsc::SyncSender<Stop>,
     task: Option<thread::JoinHandle<()>>,
     management: ManagementHandle,
 }
@@ -152,7 +160,7 @@ impl Enrolled {
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
         let known = intents.list_worker_volumes()?;
-        let volume_root = worker.root.join("volumes");
+        let volume_root = worker.root.volumes();
         if volume_root.try_exists()? {
             for entry in fs::read_dir(&volume_root)? {
                 let entry = entry?;
@@ -168,7 +176,7 @@ impl Enrolled {
         }
 
         let mut volumes = Volumes::open(&worker.root, worker.mode, worker.drivers.clone())?;
-        worker.admission.volumes = volume::controller::reservations(&worker.root, &intents).ok();
+        worker.admission.volumes = volume::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
@@ -179,8 +187,8 @@ impl Enrolled {
             .name("capsid-worker".into())
             .spawn(move || {
                 loop {
-                    if let Ok(graceful) = stopping.try_recv() {
-                        if graceful {
+                    if let Ok(stop) = stopping.try_recv() {
+                        if matches!(stop, Stop::Graceful) {
                             management.shutdown(&mut worker, &mut intents);
                         }
 
@@ -196,8 +204,7 @@ impl Enrolled {
                     }
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
-                    worker.admission.volumes =
-                        volume::controller::reservations(&worker.root, &intents).ok();
+                    worker.admission.volumes = volume::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
                         diagnostic::error!("worker volume reconciliation: {}", error.report());
                     }
@@ -231,7 +238,7 @@ impl Enrolled {
 
     #[cfg(test)]
     fn crash(mut self) {
-        let _ = self.stop.send(false);
+        let _ = self.stop.send(Stop::Crash);
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }
@@ -267,15 +274,15 @@ fn poll_volumes(
         let total = volumes
             .iter()
             .try_fold(Reservations::default(), |total, volume| {
-                Ok::<_, Error>(total + volume::controller::reservation(&root, volume)?)
+                Ok::<_, Error>(total + volume::reservation(&root, volume)?)
             })?;
-        let own = volume::controller::reservation(&root, volume)?;
+        let own = volume::reservation(&root, volume)?;
         worker.admission.volumes = Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
         });
         let result = worker
-            .admit_volume(own.disk_bytes.div_ceil(1024 * 1024), &all)
+            .admit_volume(own.disk_bytes.div_ceil(MIB), &all)
             .is_ok();
         worker.admission.volumes = Some(total);
         Ok(result)
@@ -284,7 +291,7 @@ fn poll_volumes(
 
 impl Drop for Enrolled {
     fn drop(&mut self) {
-        let _ = self.stop.try_send(true);
+        let _ = self.stop.try_send(Stop::Graceful);
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }

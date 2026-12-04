@@ -19,7 +19,7 @@ use crate::tokens::{Authenticate, Caller};
 // How a request reached the daemon: the owner of the Unix socket is root,
 // while the network listener admits only tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
+pub(crate) enum Transport {
     Unix,
 
     Network,

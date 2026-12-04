@@ -12,15 +12,15 @@ use capsid_error::{Error, Result};
 use capsid_model::AttemptId;
 use ipnet::Ipv4Net;
 
-use super::command::{self, Namespace, Route};
+use crate::{
+    command::{self, Namespace, Route},
+    policy::{LEASE_SET, PROTECTED_SET, TABLE_PREFIX},
+};
 
 pub(crate) const SLOTS: u16 = 16384;
 
 const LEASE_NETWORK: Ipv4Addr = Ipv4Addr::new(100, 127, 0, 0);
 const SUBNET_PREFIX: u8 = 30;
-const LEASE_SET: &str = "lease4";
-const PROTECTED_SET: &str = "protected4";
-const TABLE_PREFIX: &str = "capsid_";
 
 pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {
     let offset = u32::from(slot) * 4 + u32::from(suffix);
@@ -43,7 +43,7 @@ pub(crate) fn reserve(attempt: AttemptId, uplink: bool) -> Result<Slot> {
     } else {
         Vec::new()
     };
-    let id = attempt.to_string();
+    let id = attempt.as_uuid();
     let first = u16::from_be_bytes([id.as_bytes()[0], id.as_bytes()[1]]) % SLOTS;
     for offset in 0..SLOTS {
         let number = first.wrapping_add(offset) % SLOTS;

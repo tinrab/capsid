@@ -607,12 +607,12 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathB
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
     fs::write(
         &path,
-        image::test_manifest(
+        capsid_artifact::testing::manifest(
             "unopened.ext4",
             &capsid_store::testing::image_id('0'),
             1,
             "/app",
-        ),
+        )?,
     )?;
     Ok((root, worker, spec, path))
 }

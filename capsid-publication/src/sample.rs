@@ -9,10 +9,7 @@ use capsid_model::{
     versions,
 };
 
-use super::{
-    state::{alive, read_snapshot},
-    wire,
-};
+use crate::state::{alive, load_route, read_snapshot};
 
 pub struct ConnectionSample {
     pub http: Option<HttpInspection>,
@@ -50,7 +47,7 @@ pub fn connection_sample(
         ));
     }
 
-    let route = wire::load_route(&root.publisher(id).route())?;
+    let route = load_route(&root.publisher(id).route())?;
     if !route.valid()
         || route.generation != snapshot.generation
         || route.targets != snapshot.targets

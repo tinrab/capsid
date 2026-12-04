@@ -5,15 +5,16 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use capsid_attachment::{Broker, MAX_STREAMS_PER_NODE, Operation, Target, direct::*};
-use capsid_cluster_protocol::relay::Plan;
+use capsid_cluster_protocol::{Binding, relay::Plan};
+use capsid_error as error;
 use capsid_error::Error;
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
-use capsid_membership::{p2p, peers};
+use capsid_membership::testing::origin;
 use capsid_model::{
     AgentId, AgentTag, AttemptId, Category, ClusterId, InstanceId, NodeId,
     cluster::{Role, WorkerSession},
@@ -22,14 +23,10 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, NodeAddress};
+use capsid_store::testing::reporting;
 use uuid::Uuid;
 
-use crate::testing::Cluster;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_error as error;
-use capsid_store::testing::reporting;
+use crate::testing::{Cluster, Result};
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
@@ -58,7 +55,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
             (NodeId::new(), Role::Proxy, false),
             (fixture.plan.proxy, Role::Worker, false),
         ] {
-            let origin = p2p::Origin::from_test_binding(peers::Binding {
+            let origin = origin(Binding {
                 version: versions::CLUSTER_PROTOCOL,
                 cluster: fixture.cluster.identity.info.id,
                 node,
@@ -285,13 +282,8 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     assert_eq!(usage["delegated_streams"], 1);
     assert_eq!(usage["controller_streams"], 0);
     let cancel = broker
-        .entries
-        .lock()
-        .map_err(|_| "lock")?
-        .get(&value.ticket.id)
-        .ok_or("missing ticket")?
-        .cancel
-        .clone();
+        .ticket_cancel(value.ticket.id)
+        .ok_or("missing ticket")?;
     request.action = Action::Close;
     assert!(!slot.load(Ordering::Acquire));
     broker.direct_apply(&request, true)?;
@@ -303,21 +295,13 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
         "completion must not truncate queued TLS data"
     );
     let deadline = broker
-        .entries
-        .lock()
-        .map_err(|_| "lock")?
-        .get(&value.ticket.id)
-        .ok_or("missing draining ticket")?
-        .deadline;
+        .ticket_deadline(value.ticket.id)
+        .ok_or("missing draining ticket")?;
     broker.direct_apply(&request, true)?;
     assert_eq!(
         broker
-            .entries
-            .lock()
-            .map_err(|_| "lock")?
-            .get(&value.ticket.id)
-            .ok_or("missing draining ticket")?
-            .deadline,
+            .ticket_deadline(value.ticket.id)
+            .ok_or("missing draining ticket")?,
         deadline
     );
     request.action = Action::Check;
@@ -338,13 +322,7 @@ async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes
     let broker = Arc::new(Broker::default());
     let expired = Arc::new(AtomicBool::new(false));
     let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?;
-    broker
-        .entries
-        .lock()
-        .map_err(|_| "lock")?
-        .get_mut(&value.ticket.id)
-        .ok_or("missing ticket")?
-        .deadline = Instant::now();
+    assert!(broker.expire_ticket(value.ticket.id), "missing ticket");
     assert!(
         broker
             .direct_apply(&fixture.request(&value)?, true)

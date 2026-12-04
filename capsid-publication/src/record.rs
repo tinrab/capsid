@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, Route},
@@ -7,24 +8,6 @@ use capsid_model::{
     versions,
 };
 use serde::{Deserialize, Serialize};
-
-use capsid_error::{Error, Result};
-
-pub fn load_route(path: &Path) -> Result<Route> {
-    let route: Route = capsid_host::read_json(path)?;
-    if route.version != versions::STATE_RECORD {
-        return Err(Error::internal("unsupported publisher route version"));
-    }
-    // Shape and membership are checked before this route can acknowledge traffic.
-    Ok(route)
-}
-
-pub fn save_route(path: &Path, route: &Route) -> Result<()> {
-    if !route.valid() {
-        return Err(Error::internal("invalid publisher route set"));
-    }
-    Ok(capsid_host::atomic_json(path, route)?)
-}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

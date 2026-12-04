@@ -13,9 +13,9 @@ use capsid_host::{AttemptDir, StateLayout};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{Invocation, Task};
-use rustix::process::{Resource, Rlimit};
+use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
-use super::lease::LeaseRecord;
+use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -24,7 +24,7 @@ const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
 const MAX_LOG_DETAIL: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     Dns,
     Gateway,
     Proxy,
@@ -39,15 +39,15 @@ impl Kind {
         }
     }
 
-    fn log(self) -> &'static str {
+    fn log(self, directory: &AttemptDir) -> PathBuf {
         match self {
-            Self::Dns => "dns-log.json",
-            Self::Gateway => "private-gateway-log.json",
-            Self::Proxy => "proxy-log.json",
+            Self::Dns => directory.dns_log(),
+            Self::Gateway => directory.gateway_log(),
+            Self::Proxy => directory.proxy_log(),
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Dns => "instance DNS service",
             Self::Gateway => "private service gateway",
@@ -55,7 +55,7 @@ impl Kind {
         }
     }
 
-    pub fn address(self) -> &'static str {
+    pub(crate) fn address(self) -> &'static str {
         match self {
             Self::Dns => network::DNS_ADDRESS,
             Self::Gateway => network::PRIVATE_GATEWAY_ADDRESS,
@@ -63,7 +63,7 @@ impl Kind {
         }
     }
 
-    pub fn startup_timeout(self) -> Duration {
+    pub(crate) fn startup_timeout(self) -> Duration {
         match self {
             Self::Dns | Self::Gateway => STARTUP_TIMEOUT,
             Self::Proxy => PROXY_STARTUP_TIMEOUT,
@@ -104,7 +104,7 @@ impl Daemon {
             Ok(identity) => identity,
             Err(error) => return Err(abandon(child, error.into())),
         };
-        let log_path = directory.join(kind.log());
+        let log_path = kind.log(directory);
         Ok(Self {
             kind,
             log: Some(capsid_host::output::capture(
@@ -181,6 +181,8 @@ impl Drop for Daemon {
     }
 }
 
+// The caller needs the setup failure; a kill or reap failure of a child that
+// already exited would only hide it.
 fn abandon(mut child: Child, error: Error) -> Error {
     let _ = child.kill();
     let _ = child.wait();
@@ -197,15 +199,15 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
 pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+    set_parent_process_death_signal(Some(Signal::KILL))?;
     let lease = LeaseRecord::read(&root.attempt(attempt))?
         .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    let parent = rustix::process::getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
+    let parent = getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
     if lease.attempt != attempt
         || lease.host_boot_id != capsid_host::boot_id()?
         || !capsid_host::process_is_live(&lease.supervisor)?
         || parent != Some(lease.supervisor.pid)
-        || namespace("/proc/thread-self/ns/net")?
+        || namespace(THREAD_NAMESPACE)?
             != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?
     {
         return Err(Error::denied("network helper supervisor ownership changed"));
@@ -215,19 +217,4 @@ pub fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord> {
 
 pub(crate) fn namespace(path: &str) -> Result<u64> {
     Ok(File::open(path)?.metadata()?.ino())
-}
-
-// Lowers each limit to at most `limit`, keeping a lower inherited one.
-pub fn limit_resources(limits: &[(Resource, u64)]) -> Result<()> {
-    for &(resource, limit) in limits {
-        let inherited = rustix::process::getrlimit(resource);
-        rustix::process::setrlimit(
-            resource,
-            Rlimit {
-                current: Some(inherited.current.map_or(limit, |value| value.min(limit))),
-                maximum: Some(inherited.maximum.map_or(limit, |value| value.min(limit))),
-            },
-        )?;
-    }
-    Ok(())
 }

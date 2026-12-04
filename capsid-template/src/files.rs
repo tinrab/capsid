@@ -1,30 +1,35 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read as _, Write as _},
-    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::Duration,
 };
 
 use capsid_artifact::{ArtifactCache, image::PreparedImage};
-use capsid_checkpoint::{open_file, verify_artifact};
-use capsid_disk::{Disk, DiskLease};
+use capsid_disk::{Disk, DiskLease, allocated_bytes};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::IgnoreNotFound;
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_model::{
     InstanceSpec, RunSpec, TemplateId,
     checkpoint::Artifact,
+    mib,
     template::{self, Manifest, State, Template},
     versions,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, Hasher};
+use capsid_runtime::firecracker::PRIVATE_DISK;
 use capsid_store::ControllerStore;
+use capsid_transfer::{MANIFEST, open_file, verify_artifact};
+use rustix::fs::{FallocateFlags, fallocate};
 
-use super::DISK_HEADROOM;
+use crate::resolve;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+// The private disk while a capture copies it, before it is published.
+const DISK_STAGING: &str = "disk.tmp";
 
 pub fn select(
     root: &Path,
@@ -36,10 +41,8 @@ pub fn select(
     }
 
     let image = PreparedImage::open(root, &record.image)?;
-    let mut spec = super::resolve(record, run, &image)?;
-    let manifest = ContentDigest::read(open_file(
-        &directory(root, record.id).join("manifest.json"),
-    )?)?;
+    let mut spec = resolve(record, run, &image)?;
+    let manifest = ContentDigest::read(open_file(&root.template(record.id).join(MANIFEST))?)?;
     spec.template = Some(template::Disk {
         id: record.id,
         manifest: manifest.clone(),
@@ -47,51 +50,32 @@ pub fn select(
     Ok((manifest, spec))
 }
 
-pub fn directory(root: &Path, id: TemplateId) -> PathBuf {
-    root.join("templates").join(id.to_string())
+// A template's lock: a capture or removal holds it exclusively, and an
+// instance cloning the disk or a transfer reading it holds it shared.
+pub(crate) struct Lock {
+    _guard: FileLock,
 }
-
-pub struct Lock(File);
 
 impl Lock {
-    pub fn acquire(root: &Path, id: TemplateId) -> Result<Self> {
-        Self::open(root, id, false)
+    pub(crate) fn acquire(root: &Path, id: TemplateId) -> Result<Self> {
+        Self::try_acquire(root, id)?.ok_or_else(busy)
     }
 
-    pub fn read(root: &Path, id: TemplateId) -> Result<Self> {
-        Self::open(root, id, true)
+    pub(crate) fn read(root: &Path, id: TemplateId) -> Result<Self> {
+        capsid_host::private_directory(&root.template_locks())?;
+        let lock = capsid_host::try_lock_file_shared(&root.template_lock(id))?.ok_or_else(busy)?;
+        Ok(Self { _guard: lock })
     }
 
-    fn open(root: &Path, id: TemplateId, shared: bool) -> Result<Self> {
-        let locks = root.join("template-locks");
-        capsid_host::private_directory(&locks)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(locks.join(format!("{id}.lock")))?;
-        let result = if shared {
-            file.try_lock_shared()
-        } else {
-            file.try_lock()
-        };
-        result.map_err(|error| match error {
-            fs::TryLockError::WouldBlock => {
-                Error::busy("template artifacts are owned by another operation")
-            }
-            fs::TryLockError::Error(error) => error.into(),
-        })?;
-        Ok(Self(file))
+    // The exclusive lock, or None while another operation holds the template.
+    pub(crate) fn try_acquire(root: &Path, id: TemplateId) -> Result<Option<Self>> {
+        capsid_host::private_directory(&root.template_locks())?;
+        Ok(capsid_host::try_lock_file(&root.template_lock(id))?.map(|lock| Self { _guard: lock }))
     }
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+fn busy() -> Error {
+    Error::busy("template artifacts are owned by another operation")
 }
 
 fn artifact(image: &capsid_runtime::Artifact) -> Result<Artifact> {
@@ -103,20 +87,19 @@ fn artifact(image: &capsid_runtime::Artifact) -> Result<Artifact> {
 
 pub fn reservation(root: &Path, spec: &InstanceSpec) -> Result<u64> {
     let image = PreparedImage::open(root, &spec.image)?;
-    Ok(2 * u64::from(spec.resources.writable_mib) * 1024 * 1024
-        + open_file(&image.kernel.path)?.metadata()?.len()
-        + open_file(&image.runtime.path)?.metadata()?.len()
-        + open_file(&image.application.path)?.metadata()?.len())
+    let mut bytes = mib(u64::from(spec.resources.writable_mib)).saturating_mul(2);
+    for path in [
+        &image.kernel.path,
+        &image.runtime.path,
+        &image.application.path,
+    ] {
+        bytes = bytes.saturating_add(open_file(path)?.metadata()?.len());
+    }
+    Ok(bytes)
 }
 
 pub fn headroom(root: &Path, bytes: u64) -> Result<()> {
-    let space = rustix::fs::statvfs(root)?;
-    if space
-        .f_bavail
-        .saturating_mul(space.f_frsize)
-        .saturating_sub(bytes)
-        < DISK_HEADROOM
-    {
+    if !capsid_host::keeps_disk_headroom(root, bytes)? {
         return Err(Error::busy(
             "template capture is waiting for host disk headroom",
         ));
@@ -133,19 +116,13 @@ pub fn reservations(root: &Path, store: &ControllerStore) -> Result<Reservations
             continue;
         }
 
-        let mut allocated = 0_u64;
-        for name in ["disk.tmp", "private.ext4"] {
-            match fs::symlink_metadata(directory(root, record.id).join(name)).ignore_not_found()? {
-                Some(metadata) if metadata.is_file() => {
-                    allocated = allocated.saturating_add(metadata.blocks().saturating_mul(512))
-                }
-                Some(_) => return Err(Error::internal("template staging is not a regular file")),
-                None => {}
-            }
-        }
-
+        let directory = root.template(record.id);
+        let allocated =
+            allocated_bytes(&[directory.join(DISK_STAGING), directory.join(PRIVATE_DISK)])?;
         disk_bytes = disk_bytes.saturating_add(
-            (2 * u64::from(record.writable_mib) * 1024 * 1024).saturating_sub(allocated),
+            mib(u64::from(record.writable_mib))
+                .saturating_mul(2)
+                .saturating_sub(allocated),
         );
     }
     Ok(Reservations {
@@ -161,15 +138,14 @@ pub fn capture(root: &Path, record: &Template) -> Result<Manifest> {
         DiskLease::acquire(root, Disk::Instance(record.instance), record.source_attempt)?;
     let result = (|| {
         let image = PreparedImage::open(root, &record.image)?;
-        let destination = directory(root, record.id);
-        capsid_host::private_directory(&root.join("templates"))?;
+        let destination = root.template(record.id);
+        let size = mib(u64::from(record.writable_mib));
+        capsid_host::private_directory(&root.templates())?;
         capsid_host::private_directory(&destination)?;
-        let published = destination.join("manifest.json");
+        let published = destination.join(MANIFEST);
         if published.try_exists()? {
             let manifest: Manifest = capsid_host::read_json(&published)?;
-            if manifest.image != record.image
-                || manifest.private_disk.size_bytes != u64::from(record.writable_mib) * 1024 * 1024
-            {
+            if manifest.image != record.image || manifest.private_disk.size_bytes != size {
                 return Err(Error::internal(
                     "published template differs from accepted capture ownership",
                 ));
@@ -179,29 +155,18 @@ pub fn capture(root: &Path, record: &Template) -> Result<Manifest> {
             return Ok(manifest);
         }
 
-        headroom(root, u64::from(record.writable_mib) * 1024 * 1024)?;
-        let path = root
-            .join("instances")
-            .join(record.instance.to_string())
-            .join("private.ext4");
-        let input = open_file(&path)?;
-        if input.metadata()?.len() != u64::from(record.writable_mib) * 1024 * 1024 {
+        headroom(root, size)?;
+        let input = open_file(&root.instance(record.instance).private_disk())?;
+        if input.metadata()?.len() != size {
             return Err(Error::internal(
                 "template source private disk does not match accepted capacity",
             ));
         }
 
-        let private_disk = copy(
-            input,
-            &destination.join("disk.tmp"),
-            &destination.join("private.ext4"),
-            None,
-        )?;
-        fs::set_permissions(
-            destination.join("private.ext4"),
-            fs::Permissions::from_mode(0o400),
-        )?;
-        File::open(destination.join("private.ext4"))?.sync_all()?;
+        let disk = destination.join(PRIVATE_DISK);
+        let private_disk = copy(input, &destination.join(DISK_STAGING), &disk)?;
+        fs::set_permissions(&disk, fs::Permissions::from_mode(0o400))?;
+        File::open(&disk)?.sync_all()?;
         let manifest = Manifest {
             version: versions::STATE_RECORD,
             id: record.id,
@@ -212,7 +177,7 @@ pub fn capture(root: &Path, record: &Template) -> Result<Manifest> {
             application: artifact(&image.application)?,
         };
         capsid_host::atomic_json(&published, &manifest)?;
-        capsid_host::sync_directory(root.join("templates"))?;
+        capsid_host::sync_directory(root.templates())?;
         fault::point(root, "template_published", record.source_attempt)?;
         Ok(manifest)
     })();
@@ -221,7 +186,7 @@ pub fn capture(root: &Path, record: &Template) -> Result<Manifest> {
     result
 }
 
-pub fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> Result<()> {
+fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> Result<()> {
     if manifest.version != versions::STATE_RECORD || manifest.id != id {
         return Err(Error::internal(
             "template manifest identity or version mismatch",
@@ -234,7 +199,7 @@ pub fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> Result<()> {
     verify_artifact(&manifest.application, &image.application.path)?;
     verify_artifact(
         &manifest.private_disk,
-        &directory(root, id).join("private.ext4"),
+        &root.template(id).join(PRIVATE_DISK),
     )
 }
 
@@ -245,11 +210,11 @@ pub fn instantiate(
     destination: &Path,
 ) -> Result<()> {
     let _lock = Lock::read(root, id)?;
-    let manifest: Manifest = capsid_host::read_json(&directory(root, id).join("manifest.json"))?;
+    let manifest: Manifest = capsid_host::read_json(&root.template(id).join(MANIFEST))?;
     if manifest.version != versions::STATE_RECORD
         || manifest.id != id
         || manifest.image != spec.image
-        || manifest.private_disk.size_bytes != u64::from(spec.resources.writable_mib) * 1024 * 1024
+        || manifest.private_disk.size_bytes != mib(u64::from(spec.resources.writable_mib))
     {
         return Err(Error::internal(
             "template clone configuration differs from its accepted image or private disk",
@@ -269,7 +234,7 @@ pub fn instantiate(
         }
     }
 
-    let source = open_file(&directory(root, id).join("private.ext4"))?;
+    let source = open_file(&root.template(id).join(PRIVATE_DISK))?;
     if source.metadata()?.len() != manifest.private_disk.size_bytes {
         return Err(Error::invalid("template disk size does not match"));
     }
@@ -277,136 +242,74 @@ pub fn instantiate(
     let staging = destination.with_extension("template.tmp");
     fs::remove_file(&staging).ignore_not_found()?;
 
-    let output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&staging)?;
+    let output = capsid_host::create_private(&staging)?;
     capsid_host::clone_file(&source, &output)?;
     output.sync_all()?;
     capsid_host::rename_durable(&staging, destination)?;
     Ok(())
 }
 
-fn copy(
-    mut source: File,
-    staging: &Path,
-    destination: &Path,
-    expected: Option<&Artifact>,
-) -> Result<Artifact> {
+// Copies the source into staging, hashing it on the way, and publishes the
+// copy at destination.
+fn copy(mut source: File, staging: &Path, destination: &Path) -> Result<Artifact> {
     fs::remove_file(staging).ignore_not_found()?;
-
     let size = source.metadata()?.len();
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(staging)?;
-    rustix::fs::fallocate(&output, rustix::fs::FallocateFlags::empty(), 0, size)?;
-    let started = Instant::now();
-    let mut total = 0_u64;
+    let mut output = capsid_host::create_private(staging)?;
+    fallocate(&output, FallocateFlags::empty(), 0, size)?;
     let mut hasher = Hasher::default();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        if started.elapsed() > TIMEOUT {
-            return Err(Error::timed_out("template disk copy deadline expired"));
-        }
-
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-
-        total = total
-            .checked_add(count as u64)
-            .ok_or_else(|| Error::internal("template disk size overflow"))?;
-        if total > size {
-            return Err(Error::internal("template source grew during copy"));
-        }
-
-        output.write_all(&buffer[..count])?;
-        hasher.update(&buffer[..count]);
-    }
-
-    if total != size {
-        return Err(Error::internal("template source changed during copy"));
-    }
-
-    let actual = Artifact {
-        size_bytes: size,
-        digest: hasher.digest(),
-    };
-    if expected.is_some_and(|expected| *expected != actual) {
-        return Err(Error::internal(
-            "template disk changed during clone preparation",
-        ));
-    }
-
+    capsid_host::copy_exact(
+        &mut source,
+        &mut output,
+        size,
+        TIMEOUT,
+        "template disk",
+        |chunk| hasher.update(chunk),
+    )?;
     output.sync_all()?;
     capsid_host::rename_durable(staging, destination)?;
-    Ok(actual)
+    Ok(Artifact {
+        size_bytes: size,
+        digest: hasher.digest(),
+    })
 }
 
 pub fn remove(root: &Path, id: TemplateId) -> Result<()> {
     let _lock = Lock::acquire(root, id)?;
-    fs::remove_dir_all(directory(root, id)).ignore_not_found()?;
+    fs::remove_dir_all(root.template(id)).ignore_not_found()?;
 
-    if root.join("templates").try_exists()? {
-        capsid_host::sync_directory(root.join("templates"))?;
+    if root.templates().try_exists()? {
+        capsid_host::sync_directory(root.templates())?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs::{self, File};
 
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use capsid_model::TemplateId;
 
-    #[test]
-    fn test_template_copy_never_publishes_a_digest_mismatch() -> TestResult {
-        let root = tempfile::tempdir()?;
-        let source = root.path().join("source");
-        fs::write(&source, b"opaque guest disk bytes")?;
-        let expected = Artifact {
-            size_bytes: 22,
-            digest: ContentDigest::of(b"different bytes"),
-        };
-        let destination = root.path().join("clone");
-        assert!(
-            copy(
-                File::open(source)?,
-                &root.path().join("staging"),
-                &destination,
-                Some(&expected)
-            )
-            .is_err()
-        );
-        assert!(!destination.exists());
-        Ok(())
-    }
+    use crate::{
+        files::{Lock, copy, remove},
+        testing::Result,
+    };
 
     #[test]
-    fn test_template_copy_is_independent_and_locks_fence_collection() -> TestResult {
+    fn test_template_copy_is_independent_and_locks_fence_collection() -> Result {
         let root = tempfile::tempdir()?;
         let source = root.path().join("source");
         fs::write(&source, b"immutable environment")?;
         let first = root.path().join("first");
-        let expected = copy(
-            File::open(&source)?,
-            &root.path().join("first.tmp"),
-            &first,
-            None,
-        )?;
+        let expected = copy(File::open(&source)?, &root.path().join("first.tmp"), &first)?;
         let second = root.path().join("second");
-        copy(
-            File::open(&source)?,
-            &root.path().join("second.tmp"),
-            &second,
-            Some(&expected),
-        )?;
+        assert_eq!(
+            copy(
+                File::open(&source)?,
+                &root.path().join("second.tmp"),
+                &second,
+            )?,
+            expected
+        );
         fs::write(&first, b"private change")?;
         assert_eq!(fs::read(&source)?, b"immutable environment");
         assert_eq!(fs::read(&second)?, b"immutable environment");

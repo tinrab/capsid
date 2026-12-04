@@ -108,7 +108,9 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
             let operation: PullOperation = observed.next().await?;
             let stage = pull_stage(&operation.state);
             if stage != previous {
-                eprintln!("pull {}: {stage}", request.request_id);
+                if !json {
+                    eprintln!("pull {}: {stage}", request.request_id);
+                }
                 previous = stage;
             }
 
@@ -185,7 +187,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                 );
             }
 
-            let preparation = wait_preparation(client, preparation).await?;
+            let preparation = wait_preparation(client, preparation, json).await?;
             output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
         }
         ImageCommand::Ls => {
@@ -295,7 +297,11 @@ fn preparation_name(state: &preparation::State) -> &'static str {
     }
 }
 
-async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<Preparation> {
+async fn wait_preparation(
+    client: &Client,
+    preparation: Preparation,
+    json: bool,
+) -> Result<Preparation> {
     let id = preparation.id;
     let path = route::image_preparation(id);
     let mut observed = wait::Observed::new(client, path, preparation);
@@ -309,7 +315,9 @@ async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<P
                 state => preparation_name(state),
             };
             if progress != previous {
-                eprintln!("image preparation {id}: {progress}");
+                if !json {
+                    eprintln!("image preparation {id}: {progress}");
+                }
                 previous = progress.to_owned();
             }
 

@@ -28,18 +28,7 @@ hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "fs",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "process",
-    "io-std",
-] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 zeroize.workspace = true
 

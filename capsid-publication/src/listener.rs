@@ -3,16 +3,16 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use capsid_error::{Error, Result};
 use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::{net::TcpListener as TokioListener, task::JoinSet};
 use tokio_util::sync::CancellationToken;
-
-use capsid_error::{Error, Result};
 
 const BACKLOG: i32 = 128;
 
 // Binds a published host port, ready to hand to a Tokio runtime.
-pub(crate) fn bind(port: &PublishedPort) -> Result<TcpListener> {
+fn bind(port: &PublishedPort) -> Result<TcpListener> {
     let address = SocketAddrV4::new(port.bind_address, port.host_port.get());
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_reuse_address(true)?;
@@ -22,6 +22,33 @@ pub(crate) fn bind(port: &PublishedPort) -> Result<TcpListener> {
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
+}
+
+pub(crate) fn bind_all(ports: &[PublishedPort]) -> Result<Vec<(TcpListener, PublishedPort)>> {
+    ports
+        .iter()
+        .map(|port| Ok((bind(port)?, port.clone())))
+        .collect()
+}
+
+// Serves every bound port on its own task until one fails or all end.
+pub(crate) async fn serve_ports<F, S>(
+    listeners: Vec<(TcpListener, PublishedPort)>,
+    mut serve: F,
+) -> Result<()>
+where
+    F: FnMut(TokioListener, PublishedPort) -> S,
+    S: Future<Output = Result<()>> + Send + 'static,
+{
+    let mut ports = JoinSet::new();
+    for (listener, binding) in listeners {
+        ports.spawn(serve(TokioListener::from_std(listener)?, binding));
+    }
+
+    while let Some(joined) = ports.join_next().await {
+        joined??;
+    }
+    Ok(())
 }
 
 // A server on its own thread and current-thread runtime, for owners that are

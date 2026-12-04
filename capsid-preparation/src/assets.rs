@@ -1,16 +1,26 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
-use capsid_protocol::ContentDigest;
-use capsid_runtime::Artifact;
+use capsid_error::{Error, Result};
+use capsid_model::{ARCHITECTURE, MIB};
+use capsid_protocol::{
+    ContentDigest, builder,
+    image::{FailureCategory, ImageFailure},
+};
+use capsid_runtime::{Artifact, firecracker};
 use serde::{Deserialize, Serialize};
 
-use capsid_artifact::image;
-use capsid_error::{Error, Result};
+const MAX_ASSET_BYTES: u64 = 512 * MIB;
 
-const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+pub fn guest_agent(path: &Path) -> Result<PathBuf> {
+    Ok(Assets::load(path)?.agent.path)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Assets {
+pub(crate) struct Assets {
     pub kernel: Artifact,
     pub builder: Artifact,
     pub runtime: Artifact,
@@ -23,29 +33,28 @@ struct Manifest {
     schema_version: u32,
     guest_protocol_version: u32,
     builder_protocol_version: u32,
-    #[serde(default)]
-    preparer: Option<String>,
+    preparer: String,
     architecture: String,
     firecracker_version: String,
     artifacts: BTreeMap<String, Artifact>,
 }
 
 impl Assets {
-    pub fn load(path: &Path) -> Result<Self> {
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
         let root = path
             .parent()
             .ok_or_else(|| Error::internal("guest asset manifest has no directory"))?;
         let manifest: Manifest = capsid_host::read_json(&path)?;
         if manifest.guest_protocol_version != capsid_protocol::VERSION
-            || manifest.schema_version != capsid_protocol::builder::BUNDLE_SCHEMA_VERSION
-            || manifest.builder_protocol_version != capsid_protocol::builder::VERSION
-            || manifest.preparer.as_deref() != Some(capsid_protocol::builder::PREPARER)
-            || manifest.architecture != capsid_model::ARCHITECTURE
-            || manifest.firecracker_version != image::FIRECRACKER_VERSION
+            || manifest.schema_version != builder::BUNDLE_SCHEMA_VERSION
+            || manifest.builder_protocol_version != builder::VERSION
+            || manifest.preparer != builder::PREPARER
+            || manifest.architecture != ARCHITECTURE
+            || manifest.firecracker_version != firecracker::VERSION
         {
-            return Err(Error::from(capsid_protocol::image::ImageFailure::new(
-                capsid_protocol::image::FailureCategory::GuestIncompatible,
+            return Err(Error::from(ImageFailure::new(
+                FailureCategory::GuestIncompatible,
                 "incompatible guest asset bundle; rebuild it with scripts/build_builder.py",
             )));
         }
@@ -57,7 +66,10 @@ impl Assets {
                 ))
             })?;
             if declared.size_bytes > MAX_ASSET_BYTES {
-                return Err(Error::internal("guest asset exceeds 512 MiB"));
+                return Err(Error::internal(format!(
+                    "guest asset exceeds {} MiB",
+                    MAX_ASSET_BYTES / MIB
+                )));
             }
 
             let asset = declared.resolve(root)?;
@@ -72,7 +84,7 @@ impl Assets {
         })
     }
 
-    pub fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
                 "{}:{}:{}:builder-v1:guest-v{}",

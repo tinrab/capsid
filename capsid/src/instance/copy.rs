@@ -5,8 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{AttemptId, Instance, api::route};
 use clap::Args;
 
-use super::path;
-use crate::{cli::RequestArgs, output};
+use crate::{cli::RequestArgs, instance::path, output};
 
 const MAX_GUEST_PATH_BYTES: usize = 4096;
 
@@ -69,14 +68,12 @@ pub(crate) async fn run(args: CopyArgs, client: &Client, json: bool) -> Result<(
     };
     let instance: Instance = client.get(&path(target)?).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
-    let request_id = args.request.resolve();
+    let request_id = args.request.announce_with(
+        "copy",
+        &format!("instance {} attempt {attempt}", instance.id),
+        json,
+    );
     let resource = route::instance_files(instance.id);
-    if !json {
-        eprintln!(
-            "copy request {request_id} instance {} attempt {attempt}",
-            instance.id
-        );
-    }
 
     let receipt = match (source, destination) {
         (Endpoint::Local(source), Endpoint::Guest { path, .. }) => {

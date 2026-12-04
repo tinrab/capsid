@@ -2,13 +2,18 @@ use std::{io::Write, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_model::{Attempt, AttemptId, Instance, ObservedState, RequestId, api::route};
+use capsid_model::{
+    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, api::route,
+};
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};
 
-use super::{Change, change, path, startup_error};
-use crate::{exit, output, wait};
+use crate::{
+    exit,
+    instance::{Change, change, path, startup_error},
+    output, wait,
+};
 
 #[derive(Args)]
 pub(crate) struct LogsArgs {
@@ -33,6 +38,8 @@ pub(crate) struct Follow {
     pub(crate) serial: bool,
     pub(crate) stop_on_interrupt: bool,
     pub(crate) attempt: Option<AttemptId>,
+
+    pub(crate) json: bool,
 }
 
 struct Page {
@@ -47,17 +54,17 @@ pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
             serial: args.serial,
             stop_on_interrupt: false,
             attempt: args.attempt,
+            json: false,
         };
         return follow(client, &args.target, options).await;
     }
 
     let instance: Instance = client.get(&path(&args.target)?).await?;
-    let path = route::instance(instance.id);
-    let attempt = Some(args.attempt.unwrap_or(instance.attempt));
+    let attempt = args.attempt.unwrap_or(instance.attempt);
     let mut offset = args.offset;
     let mut read = 0;
     while read < LOG_RETENTION_BYTES {
-        let page = print(client, &path, offset, args.serial, attempt).await?;
+        let page = print(client, instance.id, offset, args.serial, attempt).await?;
         if page.count == 0 {
             break;
         }
@@ -70,17 +77,15 @@ pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
 
 async fn print(
     client: &Client,
-    path: &str,
+    instance: InstanceId,
     offset: u64,
     serial: bool,
-    attempt: Option<AttemptId>,
+    attempt: AttemptId,
 ) -> Result<Page> {
-    let selected = attempt
-        .map(|attempt| format!("&attempt={attempt}"))
-        .unwrap_or_default();
     let result: GuestResult = client
         .get(&format!(
-            "{path}/logs?offset={offset}&serial={serial}{selected}"
+            "{}?offset={offset}&serial={serial}&attempt={attempt}",
+            route::instance_logs(instance)
         ))
         .await?;
     let GuestResult::Logs {
@@ -109,12 +114,11 @@ async fn print(
 // interrupt either stops the instance or only ends the command.
 pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Result<ExitCode> {
     let instance: Instance = client.get(&path(target)?).await?;
-    let path = route::instance(instance.id);
     let attempt = options.attempt.unwrap_or(instance.attempt);
     let mut offset = options.offset;
     let mut interrupt = signal(SignalKind::interrupt())?;
     loop {
-        offset = print(client, &path, offset, options.serial, Some(attempt))
+        offset = print(client, instance.id, offset, options.serial, attempt)
             .await?
             .next;
         let record: Attempt = client
@@ -122,7 +126,7 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
             .await?;
         match record.observed {
             ObservedState::Stopped { outcome } => {
-                drain(client, &path, offset, options.serial, attempt).await?;
+                drain(client, instance.id, offset, options.serial, attempt).await?;
                 return Ok(outcome.map_or(ExitCode::from(exit::NO_OUTCOME), exit::outcome));
             }
             ObservedState::Failed {
@@ -152,19 +156,27 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         }
 
         let id = instance.id.to_string();
-        change(client, &id, Change::Stop, RequestId::new(), Some(attempt)).await?;
+        change(
+            client,
+            &id,
+            Change::Stop,
+            RequestId::new(),
+            Some(attempt),
+            options.json,
+        )
+        .await?;
     }
 }
 
 async fn drain(
     client: &Client,
-    path: &str,
+    instance: InstanceId,
     mut offset: u64,
     serial: bool,
     attempt: AttemptId,
 ) -> Result<()> {
     loop {
-        let page = print(client, path, offset, serial, Some(attempt)).await?;
+        let page = print(client, instance, offset, serial, attempt).await?;
         if page.next == offset || page.count == 0 {
             return Ok(());
         }

@@ -1,15 +1,16 @@
-use capsid_cluster_protocol::{Renewal, digest};
+use capsid_cluster_protocol::Renewal;
 use capsid_error::{Error, Result};
 use capsid_identity::{Certificate, MemberInfo, PeerDigest};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
+use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
 
-use super::{Registry, ensure_capacity};
+use crate::{Registry, ensure_capacity};
 
 const MAX_CERTIFICATES_PER_NODE: u32 = 64;
 
 pub(crate) enum Receipt {
-    Join(String),
+    Join(ContentDigest),
     Renew(RequestId),
     Recover(RequestId),
 }
@@ -17,16 +18,40 @@ pub(crate) enum Receipt {
 impl ToSql for Receipt {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         Ok(ToSqlOutput::from(match self {
-            Self::Join(token_hash) => format!("join:{token_hash}"),
+            Self::Join(token) => format!("join:{token}"),
             Self::Renew(request) => format!("renew:{request}"),
             Self::Recover(request) => format!("recover:{request}"),
         }))
     }
 }
 
+pub(crate) fn insert_certificate(
+    connection: &Connection,
+    certificate: &Certificate,
+    node: NodeId,
+    receipt: &Receipt,
+    csr_hash: &ContentDigest,
+    record: &str,
+) -> Result<()> {
+    connection.execute(
+        "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
+        params![
+            certificate.member.certificate_sha256,
+            node,
+            receipt,
+            csr_hash,
+            certificate.member.expires_at,
+            record
+        ],
+    )?;
+    Ok(())
+}
+
 struct AcceptedRenewal {
     node: NodeId,
-    csr_hash: String,
+
+    csr_hash: ContentDigest,
+
     record: String,
 }
 
@@ -93,7 +118,7 @@ impl Registry {
         let tx = self.connection.write()?;
         let member = authorize(&tx, peer, current, role)?;
         let receipt = Receipt::Renew(request.request_id);
-        let csr_hash = digest(&request.csr);
+        let csr_hash = ContentDigest::of(&request.csr);
         let accepted: Option<AcceptedRenewal> = tx
             .query_row(
                 "SELECT node,csr_hash,record FROM certificates WHERE receipt=?1",
@@ -131,16 +156,13 @@ impl Registry {
             &request.csr,
             current,
         )?;
-        tx.execute(
-            "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                certificate.member.certificate_sha256,
-                member.node,
-                receipt,
-                csr_hash,
-                certificate.member.expires_at,
-                serde_json::to_string(&certificate)?
-            ],
+        insert_certificate(
+            &tx,
+            &certificate,
+            member.node,
+            &receipt,
+            &csr_hash,
+            &serde_json::to_string(&certificate)?,
         )?;
         tx.commit()?;
         Ok(certificate)

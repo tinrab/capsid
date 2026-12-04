@@ -91,6 +91,18 @@ pub fn boot_time() -> Result<BootTime> {
     })
 }
 
+// The effective capability mask, the `CapEff` line of /proc/self/status.
+pub fn effective_capabilities() -> Result<u64> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    let value = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .ok_or_else(|| Error::internal("process status has no CapEff line"))?;
+    u64::from_str_radix(value.trim(), 16).map_err(|error| {
+        Error::internal("process status has an invalid CapEff line").with_source(error)
+    })
+}
+
 // Lowers each limit of this process to at most the given value, keeping a
 // lower inherited one.
 pub fn limit_resources(limits: &[(Resource, u64)]) -> io::Result<()> {

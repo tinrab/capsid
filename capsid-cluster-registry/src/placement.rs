@@ -2,7 +2,6 @@ use std::path::Path;
 
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
-use capsid_identity::Identity;
 use capsid_model::{NodeId, cluster::Labels};
 use capsid_placement::{
     self as placement, Candidate,
@@ -33,10 +32,9 @@ pub fn require_online_worker(
 }
 
 pub fn worker_inventory(store: &ControllerStore, root: &Path) -> Result<Option<(u64, Vec<Node>)>> {
-    let Some(identity) = Identity::load_if_present(root)? else {
+    let Some(registry) = Registry::load_if_initialized(store, root)? else {
         return Ok(None);
     };
-    let registry = Registry::open(&store.authority(), identity)?;
     let epoch = accepted_epoch(&registry.connection)?;
     let nodes = registry.nodes(epoch, capsid_host::boot_time()?.ms)?;
     Ok(Some((epoch.get(), nodes)))

@@ -1,11 +1,10 @@
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
     job::group::{self, Inspection},
     workload::{Placement, Spec},
 };
-
-use capsid_controller::{Context, Request};
-use capsid_error::Result;
 use capsid_network as network;
 use capsid_workload::{controller, sources};
 
@@ -67,27 +66,23 @@ impl Request for Submit {
     }
 
     fn run(self, context: Context<'_>) -> Result<capsid_model::workload::Inspection> {
-        let Context {
-            root,
-            worker,
-            store,
-            secret_key,
-            ..
-        } = context;
         let Self {
             target,
             request_id,
             spec,
         } = self;
         // Resolve accepted identities before consulting mutable live prerequisites.
-        let workload = if let Some(workload) =
-            store.replay_job_group_submission(&target, request_id, &spec)?
+        let workload = if let Some(workload) = context
+            .store
+            .replay_job_group_submission(&target, request_id, &spec)?
         {
             workload
         } else {
             let launch = &spec.template.launch;
-            worker.validate_egress(launch.egress)?;
-            store.validate_private_attachment(launch.private_network.as_ref())?;
+            context.worker.validate_egress(launch.egress)?;
+            context
+                .store
+                .validate_private_attachment(launch.private_network.as_ref())?;
             if launch.private_network.is_some()
                 && matches!(spec.template.placement, Placement::Local)
             {
@@ -95,17 +90,20 @@ impl Request for Submit {
             }
 
             if !launch.secret_environment.is_empty() {
-                store.check_secret_bindings(
-                    secret_key,
+                context.store.check_secret_bindings(
+                    context.secret_key,
                     &launch.secret_environment,
                     &launch.environment,
                 )?;
             }
 
-            let source = sources::select_template(root, worker, store, &spec)?;
-            store.submit_group_job_with_source(&target, request_id, spec, source)?
+            let source = sources::select_template(&context, &spec)?;
+            context
+                .store
+                .submit_group_job_with_source(&target, request_id, spec, source)?
         };
-        let mut inspection = controller::inspect(root, store, workload)?;
+        let (root, store) = (context.root, &*context.store);
+        let mut inspection = controller::inspect(store, root, workload)?;
         inspection.job_submission = store
             .get_job_submission(request_id)?
             .map(|id| store.find_job_run(inspection.workload.id, id))

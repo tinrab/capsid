@@ -1,6 +1,6 @@
 [package]
 name = "capsid-controller"
-description = "The Capsid control actor's request loop, which runs requests one at a time against the controller's state."
+description = "The Capsid control actor's request framework: the context requests run against, the channel that queues them, and the replies they wait on."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -13,37 +13,28 @@ categories = ["concurrency"]
 include.workspace = true
 
 [features]
-testing = ["capsid-runtime/testing", "capsid-worker/testing"]
+testing = ["dep:capsid-artifact", "capsid-runtime/testing", "capsid-worker/testing"]
 
 [dependencies]
-capsid-artifact.workspace = true
+capsid-artifact = { workspace = true, optional = true }
 capsid-authority.workspace = true
-capsid-database.workspace = true
+capsid-cluster-registry.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
-capsid-runtime.workspace = true
+capsid-runtime = { workspace = true, optional = true }
 capsid-store.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "fs",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "process",
-    "io-std",
-] }
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+capsid-artifact.workspace = true
+capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
 

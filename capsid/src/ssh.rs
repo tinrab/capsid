@@ -3,7 +3,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_client::{Framed, ssh::Endpoint};
+use capsid_client::{DEFAULT_SOCKET, Framed, ssh::Endpoint};
 use capsid_error::{Error, Result};
 use capsid_model::api;
 use clap::Args;
@@ -39,13 +39,13 @@ pub(crate) fn run(args: SshArgs, context: Option<&str>) -> Result<ExitCode> {
             } else {
                 format!("{SCHEME}{destination}")
             },
-            socket: context::DEFAULT_SOCKET.into(),
+            socket: DEFAULT_SOCKET.into(),
             remote_capsid: "capsid".into(),
             config: None,
         },
         (None, context) => {
             let selected = context::select(context, None)?;
-            eprintln!("Host SSH using {}", selected.label());
+            eprintln!("host SSH using {}", selected.label());
             let context::Endpoint::Ssh { endpoint } = selected.endpoint else {
                 return Err(Error::invalid(
                     "host SSH requires an explicit destination or an SSH context",
@@ -77,7 +77,7 @@ pub(crate) async fn transport(args: TransportArgs, socket: Option<&Path>) -> Res
         ));
     }
 
-    let socket = socket.unwrap_or(Path::new(context::DEFAULT_SOCKET));
+    let socket = socket.unwrap_or(Path::new(DEFAULT_SOCKET));
     let mut stream = tokio::net::UnixStream::connect(socket)
         .await
         .map_err(|error| {

@@ -156,6 +156,10 @@ impl Intent {
         Ok(())
     }
 
+    pub fn open_at(&self, now: UnixMillis) -> bool {
+        self.desired == Desired::Open && now < self.expires_at
+    }
+
     pub fn accepts(&self, incoming: &Self) -> bool {
         let mut original = self.clone();
         original.desired = incoming.desired;

@@ -3,18 +3,17 @@ use std::{
     sync::Arc,
 };
 
-use capsid_client::Attachment;
-use capsid_model::cluster::{Role, WorkerSession};
-use capsid_placement::node::Capability;
-use serde::{Deserialize, Serialize};
-use tokio_rustls::TlsConnector;
-
 use capsid_attachment::workspace::Source;
+use capsid_client::Attachment;
 use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
 use capsid_membership::load_membership;
+use capsid_model::cluster::{Role, WorkerSession};
+use capsid_placement::node::Capability;
 use capsid_workspace_host::{data, gateway::Connector};
+use serde::{Deserialize, Serialize};
+use tokio_rustls::TlsConnector;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +39,7 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         }
         Ok(())
     })?;
-    data::select(root, store, request.source, Some(request.session.node))
+    data::select(store, root, request.source, Some(request.session.node))
 }
 
 pub fn connector(root: PathBuf) -> Connector {

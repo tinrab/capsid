@@ -1,5 +1,6 @@
-mod grants;
+pub(crate) mod grants;
 mod mounts;
+mod tasks;
 
 use std::{
     collections::BTreeMap,
@@ -11,6 +12,7 @@ use std::{
 use capsid_attachment::{
     self as attachment, Access, Broker, Operation, Target, workspace::check_instance,
 };
+use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -25,18 +27,30 @@ use capsid_protocol::{
 };
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use tokio::{runtime::Handle, task};
+
+use crate::{controller::tasks::Tasks, storage};
 
 const CAPACITY: usize = 2;
+
 const RETRY_DELAY: Duration = Duration::from_millis(500);
+
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(9);
 
-pub use grants::spec as grant_spec;
-
+// Where a workspace call goes: the VM on this host, or an attachment to the
+// worker that runs it.
 #[derive(Clone)]
 enum Route {
     Local(Channel),
     Remote(Target),
+}
+
+// Which end of a workspace the call addresses: the storage instance that holds
+// it, or a client instance that mounts it.
+#[derive(Clone, Copy)]
+enum Side {
+    Storage,
+    Client,
 }
 
 #[derive(Clone)]
@@ -46,18 +60,10 @@ struct Work {
     route: Route,
 }
 
-struct Pending {
-    work: Work,
-    result: oneshot::Receiver<Result<StorageResult>>,
-    task: JoinHandle<()>,
-}
-
 pub struct Controller {
-    handle: Handle,
     broker: Arc<Broker>,
-    pending: BTreeMap<WorkspaceId, Pending>,
+    tasks: Tasks<WorkspaceId, Work, StorageResult>,
     retry: BTreeMap<WorkspaceId, Instant>,
-    cursor: usize,
     grants: grants::Controller,
     mounts: mounts::Controller,
 }
@@ -67,11 +73,9 @@ impl Controller {
         Self {
             grants: grants::Controller::new(handle.clone(), Arc::clone(&broker)),
             mounts: mounts::Controller::new(handle.clone(), Arc::clone(&broker)),
-            handle,
+            tasks: Tasks::new(handle),
             broker,
-            pending: BTreeMap::new(),
             retry: BTreeMap::new(),
-            cursor: 0,
         }
     }
 
@@ -84,16 +88,16 @@ impl Controller {
             return Ok(());
         }
 
-        let start = self.cursor % values.len();
+        let start = self.tasks.first(values.len());
         for index in 0..values.len() {
-            if self.pending.len() >= CAPACITY {
+            if self.tasks.len() >= CAPACITY {
                 break;
             }
 
             let position = (start + index) % values.len();
             let workspace = &values[position];
             if self.ready(context, workspace) {
-                self.cursor = position + 1;
+                self.tasks.advance(position);
                 self.start(context, workspace)?;
             }
         }
@@ -101,27 +105,12 @@ impl Controller {
     }
 
     fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let completed: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(id, job)| job.task.is_finished().then_some(*id))
-            .collect();
-        for id in completed {
-            let Some(mut job) = self.pending.remove(&id) else {
-                continue;
-            };
-            let result = job
-                .result
-                .try_recv()
-                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
-                .and_then(|value| value);
-            // The task has already ended; cancelling its handle cannot detach I/O.
-            job.task.abort();
-            if let Err(error) = result.and_then(|result| apply(context.store, &job.work, result)) {
+        for (id, work, result) in self.tasks.finished() {
+            if let Err(error) = result.and_then(|result| apply(context.store, &work, result)) {
                 context.store.block_workspace(
                     id,
-                    &job.work.workspace.state,
-                    job.work.attempt,
+                    &work.workspace.state,
+                    work.attempt,
                     reason::of(&error),
                 )?;
                 self.retry.insert(id, context.now + RETRY_DELAY);
@@ -132,20 +121,20 @@ impl Controller {
 
     fn ready(&self, context: &Context<'_>, workspace: &Workspace) -> bool {
         matches!(workspace.state, State::Creating | State::Deleting { .. })
-            && !self.pending.contains_key(&workspace.id)
+            && !self.tasks.contains(&workspace.id)
             && self
                 .retry
                 .get(&workspace.id)
                 .is_none_or(|until| context.now >= *until)
             && !self
-                .pending
-                .values()
-                .any(|job| job.work.workspace.storage == workspace.storage)
+                .tasks
+                .works()
+                .any(|work| work.workspace.storage == workspace.storage)
     }
 
     fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
         let instance = context.store.find_instance(workspace.storage)?;
-        let route = match select_route(context.root, context.store, &instance) {
+        let route = match select_route(context.store, context.root, &instance, Side::Storage) {
             Ok(route) => route,
             Err(error) => {
                 context.store.block_workspace(
@@ -163,23 +152,15 @@ impl Controller {
             attempt: instance.attempt,
             route,
         };
-        let (reply, result) = oneshot::channel();
         let selected = work.clone();
         let broker = Arc::clone(&self.broker);
-        let directory = context.root.to_owned();
-        let task = self.handle.spawn(async move {
-            let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
-                .await
-                .map_err(|_| {
-                    Error::timed_out(
-                        "workspace storage response timed out; original identity remains pending",
-                    )
-                })
-                .and_then(|value| value);
-            let _ = reply.send(result);
-        });
-        self.pending
-            .insert(workspace.id, Pending { work, result, task });
+        let root = context.root.to_owned();
+        self.tasks.spawn(
+            workspace.id,
+            work,
+            "workspace storage response",
+            async move { run(&selected, broker, &root).await },
+        );
         Ok(())
     }
 }
@@ -192,38 +173,36 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageRes
         } else {
             "workspace_delete_reply"
         };
-        fault::reply(root, name, &work.workspace.id.to_string()).await?;
+        fault::reply(root, name, &work.workspace.id).await?;
     }
     Ok(result)
 }
 
-impl Drop for Controller {
-    fn drop(&mut self) {
-        for job in self.pending.values() {
-            job.task.abort();
+fn select_route(
+    store: &ControllerStore,
+    root: &Path,
+    instance: &Instance,
+    side: Side,
+) -> Result<Route> {
+    let (access, capability) = match side {
+        Side::Storage => {
+            check_instance(instance)?;
+            (Access::WorkspaceStorage, Capability::WorkspaceStorage)
         }
-    }
-}
-
-fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Result<Route> {
-    check_instance(instance)?;
-    if let Some(node) = instance.worker {
-        let target = Target {
-            node,
-            instance: instance.id,
-            attempt: instance.attempt,
-        };
-        attachment::check(store, &target, Access::WorkspaceStorage)?;
-        capsid_cluster_registry::placement::require_online_worker(
-            store,
-            root,
-            node,
-            &[Capability::Attachments, Capability::WorkspaceStorage],
-        )?;
-        Ok(Route::Remote(target))
-    } else {
-        Ok(Route::Local(super::storage::endpoint(root, instance)?))
-    }
+        Side::Client => (Access::WorkspaceClient, Capability::WorkspaceData),
+    };
+    let Some(node) = instance.worker else {
+        let (channel, _) = storage::execution_endpoint(root, instance)?;
+        return Ok(Route::Local(channel));
+    };
+    let target = Target {
+        node,
+        instance: instance.id,
+        attempt: instance.attempt,
+    };
+    attachment::check(store, &target, access)?;
+    require_online_worker(store, root, node, &[Capability::Attachments, capability])?;
+    Ok(Route::Remote(target))
 }
 
 async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
@@ -266,8 +245,7 @@ async fn exchange(
             let selected = request.clone();
             // DeadlineStream bounds the blocking exchange even if this future is
             // cancelled. Durable intent and immutable identities make late effects safe.
-            tokio::task::spawn_blocking(move || super::storage::exchange(&socket, &selected))
-                .await??
+            task::spawn_blocking(move || storage::exchange(&socket, &selected)).await??
         }
         Route::Remote(target) => {
             let mut channel = broker
@@ -281,7 +259,7 @@ async fn exchange(
             attachment::read(&mut channel).await?
         }
     };
-    super::storage::validate_response(&request, &response)?;
+    storage::validate_response(&request, &response)?;
     Ok(response)
 }
 

@@ -1,9 +1,9 @@
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    process::Stdio,
+    process::{self, Stdio},
     thread::Builder,
     time::Duration,
 };
@@ -11,41 +11,51 @@ use std::{
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId, mib,
     time::BootId,
-    volume::{Spec, Volume},
+    volume::{PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
 use capsid_protocol::reason;
+use rustix::{
+    fs::{FallocateFlags, fallocate},
+    process::Resource,
+};
 use serde::{Deserialize, Serialize};
 
-use super::{check_backend, directory};
+use crate::{CONFIG, DATA, FAILED, PREPARED, READY, STAGING, WORKER, check_backend};
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.
 const MAX_OPEN_FILES: u64 = 128;
+
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
+
 const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 const MAX_DIAGNOSTIC_BYTES: usize = 4096;
 
+const DIAGNOSTIC_STACK_BYTES: usize = 256 * 1024;
+
 #[derive(Serialize, Deserialize)]
-pub struct Config {
-    pub id: VolumeId,
-    pub attempt: AttemptId,
-    pub spec: Spec,
-    pub mode: RuntimeMode,
+pub(crate) struct Config {
+    pub(crate) id: VolumeId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) spec: Spec,
+    pub(crate) mode: RuntimeMode,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct WorkerStatus {
-    pub id: VolumeId,
-    pub attempt: AttemptId,
-    pub boot: BootId,
-    pub process: ProcessIdentity,
+pub(crate) struct WorkerStatus {
+    pub(crate) id: VolumeId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) boot: BootId,
+    pub(crate) process: ProcessIdentity,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Publication {
+pub(crate) struct Publication {
     id: VolumeId,
     attempt: AttemptId,
     device: u64,
@@ -53,8 +63,8 @@ pub struct Publication {
     bytes: u64,
 }
 
-pub fn dead(root: &Path, volume: &Volume) -> Result<bool> {
-    let path = directory(root, volume.id).join("worker.json");
+pub(crate) fn dead(root: &Path, volume: &Volume) -> Result<bool> {
+    let path = root.volume(volume.id).join(WORKER);
     let Some(status): Option<WorkerStatus> = capsid_host::read_json_optional(&path)? else {
         return Ok(true);
     };
@@ -64,18 +74,18 @@ pub fn dead(root: &Path, volume: &Volume) -> Result<bool> {
     Ok(status.boot != capsid_host::boot_id()? || !capsid_host::process_is_live(&status.process)?)
 }
 
-pub fn verify_publication(
+pub(crate) fn verify_publication(
     root: &Path,
     id: VolumeId,
     attempt: AttemptId,
     size_mib: u64,
     publication: &Publication,
 ) -> Result<()> {
-    let metadata = fs::symlink_metadata(directory(root, id).join("data.ext4"))?;
+    let metadata = fs::symlink_metadata(root.volume(id).join(DATA))?;
     if publication.id != id
         || publication.attempt != attempt
         || !metadata.is_file()
-        || metadata.len() != size_mib * 1024 * 1024
+        || metadata.len() != mib(size_mib)
         || publication.bytes != metadata.len()
         || metadata.blocks().saturating_mul(512) < metadata.len()
         || publication.device != metadata.dev()
@@ -90,17 +100,15 @@ pub fn verify_publication(
 
 // Publishes a volume whose data.ext4 a worker imported from another worker.
 // The import may be sparse; the publication requires every block allocated.
-pub fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
-    let path = directory(root, volume.id);
-    let Some(config): Option<Config> = capsid_host::read_json_optional(&path.join("config.json"))?
-    else {
+pub(crate) fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
+    let path = root.volume(volume.id);
+    let Some(config): Option<Config> = capsid_host::read_json_optional(&path.join(CONFIG))? else {
         return Err(Error::busy("the imported volume has no configuration yet"));
     };
     let mode = config.mode;
-    let data = path.join("data.ext4");
+    let data = path.join(DATA);
     let file = fs::OpenOptions::new().write(true).open(&data)?;
-    let bytes = volume.spec.size_mib * 1024 * 1024;
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes)?;
+    fallocate(&file, FallocateFlags::empty(), 0, mib(volume.spec.size_mib))?;
     file.sync_all()?;
     if mode == RuntimeMode::Jailed {
         capsid_host::chown_nobody(&data)?;
@@ -121,15 +129,18 @@ pub fn publish_import(root: &Path, volume: &Volume) -> Result<()> {
         volume.spec.size_mib,
         &publication,
     )?;
-    capsid_host::atomic_json(&path.join("ready.json"), &publication)?;
+    capsid_host::atomic_json(&path.join(READY), &publication)?;
     Ok(())
 }
 
-pub fn run(root: &Path, id: VolumeId) -> Result<()> {
-    limit_resources()?;
-    let path = directory(root, id);
+pub fn run_provisioner(root: &Path, id: VolumeId) -> Result<()> {
+    capsid_host::limit_resources(&[
+        (Resource::As, mib(PROVISIONER_MEMORY_MIB)),
+        (Resource::Nofile, MAX_OPEN_FILES),
+    ])?;
+    let path = root.volume(id);
     check_backend(&path)?;
-    let config: Config = capsid_host::read_json(&path.join("config.json"))?;
+    let config: Config = capsid_host::read_json(&path.join(CONFIG))?;
     if config.id != id {
         return Err(Error::internal("volume configuration identity mismatch"));
     }
@@ -147,50 +158,30 @@ pub fn run(root: &Path, id: VolumeId) -> Result<()> {
 
     capsid_host::detach_supervisor_session()?;
     capsid_host::atomic_json(
-        &path.join("worker.json"),
+        &path.join(WORKER),
         &WorkerStatus {
             id,
             attempt: config.attempt,
             boot: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            process: capsid_host::process_identity(process::id())?,
         },
     )?;
     let result = prepare(root, &config, &mut claims);
     if let Err(error) = &result {
-        capsid_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
+        capsid_host::atomic_json(&path.join(FAILED), &reason::of(&error))?;
     }
     result
 }
 
-fn limit_resources() -> Result<()> {
-    for (resource, value) in [
-        (
-            rustix::process::Resource::As,
-            capsid_model::volume::PROVISIONER_MEMORY_MIB * 1024 * 1024,
-        ),
-        (rustix::process::Resource::Nofile, MAX_OPEN_FILES),
-    ] {
-        let inherited = rustix::process::getrlimit(resource);
-        rustix::process::setrlimit(
-            resource,
-            rustix::process::Rlimit {
-                current: Some(inherited.current.map_or(value, |limit| limit.min(value))),
-                maximum: Some(inherited.maximum.map_or(value, |limit| limit.min(value))),
-            },
-        )?;
-    }
-    Ok(())
-}
-
 fn finished(path: &Path) -> Result<bool> {
-    Ok(path.join("ready.json").try_exists()? || path.join("failed.json").try_exists()?)
+    Ok(path.join(READY).try_exists()? || path.join(FAILED).try_exists()?)
 }
 
 fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> {
-    let path = directory(root, config.id);
-    let stage = path.join("staging.ext4");
-    let data = path.join("data.ext4");
-    let proof = path.join("prepared.json");
+    let path = root.volume(config.id);
+    let stage = path.join(STAGING);
+    let data = path.join(DATA);
+    let proof = path.join(PREPARED);
     if !proof.try_exists()? {
         if data.try_exists()? {
             return Err(Error::conflict(
@@ -221,7 +212,7 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
 
     File::open(&data)?.sync_all()?;
     claims.release()?;
-    capsid_host::atomic_json(&path.join("ready.json"), &publication)?;
+    capsid_host::atomic_json(&path.join(READY), &publication)?;
     fault::point(root, "volume_published", config.attempt)?;
     Ok(())
 }
@@ -232,9 +223,7 @@ fn format(
     claims: &mut DiskClaims,
     stage: &Path,
 ) -> Result<Publication> {
-    if stage.try_exists()? {
-        fs::remove_file(stage)?;
-    }
+    fs::remove_file(stage).ignore_not_found()?;
 
     let capacity = mib(config.spec.size_mib);
     let file = disk::allocate(stage, capacity)?;
@@ -257,7 +246,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         filesystem: spec.filesystem,
         uid: spec.uid,
         gid: spec.gid,
-        uuid: Some(config.id.to_string()),
+        uuid: Some(config.id.as_uuid()),
         source: None,
     }
     .mkfs(stage);
@@ -272,7 +261,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         .ok_or_else(|| Error::internal("formatter diagnostic pipe missing"))?;
     let reader = Builder::new()
         .name("volume-diagnostic".into())
-        .stack_size(256 * 1024)
+        .stack_size(DIAGNOSTIC_STACK_BYTES)
         .spawn(move || read_tail(&mut stderr))?;
     let Some(status) = capsid_host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
         formatter.try_wait()
@@ -294,7 +283,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
     Ok(())
 }
 
-fn read_tail(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+fn read_tail(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut tail = Vec::new();
     let mut buffer = [0; 1024];
     loop {

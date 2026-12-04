@@ -103,7 +103,7 @@ impl Drop for UploadAllocation {
     }
 }
 
-pub fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
+pub(crate) fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
     Ok(footprint.memory_mib(
         footprint.supervisor_memory_mib(),
         network::Budget::load()?.memory_mib(),
@@ -116,9 +116,9 @@ pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use capsid_store::testing::Result;
 
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use super::*;
 
     #[test]
     fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result {

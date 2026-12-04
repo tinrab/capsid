@@ -1,30 +1,31 @@
+use std::path::Path;
+
+use capsid_database::StoreError;
 use capsid_host::StateLayout;
+use capsid_image_catalog::ImageCatalog;
 use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, PreparationId,
+    InstanceSpec, ObservedState, OperationKind, PreparationId, ProjectId, Runtime,
     checkpoint::Artifact,
     template::{self, CreateRequest, Manifest},
     versions,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::valid_name;
+use capsid_store::testing::{Result, valid_name};
+use capsid_worker::admission;
 
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_worker::admission;
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
     std::fs::create_dir_all(root.image(id))?;
     std::fs::write(
         root.image(id).manifest(),
-        image::test_manifest(
+        capsid_artifact::testing::manifest(
             "unopened.ext4",
             &capsid_store::testing::image_id('0'),
             1,
             "/app",
-        ),
+        )?,
     )?;
     Ok(())
 }
@@ -50,15 +51,12 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         "state":if cached { prepared.clone() } else { serde_json::json!({"kind":"queued"}) },
         "cleanup":"resources_removed"
     });
-    let catalog = rusqlite::Connection::open(root.join("images.db"))?;
-    catalog.execute(
-        "INSERT INTO preparations(id,cache_key,record) VALUES(?1,'fixture',?2)",
-        rusqlite::params![id.to_string(), serde_json::to_string(&preparation)?],
-    )?;
-    catalog.execute(
-        "INSERT INTO image_names(project,name,runtime,preparation) VALUES(?1,'cached','firecracker',?2)",
-        rusqlite::params![capsid_model::ProjectId::DEFAULT, id.to_string()],
-    )?;
+    let mut catalog = ImageCatalog::open(root)?;
+    let transaction = catalog.transaction()?;
+    let cache_key = ContentDigest::read(b"fixture".as_slice())?;
+    transaction.insert_preparation(id, &cache_key, &preparation)?;
+    transaction.put_name(ProjectId::DEFAULT, "cached", Runtime::Firecracker, id)?;
+    transaction.commit()?;
     core.worker.admission_mut().auxiliary = Some(Reservations {
         memory_mib: capsid_host::host_memory()?.total_mib,
         disk_bytes: 0,
@@ -68,22 +66,11 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         "name":"waiting","image":"cached","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     assert!(matches!(
-        start(
-            root,
-            &mut core.worker,
-            &mut core.store,
-            &core.images,
-            request,
-            run.clone(),
-            target
-        )?,
+        start(&mut core.context()?, request, run.clone(), target)?,
         RunResponse::Pending(_)
     ));
     preparation["state"] = prepared;
-    catalog.execute(
-        "UPDATE preparations SET record=?1 WHERE id=?2",
-        rusqlite::params![serde_json::to_string(&preparation)?, id.to_string()],
-    )?;
+    catalog.update_preparation(id, &preparation)?;
     poll(&mut core.context()?)?;
     let retained = core
         .store
@@ -100,28 +87,14 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let cancelled = RequestId::new();
     let mut other = run.clone();
     other.name = valid_name("cancelled");
-    start(
-        root,
-        &mut core.worker,
-        &mut core.store,
-        &core.images,
-        cancelled,
-        other,
-        target,
-    )?;
+    start(&mut core.context()?, cancelled, other, target)?;
     cancel(&mut core.store, cancelled)?;
-    catalog.execute("DELETE FROM image_names", [])?;
+    let transaction = catalog.transaction()?;
+    transaction.remove_names(id)?;
+    transaction.commit()?;
     capsid_controller::testing::reopen_store(&mut core)?;
     assert!(matches!(
-        start(
-            root,
-            &mut core.worker,
-            &mut core.store,
-            &core.images,
-            request,
-            run,
-            target
-        )?,
+        start(&mut core.context()?, request, run, target)?,
         RunResponse::Pending(_)
     ));
     core.worker.admission_mut().auxiliary = Some(Reservations::default());
@@ -274,15 +247,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     let mut conflicting = run;
     conflicting.name = valid_name("other");
     assert!(matches!(
-        start(
-            &root,
-            &mut core.worker,
-            &mut core.store,
-            &core.images,
-            request,
-            conflicting,
-            None
-        ),
+        start(&mut core.context()?, request, conflicting, None),
         Err(Error::Store(StoreError::Conflict(_)))
     ));
     Ok(())

@@ -14,12 +14,12 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, RelayConnectivity, Route,
-    relay::{RelayPoll, Snapshot},
+    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity, Route,
+    relay::{MAX_RELAY_WORKERS, RelayPoll, Snapshot},
 };
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateLayout,
+    IgnoreNotFound, StateLayout,
     net::{self, ErrorLog, SESSION_LIFETIME},
 };
 use capsid_identity::private_read;
@@ -27,9 +27,7 @@ use capsid_membership::{
     self as membership, Renewer,
     p2p::{self, Network, PeerTraffic},
 };
-use capsid_model::{
-    AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions,
-};
+use capsid_model::{AgentTag, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions};
 use capsid_p2p::Incoming;
 use capsid_placement::node::{Ingress, NodeAddress};
 use capsid_protocol::reason;
@@ -43,11 +41,9 @@ use tokio::{
     time::MissedTickBehavior,
 };
 
-const STATUS: &str = "relay-status.json";
+use crate::agent::{self, Agent};
 
 const MAX_CONNECTIONS: usize = 64;
-
-const MAX_WORKERS: usize = 1024;
 
 const MAX_HELLO_BYTES: usize = 64 * 1024;
 
@@ -59,8 +55,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 const WORKER_PROTOCOLS: [&[u8]; 3] = [
     capsid_attachment::direct::ALPN,
-    capsid_cluster_protocol::PRIVATE_SERVICE_ALPN,
-    capsid_cluster_protocol::INGRESS_ALPN,
+    PRIVATE_SERVICE_ALPN,
+    INGRESS_ALPN,
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,14 +88,12 @@ pub struct RelayStatus {
 
 pub fn status(root: &Path) -> Result<RelayStatus> {
     let member = membership::load_membership(root, Role::Proxy)?;
-    let mut value: RelayStatus = private_read(&root.join(STATUS))?;
+    let mut value: RelayStatus = private_read(&root.relay_status())?;
     if value.node != member.certificate.member.node {
         return Err(Error::internal("relay status belongs to another node"));
     }
 
-    if value.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&value.process)?
-    {
+    if !agent::running(&value.host_boot_id, &value.process)? {
         value.connected = false;
         value.connections = 0;
         value.error = Some("relay process is not running".into());
@@ -124,9 +118,11 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         if self.recording && matches!(result, Poll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
-                return Poll::Ready(Err(
-                    Error::invalid("relay TLS hello exceeds 64 KiB").into_io()
-                ));
+                return Poll::Ready(Err(Error::invalid(format!(
+                    "relay TLS hello exceeds {} KiB",
+                    MAX_HELLO_BYTES / 1024
+                ))
+                .into_io()));
             }
 
             self.bytes.extend_from_slice(bytes);
@@ -153,13 +149,23 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
     }
 }
 
+// The workers a relay may reach, until the lease from its last poll expires.
 type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, Ingress>)>>>;
+
+#[derive(Default)]
+struct Traffic {
+    from_clients: AtomicU64,
+
+    from_workers: AtomicU64,
+}
 
 #[derive(Clone)]
 struct RelayContext {
     root: PathBuf,
+
     routes: Routes,
-    traffic: Arc<(AtomicU64, AtomicU64)>,
+
+    traffic: Arc<Traffic>,
 }
 
 struct Count(Arc<AtomicUsize>);
@@ -208,16 +214,13 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
         let client = hello.client_hello();
         let name = client
             .server_name()
-            .ok_or_else(|| Error::internal("relay requires worker SNI"))?;
-        let routes = context
-            .routes
-            .read()
-            .map_err(|_| Error::internal("relay routes unavailable"))?;
+            .ok_or_else(|| Error::denied("relay requires worker SNI"))?;
+        let routes = capsid_host::read(&context.routes);
         let (deadline, routes) = routes
             .as_ref()
-            .ok_or_else(|| Error::internal("relay is not authorized"))?;
+            .ok_or_else(|| Error::busy("relay has no controller authorization yet"))?;
         if Instant::now() >= *deadline {
-            return Err(Error::internal("relay control lease expired"));
+            return Err(Error::busy("relay control lease expired"));
         }
         routes
             .iter()
@@ -239,9 +242,12 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     .await??;
     context
         .traffic
-        .0
+        .from_clients
         .fetch_add(sent + prefix, Ordering::Relaxed);
-    context.traffic.1.fetch_add(received, Ordering::Relaxed);
+    context
+        .traffic
+        .from_workers
+        .fetch_add(received, Ordering::Relaxed);
     Ok(())
 }
 
@@ -304,24 +310,20 @@ pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
 
 // A relay identity keeps the bindings it first served with.
 fn claim_definition(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
-    if root.join("proxy-definition.json").try_exists()? {
+    if root.proxy_definition().try_exists()? {
         return Err(Error::conflict(
             "use a separate identity from service proxy state",
         ));
     }
 
-    let definition = root.join("relay-definition.json");
-    if definition.exists() {
-        let old: RelayConnectivity = private_read(&definition)?;
-        if old != connectivity {
-            return Err(Error::conflict(
-                "relay bindings are immutable; enroll another identity",
-            ));
-        }
-    } else {
-        capsid_host::atomic_json(&definition, &connectivity)?;
+    let definition = root.relay_definition();
+    match private_read::<RelayConnectivity>(&definition).ignore_not_found()? {
+        Some(old) if old != connectivity => Err(Error::conflict(
+            "relay bindings are immutable; enroll another identity",
+        )),
+        Some(_) => Ok(()),
+        None => Ok(capsid_host::atomic_json(&definition, &connectivity)?),
     }
-    Ok(())
 }
 
 // Where the relay accepts client connections and how workers reach it.
@@ -384,21 +386,26 @@ struct Relay<'a> {
     status: RelayStatus,
     routes: Routes,
     active: Arc<AtomicUsize>,
-    traffic: Arc<(AtomicU64, AtomicU64)>,
+    traffic: Arc<Traffic>,
 }
 
 impl<'a> Relay<'a> {
     fn start(root: &'a Path, destination: NodeAddress) -> Result<Self> {
-        let renewer = Renewer::load(root, Role::Proxy)?;
-        let mut journal = WorkerJournal::open(&root.worker_db())?;
-        let started = journal.begin_proxy()?;
+        let Agent {
+            renewer,
+            journal,
+            tag,
+            controller_epoch,
+            host_boot_id,
+            process,
+        } = Agent::begin(root)?;
         let status = RelayStatus {
             node: renewer.membership().certificate.member.node,
-            agent: started.tag,
-            host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(std::process::id())?,
+            agent: tag,
+            host_boot_id,
+            process,
             destination,
-            controller_epoch: started.controller_epoch,
+            controller_epoch,
             connected: false,
             workers: 0,
             connections: 0,
@@ -410,15 +417,15 @@ impl<'a> Relay<'a> {
             root,
             renewer,
             journal,
-            agent: started.tag,
-            epoch: started.controller_epoch,
+            agent: tag,
+            epoch: controller_epoch,
             sequence: NonZeroU64::MIN,
             pending: None,
             acknowledged: BTreeMap::new(),
             status,
             routes: Arc::new(RwLock::new(None)),
             active: Arc::new(AtomicUsize::new(0)),
-            traffic: Arc::new((AtomicU64::new(0), AtomicU64::new(0))),
+            traffic: Arc::default(),
         };
         relay.save()?;
         Ok(relay)
@@ -444,14 +451,7 @@ impl<'a> Relay<'a> {
         .await;
         match response {
             Ok(snapshot) => self.apply(snapshot)?,
-            Err(error)
-                if matches!(
-                    error.category(),
-                    Category::PermissionDenied | Category::InvalidInput | Category::Conflict
-                ) =>
-            {
-                return Err(error);
-            }
+            Err(error) if agent::fatal(&error) => return Err(error),
             Err(error) => {
                 self.status.connected = false;
                 self.status.error = Some(reason::of(&error));
@@ -478,7 +478,7 @@ impl<'a> Relay<'a> {
             ingress.validate()?;
         }
 
-        if snapshot.workers.len() > MAX_WORKERS {
+        if snapshot.workers.len() > MAX_RELAY_WORKERS {
             return Err(Error::internal("attachment worker map exceeds capacity"));
         }
 
@@ -489,11 +489,7 @@ impl<'a> Relay<'a> {
         self.status.workers = snapshot.workers.len();
         self.status.connected = true;
         self.status.error = None;
-        *self
-            .routes
-            .write()
-            .map_err(|_| Error::internal("relay routes unavailable"))? =
-            Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
+        *capsid_host::write(&self.routes) = Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -505,9 +501,12 @@ impl<'a> Relay<'a> {
     fn save(&self) -> Result<()> {
         let mut status = self.status.clone();
         status.connections = self.active.load(Ordering::Relaxed);
-        status.bytes_from_clients = self.traffic.0.load(Ordering::Relaxed);
-        status.bytes_from_workers = self.traffic.1.load(Ordering::Relaxed);
-        Ok(capsid_host::atomic_json(&self.root.join(STATUS), &status)?)
+        status.bytes_from_clients = self.traffic.from_clients.load(Ordering::Relaxed);
+        status.bytes_from_workers = self.traffic.from_workers.load(Ordering::Relaxed);
+        Ok(capsid_host::atomic_json(
+            &self.root.relay_status(),
+            &status,
+        )?)
     }
 
     fn stop(&mut self, result: &Result<()>) -> Result<()> {

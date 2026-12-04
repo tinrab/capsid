@@ -1,17 +1,27 @@
-use std::io;
+use std::{
+    fs, io,
+    process::{self, Child, Command},
+};
 
-use capsid_model::{Category, ObservedState, StartupStage, versions, volume::Ownership};
+use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
+use capsid_host::StateLayout;
+use capsid_model::{
+    AttemptId, Category, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId,
+    versions, volume::Ownership,
+};
 
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{
+    DiskClaims, DiskLease, collect_attempt, preparation_terminated,
+    record::{Disk, GroupPhase, GroupRecord, Owner, Record, State, group_path, record_path},
+    testing::Result,
+};
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
         attempt: AttemptId::new(),
         host_boot_id: capsid_host::boot_id()?,
         supervisor: ProcessIdentity {
-            pid: std::process::id(),
+            pid: process::id(),
             start_ticks: 0,
         },
     })
@@ -40,7 +50,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
             owner,
             disks,
             phase: GroupPhase::Formatting {
-                process: capsid_host::process_identity(std::process::id())?,
+                process: capsid_host::process_identity(process::id())?,
             },
         },
     )?;
@@ -56,20 +66,16 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
     let stale = State::Reserved {
         owner: owner.clone(),
     };
-    capsid_host::private_directory(&root.path().join("disk-leases"))?;
+    capsid_host::private_directory(&root.path().disk_leases())?;
     capsid_host::atomic_json(
-        &root
-            .path()
-            .join("disk-leases")
-            .join(format!("{}.json", disk.stem())),
-        &Record {
-            schema_version: 1,
+        &record_path(root.path(), disk),
+        &Record::new(
             disk,
-            state: State::Running {
+            State::Running {
                 owner,
-                vmm: capsid_host::process_identity(std::process::id())?,
+                process: capsid_host::process_identity(process::id())?,
             },
-        },
+        ),
     )?;
     assert!(!stale.available(root.path(), &capsid_host::boot_id()?, disk)?);
     Ok(())
@@ -80,20 +86,20 @@ fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparati
     let root = tempfile::tempdir()?;
     let owner = departed_owner()?;
     let instance = InstanceId::new();
-    let mut snapshot = capsid_attempt::Snapshot {
+    let mut snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: owner.attempt,
         host_boot_id: owner.host_boot_id,
         supervisor: owner.supervisor,
-        runtime: capsid_attempt::ProcessState::NotStarted,
-        disk_claims: capsid_attempt::DiskClaimState::Claimed,
+        runtime: ProcessState::NotStarted,
+        disk_claims: DiskClaimState::Claimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Preparation,
             reason: None,
         },
     };
     assert!(!preparation_terminated(root.path(), instance, &snapshot)?);
-    snapshot.disk_claims = capsid_attempt::DiskClaimState::Unclaimed;
+    snapshot.disk_claims = DiskClaimState::Unclaimed;
     assert!(preparation_terminated(root.path(), instance, &snapshot)?);
     Ok(())
 }
@@ -284,7 +290,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         owner: Owner {
             attempt,
             host_boot_id: capsid_host::boot_id()?,
-            supervisor: capsid_host::process_identity(std::process::id())?,
+            supervisor: capsid_host::process_identity(process::id())?,
         },
         disks: vec![disk],
         phase: GroupPhase::Reserved,

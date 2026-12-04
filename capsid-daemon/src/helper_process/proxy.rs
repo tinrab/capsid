@@ -6,26 +6,29 @@ use std::{
     time::Duration,
 };
 
-use capsid_attempt::network::NetworkOptions;
+use capsid_attempt::network::{NetworkOptions, blocked_networks};
 use capsid_egress::{
     gateway::{self, Authority as _, Listeners},
     grants::Action,
     resolver::{LiveProtection, Resolver},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
-use capsid_model::{AttemptId, RequestId};
-use capsid_network::{PROXY_STOP, limit_resources, owned_lease, protection};
+use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout, limit_resources};
+use capsid_model::{AttemptId, RequestId, mib};
+use capsid_network::{owned_lease, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
 
-use super::LocalAuthority;
+use crate::helper_process::LocalAuthority;
 
 const MAX_DESCRIPTORS: u64 = 512;
+
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 const MAX_NODE_ADDRESSES: usize = 1024;
+
 const DNS_PORT: u16 = 53;
 
 pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
@@ -43,7 +46,7 @@ pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
     }
 
     limit_resources(&[
-        (Resource::As, gateway::MEMORY_MIB * 1024 * 1024),
+        (Resource::As, mib(gateway::MEMORY_MIB)),
         (Resource::Nofile, MAX_DESCRIPTORS),
         (Resource::Core, 0),
     ])?;
@@ -141,14 +144,14 @@ fn resolver(
     let root: PathBuf = root.to_owned();
     Ok(Resolver::create(
         SocketAddrV4::new(options.dns_upstream, DNS_PORT),
-        capsid_attempt::network::blocked_networks()?,
+        blocked_networks()?,
         protected,
     )?
     .with_live_protection(LiveProtection::new(move || Ok(protection::read(&root)?)))?)
 }
 
 async fn stop_requested(directory: &AttemptDir) -> io::Result<()> {
-    let path = directory.join(PROXY_STOP);
+    let path = directory.proxy_stop();
     while tokio::fs::metadata(&path)
         .await
         .ignore_not_found()?

@@ -1,17 +1,18 @@
 use std::path::Path;
 
-use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest, present};
+use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_error::{Error, Result};
-use capsid_host::StateLayout;
+use capsid_host::{IgnoreNotFound, StateLayout, remove_synced};
 use capsid_identity::{MemberInfo, SigningRequest, private_read};
 use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
-use crate::{load_membership, lock, remove_synced, verify};
+use crate::{load_membership, lock, p2p::Network, peers::bind_membership, verify};
 
 #[derive(Serialize, Deserialize)]
 pub struct Pending {
     pub request: RecoveryRequest,
+
     pub key: String,
 }
 
@@ -29,8 +30,12 @@ pub fn recovery_request(
     let _lock = lock(root)?;
     let membership = load_membership(root, role)?;
     let path = root.recovery_pending();
-    let pending: Pending = if present(&path)? && replace == PendingRequest::Resume {
-        private_read(&path)?
+    let retained = match replace {
+        PendingRequest::Resume => private_read::<Pending>(&path).ignore_not_found()?,
+        PendingRequest::Replace => None,
+    };
+    let pending = if let Some(pending) = retained {
+        pending
     } else {
         let key = SigningRequest::generate()?;
         let pending = Pending {
@@ -71,8 +76,7 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
     }
 
     let path = root.recovery_pending();
-    if present(&path)? {
-        let pending: Pending = private_read(&path)?;
+    if let Some(pending) = private_read::<Pending>(&path).ignore_not_found()? {
         if pending.request != response.request {
             return Err(Error::conflict(
                 "certificate does not match the retained recovery request",
@@ -81,33 +85,25 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
 
         membership.key = pending.key;
         membership.certificate = response.certificate;
-    } else {
-        if member.certificate_sha256 != membership.certificate.member.certificate_sha256 {
-            return Err(Error::conflict("no matching retained recovery key"));
-        }
+    } else if member.certificate_sha256 != membership.certificate.member.certificate_sha256 {
+        return Err(Error::conflict("no matching retained recovery key"));
     }
 
-    let network = super::p2p::Network::client(root, &membership.cluster).await?;
+    let network = Network::client(root, &membership.cluster).await?;
     let result = async {
         if membership.cluster.libp2p.is_some() {
             // Authenticate both keys through the binding bootstrap before
             // publishing local membership. The recovery and binding requests
             // remain retained if either reply is lost.
-            super::peers::bind_membership(root, role, &membership).await?;
+            bind_membership(root, role, &membership).await?;
         }
 
         let result = verify(root, &membership, role).await?;
         capsid_host::atomic_json(&root.membership(), &membership)?;
-        let renewal = root.renewal_pending();
-        if present(&renewal)? {
-            remove_synced(&renewal)?;
-        }
-
-        if present(&path)? {
-            remove_synced(&path)?;
-        }
+        remove_synced(&root.renewal_pending()).ignore_not_found()?;
+        remove_synced(&path).ignore_not_found()?;
         Ok(result)
     }
     .await;
-    super::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }

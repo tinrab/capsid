@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use capsid_cluster_protocol::sessions::*;
+use capsid_cluster_protocol::{BindRequest, sessions::*};
+use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_identity::PeerDigest;
-use capsid_membership::peers;
 use capsid_model::{
     AgentId, AgentTag, Category, NodeId, RequestId, Runtime,
     cluster::{Role, WorkerSession},
@@ -12,11 +12,7 @@ use capsid_model::{
 };
 use capsid_placement::node::{Capability, Ingress, Report};
 
-use crate::testing::Cluster;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_error::Error;
+use crate::testing::{Cluster, Result};
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
@@ -145,7 +141,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
             .is_err()
     );
     let member = registry.authenticate(&fixture.peer, fixture.current, Role::Worker)?;
-    let proof = peers::BindRequest::sign(&identity, &member, RequestId::new())?;
+    let proof = BindRequest::sign(&identity, &member, RequestId::new())?;
     registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
     registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
     report.sequence = NonZeroU64::new(2).ok_or("zero")?;

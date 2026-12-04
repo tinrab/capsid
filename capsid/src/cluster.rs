@@ -10,12 +10,13 @@ use std::{
 use capsid_authority::ControllerStatus;
 use capsid_client::Client;
 use capsid_cluster_protocol::{
-    Grant, InitRequest, RecoveryCertificate, RecoveryRequest, TokenRequest,
+    BindRequest, Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
+    TokenRequest,
     sessions::{Availability, Node},
 };
+use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
-use capsid_identity::{ControlTransport, Info};
-use capsid_membership::peers::{BindRequest, Binding, ReplaceRequest};
+use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},
@@ -23,8 +24,11 @@ use capsid_model::{
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::{ForgetRequest, LostWorker},
 };
+use capsid_p2p::PeerId;
+use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
 use clap::Subcommand;
+use serde::Serialize;
 
 use crate::{
     cli::RequestArgs,
@@ -33,6 +37,11 @@ use crate::{
 };
 
 const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Serialize)]
+struct Written<'a> {
+    path: &'a Path,
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -68,7 +77,7 @@ pub(crate) enum Command {
 
     ReplacePeer {
         #[arg(long)]
-        expected: capsid_p2p::PeerId,
+        expected: PeerId,
 
         #[arg(long)]
         proof: PathBuf,
@@ -109,7 +118,7 @@ pub(crate) enum Command {
         node: NodeId,
 
         #[arg(long)]
-        expected_sha256: String,
+        expected_sha256: ContentDigest,
 
         #[arg(long)]
         evidence: String,
@@ -191,8 +200,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             .await?
         }
         Command::Relays => {
-            let relays: Vec<capsid_cluster_registry::relay::Inspection> =
-                client.get(route::CLUSTER_RELAYS).await?;
+            let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
             output::describe(json, &relays)?;
         }
         Command::Inspect => {
@@ -207,7 +215,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             output,
             role,
             ttl_seconds,
-        } => token(client, &output, role, ttl_seconds).await?,
+        } => token(client, &output, role, ttl_seconds, json).await?,
         Command::ProxyOwnership { node } => {
             let path = route::cluster_node_proxy_ownership(node);
             let ownership: Ownership = client.get(&path).await?;
@@ -253,7 +261,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             node,
             request,
             output,
-        } => recover(client, node, &request, &output).await?,
+        } => recover(client, node, &request, &output, json).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -261,7 +269,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
 async fn fence_proxy(
     client: &Client,
     node: NodeId,
-    expected_sha256: String,
+    expected_sha256: ContentDigest,
     evidence: String,
     json: bool,
 ) -> Result<()> {
@@ -275,12 +283,7 @@ async fn fence_proxy(
     Ok(())
 }
 
-async fn replace_peer(
-    client: &Client,
-    expected: capsid_p2p::PeerId,
-    proof: PathBuf,
-    json: bool,
-) -> Result<()> {
+async fn replace_peer(client: &Client, expected: PeerId, proof: PathBuf, json: bool) -> Result<()> {
     let binding: BindRequest = serde_json::from_slice(&fs::read(proof)?)
         .map_err(|error| Error::invalid("invalid peer proof").with_source(error))?;
     let request = ReplaceRequest { expected, binding };
@@ -301,7 +304,7 @@ async fn resume(
         .post(&path, &IdempotentRequest { request_id })
         .await?;
     output::describe(json, &drain)?;
-    Ok(if superseded(&drain, request_id) {
+    Ok(if superseded(&drain, request_id, json) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -336,22 +339,32 @@ async fn init(
     Ok(())
 }
 
-async fn token(client: &Client, output: &Path, role: Role, ttl_seconds: u32) -> Result<()> {
+async fn token(
+    client: &Client,
+    output: &Path,
+    role: Role,
+    ttl_seconds: u32,
+    json: bool,
+) -> Result<()> {
     let file = JsonFile::create(output)?;
     let grant: Grant = client
         .post(route::CLUSTER_TOKENS, &TokenRequest { role, ttl_seconds })
         .await?;
     file.publish(&grant)?;
-    writeln!(
-        output::stdout(),
-        "enrollment file written: {}",
-        output.display()
-    )?;
+    output::show(json, &Written { path: output }, |out| {
+        writeln!(out, "enrollment file written: {}", output.display())
+    })?;
     Ok(())
 }
 
-async fn recover(client: &Client, node: NodeId, request: &Path, output: &Path) -> Result<()> {
-    let request = RecoveryRequest::read(request)?;
+async fn recover(
+    client: &Client,
+    node: NodeId,
+    request: &Path,
+    output: &Path,
+    json: bool,
+) -> Result<()> {
+    let request: RecoveryRequest = private_read(request)?;
     if request.node != node {
         return Err(Error::invalid(
             "recovery request does not match the selected node",
@@ -361,21 +374,19 @@ async fn recover(client: &Client, node: NodeId, request: &Path, output: &Path) -
     let file = JsonFile::create(output)?;
     let certificate: RecoveryCertificate = client.post(route::CLUSTER_RECOVER, &request).await?;
     file.publish(&certificate)?;
-    writeln!(
-        output::stdout(),
-        "recovery certificate written: {}",
-        output.display()
-    )?;
+    output::show(json, &Written { path: output }, |out| {
+        writeln!(out, "recovery certificate written: {}", output.display())
+    })?;
     Ok(())
 }
 
 // A later drain or resume replaces this request's scheduling policy.
-fn superseded(drain: &Drain, request: RequestId) -> bool {
+fn superseded(drain: &Drain, request: RequestId, json: bool) -> bool {
     let superseded = drain
         .policy
         .as_ref()
         .is_none_or(|policy| policy.request_id != request);
-    if superseded {
+    if superseded && !json {
         eprintln!("request {request} was superseded by a later scheduling change");
     }
     superseded
@@ -391,7 +402,7 @@ async fn drain(
     let path = route::cluster_node_drain(node);
     let mut drain: Drain = client.post(&path, &request).await?;
     loop {
-        let superseded = superseded(&drain, request.request_id);
+        let superseded = superseded(&drain, request.request_id, json);
         if superseded || detach || drain.phase != Phase::Draining {
             output::show(json, &drain, |out| blockers(out, node, &drain))?;
             let failed = superseded || !detach && drain.phase != Phase::Drained;
@@ -454,17 +465,25 @@ fn controllers(out: &mut impl Write, status: &ControllerStatus) -> io::Result<()
     )?;
     writeln!(
         out,
-        "{}\t{}\t{}\t{}\t{:?}\t{:?}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         status.member,
         status.role,
         status.term,
         show(status.leader),
-        status.voters,
-        status.learners,
+        members(&status.voters),
+        members(&status.learners),
         show(status.last_log),
         show(status.applied),
         show(status.snapshot),
     )
+}
+
+fn members(ids: &[u64]) -> String {
+    if ids.is_empty() {
+        return "-".to_owned();
+    }
+
+    ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
 }
 
 fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {

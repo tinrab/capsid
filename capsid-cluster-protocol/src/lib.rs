@@ -1,27 +1,31 @@
-pub mod client;
+mod binding;
+mod client;
 pub mod relay;
-pub mod route;
+mod route;
 pub mod sessions;
 
-use std::{error::Error as StdError, fs, net::SocketAddr, path::Path, time::Duration};
+use std::{error::Error as StdError, net::SocketAddr, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{Certificate, ControlTransport, Info, private_read};
+use capsid_host::StateLayout;
+use capsid_identity::{Certificate, ControlTransport, Info};
 use capsid_model::{
     Category, ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
-use capsid_p2p::PeerId;
+use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::ContentDigest;
-pub use client::{any_controller, attachment_connect, connect_worker, request, request_bytes};
-pub use route::{Audience, Route, Traffic};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use uuid::Uuid;
+
+pub use binding::{BindRequest, Binding, Check, ReplaceRequest};
+pub use client::{
+    any_controller, attachment_connect, connect_tls, connect_worker, request, request_bytes,
+};
+pub use route::{Audience, Route, Traffic};
 
 pub const BODY_LIMIT: usize = 32 * 1024;
 
@@ -32,6 +36,7 @@ pub const EGRESS_BODY_LIMIT: usize = 8192;
 pub const EGRESS_RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 pub const CHUNK_BYTES: usize = 1024 * 1024;
+
 pub const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 
 // An upload step carries one extent of at most CHUNK_BYTES in base64.
@@ -55,7 +60,11 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const LEADER_HEADER: &str = "x-capsid-leader";
 
-pub const CREDENTIAL_VERSION: &str = "1";
+// The `host` header of every request between nodes; TLS names the peer.
+pub const CLUSTER_HOST: &str = "capsid-cluster";
+
+// Enrollment tokens are 32 random bytes in lowercase hex.
+pub const TOKEN_LENGTH: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
@@ -65,8 +74,8 @@ pub enum HttpError {
     #[error("cluster HTTP request")]
     Request(#[from] hyper::http::Error),
 
-    #[error("cluster HTTP body: {0}")]
-    Body(Box<dyn StdError + Send + Sync>),
+    #[error("cluster HTTP body")]
+    Body(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 impl From<HttpError> for Error {
@@ -127,13 +136,11 @@ pub async fn connect_destination(
             }
         }
     };
-    tokio::time::timeout(CONNECT_TIMEOUT, connect)
-        .await
-        .map_err(|_| Error::timed_out("destination connect timed out"))?
+    capsid_host::with_deadline(CONNECT_TIMEOUT, "destination connect", connect).await?
 }
 
 async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Attachment> {
-    let request = capsid_p2p::LocalRequest::Open {
+    let request = LocalRequest::Open {
         peer,
         protocol: protocol.into(),
     };
@@ -143,14 +150,24 @@ async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Att
         capsid_p2p::connect_local(directory, &request).await
     }?;
     match capsid_p2p::receive_local(&mut stream).await? {
-        capsid_p2p::LocalReply::Opened => Ok(Box::new(capsid_p2p::Tunnel::new(stream))),
-        capsid_p2p::LocalReply::Error { message, .. } => Err(Error::internal(format!(
+        LocalReply::Opened => Ok(Box::new(Tunnel::new(stream))),
+        LocalReply::Error { message, .. } => Err(Error::internal(format!(
             "selected libp2p transport: {message}"
         ))),
         _ => Err(Error::internal(
             "selected libp2p transport answered an open with another reply",
         )),
     }
+}
+
+// Workers and proxies hold node credentials; controllers sign them.
+pub fn node_role(role: Role) -> Result<Role> {
+    if role == Role::Controller {
+        return Err(Error::invalid(
+            "controllers do not use node credential flows",
+        ));
+    }
+    Ok(role)
 }
 
 // How a relay accepts the connections it carries.
@@ -205,9 +222,13 @@ pub struct TokenRequest {
 #[serde(deny_unknown_fields)]
 pub struct Enrollment {
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     pub role: Role,
+
     pub token: String,
+
     #[serde(with = "capsid_protocol::encoding")]
     pub csr: Vec<u8>,
 }
@@ -216,16 +237,9 @@ pub struct Enrollment {
 #[serde(deny_unknown_fields)]
 pub struct Renewal {
     pub request_id: RequestId,
+
     #[serde(with = "capsid_protocol::encoding")]
     pub csr: Vec<u8>,
-}
-
-pub fn digest(bytes: &[u8]) -> String {
-    ContentDigest::of(bytes).hex().to_owned()
-}
-
-pub fn present(path: &Path) -> Result<bool> {
-    Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,28 +255,18 @@ pub struct RecoveryRequest {
     pub csr: Vec<u8>,
 }
 
-impl RecoveryRequest {
-    pub fn read(path: &Path) -> Result<Self> {
-        Ok(private_read(path)?)
-    }
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryCertificate {
     pub request: RecoveryRequest,
-    pub certificate: Certificate,
-}
 
-impl RecoveryCertificate {
-    pub fn read(path: &Path) -> Result<Self> {
-        Ok(private_read(path)?)
-    }
+    pub certificate: Certificate,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     pub session: WorkerSession,
+
     pub ticket: Uuid,
 }

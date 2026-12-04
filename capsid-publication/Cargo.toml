@@ -18,29 +18,16 @@ capsid-client.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
+capsid-store.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
-rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
-serde_json.workspace = true
 socket2 = { workspace = true, features = ["all"] }
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "fs",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "process",
-    "io-std",
-] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]

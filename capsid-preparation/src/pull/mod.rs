@@ -13,24 +13,31 @@ use capsid_host::secret::HostKey;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
-    PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
+    MIB, PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use capsid_registry::{Credentials, RegistryOptions};
 use capsid_store::ControllerStore;
-pub use controller::{AcquisitionAdmission, Controller, Launch};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate as preparation;
+pub use controller::{AcquisitionAdmission, Launch, Puller};
 
-const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
+use crate::{Controller, State as PreparationState};
+
+const PLAN_LIMIT: u64 = 40 * MIB;
+
 const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
+
 const MAX_ACQUISITIONS: usize = 2;
+
 const MAX_QUEUED: usize = 128;
+
 const MAX_PENDING_EVENTS: usize = 2;
+
 const MAX_ROOT_CERTIFICATES: usize = 16;
+
 const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * 1024;
 
 pub const ACQUISITION_RESERVATION: Reservations = Reservations {
@@ -81,7 +88,9 @@ pub fn registry_options(
     root_certificates: &[PathBuf],
 ) -> Result<RegistryOptions> {
     if root_certificates.len() > MAX_ROOT_CERTIFICATES {
-        return Err(Error::invalid("at most 16 registry CA files are allowed"));
+        return Err(Error::invalid(format!(
+            "at most {MAX_ROOT_CERTIFICATES} registry CA files are allowed"
+        )));
     }
 
     let root_certificates = root_certificates
@@ -112,9 +121,10 @@ pub fn registry_login(
         }))
 }
 
+// The registry objects a pull resolved and pinned before transferring them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Selection {
+pub struct Pinned {
     pub plan: ObjectSpec,
 
     pub root: ContentDigest,
@@ -131,7 +141,7 @@ pub struct PullOperation {
 
     pub state: State,
 
-    pub selection: Option<Selection>,
+    pub selection: Option<Pinned>,
 
     pub archive: Option<ObjectSpec>,
 
@@ -144,13 +154,14 @@ impl PullOperation {
     }
 }
 
-pub fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
+pub fn find(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
     journal
         .get(id)?
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
-pub fn cache_roots(root: &Path, images: &crate::Controller, roots: &mut Roots) -> Result<()> {
+// Adds the plans, objects, archives, and images that unfinished pulls hold.
+pub(crate) fn protect(root: &Path, images: &Controller, roots: &mut Roots) -> Result<()> {
     let Some(journal) = PullJournal::open_existing(root)? else {
         return Ok(());
     };
@@ -170,7 +181,7 @@ pub fn cache_roots(root: &Path, images: &crate::Controller, roots: &mut Roots) -
             roots.objects.insert(archive.digest);
         }
         if let Some(preparation) = job.preparation
-            && let preparation::State::Ready { image, .. } = images.get(preparation)?.state
+            && let PreparationState::Ready { image, .. } = images.find(preparation)?.state
         {
             roots.images.insert(image.id);
         }

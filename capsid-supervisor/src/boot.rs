@@ -1,7 +1,7 @@
 use std::{
     error::Error as StdError,
     fs::{self, File},
-    io,
+    io, iter,
     os::{
         fd::AsFd,
         unix::{fs::PermissionsExt as _, net::UnixStream},
@@ -19,7 +19,7 @@ use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{
-    AttemptDir, FileLock, StateLayout,
+    AttemptDir, FileLock, InstanceDir, StateLayout,
     secret::{self, LaunchEnvironment},
 };
 use capsid_model::{
@@ -37,19 +37,23 @@ use capsid_runtime::{
 use capsid_task::{Invocation, Task};
 use capsid_template::files;
 use capsid_volume as volume;
-use serde::{Deserialize, Serialize};
 
-use super::{
-    monitor::{self, Monitor},
-    snapshot, startup,
-};
+use crate::{files as management, monitor::Monitor, snapshot, startup};
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NetworkCleanupFailure {
-    version: u32,
-    attempt: AttemptId,
-    error: String,
+// Why an attempt ended before its runtime started. An `Error` is the
+// supervisor's own failure; the others are the attempt's outcome.
+enum Ending {
+    Stopped,
+    Failed(StartupStage, Error),
+    PreparationFailed(Error),
+    LaunchFailed(Error),
+    Error(Error),
+}
+
+impl From<Error> for Ending {
+    fn from(error: Error) -> Self {
+        Self::Error(error)
+    }
 }
 
 pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
@@ -160,24 +164,20 @@ fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
         .spec
         .mounts
         .iter()
-        .map(|mount| volume::directory(state, mount.volume).join("data.ext4"))
+        .map(|mount| volume::data_file(state, mount.volume))
         .collect()
-}
-
-pub(crate) fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
-    state.join("instances").join(config.instance.to_string())
 }
 
 fn format_private_disk(
     state: &Path,
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
-    private: &Path,
+    private: &InstanceDir,
     backing: &Path,
 ) -> Result<()> {
     let size = mib(u64::from(config.spec.resources.writable_mib));
     let staging_id = DiskStagingId::new();
-    let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
+    let staging = private.private_staging(staging_id);
     let file = disk::allocate(&staging, size)?;
     let owner = capsid_host::process_identity(process::id())?;
     let mut command = Invocation::new(
@@ -295,8 +295,8 @@ impl Attempt<'_> {
         self.config.attempt
     }
 
-    pub(crate) fn stop_requested(&self) -> bool {
-        self.directory.stop().exists()
+    pub(crate) fn stop_requested(&self) -> Result<bool> {
+        Ok(self.directory.stop().try_exists()?)
     }
 
     fn engine(&self) -> Result<&Engine> {
@@ -306,7 +306,7 @@ impl Attempt<'_> {
     }
 
     fn run(mut self) -> Result<()> {
-        if self.stop_requested() {
+        if self.stop_requested()? {
             return self.status.stopped();
         }
 
@@ -330,55 +330,19 @@ impl Attempt<'_> {
             Ok(publications) => publications,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
         };
-        fault::point(self.state, "supervisor_preparation", self.id())?;
-        startup::record(self.directory, self.id(), startup::Boundary::Preparation)?;
-        if let Err(error) = self.prepare(disk.as_mut()) {
-            drop(publications);
-            return self.preparation_failed(disk.as_ref(), &error);
-        }
-
-        if self.stop_requested() {
-            drop(publications);
-            return self.status.stopped();
-        }
-
-        self.status.observe(ObservedState::Pending {
-            stage: StartupStage::Boot,
-            reason: None,
-        });
-        startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
-        self.status.write()?;
         let root = capsid_runtime::directory(self.state, &self.config.launch());
-        let mut network = match self.start_network() {
-            Ok(network) => network,
-            Err(error) => {
+        let (mut process, mut network) = match self.start(&root, &mut disk) {
+            Ok(started) => started,
+            Err(ending) => {
+                // The ports close before the attempt reports how it ended,
+                // so that the next attempt can bind them.
                 drop(publications);
-                return self.status.fail(StartupStage::Preparation, &error);
-            }
-        };
-        if self.stop_requested() {
-            drop(publications);
-            if let Some(network) = &mut network {
-                network.close()?;
-            }
-            return self.status.stopped();
-        }
-
-        // No external runtime side effect precedes this durable transition. Readers
-        // may collect NotStarted resources after their supervisor dies.
-        self.status.snapshot.runtime = ProcessState::Starting;
-        self.status.write()?;
-        fault::point(self.state, "supervisor_vmm_starting", self.id())?;
-        let mut process = match self.start_runtime(&root, disk.as_mut()) {
-            Ok(process) => process,
-            Err(error) => {
-                drop(publications);
-                return self.launch_failed(disk.as_ref(), &error);
+                return self.end(disk.as_ref(), ending);
             }
         };
         let serial = capture_serial(&mut process, self.directory)?;
         if let Some(network) = &mut network {
-            network.vmm_started();
+            network.runtime_started();
         }
 
         let mut launched = Launched {
@@ -390,6 +354,57 @@ impl Attempt<'_> {
         };
         let result = self.monitor(&root, &mut launched, environment);
         self.shut_down(launched, result)
+    }
+
+    // Prepares the attempt's files and network, then starts its runtime.
+    fn start(
+        &mut self,
+        root: &Path,
+        disk: &mut Option<DiskClaims>,
+    ) -> Result<(Process, Option<NetworkLease>), Ending> {
+        fault::point(self.state, "supervisor_preparation", self.id())?;
+        startup::record(self.directory, self.id(), startup::Boundary::Preparation)?;
+        self.prepare(disk.as_mut())
+            .map_err(Ending::PreparationFailed)?;
+        if self.stop_requested()? {
+            return Err(Ending::Stopped);
+        }
+
+        self.status.observe(ObservedState::Pending {
+            stage: StartupStage::Boot,
+            reason: None,
+        });
+        startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
+        self.status.write()?;
+        let mut network = self
+            .start_network()
+            .map_err(|error| Ending::Failed(StartupStage::Preparation, error))?;
+        if self.stop_requested()? {
+            if let Some(network) = &mut network {
+                network.close()?;
+            }
+            return Err(Ending::Stopped);
+        }
+
+        // No external runtime side effect precedes this durable transition. Readers
+        // may collect NotStarted resources after their supervisor dies.
+        self.status.snapshot.runtime = ProcessState::Starting;
+        self.status.write()?;
+        fault::point(self.state, "supervisor_runtime_starting", self.id())?;
+        let process = self
+            .start_runtime(root, disk.as_mut())
+            .map_err(Ending::LaunchFailed)?;
+        Ok((process, network))
+    }
+
+    fn end(&mut self, disk: Option<&DiskClaims>, ending: Ending) -> Result<()> {
+        match ending {
+            Ending::Stopped => self.status.stopped(),
+            Ending::Failed(stage, error) => self.status.fail(stage, &error),
+            Ending::PreparationFailed(error) => self.preparation_failed(disk, &error),
+            Ending::LaunchFailed(error) => self.launch_failed(disk, &error),
+            Ending::Error(error) => Err(error),
+        }
     }
 
     fn claim_resources(&mut self) -> Result<Option<DiskClaims>> {
@@ -424,13 +439,13 @@ impl Attempt<'_> {
         let launch = config.launch();
         let files = boot_files(state, config)?;
         let root = firecracker::stage(state, &launch, &files)?;
-        let private = instance_directory(state, config);
+        let private = state.instance(config.instance);
         capsid_host::private_directory(&private)?;
         if config.restore.is_some() {
             checkpoint::restore::prepare(state, config, &root)?;
         }
 
-        let disk = private.join("private.ext4");
+        let disk = private.private_disk();
         self.snapshot = snapshot::plan(config, &files)?;
         if let Some(plan) = &mut self.snapshot
             && !disk.try_exists()?
@@ -457,7 +472,7 @@ impl Attempt<'_> {
     fn ensure_private_disk(
         &self,
         claims: &mut DiskClaims,
-        private: &Path,
+        private: &InstanceDir,
         disk: &Path,
     ) -> Result<()> {
         if disk.try_exists()? {
@@ -493,7 +508,7 @@ impl Attempt<'_> {
             ));
         }
 
-        if self.directory.stop().try_exists()? {
+        if self.stop_requested()? {
             return self.status.stopped();
         }
 
@@ -516,7 +531,7 @@ impl Attempt<'_> {
         let container = matches!(config.runtime, RuntimeConfig::Docker(_));
         let plan = NetworkPlan {
             options: config.network.clone(),
-            uplink: Uplink::create(public_egress, config.restricted_context.clone()),
+            uplink: Uplink::new(public_egress, config.restricted_context.clone()),
             private: config.private_context.clone(),
             proxy_socket: container.then(|| {
                 Channel::of(self.state, &config.launch()).listener(capsid_protocol::ports::EGRESS)
@@ -577,10 +592,7 @@ impl Attempt<'_> {
         }
 
         if let Some(clone) = &self.clone {
-            let key = self
-                .snapshot
-                .as_ref()
-                .map(|plan| snapshot::key(plan).clone());
+            let key = self.snapshot.as_ref().map(|plan| plan.key().clone());
             if let Err(error) = snapshot::resume(self.config, root, clone) {
                 // A snapshot that does not restore is not offered to the next attempt.
                 if let Some(plan) = &self.snapshot {
@@ -612,17 +624,17 @@ impl Attempt<'_> {
             .publications
             .start(Channel::of(self.state, &self.config.launch()), self.id())?;
         if let Purpose::Files { expires_ms, .. } = self.config.purpose {
-            return monitor::supervise_files(self, &mut launched.process, expires_ms);
+            return management::supervise(self, &mut launched.process, expires_ms);
         }
 
-        Monitor::create(
+        Monitor::new(
             self,
             root,
             &mut launched.process,
             &mut launched.publications,
             launched.network.as_mut(),
             environment,
-        )?
+        )
         .run()
     }
 
@@ -638,17 +650,6 @@ impl Attempt<'_> {
             .network
             .as_mut()
             .map_or(Ok(()), NetworkLease::close);
-        if let Err(error) = &network_result {
-            capsid_host::atomic_json(
-                &self.directory.network_cleanup_failure(),
-                &NetworkCleanupFailure {
-                    version: versions::STATE_RECORD,
-                    attempt: self.id(),
-                    error: reason::of(error),
-                },
-            )?;
-        }
-
         drop(launched.publications);
         self.status.snapshot.runtime = ProcessState::Exited {
             code: exit.exit_code(),
@@ -672,7 +673,7 @@ impl Attempt<'_> {
     fn release_disks(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
         if let RuntimeConfig::Firecracker(_) = &self.config.runtime {
             firecracker::flush(
-                &instance_directory(self.state, self.config).join("private.ext4"),
+                &self.state.instance(self.config.instance).private_disk(),
                 &volume_backings(self.state, self.config),
             )?;
         }
@@ -728,7 +729,7 @@ fn proxy_environment(
 fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
     match &config.runtime {
         RuntimeConfig::Firecracker(_) => {
-            let disks = std::iter::once(Disk::Instance(config.instance))
+            let disks = iter::once(Disk::Instance(config.instance))
                 .chain(
                     config
                         .spec
@@ -762,6 +763,6 @@ fn capture_serial(
     Ok(Some(capsid_host::output::capture(
         stdout,
         stderr,
-        directory.join(LogStream::Serial.file_name()),
+        directory.log(LogStream::Serial),
     )))
 }

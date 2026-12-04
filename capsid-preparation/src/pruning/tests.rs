@@ -3,58 +3,41 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::{ObjectSpec, WriterKind};
+use capsid_artifact::{
+    ObjectSpec, WriterKind,
+    testing::{configure, publish_image},
+};
 use capsid_authority::Authority;
-use capsid_host::StateLayout;
-use capsid_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
+use capsid_model::{Category, InstanceSpec, MIB, ObservedState, Runtime, RuntimeMode, TransferId};
+use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
-use crate as preparation;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{BuilderConcurrency, ConversionKey, testing::Result};
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
-    for directory in ["artifacts", "images", "attempts", "conversions"] {
-        capsid_host::private_directory(&root.path().join(directory))?;
+    for directory in [root.path().attempts(), root.path().conversions()] {
+        capsid_host::private_directory(&directory)?;
     }
-    let cache = ArtifactCache::configure(root.path(), Some(1024 * 1024))?;
+    let cache = configure(root.path(), Some(MIB))?;
     Ok((root, cache))
 }
 
 fn image(root: &Path, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpec)> {
-    let object = ObjectSpec {
-        digest: ContentDigest::read(b"fake disk bytes".as_slice())?,
-        bytes: 15,
-    };
-    let bytes = image::test_manifest(object.digest.hex(), &object.digest, object.bytes, "/app");
-    let id = ContentDigest::of(&bytes);
-    let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
-    let writer = cache.reserve(
-        TransferId::new(),
-        objects,
-        Some(metadata),
-        WriterKind::Transfer,
-    )?;
-    let path = root.join("disk");
-    fs::write(&path, b"fake disk bytes")?;
-    writer.publish(&object, &path)?;
-    image::import_manifest(root, &id, &bytes, &writer)?;
-    let receipt = writer.finish()?;
-    cache.lock()?.consume(receipt.transfer)?;
+    let published = publish_image(root, cache, b"fake disk bytes", "/app")?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 8192);
-    Ok((id, object))
+    Ok(published)
 }
 
-fn catalog(root: &Path) -> Result<preparation::Controller> {
-    Ok(preparation::Controller::open(
+fn catalog(root: &Path) -> Result<Controller> {
+    Ok(Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
         capsid_runtime::testing::drivers(),
         None,
-        preparation::BuilderConcurrency::default(),
+        BuilderConcurrency::default(),
     )?)
 }
 
@@ -95,20 +78,23 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         ObservedState::Stopped { outcome: None },
     )?;
     let mut images = catalog(root.path())?;
-    let mut pruner = Controller::open(root.path())?;
+    let mut pruner = Pruner::open(root.path())?;
     let request = PruneRequest {
         request_id: RequestId::new(),
         all: true,
     };
     pruner.start(request.clone(), &store, &images)?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(pruner.get(request.request_id)?.state, State::Running { .. }) {
+    while matches!(
+        pruner.find(request.request_id)?.state,
+        State::Running { .. }
+    ) {
         assert!(Instant::now() < deadline);
         pruner.poll(&mut images)?;
         thread::sleep(Duration::from_millis(5));
     }
     assert!(matches!(
-        pruner.get(request.request_id)?.state,
+        pruner.find(request.request_id)?.state,
         State::Complete {
             images: 0,
             artifacts: 0,
@@ -174,10 +160,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
 fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let key = preparation::ConversionKey::create(
-        &ContentDigest::read(b"manifest".as_slice())?,
-        "assets",
-    )?;
+    let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
     let directory = root.path().conversion(key.hex());
     capsid_host::private_directory(&directory)?;
     let lock = File::options()
@@ -185,15 +168,15 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join("owner.lock"))?;
+        .open(directory.join(OWNER_LOCK))?;
     lock.lock()?;
     let inode = lock.metadata()?.ino();
     capsid_host::atomic_json(
-        &directory.join("ready.json"),
+        &directory.join(READY_RECORD),
         &PreparedRecord {
             id: id.clone(),
             manifest: ContentDigest::read(b"manifest".as_slice())?,
-            defaults: capsid_protocol::image::ImageDefaults {
+            defaults: ImageDefaults {
                 entrypoint: vec!["/app".to_owned()],
                 command: vec![],
                 environment: Default::default(),
@@ -235,8 +218,8 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     assert_eq!(prepared.plan.images, vec![id.clone()]);
     assert!(prepared.plan.artifacts.is_empty());
     delete(root.path(), prepared)?;
-    assert!(!directory.join("ready.json").exists());
-    assert_eq!(fs::metadata(directory.join("owner.lock"))?.ino(), inode);
+    assert!(!directory.join(READY_RECORD).exists());
+    assert_eq!(fs::metadata(directory.join(OWNER_LOCK))?.ino(), inode);
     assert!(!root.path().image(&id).exists());
     assert!(root.path().artifact(&object.digest).exists());
     let receipt = writer.finish()?;
@@ -267,7 +250,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
     let (id, object) = image(root.path(), &cache)?;
     let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let mut images = catalog(root.path())?;
-    let pruner = Controller::open(root.path())?;
+    let pruner = Pruner::open(root.path())?;
     let prepared = prepare(
         root.path(),
         cache.lock()?,
@@ -282,7 +265,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
         &PruneOperation {
             request: request.clone(),
             state: State::Running {
-                stage: "deleting".to_owned(),
+                stage: Stage::Deleting,
             },
         },
         Some(&prepared.plan),
@@ -297,11 +280,11 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
         None,
         WriterKind::Transfer,
     )?;
-    let mut reopened = Controller::open(root.path())?;
+    let mut reopened = Pruner::open(root.path())?;
     reopened.recover(&store, &mut images)?;
     assert!(root.path().artifact(&object.digest).exists());
     assert!(matches!(
-        reopened.get(request.request_id)?.state,
+        reopened.find(request.request_id)?.state,
         State::Complete { .. }
     ));
     writer.finish()?;

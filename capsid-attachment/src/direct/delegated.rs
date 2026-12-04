@@ -121,9 +121,7 @@ async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<D
         }
         _ => return Err(incompatible("copy")),
     };
-    if *request_id != expected.request_id
-        || serde_json::to_vec(action)? != serde_json::to_vec(&expected.action)?
-    {
+    if *request_id != expected.request_id || *action != expected.action {
         return Err(Error::denied(
             "delegated copy differs from its requested action or identity",
         ));

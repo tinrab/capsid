@@ -2,9 +2,10 @@ use std::{mem, path::Path};
 
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
+use capsid_error::Result;
 use capsid_host::StateLayout;
 use capsid_model::RuntimeMode;
-use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
+use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_runtime::testing::drivers;
 use capsid_store::ControllerStore;
 use capsid_worker::{
@@ -15,7 +16,7 @@ use capsid_worker::{
 use crate::Core;
 
 // A controller core over a fresh state directory, as the control actor owns it.
-pub fn core(state: &Path) -> capsid_error::Result<Core> {
+pub fn core(state: &Path) -> Result<Core> {
     let worker = worker(state)?;
     let images = preparation::Controller::open(
         state,
@@ -32,14 +33,14 @@ pub fn core(state: &Path) -> capsid_error::Result<Core> {
         Disposal::Release,
     )?;
     let store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
-    ArtifactCache::configure(state, None)?;
+    ArtifactCache::create(state, None)?;
     Ok(Core {
         root: state.to_owned(),
         store,
         worker,
         images,
-        pruner: pruning::Controller::open(state)?,
-        pulls: pull::Controller::open(state, Default::default())?,
+        pruner: Pruner::open(state)?,
+        pulls: Puller::open(state, Default::default())?,
         management,
         pool_claims: Default::default(),
         secret_key: None,
@@ -48,7 +49,7 @@ pub fn core(state: &Path) -> capsid_error::Result<Core> {
 
 // Drops the core's controller store before opening it again: a store opened
 // while another handle is alive shares that live group instead of replaying.
-pub fn reopen_store(core: &mut Core) -> capsid_error::Result<()> {
+pub fn reopen_store(core: &mut Core) -> Result<()> {
     drop(mem::replace(
         &mut core.store,
         ControllerStore::open(&Authority::ephemeral()?)?,

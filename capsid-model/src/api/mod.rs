@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
-    SecretReference, bundle,
+    RuntimeMode, SecretReference, bundle,
 };
 
 pub const VERSION: u32 = 1;
@@ -33,6 +33,11 @@ pub const TRANSFER_HEADER: &str = "x-capsid-transfer";
 pub const SECRET_REQUEST_HEADER: &str = "x-capsid-secret-request";
 
 pub const SECRET_EXPECTED_HEADER: &str = "x-capsid-secret-expected";
+
+// Egress credential replies name their byte format, which a reader must know.
+pub const CREDENTIAL_VERSION_HEADER: &str = "x-capsid-credential-version";
+
+pub const CREDENTIAL_VERSION: &str = "1";
 
 pub const FILES_PROTOCOL: &str = "capsid-files-v1";
 
@@ -204,4 +209,47 @@ pub struct CacheUsage {
     pub snapshots: usize,
 
     pub snapshot_bytes: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AttachmentUsage {
+    pub controller_streams: usize,
+
+    pub delegated_streams: usize,
+
+    pub pending: usize,
+
+    pub active: usize,
+
+    pub draining: usize,
+
+    pub global_limit: usize,
+
+    pub per_worker_limit: usize,
+
+    pub workspace_data: usize,
+
+    pub workspace_data_pending: usize,
+
+    pub workspace_data_global_limit: usize,
+
+    pub workspace_data_per_worker_limit: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub api_version: u32,
+
+    pub mode: RuntimeMode,
+
+    pub managed_secret_key_configured: bool,
+
+    #[serde(default)]
+    pub remote_attachment_channels: Option<AttachmentUsage>,
+
+    pub max_published_ports: usize,
+
+    pub max_routed_targets: usize,
+
+    pub historical_attempt_capacity: usize,
 }

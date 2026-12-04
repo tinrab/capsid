@@ -48,11 +48,11 @@ pub fn execute(
     store: &mut ControllerStore,
     parent: &Instance,
     operation: &ChildOperation,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     match operation {
         ChildOperation::Spawn { request, spec } => {
             let child = ChildDefinition::create(parent, (**spec).clone())?;
-            let source = template_source(root, store, child.spec())?;
+            let source = template_source(store, root, child.spec())?;
             let child = store.spawn_child(parent, *request, child, source.as_ref())?;
             describe(root, store, &child.name, child.workload)
         }
@@ -111,7 +111,7 @@ fn child_logs(
     attempt: Option<AttemptId>,
     offset: u64,
     stream: LogStream,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     let target = instance.id.to_string();
     let purpose = Purpose::Logs { offset, stream };
     match select(store, root, &target, attempt, purpose)? {
@@ -131,7 +131,7 @@ fn child_result(
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     let target = instance.id.to_string();
     match select(store, root, &target, attempt, Purpose::Result)? {
         Selection::Local { attempt, .. } => {
@@ -156,7 +156,7 @@ fn child_exec(
     attempt: Option<AttemptId>,
     request: RequestId,
     argv: Option<&[String]>,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     let expected = attempt.unwrap_or(instance.attempt);
     let target = instance.id.to_string();
     let selection = select(store, root, &target, Some(expected), Purpose::Command)?;
@@ -346,7 +346,7 @@ fn replica_instance(
     parent: &Instance,
     name: &str,
     replica: u16,
-) -> Result<Instance, Error> {
+) -> Result<Instance> {
     let workload = store.find_child(parent.id, name)?;
     let run = workload
         .replicas
@@ -365,7 +365,7 @@ fn describe(
     store: &ControllerStore,
     name: &str,
     workload: Workload,
-) -> Result<GuestReply, Error> {
+) -> Result<GuestReply> {
     describe_child(root, store, name, workload).map(|child| GuestReply::Child(Box::new(child)))
 }
 
@@ -374,14 +374,14 @@ fn describe_child(
     store: &ControllerStore,
     name: &str,
     workload: Workload,
-) -> Result<Child, Error> {
+) -> Result<Child> {
     Ok(Child {
         name: name.to_owned(),
-        inspection: inspect(root, store, workload)?,
+        inspection: inspect(store, root, workload)?,
     })
 }
 
-pub fn reap(store: &mut ControllerStore) -> Result<(), Error> {
+pub fn reap(store: &mut ControllerStore) -> Result<()> {
     for workload in store.list_orphaned_children()? {
         store.remove_workload(workload, RequestId::new())?;
     }

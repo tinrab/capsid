@@ -3,7 +3,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use capsid_model::AttemptId;
 
 use super::*;
-use crate::{Uplink, lease::LeaseRecord};
+use crate::Uplink;
 
 type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -23,7 +23,7 @@ fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> TestResult
 #[test]
 fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> TestResult {
     let root = tempfile::tempdir()?;
-    let path = root.path().join(SNAPSHOT);
+    let path = root.path().network_protection();
     assert!(read(root.path()).is_err());
     write(&path, versions::STATE_RECORD + 1, BTreeSet::new())?;
     assert!(read(root.path()).is_err());
@@ -58,7 +58,7 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),
         host_boot_id: capsid_host::boot_id()?,
-        parent_namespace: daemons::namespace("/proc/thread-self/ns/net")?,
+        parent_namespace: daemons::namespace(THREAD_NAMESPACE)?,
         supervisor: capsid_host::process_identity(std::process::id())?,
         slot: 1,
         options: NetworkOptions::default(),

@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, RequestId, Validate,
     api::route,
@@ -19,7 +19,9 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    exit, output, wait,
+    exit, output,
+    project::{self, ProjectNames},
+    wait,
 };
 
 #[derive(Subcommand)]
@@ -112,13 +114,23 @@ async fn finish(client: &Client, path: &str, request_id: RequestId, json: bool) 
 
 async fn list(client: &Client, json: bool) -> Result<()> {
     let groups: Vec<Group> = client.get(route::JOB_GROUPS).await?;
+    let projects = project::column(client).await?;
+    let projects = projects.as_ref();
     output::show(json, &groups, |out| {
-        writeln!(out, "ID\tNAME\tLIMIT\tSTATE")?;
+        writeln!(
+            out,
+            "{}ID\tNAME\tLIMIT\tSTATE",
+            ProjectNames::header(projects)
+        )?;
         for group in &groups {
             writeln!(
                 out,
-                "{}\t{}\t{}\t{:?}",
-                group.id, group.spec.name, group.spec.concurrency, group.state
+                "{}{}\t{}\t{}\t{}",
+                ProjectNames::cell(projects, group.project),
+                group.id,
+                group.spec.name,
+                group.spec.concurrency,
+                group.state
             )?;
         }
         Ok(())
@@ -196,10 +208,9 @@ async fn wait_for(
     if let Some(response) = &last {
         show(response, json)?;
     }
-    Ok(settled.unwrap_or_else(|| {
-        eprintln!("job-group wait timed out; accepted execution and queue remain unchanged");
-        ExitCode::from(exit::TIMED_OUT)
-    }))
+    settled.ok_or_else(|| {
+        Error::timed_out("job-group wait timed out; accepted execution and queue remain unchanged")
+    })
 }
 
 fn path(target: &str) -> Result<String> {
@@ -210,7 +221,7 @@ fn show(inspection: &Inspection, json: bool) -> io::Result<()> {
     output::show(json, inspection, |out| {
         writeln!(
             out,
-            "{} {} {:?}: {}/{} occupied, {} queued, {} members",
+            "{} {} {}: {}/{} occupied, {} queued, {} members",
             inspection.group.id,
             inspection.group.spec.name,
             inspection.progress,

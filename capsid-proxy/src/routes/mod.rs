@@ -2,11 +2,13 @@ pub mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
-use capsid_cluster_protocol::digest;
-use capsid_cluster_registry::{self as registry, Registry, Worker, controllers};
+use capsid_cluster_registry::{
+    self as registry, Registry, Worker, controllers, ensure_capacity,
+    poll::{self, generation_fits},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{Certificate, Identity, PeerDigest};
+use capsid_identity::{Certificate, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
@@ -15,7 +17,8 @@ use capsid_model::{
     versions,
     workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Workload},
 };
-use capsid_publication::wire::load_route;
+use capsid_protocol::ContentDigest;
+use capsid_publication::load_route;
 use capsid_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -86,7 +89,7 @@ pub struct Record {
     pub ports: Vec<PublishedPort>,
     agent: AgentTag,
     sequence: NonZeroU64,
-    sha: String,
+    sha: ContentDigest,
     epoch: NonZeroU64,
     observation: Observation,
     closed: bool,
@@ -96,7 +99,7 @@ pub fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Re
     let value: Option<String> = connection
         .query_row(
             "SELECT record FROM proxy_routes WHERE node=?1",
-            [node.to_string()],
+            [node],
             |r| r.get(0),
         )
         .optional()?;
@@ -107,14 +110,8 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
     let mut statement = registry
         .connection
         .prepare("SELECT record FROM proxy_routes WHERE workload=?1")?;
-    let rows = statement.query_map([workload.to_string()], |r| r.get::<_, String>(0))?;
+    let rows = statement.query_map([workload], |r| r.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
-}
-
-fn open(store: &ControllerStore, root: &Path) -> Result<Option<Registry>> {
-    Identity::load_if_present(root)?
-        .map(|identity| Registry::open(&store.authority(), identity))
-        .transpose()
 }
 
 pub fn merge(
@@ -123,7 +120,7 @@ pub fn merge(
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(registry) = open(store, root)? else {
+    let Some(registry) = Registry::load_if_initialized(store, root)? else {
         return Ok(());
     };
     let rows = records(&registry, workload)?;
@@ -167,26 +164,26 @@ pub fn merge(
 }
 
 pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(registry) = open(store, root)? else {
+    let Some(registry) = Registry::load_if_initialized(store, root)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
 }
 
-pub fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
+pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
     let Worker {
         root,
         registry,
         store,
         peer,
         epoch,
-        ..
+        now,
     } = worker;
     let tx = registry.connection.write()?;
-    let member = registry::authorize(&tx, peer, UnixMillis::now(), Role::Proxy)?;
+    let member = registry::authorize(&tx, peer, now, Role::Proxy)?;
     let relay: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
-        [member.node.to_string()],
+        [member.node],
         |r| r.get(0),
     )?;
     if relay {
@@ -203,7 +200,7 @@ pub fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
         ));
     }
 
-    let sha = digest(&serde_json::to_vec(&request)?);
+    let sha = ContentDigest::of(&serde_json::to_vec(&request)?);
     match load(&tx, member.node)? {
         Some(previous) => check_successor(&previous, &workload, &request, &sha)?,
         None => check_first(&tx, &workload, &request)?,
@@ -231,11 +228,7 @@ pub fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
     tx.execute(
         "INSERT INTO proxy_routes VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE
         SET record=excluded.record",
-        params![
-            member.node.to_string(),
-            workload.id.to_string(),
-            serde_json::to_string(&record)?
-        ],
+        params![member.node, workload.id, serde_json::to_string(&record)?],
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
@@ -257,7 +250,7 @@ fn validate(request: &RoutePoll, epoch: NonZeroU64) -> Result<()> {
     if request.version != versions::CLUSTER_PROTOCOL
         || request.ports.is_empty()
         || request.last_controller_epoch > epoch.get()
-        || request.agent.generation.get() > i64::MAX as u64
+        || !generation_fits(request.agent)
         || request.service.is_empty()
         || request.service.len() > MAX_SERVICE_BYTES
     {
@@ -302,7 +295,7 @@ fn check_successor(
     previous: &Record,
     workload: &Workload,
     request: &RoutePoll,
-    sha: &str,
+    sha: &ContentDigest,
 ) -> Result<()> {
     if previous.workload != workload.id || previous.ports != request.ports {
         return Err(Error::conflict(
@@ -310,14 +303,8 @@ fn check_successor(
         ));
     }
 
-    if request.agent.generation < previous.agent.generation
-        || request.agent.generation == previous.agent.generation && request.agent != previous.agent
-    {
-        return Err(Error::conflict("proxy agent is superseded"));
-    }
-
-    if request.agent != previous.agent {
-        return first_sequence(request);
+    if poll::newer_agent(previous.agent, request.agent, "proxy")? {
+        return poll::first_sequence(request.sequence, "proxy");
     }
 
     if previous.closed {
@@ -326,13 +313,13 @@ fn check_successor(
         ));
     }
 
-    if request.sequence == previous.sequence {
-        if sha != previous.sha {
-            return Err(Error::conflict("proxy poll retry changed its contents"));
-        }
-    } else if request.sequence.get() != previous.sequence.get().saturating_add(1) {
-        return Err(Error::conflict("proxy poll sequence is not consecutive"));
-    }
+    poll::repeated(
+        previous.sequence,
+        &previous.sha,
+        request.sequence,
+        sha,
+        "proxy",
+    )?;
     Ok(())
 }
 
@@ -347,22 +334,14 @@ fn check_first(
         ));
     }
 
-    let count: u32 = tx.query_row("SELECT count(*) FROM proxy_routes", [], |r| r.get(0))?;
-    if count >= MAX_PROXY_ROUTES {
-        return Err(Error::internal(
-            "proxy publication ownership is at capacity",
-        ));
-    }
-    first_sequence(request)
-}
-
-fn first_sequence(request: &RoutePoll) -> Result<()> {
-    if request.sequence.get() != 1 {
-        return Err(Error::conflict(
-            "new proxy agent must begin at sequence one",
-        ));
-    }
-    Ok(())
+    ensure_capacity(
+        tx,
+        "SELECT count(*) FROM proxy_routes",
+        [],
+        MAX_PROXY_ROUTES,
+        "proxy publication ownership is at capacity",
+    )?;
+    poll::first_sequence(request.sequence, "proxy")
 }
 
 fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route> {
@@ -423,13 +402,7 @@ pub fn close(registry: &mut Registry, peer: &PeerDigest, request: Close) -> Resu
     let certificate: Certificate = serde_json::from_str(
         &record.ok_or_else(|| Error::denied("proxy closing identity is unknown or expired"))?,
     )?;
-    if certificate.member.role != Role::Proxy {
-        return Err(Error::invalid("closing certificate role differs"));
-    }
-
-    if request.version != versions::CLUSTER_PROTOCOL
-        || request.agent.generation.get() > i64::MAX as u64
-    {
+    if request.version != versions::CLUSTER_PROTOCOL || !generation_fits(request.agent) {
         return Err(Error::invalid("unsupported proxy close version"));
     }
 
@@ -456,10 +429,7 @@ pub fn close(registry: &mut Registry, peer: &PeerDigest, request: Close) -> Resu
         record.closed = true;
         tx.execute(
             "UPDATE proxy_routes SET record=?1 WHERE node=?2",
-            params![
-                serde_json::to_string(&record)?,
-                certificate.member.node.to_string()
-            ],
+            params![serde_json::to_string(&record)?, certificate.member.node],
         )?;
     }
 

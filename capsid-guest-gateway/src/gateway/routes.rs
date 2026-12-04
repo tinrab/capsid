@@ -19,18 +19,18 @@ use capsid_model::{
     },
     logs::LogStream,
     run::MAX_RESULT_BYTES,
-    workload::Spec,
+    workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
-    ContentDigest, ErrorReport,
-    guest::{PATH_PREFIX, REQUEST_HEADER},
+    ContentDigest,
+    guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
 use super::{
-    ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, LEASE_HEADER,
-    MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
+    ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, MAX_COMMAND_BYTES,
+    MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
 use crate::{Broker, Child, ChildCommand, ChildLogs};
 
@@ -151,10 +151,10 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
         instance: instance.id,
         attempt: instance.attempt,
         name: instance.spec.name.as_str().to_owned(),
-        workload: environment.get("CAPSID_WORKLOAD").cloned(),
-        replica: environment.get("CAPSID_REPLICA").cloned(),
+        workload: environment.get(WORKLOAD_ENVIRONMENT).cloned(),
+        replica: environment.get(REPLICA_ENVIRONMENT).cloned(),
         ordinal: environment
-            .get("CAPSID_REPLICA_ORDINAL")
+            .get(REPLICA_ORDINAL_ENVIRONMENT)
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
         node: instance.worker,
         resources: instance.spec.resources.clone(),
@@ -341,12 +341,9 @@ async fn exec(
 
 async fn exec_status(
     State(context): State<Arc<Context>>,
-    Path((name, request)): Path<(String, String)>,
+    Path((name, request)): Path<(String, RequestId)>,
     query: Parameters<CommandParameters>,
 ) -> Reply<CommandStatus> {
-    let request = request
-        .parse::<RequestId>()
-        .map_err(|_| Error::invalid("command id must be a request id"))?;
     let query = parameters(query)?;
     let deadline = deadline(query.wait_ms, Duration::ZERO);
     let status = command_state(
@@ -520,7 +517,7 @@ where
 fn parameters<T>(query: Parameters<T>) -> Result<T> {
     query
         .map(|Query(value)| value)
-        .map_err(|rejection| Error::invalid(format!("invalid query: {}", rejection.body_text())))
+        .map_err(|rejection| Error::invalid("invalid query").with_source(rejection))
 }
 
 fn deadline(wait_ms: Option<u64>, default: Duration) -> Instant {
@@ -576,7 +573,7 @@ fn request_id(headers: &HeaderMap) -> Result<RequestId> {
             .to_str()
             .ok()
             .and_then(|value| value.parse().ok())
-            .ok_or_else(|| Error::invalid("x-capsid-request-id must be a UUID")),
+            .ok_or_else(|| Error::invalid(format!("{REQUEST_HEADER} must be a UUID"))),
         None => Ok(RequestId::new()),
     }
 }
@@ -589,7 +586,7 @@ fn lease_token(headers: &HeaderMap) -> Result<Option<LeaseToken>> {
                 .to_str()
                 .ok()
                 .and_then(|value| value.parse::<LeaseToken>().ok())
-                .ok_or_else(|| Error::invalid("x-capsid-lease must be a lease token"))
+                .ok_or_else(|| Error::invalid(format!("{LEASE_HEADER} must be a lease token")))
         })
         .transpose()
 }
@@ -599,7 +596,7 @@ async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str)
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;
     serde_json::from_slice(&body)
-        .map_err(|error| Error::invalid(format!("{invalid}: {}", error.report())))
+        .map_err(|error| Error::invalid(invalid.to_owned()).with_source(error))
 }
 
 fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {

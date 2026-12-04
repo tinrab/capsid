@@ -162,6 +162,20 @@ impl BootTime {
     pub fn reached_by(&self, now: &Self) -> bool {
         self.boot_id == now.boot_id && self.ms <= now.ms
     }
+
+    // A deadline from another boot has also passed: the clock it counted on is gone.
+    pub fn expired_by(&self, now: &Self) -> bool {
+        self.boot_id != now.boot_id || self.ms <= now.ms
+    }
+
+    // The time left until this deadline, which is none once `expired_by` holds.
+    pub fn remaining_ms(&self, now: &Self) -> u64 {
+        if self.boot_id == now.boot_id {
+            self.ms.saturating_sub(now.ms)
+        } else {
+            0
+        }
+    }
 }
 
 // Doubling stops here so the shift cannot overflow; `max_ms` caps the delay long before.

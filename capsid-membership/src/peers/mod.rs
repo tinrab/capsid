@@ -2,23 +2,31 @@ mod activation;
 
 use std::{path::Path, time::Duration};
 
-pub use activation::{Activation, activate, check_start as check_activation, configure_profile};
-use capsid_cluster_protocol::{RelayConnectivity, Route, present};
+pub(crate) use activation::check_activation;
+pub use activation::{Activation, activate, configure_profile};
+use capsid_cluster_protocol::{
+    BindRequest, Binding, Check, RelayConnectivity, Route, control_destination, node_role,
+};
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{Connectivity, ControlTransport, MemberInfo, PeerDigest, private_read};
+use capsid_host::{IgnoreNotFound, StateLayout, remove_synced};
+use capsid_identity::{Connectivity, ControlTransport, Membership, private_read};
 use capsid_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
     versions,
 };
-use capsid_p2p::{Identity as PeerIdentity, PeerId};
+use capsid_p2p::{
+    Identity as PeerIdentity, Inspection as RuntimeStatus, LocalReply, LocalRequest, PeerId,
+};
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::reason;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::p2p::{self, Network};
+use crate::{
+    load_membership, lock,
+    p2p::{self, Network},
+};
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -100,7 +108,7 @@ pub enum BindingState {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum RuntimeInspection {
-    Available(Box<capsid_p2p::Inspection>),
+    Available(Box<RuntimeStatus>),
 
     Unavailable { available: bool, reason: String },
 }
@@ -115,21 +123,16 @@ impl RuntimeInspection {
 }
 
 pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
-    let member = crate::load_membership(root, role)?;
+    let member = load_membership(root, node_role(role)?)?;
     let data_connectivity = match role {
         Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
-        Role::Proxy => match private_read(&root.relay_definition()).ignore_not_found()? {
+        _ => match private_read(&root.relay_definition()).ignore_not_found()? {
             Some(connectivity) => DataConnectivity::Relay(connectivity),
             None => DataConnectivity::ServiceProxy {
                 kind: ServiceProxy::ServiceProxy,
                 selection: RouteSelection::ControllerAuthorizedRoutes,
             },
         },
-        Role::Controller => {
-            return Err(Error::invalid(
-                "controllers do not use worker credential flows",
-            ));
-        }
     };
     let binding: Option<Binding> = private_read(&root.peer_binding()).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
@@ -169,10 +172,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
         role,
         cluster: member.cluster.id,
         control_transport: member.cluster.control_transport,
-        control_destination: capsid_cluster_protocol::control_destination(
-            &member.cluster,
-            member.cluster.primary()?,
-        )?,
+        control_destination: control_destination(&member.cluster, member.cluster.primary()?)?,
         controllers: member.cluster.controllers.clone(),
         controller_peer: member.cluster.libp2p,
         local_peer,
@@ -186,12 +186,11 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
 
 async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
     let query = async {
-        let mut socket =
-            capsid_p2p::connect_control(&root.peer(), &capsid_p2p::LocalRequest::Inspect).await?;
-        capsid_p2p::receive_local::<capsid_p2p::LocalReply>(&mut socket).await
+        let mut socket = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
+        capsid_p2p::receive_local::<LocalReply>(&mut socket).await
     };
     match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
-        Ok(Ok(capsid_p2p::LocalReply::Inspected(inspection))) => {
+        Ok(Ok(LocalReply::Inspected(inspection))) => {
             if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
                 RuntimeInspection::Available(inspection)
             } else {
@@ -206,41 +205,26 @@ async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> Runti
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReplaceRequest {
-    pub expected: PeerId,
-
-    pub binding: BindRequest,
-}
-
 pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
-    let _lock = crate::lock(root)?;
-    let member = crate::load_membership(root, role)?;
+    let _lock = lock(root)?;
+    let member = load_membership(root, role)?;
     let network = Network::client(root, &member.cluster).await?;
     let result = bind_locked(root, role).await;
     Network::finish(network, result).await
 }
 
 pub async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
-    let member = crate::load_membership(root, role)?;
+    let member = load_membership(root, role)?;
     bind_membership(root, role, &member).await
 }
 
-pub async fn bind_membership(
-    root: &Path,
-    role: Role,
-    member: &capsid_identity::Membership,
-) -> Result<Binding> {
+pub async fn bind_membership(root: &Path, role: Role, member: &Membership) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.peer())?;
     let path = root.peer_binding_pending();
     let retained = root.peer_binding_request();
-    let pending: Option<BindRequest> = if present(&path)? {
-        Some(private_read(&path)?)
-    } else if present(&retained)? {
-        Some(private_read(&retained)?)
-    } else {
-        None
+    let pending = match private_read::<BindRequest>(&path).ignore_not_found()? {
+        Some(pending) => Some(pending),
+        None => private_read::<BindRequest>(&retained).ignore_not_found()?,
     };
     let request = match pending {
         Some(request)
@@ -260,7 +244,7 @@ pub async fn bind_membership(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerBinding(crate::node_role(role)?),
+        Route::PeerBinding(node_role(role)?),
         &request,
     )
     .await?;
@@ -281,9 +265,7 @@ pub async fn bind_membership(
 
     capsid_host::atomic_json(&root.peer_binding(), &binding)?;
     capsid_host::atomic_json(&retained, &request)?;
-    if present(&path)? {
-        crate::remove_synced(&path)?;
-    }
+    remove_synced(&path).ignore_not_found()?;
     Ok(binding)
 }
 
@@ -292,7 +274,7 @@ pub fn replacement_proof(
     identity_directory: &Path,
     role: Role,
 ) -> Result<BindRequest> {
-    let member = crate::load_membership(root, role)?;
+    let member = load_membership(root, role)?;
     BindRequest::sign(
         &PeerIdentity::load(identity_directory)?,
         &member.certificate.member,
@@ -300,124 +282,16 @@ pub fn replacement_proof(
     )
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BindRequest {
-    pub version: u32,
-
-    pub cluster: ClusterId,
-
-    pub node: NodeId,
-
-    pub role: Role,
-
-    pub peer: PeerId,
-
-    pub request_id: RequestId,
-
-    pub certificate_sha256: PeerDigest,
-
-    #[serde(with = "capsid_protocol::encoding")]
-    pub public_key: Vec<u8>,
-
-    #[serde(with = "capsid_protocol::encoding")]
-    pub signature: Vec<u8>,
-}
-
-impl BindRequest {
-    pub fn sign(
-        identity: &PeerIdentity,
-        member: &MemberInfo,
-        request_id: RequestId,
-    ) -> Result<Self> {
-        let mut request = Self {
-            version: versions::STATE_RECORD,
-            cluster: member.cluster,
-            node: member.node,
-            role: member.role,
-            peer: identity.peer_id(),
-            request_id,
-            certificate_sha256: member.certificate_sha256.clone(),
-            public_key: identity.public_key(),
-            signature: Vec::new(),
-        };
-        request.signature = identity.sign(&request.signing_bytes()?)?;
-        Ok(request)
-    }
-
-    fn signing_bytes(&self) -> Result<Vec<u8>> {
-        let mut bytes = b"capsid-management-peer-binding-v1\0".to_vec();
-        bytes.extend(serde_json::to_vec(&(
-            self.version,
-            self.cluster,
-            self.node,
-            self.role,
-            self.peer,
-            self.request_id,
-            &self.certificate_sha256,
-        ))?);
-        Ok(bytes)
-    }
-
-    pub fn verify(&self, member: &MemberInfo) -> Result<()> {
-        if self.version != versions::STATE_RECORD
-            || self.cluster != member.cluster
-            || self.node != member.node
-            || self.role != member.role
-            || self.certificate_sha256 != member.certificate_sha256
-        {
-            return Err(Error::denied(
-                "peer binding differs from the authenticated enrollment identity",
-            ));
-        }
-        Ok(PeerIdentity::verify(
-            self.peer,
-            &self.public_key,
-            &self.signing_bytes()?,
-            &self.signature,
-        )?)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Binding {
-    pub version: u32,
-
-    pub cluster: ClusterId,
-
-    pub node: NodeId,
-
-    pub role: Role,
-
-    pub peer: PeerId,
-
-    pub certificate_sha256: PeerDigest,
-
-    pub expires_at: UnixMillis,
-
-    pub generation: u64,
-
-    pub revoked: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Check {
-    pub version: u32,
-    pub peer: PeerId,
-}
-
-pub async fn current_binding(
+pub(crate) async fn current_binding(
     root: &Path,
-    member: &capsid_identity::Membership,
+    member: &Membership,
     peer: PeerId,
 ) -> Result<Binding> {
     let binding: Binding = capsid_cluster_protocol::request(
         root,
         &member.cluster,
         Some(member.credentials()),
-        Route::PeerAuthority(crate::node_role(member.certificate.member.role)?),
+        Route::PeerAuthority(node_role(member.certificate.member.role)?),
         &Check {
             version: versions::STATE_RECORD,
             peer,
@@ -435,8 +309,8 @@ pub async fn current_binding(
     Ok(binding)
 }
 
-pub async fn local_binding(root: &Path, member: &capsid_identity::Membership) -> Result<Binding> {
-    let own = PeerIdentity::load(&p2p::local_directory(root))?.peer_id();
+pub(crate) async fn local_binding(root: &Path, member: &Membership) -> Result<Binding> {
+    let own = PeerIdentity::load(&root.peer())?.peer_id();
     let binding = current_binding(root, member, own).await?;
     let expected = &member.certificate.member;
     if binding.node != expected.node

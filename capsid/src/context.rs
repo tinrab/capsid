@@ -1,24 +1,23 @@
 use std::{
     collections::BTreeMap,
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
 };
 
 use capsid_attachment::direct::delegated::Delegator;
-use capsid_client::{Client, Credentials, ssh};
+use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
 use capsid_error::{Error, Result};
+use capsid_host::{atomic_write, lock_file};
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
 use crate::output;
-
-pub(crate) const DEFAULT_SOCKET: &str = "/run/capsid/api.sock";
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -221,28 +220,21 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> Result<()>) -> R
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(directory.join("contexts.lock"))?;
-    lock.lock()?;
+    let _lock = lock_file(&directory.join("contexts.lock"))?;
     let mut config = read(directory)?;
     update(&mut config)?;
     let bytes = serde_json::to_vec_pretty(&config)?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(Error::invalid("context configuration exceeds 256 KiB"));
+        return Err(Error::invalid(format!(
+            "context configuration exceeds {} KiB",
+            MAX_CONFIG_BYTES / 1024
+        )));
     }
 
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(&bytes)?;
-    file.write_all(b"\n")?;
-    file.as_file().sync_all()?;
-    file.persist(directory.join("contexts.json"))
-        .map_err(|error| error.error)?;
-    File::open(directory)?.sync_all()?;
+    atomic_write(&directory.join("contexts.json"), |file| {
+        file.write_all(&bytes)?;
+        file.write_all(b"\n")
+    })?;
     Ok(())
 }
 

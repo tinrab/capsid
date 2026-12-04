@@ -16,7 +16,9 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    output, wait,
+    output,
+    project::{self, ProjectNames},
+    wait,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -72,7 +74,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let inspection = if detach {
                 client.post(route::TEMPLATES, &request).await?
             } else {
-                capture(client, &request).await?
+                capture(client, &request, json).await?
             };
             show(&inspection, json)?;
             if let State::Failed { reason } = inspection.record.state {
@@ -81,8 +83,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let values: Vec<Inspection> = client.get(route::TEMPLATES).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &values, |out| {
                 for value in &values {
+                    write!(
+                        out,
+                        "{}",
+                        ProjectNames::cell(projects, value.record.project)
+                    )?;
                     describe(out, value)?;
                 }
                 Ok(())
@@ -117,8 +126,8 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
 
 // The source instance may be busy with another capture; the request is
 // retried until the daemon accepts it, then followed until it settles.
-async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection> {
-    let mut reported = false;
+async fn capture(client: &Client, request: &CreateRequest, json: bool) -> Result<Inspection> {
+    let mut reported = json;
     let mut accepted: Option<Inspection> = None;
     wait::until(
         TIMEOUT,
@@ -129,7 +138,7 @@ async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection>
                     Ok(inspection) => inspection,
                     Err(error) if error.category() == Category::Busy => {
                         if !reported {
-                            eprintln!("Waiting to capture template: {}", error.report());
+                            eprintln!("waiting to capture template: {}", error.report());
                             reported = true;
                         }
                         return Ok(None);

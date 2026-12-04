@@ -11,15 +11,19 @@ use capsid_model::{
     api::{ExecRequest, ExecSessionRequest, route},
     bundle,
 };
-use capsid_protocol::{ExecOverrides, ExecState, GuestResult, session};
+use capsid_protocol::{ExecOverrides, ExecState, GuestResult, VERSION, session};
 use clap::Args;
 use serde::Serialize;
 
-use super::{
-    create, path,
-    terminal::{self, Terminal},
+use crate::{
+    cli::RequestArgs,
+    exit,
+    instance::{
+        create, path,
+        terminal::{self, Terminal},
+    },
+    output, wait,
 };
-use crate::{cli::RequestArgs, exit, output, wait};
 
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -111,17 +115,19 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
     };
     overrides.validate()?;
     overrides.environment = create::environment(args.environment)?;
+    let attempt = args.attempt.unwrap_or(instance.attempt);
+    // A detached exec prints its request on stdout instead.
+    let request = if args.detach {
+        args.request.resolve()
+    } else {
+        args.request
+            .announce_with("exec", &format!("attempt {attempt}"), json)
+    };
     let selected = Selected {
         instance: instance.id,
-        attempt: args.attempt.unwrap_or(instance.attempt),
-        request: args.request.resolve(),
+        attempt,
+        request,
     };
-    if !json && !args.detach {
-        eprintln!(
-            "exec request {} attempt {}",
-            selected.request, selected.attempt
-        );
-    }
 
     // Bundles are delivered before a captured command; every other command
     // streams, so its output is not cut to the captured limit.
@@ -179,7 +185,7 @@ async fn start(
         .post(&route::instance_exec_sessions(selected.instance), &request)
         .await?;
     match result {
-        GuestResult::ExecSession { version } if version == capsid_protocol::VERSION => Ok(()),
+        GuestResult::ExecSession { version } if version == VERSION => Ok(()),
         GuestResult::Error { message } => Err(Error::internal(message)),
         _ => Err(Error::unsupported(
             "unsupported streaming exec response; command was not rerun",

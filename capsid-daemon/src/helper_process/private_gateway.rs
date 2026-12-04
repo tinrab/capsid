@@ -1,18 +1,18 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
+use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_client::Client;
-use capsid_host::net;
+use capsid_error::{Error, Result};
+use capsid_host::{net, with_deadline};
 use capsid_model::{AttemptId, api::route, private_network::ConnectRequest};
+use capsid_network::owned_lease;
 use capsid_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use capsid_attempt::private_network::{Context, GatewayKind, Route};
-use capsid_error::{Error, Result};
-use capsid_network::owned_lease;
-
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
+
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
@@ -67,20 +67,16 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
         GatewayKind::WorkerRelay => {
             let mut worker = UnixStream::connect(&context.api_socket).await?;
             let attempt = request.attempt;
-            capsid_host::with_deadline(
-                forwarding::CONNECT_TIMEOUT,
-                "private worker relay",
-                async {
-                    net::write_frame(&mut worker, &request).await?;
-                    let response: forwarding::Response = net::read_frame(&mut worker).await?;
-                    Ok::<_, Error>(response.verify(attempt)?)
-                },
-            )
+            with_deadline(forwarding::CONNECT_TIMEOUT, "private worker relay", async {
+                net::write_frame(&mut worker, &request).await?;
+                let response: forwarding::Response = net::read_frame(&mut worker).await?;
+                Ok::<_, Error>(response.verify(attempt)?)
+            })
             .await??;
             Ok(net::relay_framed(&mut stream, &mut worker).await?)
         }
         GatewayKind::ControllerApi => {
-            let route: Route = capsid_host::with_deadline(
+            let route: Route = with_deadline(
                 AUTHORIZATION_TIMEOUT,
                 "private service authorization",
                 client.post(route::PRIVATE_CONNECT, &request),

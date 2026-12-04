@@ -111,9 +111,13 @@ fn inline(value: &Value) -> String {
     }
 }
 
-pub(crate) fn announce(what: &str, id: RequestId, json: bool) {
-    if !json {
-        eprintln!("{what} request {id}");
+// Progress on stderr, which --json suppresses; `details` names what the
+// request acts on and may be empty.
+pub(crate) fn announce(what: &str, id: RequestId, details: &str, json: bool) {
+    match (json, details.is_empty()) {
+        (true, _) => {}
+        (false, true) => eprintln!("{what} request {id}"),
+        (false, false) => eprintln!("{what} request {id} {details}"),
     }
 }
 

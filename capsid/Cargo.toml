@@ -19,7 +19,6 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
-capsid-api.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
@@ -50,7 +49,6 @@ futures-util.workspace = true
 rustix = { workspace = true, features = ["fs", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "time",
@@ -62,6 +60,9 @@ tokio = { workspace = true, features = [
     "process",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

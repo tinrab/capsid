@@ -3,8 +3,9 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query},
-    response::Response,
+    extract::{DefaultBodyLimit, FromRequest, Path, Query, Request as HttpRequest},
+    http::header::{CACHE_CONTROL, CONTENT_TYPE},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use capsid_egress::{
@@ -15,23 +16,27 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
+use capsid_host::secret::Value;
 use capsid_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, api::route,
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid,
+    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::{ApiState, control::egress as control};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 
-async fn input<T: serde::de::DeserializeOwned + Send>(
+const MAX_FRAME_BYTES: usize = 8192;
+
+async fn input<T: DeserializeOwned + Send>(
     state: &ApiState,
-    request: axum::extract::Request,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, T)> {
+    request: HttpRequest,
+) -> Result<(OwnedSemaphorePermit, T)> {
     let slot = Arc::clone(&state.egress_calls)
         .try_acquire_owned()
         .map_err(|_| Error::busy("gateway authority capacity exhausted"))?;
-    use axum::extract::FromRequest as _;
     let Json(value) = tokio::time::timeout(
         REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),
@@ -43,8 +48,8 @@ async fn input<T: serde::de::DeserializeOwned + Send>(
 }
 
 struct CredentialBody {
-    value: capsid_host::secret::Value,
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    value: Value,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl AsRef<[u8]> for CredentialBody {
@@ -53,28 +58,21 @@ impl AsRef<[u8]> for CredentialBody {
     }
 }
 
-pub(crate) async fn credential(
-    state: ApiState,
-    request: axum::extract::Request,
-) -> Result<Response> {
+pub(crate) async fn credential(state: ApiState, request: HttpRequest) -> Result<Response> {
     let (slot, request) = input::<CredentialRequest>(&state, request).await?;
     let value = state.call(control::Credential { request }).await?;
-    use axum::response::IntoResponse as _;
     Ok((
         [
-            ("content-type", "application/octet-stream"),
-            ("cache-control", "no-store"),
-            ("x-capsid-credential-version", "1"),
+            (CONTENT_TYPE.as_str(), "application/octet-stream"),
+            (CACHE_CONTROL.as_str(), "no-store"),
+            (CREDENTIAL_VERSION_HEADER, CREDENTIAL_VERSION),
         ],
         Bytes::from_owner(CredentialBody { value, _slot: slot }),
     )
         .into_response())
 }
 
-pub(crate) async fn local(
-    state: ApiState,
-    request: axum::extract::Request,
-) -> Result<Json<Granted>> {
+pub(crate) async fn local(state: ApiState, request: HttpRequest) -> Result<Json<Granted>> {
     let (_slot, request) = input::<Request>(&state, request).await?;
     state.call(control::Local { request }).await.map(Json)
 }
@@ -190,11 +188,11 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::EGRESS_REMOVE, post(remove))
         .route(
             route::EGRESS_LOCAL,
-            post(local).layer(DefaultBodyLimit::max(8192)),
+            post(local).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
         )
         .route(
             route::EGRESS_CREDENTIAL,
-            post(credential).layer(DefaultBodyLimit::max(8192)),
+            post(credential).layer(DefaultBodyLimit::max(MAX_FRAME_BYTES)),
         )
         .route(route::EGRESS_GRANT, get(grant))
         .route(route::INSTANCE_EGRESS, get(status))

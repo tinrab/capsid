@@ -13,8 +13,8 @@ use capsid_protocol::image::FailureCategory;
 use capsid_store::ControllerStore;
 
 use crate::{
-    Availability, Preparation, PreparedRecord, State,
-    pull::{self, PullOperation, PullRequest},
+    Availability, Controller, Preparation, PreparedRecord, State,
+    pull::{self, PullOperation, PullRequest, Puller},
 };
 
 // Where a run or a workload revision stands in getting its prepared image.
@@ -36,7 +36,7 @@ pub enum Selection {
 // Picks where a named image comes from: the local cache, a running
 // preparation, or a registry pull under `pull_request`.
 pub fn select(
-    images: &crate::Controller,
+    images: &Controller,
     project: ProjectId,
     image: &str,
     runtime: Runtime,
@@ -69,8 +69,8 @@ pub fn select(
 
 // Returns the preparation a source resolves to, starting its pull if needed.
 pub fn preparation(
-    images: &crate::Controller,
-    pulls: &mut pull::Controller,
+    images: &Controller,
+    pulls: &mut Puller,
     project: ProjectId,
     source: &RunSource,
     runtime: Runtime,
@@ -140,28 +140,28 @@ fn failed(category: FailureCategory, stage: &str, reason: &str) -> Error {
 
 // Keeps the preparations and images that pending runs and acquiring workload
 // revisions wait for out of pruning.
-pub fn cache_roots(
+pub(crate) fn protect(
     root: &Path,
     store: &ControllerStore,
-    images: &crate::Controller,
+    images: &Controller,
     roots: &mut Roots,
 ) -> Result<()> {
     let journal = PullJournal::open_existing(root)?;
     for intent in store.list_pending_runs()? {
-        protect(journal.as_ref(), images, &intent.source, roots)?;
+        protect_source(journal.as_ref(), images, &intent.source, roots)?;
     }
 
     for source in store.list_revision_sources()? {
         if let AcquisitionState::Acquiring { source, .. } = source.state {
-            protect(journal.as_ref(), images, &source, roots)?;
+            protect_source(journal.as_ref(), images, &source, roots)?;
         }
     }
     Ok(())
 }
 
-fn protect(
+fn protect_source(
     journal: Option<&PullJournal>,
-    images: &crate::Controller,
+    images: &Controller,
     source: &RunSource,
     roots: &mut Roots,
 ) -> Result<()> {
@@ -172,14 +172,14 @@ fn protect(
         }
         RunSource::Preparation { preparation } => Some(*preparation),
         RunSource::Registry { pull_request, .. } => match journal {
-            Some(journal) => pull::get(journal, *pull_request)
+            Some(journal) => pull::find(journal, *pull_request)
                 .ignore_not_found()?
                 .and_then(|pull| pull.preparation),
             None => None,
         },
     };
     if let Some(id) = preparation {
-        let prepared = images.get(id)?;
+        let prepared = images.find(id)?;
         roots.preparations.push((prepared.id, prepared.attempt));
         if let State::Ready { image, .. } = prepared.state {
             roots.images.insert(image.id);

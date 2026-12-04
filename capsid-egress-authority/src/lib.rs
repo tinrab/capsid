@@ -17,11 +17,11 @@ use capsid_egress::{
 use capsid_error::{Error, Result, retained_category};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
-use capsid_host::{ServiceTask, net};
+use capsid_host::{ServiceTask, StateLayout, net};
 use capsid_membership::load_membership;
 use capsid_model::{
     AttemptId, Instance, InstanceId, PendingReason, ProcessIdentity,
-    api::route,
+    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
     cluster::{Role, WorkerSession},
     time::BootId,
     versions,
@@ -30,7 +30,10 @@ use capsid_model::{
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
+    http::{
+        HeaderValue, Method, Request as HttpRequest, Response, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -87,7 +90,8 @@ pub enum Channel {
     Credential,
 }
 
-const SOCKET: &str = "egress.sock";
+// Bounds each of the pending, retry, and cleaned sets in `State`.
+const MAX_TRACKED: usize = 64;
 
 const MAX_JOBS: usize = 16;
 
@@ -188,20 +192,18 @@ fn unavailable() -> Error {
 
 impl Source {
     pub fn socket(&self) -> PathBuf {
-        self.root.join(SOCKET)
+        self.root.egress_socket()
     }
 
     pub fn update(&self, session: Option<WorkerSession>) {
-        {
-            let mut state = capsid_host::lock(&self.shared);
-            if state.session != session {
-                state.pending.clear();
-                state.cleaned.clear();
-                state.retry.clear();
-            }
-
-            state.session = session;
+        let mut state = capsid_host::lock(&self.shared);
+        if state.session != session {
+            state.pending.clear();
+            state.cleaned.clear();
+            state.retry.clear();
         }
+
+        state.session = session;
     }
 
     pub fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
@@ -268,7 +270,7 @@ impl Source {
             match pending.reply.try_recv() {
                 Ok(Ok(bytes)) => {
                     if key.command.is_none() {
-                        if state.cleaned.len() == 64 {
+                        if state.cleaned.len() == MAX_TRACKED {
                             state.cleaned.pop_front();
                         }
 
@@ -296,7 +298,7 @@ impl Source {
                 Err(oneshot::error::TryRecvError::Closed) => {}
             }
 
-            if state.retry.len() >= 64 {
+            if state.retry.len() >= MAX_TRACKED {
                 state.retry.clear();
             }
 
@@ -304,7 +306,7 @@ impl Source {
             return Err(unavailable());
         }
 
-        if state.pending.len() >= 64 || state.retry.contains_key(&key) {
+        if state.pending.len() >= MAX_TRACKED || state.retry.contains_key(&key) {
             return Err(unavailable());
         }
 
@@ -468,7 +470,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
 
     let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));
     response.headers_mut().insert(
-        "content-type",
+        CONTENT_TYPE,
         HeaderValue::from_static(if credential {
             "application/octet-stream"
         } else {
@@ -476,12 +478,13 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
         }),
     );
     if credential {
+        response.headers_mut().insert(
+            CREDENTIAL_VERSION_HEADER,
+            HeaderValue::from_static(CREDENTIAL_VERSION),
+        );
         response
             .headers_mut()
-            .insert("x-capsid-credential-version", HeaderValue::from_static("1"));
-        response
-            .headers_mut()
-            .insert("cache-control", HeaderValue::from_static("no-store"));
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     Ok(response)
 }
@@ -502,7 +505,7 @@ impl Drop for Detached {
 
 impl Authority {
     pub fn start(root: PathBuf) -> Result<Self> {
-        let path = root.join(SOCKET);
+        let path = root.egress_socket();
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
         let (sender, jobs) = mpsc::channel::<Job>(MAX_JOBS);

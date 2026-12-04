@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_checkpoint::restore;
+use capsid_checkpoint::{restore, transfer as checkpoints};
 use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result, find, retained_category};
@@ -21,7 +21,6 @@ use capsid_model::{
 use capsid_network as network;
 use capsid_protocol::{ErrorReport, reason};
 use capsid_template::transfer;
-use capsid_transfer::checkpoint as checkpoints;
 
 use super::Worker;
 use crate::IntentStore;
@@ -91,7 +90,7 @@ impl Worker {
         Ok(engine.collect_images(&self.root)?)
     }
 
-    pub fn reconcile_one(
+    pub(crate) fn reconcile_one(
         &mut self,
         instance: &Instance,
         all: &[Instance],
@@ -115,7 +114,7 @@ impl Worker {
         }
 
         if instance.desired == DesiredState::Absent {
-            return self.remove(instance, &directory, &snapshot, journal, store);
+            return self.remove(instance, &directory, snapshot.as_ref(), journal, store);
         }
 
         if let Some(snapshot) = &snapshot
@@ -129,9 +128,9 @@ impl Worker {
         if !journal
             .as_ref()
             .is_some_and(|record| record.cleanup != CleanupState::Pending)
-            && self.terminal(instance, &snapshot)?
+            && self.terminal(instance, snapshot.as_ref())?
         {
-            self.confirm_stopped(instance, &snapshot)?;
+            self.confirm_stopped(instance, snapshot.as_ref())?;
             self.finish_egress(instance, store)?;
             journal = self.journal.get(instance.attempt)?;
         }
@@ -147,10 +146,10 @@ impl Worker {
         }
 
         if instance.desired == DesiredState::Stopped {
-            return self.settle_stopped(instance, &directory, &snapshot, terminated, store);
+            return self.settle_stopped(instance, &directory, snapshot.as_ref(), terminated, store);
         }
 
-        self.start(instance, all, &directory, &snapshot, store)
+        self.start(instance, all, &directory, snapshot.as_ref(), store)
     }
 
     fn recovered_snapshot(
@@ -228,7 +227,7 @@ impl Worker {
         &mut self,
         instance: &Instance,
         directory: &AttemptDir,
-        snapshot: &Option<Snapshot>,
+        snapshot: Option<&Snapshot>,
         journal: Option<WorkerRecord>,
         store: &mut impl IntentStore,
     ) -> Result<()> {
@@ -240,7 +239,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: self.boot.clone(),
-            supervisor: snapshot.as_ref().map(|s| s.supervisor.clone()),
+            supervisor: snapshot.map(|s| s.supervisor.clone()),
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
         });
@@ -260,15 +259,15 @@ impl Worker {
             self.drivers.engine()?.remove(instance.id)?;
         }
 
-        let private = self.root.join("instances").join(instance.id.to_string());
+        let private = self.root.instance(instance.id);
         if private.exists() {
             fs::remove_dir_all(private)?;
         }
 
         for parent in [
             self.root.attempts(),
-            self.root.join("instances"),
-            self.root.join("jails/firecracker"),
+            self.root.instances(),
+            self.root.firecracker_jails(),
         ] {
             if parent.exists() {
                 capsid_host::sync_directory(parent)?;
@@ -300,16 +299,13 @@ impl Worker {
             fs::remove_dir_all(owned)?;
         }
 
-        let jail = self
-            .root
-            .join("jails/firecracker")
-            .join(attempt.to_string());
+        let jail = self.root.jail(attempt);
         if jail.try_exists()? {
             fs::remove_dir_all(jail)?;
         }
 
         if attempt != instance.attempt {
-            for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
+            for parent in [self.root.attempts(), self.root.firecracker_jails()] {
                 if parent.exists() {
                     capsid_host::sync_directory(parent)?;
                 }
@@ -322,7 +318,7 @@ impl Worker {
         Ok(())
     }
 
-    pub fn adopt(
+    pub(crate) fn adopt(
         &mut self,
         instance: &Instance,
         directory: &AttemptDir,
@@ -355,7 +351,7 @@ impl Worker {
         }
 
         let owned_service = self.service_owns(instance, snapshot)?;
-        if owned_service && self.live(&Some(snapshot.clone()))? {
+        if owned_service && self.live(Some(snapshot))? {
             fault::point(&self.root, "worker_adopting", instance.attempt)?;
         }
 
@@ -385,11 +381,11 @@ impl Worker {
         Ok(())
     }
 
-    fn terminal(&self, instance: &Instance, snapshot: &Option<Snapshot>) -> Result<bool> {
+    fn terminal(&self, instance: &Instance, snapshot: Option<&Snapshot>) -> Result<bool> {
         let terminal = matches!(
             instance.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) || snapshot.as_ref().is_some_and(|snapshot| {
+        ) || snapshot.is_some_and(|snapshot| {
             matches!(instance.observed, ObservedState::Unknown { .. })
                 || matches!(
                     snapshot.observed,
@@ -434,7 +430,7 @@ impl Worker {
         &mut self,
         instance: &Instance,
         directory: &AttemptDir,
-        snapshot: &Option<Snapshot>,
+        snapshot: Option<&Snapshot>,
         terminated: bool,
         store: &mut impl IntentStore,
     ) -> Result<()> {
@@ -474,7 +470,7 @@ impl Worker {
         instance: &Instance,
         all: &[Instance],
         directory: &AttemptDir,
-        snapshot: &Option<Snapshot>,
+        snapshot: Option<&Snapshot>,
         store: &mut impl IntentStore,
     ) -> Result<()> {
         if !matches!(instance.observed, ObservedState::Pending { .. }) {
@@ -617,7 +613,7 @@ impl Worker {
         Ok(())
     }
 
-    pub fn live(&self, snapshot: &Option<Snapshot>) -> Result<bool> {
+    pub fn live(&self, snapshot: Option<&Snapshot>) -> Result<bool> {
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
@@ -634,7 +630,7 @@ impl Worker {
         }
     }
 
-    pub fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
+    pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
         if self.mode != RuntimeMode::Jailed
             || matches!(snapshot.runtime, ProcessState::Exited { .. })
         {
@@ -691,10 +687,10 @@ impl Worker {
         Ok(())
     }
 
-    pub fn confirm_stopped(
+    pub(crate) fn confirm_stopped(
         &mut self,
         instance: &Instance,
-        snapshot: &Option<Snapshot>,
+        snapshot: Option<&Snapshot>,
     ) -> Result<()> {
         if snapshot.is_none()
             && self.journal.get(instance.attempt)?.is_some_and(|record| {
@@ -720,9 +716,7 @@ impl Worker {
 
         if self.mode == RuntimeMode::DiagnosticUnjailed
             && (snapshot.is_none()
-                || snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
+                || snapshot.is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
             && self.root.attempt(instance.attempt).launch_intent().exists()
         {
             return Err(Error::internal(
@@ -764,9 +758,7 @@ impl Worker {
                 instance: instance.id,
                 attempt: instance.attempt,
                 host_boot_id: self.boot.clone(),
-                supervisor: snapshot
-                    .as_ref()
-                    .map(|snapshot| snapshot.supervisor.clone()),
+                supervisor: snapshot.map(|snapshot| snapshot.supervisor.clone()),
                 observed: instance.observed.clone(),
                 cleanup: CleanupState::Pending,
             });
@@ -780,7 +772,7 @@ impl Worker {
             capsid_host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
-                    requested_ms: UnixMillis::now().as_ms(),
+                    requested_at: UnixMillis::now(),
                     grace_ms: 1500,
                 },
             )?;

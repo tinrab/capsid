@@ -1,35 +1,45 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{Read as _, Write as _},
-    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    time::Instant,
+    time::Duration,
 };
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
+use capsid_host::StateLayout;
 use capsid_model::{
     RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
-    versions,
+    mib, versions,
 };
 use capsid_protocol::{
-    GuestAction, GuestResult,
-    checkpoint::{Action, Phase},
+    GuestAction, GuestResult, Hasher,
+    checkpoint::{Action, Phase, Status},
 };
 use capsid_runtime::{
     Channel,
-    firecracker::{self, VmState},
+    firecracker::{
+        self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
+        VmState,
+    },
     label,
 };
-
-use super::{
-    CaptureIntent, TIMEOUT, compatibility, directory, inspect_artifact, open_file, quota, validate,
+use capsid_transfer::{MANIFEST, inspect_artifact, open_file};
+use rustix::{
+    fs::fchown,
+    process::{getegid, geteuid},
 };
 
+use crate::{
+    manifest::{CaptureIntent, compatibility, validate},
+    quota,
+};
+
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
+
 const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
-const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
 struct Sources {
     compatibility: Compatibility,
@@ -54,14 +64,10 @@ pub fn capture(
         ));
     }
 
-    let disk = root
-        .join("instances")
-        .join(config.instance.to_string())
-        .join("private.ext4");
+    let disk = root.instance(config.instance).private_disk();
     let private_bytes = open_file(&disk)?.metadata()?.len();
-    let checkpoints = root.join("checkpoints");
-    reserve(root, config, &checkpoints, private_bytes)?;
-    let destination = directory(root, intent.id);
+    reserve(root, config, private_bytes)?;
+    let destination = root.checkpoint(intent.id);
     if destination.try_exists()? {
         return Err(Error::conflict("checkpoint capture storage already exists"));
     }
@@ -71,7 +77,7 @@ pub fn capture(
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent)?;
     snapshot_machine(config, vm, &stage, &destination)?;
-    copy_private_disk(&disk, &destination.join("private.ext4"), private_bytes)?;
+    let private_disk = copy_private_disk(&disk, &destination.join(PRIVATE_DISK), private_bytes)?;
     let manifest = Manifest {
         mode: config.mode,
         version: versions::STATE_RECORD,
@@ -80,32 +86,26 @@ pub fn capture(
         source_attempt: config.attempt,
         spec: config.spec.clone(),
         compatibility: sources.compatibility,
-        memory: inspect_artifact(&destination.join("memory"))?,
-        machine_state: inspect_artifact(&destination.join("machine"))?,
-        private_disk: inspect_artifact(&destination.join("private.ext4"))?,
+        memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
+        machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
+        private_disk,
         kernel: sources.kernel,
         runtime: sources.runtime,
         application: sources.application,
     };
-    capsid_host::atomic_json(&destination.join("manifest.json"), &manifest)?;
+    capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
     capsid_host::sync_directory(&destination)?;
-    capsid_host::sync_directory(&checkpoints)?;
+    capsid_host::sync_directory(root.checkpoints())?;
     Ok(manifest)
 }
 
-fn reserve(
-    root: &Path,
-    config: &SupervisorConfig,
-    checkpoints: &Path,
-    private_bytes: u64,
-) -> Result<()> {
-    let memory_bytes = u64::from(config.spec.resources.memory_mib) * 1024 * 1024;
+fn reserve(root: &Path, config: &SupervisorConfig, private_bytes: u64) -> Result<()> {
+    let memory_bytes = mib(u64::from(config.spec.resources.memory_mib));
     // Include snapshot staging, publication, and a later writable restore copy.
     let reserved = memory_bytes
         .saturating_mul(2)
         .saturating_add(private_bytes.saturating_mul(2))
         .saturating_add(RESERVE_SLACK_BYTES);
-    capsid_host::private_directory(checkpoints)?;
     quota::reserve(root, reserved)
 }
 
@@ -120,7 +120,7 @@ fn inspect_sources(root: &Path, config: &SupervisorConfig) -> Result<Sources> {
 }
 
 fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
-    let stage = vm.join("checkpoint-stage");
+    let stage = vm.join(CHECKPOINT_STAGE);
     if stage.try_exists()? {
         return Err(Error::conflict(
             "another capture owns the VM snapshot staging directory",
@@ -156,23 +156,19 @@ fn snapshot_machine(
 ) -> Result<()> {
     let vm_path = |name| {
         if config.mode == RuntimeMode::Jailed {
-            format!("/checkpoint-stage/{name}")
+            format!("/{CHECKPOINT_STAGE}/{name}")
         } else {
-            format!("checkpoint-stage/{name}")
+            format!("{CHECKPOINT_STAGE}/{name}")
         }
     };
-    let api = vm.join("api.sock");
+    let api = vm.join(API_SOCKET);
     firecracker::set_state(&api, VmState::Paused)?;
-    firecracker::create_snapshot(&api, &vm_path("machine"), &vm_path("memory"))?;
-    for name in ["memory", "machine"] {
+    firecracker::create_snapshot(&api, &vm_path(SNAPSHOT_MACHINE), &vm_path(SNAPSHOT_MEMORY))?;
+    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
         let file = open_file(&stage.join(name))?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         if config.mode == RuntimeMode::Jailed {
-            rustix::fs::fchown(
-                &file,
-                Some(rustix::process::geteuid()),
-                Some(rustix::process::getegid()),
-            )?;
+            fchown(&file, Some(geteuid()), Some(getegid()))?;
         }
 
         file.sync_all()?;
@@ -181,48 +177,28 @@ fn snapshot_machine(
     Ok(())
 }
 
-fn copy_private_disk(source: &Path, destination: &Path, private_bytes: u64) -> Result<()> {
-    let source = open_file(source)?;
-    let mut destination = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(destination)?;
-    let deadline = Instant::now() + TIMEOUT;
-    let mut source = source.take(private_bytes + 1);
-    let mut buffer = vec![0; COPY_BUFFER_BYTES];
-    let mut copied = 0;
-    loop {
-        if Instant::now() >= deadline {
-            return Err(Error::timed_out("checkpoint disk copy deadline expired"));
-        }
-
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-
-        copied += count as u64;
-        if copied > private_bytes {
-            return Err(Error::invalid("private disk grew during capture"));
-        }
-
-        destination.write_all(&buffer[..count])?;
-    }
-
-    if copied != private_bytes {
-        return Err(Error::invalid("private disk changed during capture"));
-    }
-
-    destination.sync_all()?;
-    Ok(())
+// Copies the private disk and hashes it on the way, so the manifest describes
+// the bytes that were written.
+fn copy_private_disk(source: &Path, destination: &Path, private_bytes: u64) -> Result<Artifact> {
+    let mut source = open_file(source)?;
+    let mut output = capsid_host::create_private(destination)?;
+    let mut hasher = Hasher::default();
+    capsid_host::copy_exact(
+        &mut source,
+        &mut output,
+        private_bytes,
+        TIMEOUT,
+        "private disk",
+        |chunk| hasher.update(chunk),
+    )?;
+    output.sync_all()?;
+    Ok(Artifact {
+        size_bytes: private_bytes,
+        digest: hasher.digest(),
+    })
 }
 
-pub fn guest(
-    config: &SupervisorConfig,
-    vm: &Path,
-    action: Action,
-) -> Result<capsid_protocol::checkpoint::Status> {
+pub fn guest(config: &SupervisorConfig, vm: &Path, action: Action) -> Result<Status> {
     match Channel::in_directory(vm).request_timeout(
         config.attempt,
         label::CHECKPOINT_BARRIER,
@@ -244,11 +220,11 @@ pub fn guest(
 
 pub fn cancel_capture(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
     // No guest barrier or VMM mutation can precede this directory.
-    if !vm.join("checkpoint-stage").try_exists()? {
+    if !vm.join(CHECKPOINT_STAGE).try_exists()? {
         return Ok(());
     }
 
-    let api = vm.join("api.sock");
+    let api = vm.join(API_SOCKET);
     if firecracker::state(&api)? == Some(VmState::Paused) {
         firecracker::set_state(&api, VmState::Resumed)?;
     }

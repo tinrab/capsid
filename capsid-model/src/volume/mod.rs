@@ -1,7 +1,7 @@
 pub mod backup;
 pub mod remote;
 
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
 
 use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,19 @@ pub enum State {
 
     // The volume's worker was declared lost; only its backups remain.
     Lost,
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Creating => f.write_str("creating"),
+            Self::Ready => f.write_str("ready"),
+            Self::Failed { reason } => write!(f, "failed: {reason}"),
+            Self::Deleting => f.write_str("deleting"),
+            Self::Removed => f.write_str("removed"),
+            Self::Lost => f.write_str("lost"),
+        }
+    }
 }
 
 // Where a new volume's data comes from instead of a fresh filesystem.

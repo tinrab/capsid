@@ -1,4 +1,7 @@
+use capsid_cluster_protocol::sessions;
+use capsid_cluster_registry::Worker;
 use capsid_egress::access;
+use capsid_error as error;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
@@ -9,20 +12,14 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Capacity};
+use capsid_store::testing::reporting;
 use capsid_store::{
     NewInstance,
     testing::{spec, valid_name},
 };
 
 use super::*;
-use crate::testing::Cluster;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use capsid_cluster_protocol::sessions;
-use capsid_cluster_registry::Worker;
-use capsid_error as error;
-use capsid_store::testing::reporting;
+use crate::testing::{Cluster, Result};
 
 struct Fixture {
     cluster: Cluster,

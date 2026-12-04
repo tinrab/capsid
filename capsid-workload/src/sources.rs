@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
-use capsid_artifact::{ArtifactCache, image};
-use capsid_controller::Context;
+use capsid_artifact::ArtifactCache;
+use capsid_controller::{Context, Destination};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
@@ -10,36 +10,29 @@ use capsid_model::{
     run::{RunSource, RunStage},
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
-use capsid_placement::reservation::Footprint;
 use capsid_preparation::{
-    self as preparation, PreparedRecord,
+    PreparedRecord,
     acquisition::{self, Progress, Selection},
-    pull,
 };
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
 use capsid_template::files;
-use capsid_worker::Worker;
-
-use super::infrastructure;
 
 pub fn select_template(
-    root: &Path,
-    worker: &Worker,
-    store: &ControllerStore,
+    context: &Context<'_>,
     definition: &Valid<Spec>,
 ) -> Result<Option<RunSource>> {
-    let source = template_source(root, store, definition)?;
+    let source = template_source(context.store, context.root, definition)?;
     if let Some(RunSource::Template { spec, .. }) = &source {
-        worker.validate(spec)?;
+        context.worker.validate(spec)?;
     }
     Ok(source)
 }
 
 // Without the worker's checks, which a child gets from the worker it lands on.
 pub fn template_source(
-    root: &Path,
     store: &ControllerStore,
+    root: &Path,
     definition: &Valid<Spec>,
 ) -> Result<Option<RunSource>> {
     let Source::Template(target) = &definition.template.launch.source else {
@@ -59,11 +52,7 @@ pub fn template_source(
 }
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    let root = context.root;
-    let store = &mut *context.store;
-    let images = &*context.images;
-    let pulls = &mut *context.pulls;
-    for source in store.list_revision_sources()? {
+    for source in context.store.list_revision_sources()? {
         if !matches!(
             source.state,
             AcquisitionState::Queued | AcquisitionState::Acquiring { .. }
@@ -71,19 +60,19 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
 
-        let revision = store.find_workload_revision(source.revision)?;
-        if store.find_workload(revision.workload)?.state != Lifecycle::Active {
+        let revision = context.store.find_workload_revision(source.revision)?;
+        if context.store.find_workload(revision.workload)?.state != Lifecycle::Active {
             continue;
         }
 
-        if !store.group_launch_admitted(revision.workload)? {
+        if !context.store.group_launch_admitted(revision.workload)? {
             continue;
         }
-        match advance(root, store, images, pulls, &revision, &source) {
+        match advance(context, &revision, &source) {
             Ok(()) => {}
-            Err(error) if infrastructure(&error) => return Err(error),
+            Err(error) if error.is_infrastructure() => return Err(error),
             Err(error) if error.category() == Category::Busy => {}
-            Err(error) => store.observe_revision_source(
+            Err(error) => context.store.observe_revision_source(
                 &source,
                 AcquisitionState::Failed {
                     reason: reason::of(&error),
@@ -100,8 +89,10 @@ fn pin(
     source: &Acquisition,
     image: PreparedRecord,
 ) -> Result<()> {
-    let mut resolved =
-        image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)?;
+    let mut resolved = revision
+        .spec
+        .run(revision.id)
+        .resolve(&image.id, &image.defaults)?;
     resolved.mounts = revision.mounts.clone();
     resolved.workspaces = revision.workspaces.clone();
     store.observe_revision_source(
@@ -115,32 +106,31 @@ fn pin(
     Ok(())
 }
 
-fn advance(
-    root: &Path,
-    store: &mut ControllerStore,
-    images: &preparation::Controller,
-    pulls: &mut pull::Controller,
-    revision: &Revision,
-    source: &Acquisition,
-) -> Result<()> {
+fn advance(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) -> Result<()> {
     let selected = match &source.state {
-        AcquisitionState::Queued => return select(root, store, images, revision, source),
+        AcquisitionState::Queued => return select(context, revision, source),
         AcquisitionState::Acquiring { source, .. } => source,
         _ => return Ok(()),
     };
     let runtime = revision.spec.launch.runtime;
-    let project = store.find_workload(revision.workload)?.project;
-    let stage = match acquisition::preparation(images, pulls, project, selected, runtime)? {
+    let project = context.store.find_workload(revision.workload)?.project;
+    let stage = match acquisition::preparation(
+        context.images,
+        context.pulls,
+        project,
+        selected,
+        runtime,
+    )? {
         Progress::Ready(preparation) => {
-            let _guard = ArtifactCache::open(root).try_lock()?;
-            match acquisition::prepared(images.get(preparation)?)? {
-                Progress::Ready(image) => return pin(store, revision, source, *image),
+            let _guard = ArtifactCache::open(context.root).try_lock()?;
+            match acquisition::prepared(context.images.find(preparation)?)? {
+                Progress::Ready(image) => return pin(context.store, revision, source, *image),
                 Progress::Waiting(stage) => stage,
             }
         }
         Progress::Waiting(stage) => stage,
     };
-    store.observe_revision_source(
+    context.store.observe_revision_source(
         source,
         AcquisitionState::Acquiring {
             source: selected.clone(),
@@ -152,33 +142,27 @@ fn advance(
 
 // Picks where a queued revision's image comes from: the local cache, a running
 // preparation, or a registry pull.
-fn select(
-    root: &Path,
-    store: &mut ControllerStore,
-    images: &preparation::Controller,
-    revision: &Revision,
-    source: &Acquisition,
-) -> Result<()> {
-    let _guard = ArtifactCache::open(root).try_lock()?;
+fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) -> Result<()> {
+    let _guard = ArtifactCache::open(context.root).try_lock()?;
     let Source::Image(image) = &revision.spec.launch.source else {
         return Err(Error::internal(
             "template workload was accepted without its pinned source",
         ));
     };
     let launch = &revision.spec.launch;
-    let project = store.find_workload(revision.workload)?.project;
+    let project = context.store.find_workload(revision.workload)?.project;
     let selection = match acquisition::select(
-        images,
+        context.images,
         project,
         image,
         launch.runtime,
         launch.pull_policy,
         source.request_id,
     )? {
-        Selection::Ready { image, .. } => return pin(store, revision, source, *image),
+        Selection::Ready { image, .. } => return pin(context.store, revision, source, *image),
         Selection::Pending(selection) => selection,
     };
-    store.observe_revision_source(
+    context.store.observe_revision_source(
         source,
         AcquisitionState::Acquiring {
             source: selection,
@@ -192,16 +176,8 @@ pub fn launch(
     context: &mut Context<'_>,
     revision: &Revision,
     request: RequestId,
-    replacement: bool,
     identity: &BTreeMap<String, String>,
 ) -> Result<Option<Creation>> {
-    let Context {
-        root,
-        store,
-        worker,
-        ..
-    } = context;
-    let root = *root;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
     run.launch.environment.extend(identity.clone());
@@ -214,15 +190,13 @@ pub fn launch(
             read_only: mount.read_only,
         })
         .collect();
-    if let Some(creation) = store.replay_create_run(request, &run)? {
+    if let Some(creation) = context.store.replay_create_run(request, &run)? {
         return Ok(Some(creation));
     }
 
-    let source = store.request_revision_source(revision.id)?;
+    let source = context.store.request_revision_source(revision.id)?;
     let AcquisitionState::Ready {
-        template,
-        manifest,
-        resolved,
+        manifest, resolved, ..
     } = source.state
     else {
         return match source.state {
@@ -230,73 +204,52 @@ pub fn launch(
             _ => Ok(None),
         };
     };
-    if fault::run_blocked(root, "run_prepared", request)? {
+    if fault::run_blocked(context.root, "run_prepared", request)? {
         return Ok(None);
     }
 
-    let _guard = ArtifactCache::open(root).try_lock()?;
+    let _guard = ArtifactCache::open(context.root).try_lock()?;
     let mut spec = *resolved;
     spec.name.clone_from(&run.name);
     spec.environment.extend(identity.clone());
-    match &revision.spec.placement {
+    let destination = match &revision.spec.placement {
         Placement::Local => {
-            worker.validate(&spec)?;
-            if replacement || template.is_some() {
-                fault::service_capacity(root, request)?;
-            }
-
-            worker.admit_replacement(Footprint::from(&spec), &store.list_instances()?)?;
-            let creation = store.create_instance(
-                NewInstance::new(request, spec).run(NamedCreation { run, manifest }),
-            )?;
-            worker.reserve_attempt(&creation.instance)?;
-            Ok(Some(creation))
+            fault::service_capacity(context.root, request)?;
+            Destination::Local
         }
-        Placement::Cluster { labels } => {
-            worker.validate_image(&spec)?;
-            let candidates =
-                capsid_cluster_registry::placement::placement_candidates(store, root, labels)?;
-            Ok(Some(
-                store.create_instance(
-                    NewInstance::new(request, spec)
-                        .run(NamedCreation { run, manifest })
-                        .scheduled(&candidates),
-                )?,
-            ))
-        }
-    }
+        Placement::Cluster { labels } => Destination::Scheduled(labels),
+    };
+    let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
+    Ok(Some(context.create_instance(instance, destination)?))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use capsid_controller::testing;
     use capsid_host::StateLayout;
-    use capsid_model::{RequestId, Valid};
-    use capsid_store::{
-        ControllerStore,
-        testing::{
-            Result, image_id,
-            templates::{capture, job_source, ready},
-        },
+    use capsid_model::{Category, RequestId, Valid, workload::Kind};
+    use capsid_placement::reservation::Reservations;
+    use capsid_store::testing::{
+        Result, image_id,
+        templates::{capture, job_source, ready},
     };
 
     use super::launch;
 
     #[test]
     fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts() -> Result {
-        for kind in [
-            capsid_model::workload::Kind::Job,
-            capsid_model::workload::Kind::Service,
-        ] {
+        for kind in [Kind::Job, Kind::Service] {
             capacity_wait(kind)?;
         }
         Ok(())
     }
 
-    fn capacity_wait(kind: capsid_model::workload::Kind) -> Result {
+    fn capacity_wait(kind: Kind) -> Result {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("node");
-        let path = root.controller_db();
-        let mut core = capsid_controller::testing::core(&root)?;
+        let mut core = testing::core(&root)?;
         let store = &mut core.store;
         let (_, record) = capture(store)?;
         let record = ready(store, &record)?;
@@ -307,12 +260,12 @@ mod tests {
             Valid::create(definition)?,
             Some(selection),
         )?;
-        std::fs::create_dir_all(root.image(&record.image))?;
-        std::fs::write(
+        fs::create_dir_all(root.image(&record.image))?;
+        fs::write(
             root.image(&record.image).manifest(),
-            capsid_artifact::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
+            capsid_artifact::testing::manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
-        core.worker.admission_mut().auxiliary = Some(capsid_placement::reservation::Reservations {
+        core.worker.admission_mut().auxiliary = Some(Reservations {
             memory_mib: capsid_host::host_memory()?.total_mib,
             disk_bytes: 0,
         });
@@ -323,22 +276,20 @@ mod tests {
                 &mut core.context()?,
                 &revision,
                 run_request,
-                false,
                 &Default::default(),
             ) {
-                Err(error) if error.category() == capsid_model::Category::Busy => {}
+                Err(error) if error.category() == Category::Busy => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
             }
-            drop(core.store);
-            core.store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+            testing::reopen_store(&mut core)?;
         }
         let store = &core.store;
         assert!(store.get_creation(run_request)?.is_none());
         if let Some(run) = job.job {
             assert_eq!(store.find_job_run(job.id, run)?.attempts, 0);
         }
-        assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+        assert_eq!(fs::read_dir(root.attempts())?.count(), 0);
         assert_eq!(
             store.inspect_template("python")?.workload_consumers,
             vec![job.id]

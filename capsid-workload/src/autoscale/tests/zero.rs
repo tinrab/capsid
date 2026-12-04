@@ -14,9 +14,7 @@ use capsid_model::{
     time::{BootTime, UnixMillis},
     workload::{Spec, State},
 };
-use capsid_store::{ControllerStore, NewInstance};
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use capsid_store::{ControllerStore, NewInstance, testing::Result};
 
 use crate::{autoscale::Controller, controller::queue_lifecycle};
 
@@ -70,7 +68,7 @@ fn register(
 fn observe(runtime: &Controller, root: &Path, store: &mut ControllerStore, millis: u64) -> Result {
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    runtime.scale(root, store, control, &time(millis))?;
+    runtime.scale(store, root, control, &time(millis))?;
     Ok(())
 }
 

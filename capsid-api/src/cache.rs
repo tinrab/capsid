@@ -16,9 +16,18 @@ use super::ApiState;
 pub(crate) async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);
     let usage = tokio::task::spawn_blocking(move || {
-        let mut usage = cache.lock()?.usage()?;
-        (usage.snapshots, usage.snapshot_bytes) = snapshot::usage(&root)?;
-        Ok::<_, Error>(usage)
+        let usage = cache.lock()?.usage()?;
+        let (snapshots, snapshot_bytes) = snapshot::usage(&root)?;
+        Ok::<_, Error>(CacheUsage {
+            limit_bytes: usage.limit_bytes,
+            used_bytes: usage.used_bytes,
+            reserved_bytes: usage.reserved_bytes,
+            leases: usage.leases,
+            objects: usage.objects,
+            reserved_objects: usage.reserved_objects,
+            snapshots,
+            snapshot_bytes,
+        })
     })
     .await??;
     Ok(Json(usage))

@@ -5,17 +5,17 @@ use std::{
 };
 
 use capsid_client::Stream;
-use capsid_cluster_protocol::REQUEST_TIMEOUT;
+use capsid_cluster_protocol::{Binding, REQUEST_TIMEOUT};
 use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
 use capsid_host::net::{DRAIN_TIMEOUT, splice};
-use capsid_membership::peers::Binding;
 use capsid_model::time::UnixMillis;
+use capsid_p2p::PeerId;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
-use super::{Context, listener::serve_connection};
+use crate::transport::{Connection, listener::serve_connection};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -23,12 +23,12 @@ const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Peer {
-    pub id: capsid_p2p::PeerId,
+    pub id: PeerId,
     binding: Arc<OnceLock<Binding>>,
 }
 
 impl Peer {
-    pub(crate) fn new(id: capsid_p2p::PeerId) -> Self {
+    pub(crate) fn new(id: PeerId) -> Self {
         Self {
             id,
             binding: Arc::new(OnceLock::new()),
@@ -41,19 +41,22 @@ impl Peer {
         self.binding.get_or_init(|| binding);
     }
 
-    async fn monitor(&self, context: &Context) -> Result<()> {
+    async fn monitor(&self, connection: &Connection) -> Result<()> {
         loop {
             tokio::time::sleep(AUTHORITY_INTERVAL).await;
             let Some(binding) = self.binding.get() else {
                 continue;
             };
-            let (authority, identity) = (context.authority.clone(), Arc::clone(&context.identity));
+            let (authority, identity) = (
+                connection.authority.clone(),
+                Arc::clone(&connection.identity),
+            );
             let peer = self.id;
             let certificate = binding.certificate_sha256.clone();
             let current = capsid_host::with_deadline(
                 AUTHORITY_INTERVAL,
                 "management peer authority check",
-                context.operations.run(move || {
+                connection.operations.run(move || {
                     Registry::open(&authority, identity)?.authorize_transport_peer(
                         peer,
                         &certificate,
@@ -72,17 +75,17 @@ impl Peer {
 pub(crate) async fn serve<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
-    context: Context,
+    connection: Connection,
 ) -> Result<()> {
-    let transport = context.transport_peer.clone();
+    let transport = connection.transport_peer.clone();
     let monitoring = async {
         match transport {
-            Some(peer) => peer.monitor(&context).await,
+            Some(peer) => peer.monitor(&connection).await,
             None => future::pending().await,
         }
     };
     let serving = bridge(stream, |socket| {
-        serve_connection(socket, acceptor, context.clone())
+        serve_connection(socket, acceptor, connection.clone())
     });
     // Dropping the bridge closes physical I/O even if an upgraded handler is not
     // currently polling it. Application streams on the same peer remain independent.

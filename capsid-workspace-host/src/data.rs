@@ -1,15 +1,20 @@
-use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
+use std::{os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use capsid_attachment::{
     Broker, Operation, Target,
     workspace::{Source, authorize, check_destination, denied},
 };
 use capsid_client::Attachment;
+use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
-use capsid_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
+use capsid_protocol::{
+    VERSION,
+    ports::WORKSPACE_DATA,
+    workspace::{DataRequest, DataResponse, GrantSpec},
+};
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -19,9 +24,17 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net, task,
+};
+
+use crate::{controller::grants::spec, storage};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+// The largest source request this side sends and the largest refusal body it reads.
+const MAX_MESSAGE_BYTES: usize = 4096;
 
 pub const PROTOCOL: &str = "capsid-workspace-v1";
 
@@ -40,14 +53,14 @@ pub struct Plan {
 }
 
 pub fn select(
-    root: &Path,
     store: &ControllerStore,
+    root: &Path,
     source: Source,
     node: Option<NodeId>,
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
-        capsid_cluster_registry::placement::require_online_worker(
+        require_online_worker(
             store,
             root,
             node,
@@ -62,21 +75,21 @@ pub fn select(
         DataRoute::Remote { target }
     } else {
         DataRoute::Local {
-            channel: super::storage::endpoint(root, &storage)?,
+            channel: storage::endpoint(root, &storage)?,
         }
     };
     Ok(Plan {
         destination,
-        authority: super::controller::grant_spec(&attachment, storage.attempt),
+        authority: spec(&attachment, storage.attempt),
     })
 }
 
 pub fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
-    let mut wire = channel.connect(capsid_protocol::ports::WORKSPACE_DATA, CONNECT_TIMEOUT)?;
+    let mut wire = channel.connect(WORKSPACE_DATA, CONNECT_TIMEOUT)?;
     capsid_protocol::write_frame(
         &mut wire,
         &DataRequest {
-            version: capsid_protocol::VERSION,
+            version: VERSION,
             storage_attempt: authority.storage_attempt,
             grant: authority.id,
             attempt: authority.attempt,
@@ -97,9 +110,8 @@ pub fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
 pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
     match plan.destination {
         DataRoute::Local { channel } => {
-            let socket =
-                tokio::task::spawn_blocking(move || admit(&channel, &plan.authority)).await??;
-            Ok(Box::new(tokio::net::UnixStream::from_std(socket)?))
+            let socket = task::spawn_blocking(move || admit(&channel, &plan.authority)).await??;
+            Ok(Box::new(net::UnixStream::from_std(socket)?))
         }
         DataRoute::Remote { target } => Ok(Box::new(
             broker
@@ -116,7 +128,7 @@ pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
     }
 }
 
-struct Handshake(tokio::task::JoinHandle<()>);
+struct Handshake(task::JoinHandle<()>);
 
 impl Drop for Handshake {
     fn drop(&mut self) {
@@ -129,14 +141,14 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let bytes = serde_json::to_vec(body)?;
-    if bytes.len() > 4096 {
+    if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(Error::invalid("workspace source request exceeds bound"));
     }
 
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
-        .map_err(io::Error::other)?;
-    let _handshake = Handshake(tokio::spawn(async move {
+        .map_err(|error| Error::internal("workspace data handshake failed").with_source(error))?;
+    let _handshake = Handshake(task::spawn(async move {
         let _ = connection.with_upgrades().await;
     }));
     let request = Request::builder()
@@ -146,11 +158,11 @@ where
         .header("connection", "upgrade")
         .header("upgrade", PROTOCOL)
         .body(Full::new(Bytes::from(bytes)))
-        .map_err(io::Error::other)?;
+        .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
     let mut response = sender
         .send_request(request)
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|error| Error::internal("workspace data request failed").with_source(error))?;
     if response.status() != StatusCode::SWITCHING_PROTOCOLS
         || response
             .headers()
@@ -158,17 +170,19 @@ where
             .is_none_or(|value| value != PROTOCOL)
     {
         let status = response.status();
-        let body = Limited::new(response.into_body(), 4096)
+        let body = Limited::new(response.into_body(), MAX_MESSAGE_BYTES)
             .collect()
             .await
-            .map_err(io::Error::other)?
+            .map_err(|error| {
+                Error::internal("workspace data refusal is unreadable").with_source(error)
+            })?
             .to_bytes();
         return Err(Error::response(status, &body));
     }
     Ok(Box::new(TokioIo::new(
         hyper::upgrade::on(&mut response)
             .await
-            .map_err(io::Error::other)?,
+            .map_err(|error| Error::internal("workspace data upgrade failed").with_source(error))?,
     )))
 }
 

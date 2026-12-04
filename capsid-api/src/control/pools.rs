@@ -1,3 +1,5 @@
+use capsid_controller::{Context, Reply, Request};
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, RequestId, Valid,
     pool::{
@@ -5,11 +7,8 @@ use capsid_model::{
         Inspection, Pool, State,
     },
 };
-
-use capsid_controller::{Context, Reply, Request};
-use capsid_error::{Error, Result};
 use capsid_template::files;
-use capsid_workload::pool::controller;
+use capsid_workload::pool::commit_claim;
 
 pub(crate) struct Create {
     pub request: CreateRequest,
@@ -142,7 +141,7 @@ impl Claim {
             context
                 .store
                 .claim_pool(&self.target, self.request, &context.boot, context.wall)?;
-        controller::commit_claim(context.root, context.store, claim)
+        commit_claim(context, claim)
     }
 }
 

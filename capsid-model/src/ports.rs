@@ -78,14 +78,15 @@ impl From<PublishedPort> for String {
 }
 
 impl PublishedPort {
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.bind_address == other.bind_address && self.host_port == other.host_port
+    }
+
     pub fn same_bindings(left: &[Self], right: &[Self]) -> bool {
         left.len() == right.len()
-            && left.iter().all(|binding| {
-                right.iter().any(|other| {
-                    binding.bind_address == other.bind_address
-                        && binding.host_port == other.host_port
-                })
-            })
+            && left
+                .iter()
+                .all(|binding| right.iter().any(|other| binding.same_binding(other)))
     }
 
     pub fn validate_all(ports: &[Self]) -> Result<()> {

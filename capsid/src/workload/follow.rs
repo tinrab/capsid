@@ -9,8 +9,7 @@ use capsid_model::{
     workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
 };
 
-use super::display;
-use crate::{exit, instance, wait};
+use crate::{exit, instance, wait, workload::display};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -29,14 +28,20 @@ pub(crate) async fn submission(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let result = job(client, inspection.workload.id, selected.id).await?;
+    let result = job(client, inspection.workload.id, selected.id, json).await?;
     inspection = client.get(&route::workload(inspection.workload.id)).await?;
     inspection.job_submission = Some(result.clone());
     display::workload(&inspection, json)?;
     Ok(job_exit(&result))
 }
 
-pub(crate) async fn job(client: &Client, workload: WorkloadId, id: JobRunId) -> Result<Run> {
+// Progress goes to stderr, except under --json.
+pub(crate) async fn job(
+    client: &Client,
+    workload: WorkloadId,
+    id: JobRunId,
+    json: bool,
+) -> Result<Run> {
     let path = route::workload(workload);
     let run_path = route::workload_run(workload, id);
     let mut previous = None;
@@ -46,7 +51,7 @@ pub(crate) async fn job(client: &Client, workload: WorkloadId, id: JobRunId) -> 
             let run: Run = client.get(&run_path).await?;
             match &run.state {
                 JobState::Finished { .. } | JobState::Unknown { .. } => return Ok(Some(run)),
-                JobState::Pending | JobState::Preparing { .. } => {
+                JobState::Pending | JobState::Preparing { .. } if !json => {
                     let inspection: Inspection = client.get(&path).await?;
                     if let JobState::Preparing { attempt } = &run.state
                         && let Some(instance) = &inspection.instance
@@ -99,18 +104,18 @@ pub(crate) fn job_exit(run: &Run) -> ExitCode {
         JobState::Finished {
             result: Outcome::Failed { reason, .. },
         } => {
-            eprintln!("Job run {} failed: {reason}", run.id);
+            eprintln!("job run {} failed: {reason}", run.id);
             ExitCode::from(exit::NO_OUTCOME)
         }
         JobState::Unknown { reason, .. } => {
             eprintln!(
-                "Job run {} outcome is unknown: {reason}. An explicit retry requires --allow-unknown.",
+                "job run {} outcome is unknown: {reason}; an explicit retry requires --allow-unknown",
                 run.id
             );
             ExitCode::from(exit::NO_OUTCOME)
         }
         _ => {
-            eprintln!("Job run {} has no terminal outcome", run.id);
+            eprintln!("job run {} has no terminal outcome", run.id);
             ExitCode::from(exit::NO_OUTCOME)
         }
     }

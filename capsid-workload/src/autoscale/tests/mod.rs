@@ -2,12 +2,10 @@ mod zero;
 
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
-use capsid_store::NewInstance;
+use capsid_model::{Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
+use capsid_store::{NewInstance, testing::Result};
 
 use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -176,7 +174,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     }
     let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        runtime.scale(root.path(), store, control, &time(millis))?;
+        runtime.scale(store, root.path(), control, &time(millis))?;
         Ok(())
     };
     let runtime = Controller::new();

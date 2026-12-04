@@ -1,53 +1,36 @@
 use std::{
     collections::BTreeSet,
-    fs,
-    io::Read as _,
-    path::Path,
-    time::{Duration, SystemTime},
+    future::Future,
+    path::{Path, PathBuf},
 };
 
-use capsid_checkpoint::open_file;
 use capsid_error::{Error, Result};
-use capsid_host::IgnoreNotFound;
+use capsid_host::StateLayout;
 use capsid_model::{
-    TemplateId,
+    TemplateId, mib,
     template::{Disk, Manifest, STORAGE_BUDGET, Template},
     versions,
 };
 use capsid_protocol::ContentDigest;
+use capsid_runtime::firecracker::PRIVATE_DISK;
 use capsid_transfer::{
-    self as transfer, Part, Staging, Step, receive as receive_upload, upload as send_upload,
+    FETCHED, MANIFEST, Part, Purpose, Staging, Step, pull, read_extent, read_manifest,
+    receive_upload, send_upload, staging_path, sweep_fetched,
 };
 
-use super::files::{Lock, directory};
-
-pub const DISK: &str = "private.ext4";
+use crate::files::Lock;
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-
-// A template a worker fetched is removed this long after no instance names it.
-const SWEEP_GRACE: Duration = Duration::from_secs(10 * 60);
-
-// Marks a template directory that a worker fetched from its controller, which
-// only the worker's sweep may remove.
-const FETCHED: &str = "fetched";
 
 // Answers one transfer request for a template held under root.
 pub fn read(root: &Path, id: TemplateId, part: &Part, offset: u64) -> Result<Vec<u8>> {
     let _lock = Lock::read(root, id)?;
-    let folder = directory(root, id);
+    let folder = root.template(id);
     match part {
-        Part::Manifest => {
-            let mut bytes = Vec::new();
-            open_file(&folder.join("manifest.json"))?
-                .take(MAX_MANIFEST_BYTES + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-                return Err(Error::invalid("template manifest exceeds its bound"));
-            }
-            Ok(bytes)
+        Part::Manifest => read_manifest(&folder, MAX_MANIFEST_BYTES),
+        Part::File { name } if name == PRIVATE_DISK => {
+            read_extent(&folder.join(PRIVATE_DISK), offset)
         }
-        Part::File { name } if name == DISK => transfer::read_extent(&folder.join(DISK), offset),
         Part::File { .. } => Err(Error::invalid("a template has no such file")),
     }
 }
@@ -64,7 +47,7 @@ pub enum Expected<'a> {
 // its disk matches the expected manifest.
 pub struct Receiver {
     staging: Staging,
-    published: std::path::PathBuf,
+    published: PathBuf,
     manifest_bytes: Vec<u8>,
 }
 
@@ -92,11 +75,11 @@ impl Receiver {
         }
 
         let staging = Staging::create(
-            root.join("templates").join(format!(".{id}.fetch")),
-            vec![(DISK.to_owned(), manifest.private_disk)],
+            staging_path(&root.templates(), id, Purpose::Fetch),
+            vec![(PRIVATE_DISK.to_owned(), manifest.private_disk)],
         )?;
         Ok(Self {
-            published: directory(root, id),
+            published: root.template(id),
             staging,
             manifest_bytes,
         })
@@ -107,18 +90,13 @@ impl Receiver {
         F: FnMut(Part, u64) -> Fut,
         Fut: Future<Output = Result<Vec<u8>>>,
     {
-        transfer::pull(&self.staging, fetch).await?;
+        pull(&self.staging, fetch).await?;
         tokio::task::block_in_place(|| {
             self.staging.publish(
                 &self.published,
-                &[("manifest.json", &self.manifest_bytes), (FETCHED, b"")],
+                &[(MANIFEST, &self.manifest_bytes), (FETCHED, b"")],
             )
         })
-    }
-
-    #[cfg(test)]
-    fn staging(&self) -> &Staging {
-        &self.staging
     }
 }
 
@@ -128,7 +106,7 @@ fn accept(record: &Template, bytes: &[u8]) -> Result<Manifest> {
     if manifest.version != versions::STATE_RECORD
         || manifest.id != record.id
         || manifest.image != record.image
-        || manifest.private_disk.size_bytes != u64::from(record.writable_mib) * 1024 * 1024
+        || manifest.private_disk.size_bytes != mib(u64::from(record.writable_mib))
     {
         return Err(Error::invalid(
             "uploaded template manifest does not match its record",
@@ -146,11 +124,15 @@ pub fn receive(root: &Path, record: &Template, step: Step) -> Result<Option<Mani
     }
 
     let published = receive_upload(
-        root.join("templates")
-            .join(format!(".{}.receive", record.id)),
-        &directory(root, record.id),
+        staging_path(&root.templates(), record.id, Purpose::Receive),
+        &root.template(record.id),
         step,
-        |bytes| Ok(vec![(DISK.to_owned(), accept(record, bytes)?.private_disk)]),
+        |bytes| {
+            Ok(vec![(
+                PRIVATE_DISK.to_owned(),
+                accept(record, bytes)?.private_disk,
+            )])
+        },
     )?;
     published.map(|bytes| accept(record, &bytes)).transpose()
 }
@@ -165,93 +147,64 @@ where
 {
     let bytes = tokio::task::block_in_place(|| read(root, id, &Part::Manifest, 0))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
-    let files = vec![(DISK.to_owned(), manifest.private_disk)];
-    send_upload(&directory(root, id), bytes, files, send).await?;
+    let files = vec![(PRIVATE_DISK.to_owned(), manifest.private_disk)];
+    send_upload(&root.template(id), bytes, files, send).await?;
     tokio::task::block_in_place(|| {
-        capsid_host::atomic_write(&directory(root, id).join(FETCHED), |_| Ok(()))
+        capsid_host::atomic_write(&root.template(id).join(FETCHED), |_| Ok(()))
     })?;
     Ok(())
 }
 
 pub fn present(root: &Path, id: TemplateId) -> bool {
-    directory(root, id).join("manifest.json").is_file()
+    root.template(id).join(MANIFEST).is_file()
 }
 
-// Removes fetched templates that no execution instance names once SWEEP_GRACE
-// has passed since the fetch, and staging that a failed fetch left.
+// Removes fetched templates that no execution instance names, and staging
+// that a failed fetch left. An instance cloning the disk holds a shared lock,
+// which keeps its template.
 pub fn sweep(root: &Path, referenced: &BTreeSet<TemplateId>) -> Result<usize> {
-    let templates = root.join("templates");
-    let entries = match fs::read_dir(&templates) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
-    let now = SystemTime::now();
-    let old = |path: &Path| -> Result<bool> {
-        Ok(now
-            .duration_since(fs::symlink_metadata(path)?.modified()?)
-            .unwrap_or_default()
-            >= SWEEP_GRACE)
-    };
-    let mut removed = 0;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') {
-            if (name.ends_with(".fetch") || name.ends_with(".receive")) && old(&entry.path())? {
-                fs::remove_dir_all(entry.path()).ignore_not_found()?;
-            }
-
-            continue;
-        }
-
-        let Ok(id) = name.parse::<TemplateId>() else {
-            continue;
-        };
-        let marker = entry.path().join(FETCHED);
-        if referenced.contains(&id) || !marker.is_file() || !old(&marker)? {
-            continue;
-        }
-
-        // An instance cloning the disk holds a shared lock.
-        let Ok(_lock) = Lock::acquire(root, id) else {
-            continue;
-        };
-        fs::remove_dir_all(entry.path()).ignore_not_found()?;
-        removed += 1;
-    }
-    Ok(removed)
+    sweep_fetched(&root.templates(), referenced, |id| {
+        Lock::try_acquire(root, id)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
-        fs::File,
-        io::{Seek, SeekFrom, Write as _},
+        collections::BTreeSet,
+        fs::{self, File},
+        io::{Seek, SeekFrom, Write},
     };
 
-    use capsid_model::checkpoint::Artifact;
+    use capsid_host::StateLayout;
+    use capsid_model::{
+        TemplateId,
+        checkpoint::Artifact,
+        template::{Disk, Manifest},
+        versions,
+    };
+    use capsid_protocol::ContentDigest;
+    use capsid_runtime::firecracker::PRIVATE_DISK;
+    use capsid_transfer::{EXTENT_BYTES, MANIFEST, Part};
 
-    use super::*;
-
-    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-    use capsid_transfer::EXTENT_BYTES;
+    use crate::{
+        testing::Result,
+        transfer::{Expected, Receiver, present, read, sweep},
+    };
 
     #[test]
     fn test_a_template_disk_travels_as_its_data_extents_and_is_verified() -> Result {
         let (source, target) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let id = TemplateId::new();
-        let folder = directory(source.path(), id);
+        let folder = source.path().template(id);
         fs::create_dir_all(&folder)?;
         let size = 8 * EXTENT_BYTES as u64;
-        let mut disk = File::create(folder.join(DISK))?;
+        let mut disk = File::create(folder.join(PRIVATE_DISK))?;
         disk.write_all(b"superblock")?;
         disk.seek(SeekFrom::Start(5 * EXTENT_BYTES as u64))?;
         disk.write_all(b"inode table")?;
         disk.set_len(size)?;
-        let bytes = fs::read(folder.join(DISK))?;
+        let bytes = fs::read(folder.join(PRIVATE_DISK))?;
         let artifact = |bytes: &[u8]| Artifact {
             size_bytes: bytes.len() as u64,
             digest: ContentDigest::of(bytes),
@@ -266,7 +219,7 @@ mod tests {
             application: artifact(b"application"),
         };
         let manifest_bytes = serde_json::to_vec(&manifest)?;
-        fs::write(folder.join("manifest.json"), &manifest_bytes)?;
+        fs::write(folder.join(MANIFEST), &manifest_bytes)?;
         let reference = Disk {
             id,
             manifest: ContentDigest::of(&manifest_bytes),
@@ -277,15 +230,18 @@ mod tests {
         let mut offset = 0;
         while offset < size {
             let part = Part::File {
-                name: DISK.to_owned(),
+                name: PRIVATE_DISK.to_owned(),
             };
             let reply = read(source.path(), id, &part, offset)?;
-            offset = receiver.staging().write(DISK, offset, &reply)?;
+            offset = receiver.staging.write(PRIVATE_DISK, offset, &reply)?;
         }
         receiver
             .staging
-            .publish(&receiver.published, &[("manifest.json", &manifest_bytes)])?;
-        assert_eq!(fs::read(directory(target.path(), id).join(DISK))?, bytes);
+            .publish(&receiver.published, &[(MANIFEST, &manifest_bytes)])?;
+        assert_eq!(
+            fs::read(target.path().template(id).join(PRIVATE_DISK))?,
+            bytes
+        );
         assert!(present(target.path(), id));
 
         let wrong = Disk {

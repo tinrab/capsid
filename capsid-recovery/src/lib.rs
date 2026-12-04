@@ -3,37 +3,35 @@ mod remote;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     process,
+    str::FromStr,
 };
 
 use capsid_authority::Authority;
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_disk::{self as disk, Disk, RecoveryInventory};
+use capsid_error::{Error, Result};
+use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,
     versions,
     volume::{Ownership, State},
-    worker::CleanupState,
+    worker::{CleanupState, WorkerRecord},
 };
-use capsid_protocol::{ErrorReport, read_bounded};
-use capsid_store::{ControllerStore, OfflineDatabase};
-pub use remote::{RemoteInstance, RemoteVolume};
-use serde::Serialize;
-
-use capsid_disk::{self as disk, Disk, RecoveryInventory};
-use capsid_error::{Error, Result};
 use capsid_preparation::{self as preparation, Preparation};
+use capsid_protocol::read_bounded;
 use capsid_proxy::routes;
 use capsid_publication as publication;
+use capsid_store::{ControllerStore, OfflineDatabase};
 use capsid_volume as volume;
 use capsid_worker::management;
+use serde::Serialize;
+
+pub use crate::remote::{RemoteInstance, RemoteVolume};
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -77,19 +75,44 @@ pub fn check_worker_history(root: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let attempts = controller_attempts(root)?;
-    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
-    for worker in workers {
-        if worker.cleanup != CleanupState::ResourcesRemoved
-            && attempts.get(&worker.attempt) != Some(&worker.instance)
-        {
-            return Err(Error::internal(format!(
-                "unrecognized worker attempt {} for instance {}; inspect recovery ownership before starting the node",
-                worker.attempt, worker.instance
-            )));
-        }
+    let (workers, attempts) = worker_attempts(root)?;
+    if let Some(worker) = workers
+        .iter()
+        .find(|worker| unrecognized(worker, &attempts))
+    {
+        return Err(Error::internal(format!(
+            "unrecognized worker attempt {} for instance {}; inspect recovery ownership before starting the node",
+            worker.attempt, worker.instance
+        )));
     }
     Ok(())
+}
+
+// The worker's attempts and the controller's record of which instance owns
+// each attempt.
+fn worker_attempts(root: &Path) -> Result<(Vec<WorkerRecord>, HashMap<AttemptId, InstanceId>)> {
+    let attempts = controller_attempts(root)?;
+    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
+    Ok((workers, attempts))
+}
+
+// An attempt still holding resources that the controller does not know.
+fn unrecognized(worker: &WorkerRecord, attempts: &HashMap<AttemptId, InstanceId>) -> bool {
+    worker.cleanup != CleanupState::ResourcesRemoved
+        && attempts.get(&worker.attempt) != Some(&worker.instance)
+}
+
+// The ID a state directory is named for.
+fn entry_id<T>(path: &Path, what: &'static str) -> Result<T>
+where
+    T: FromStr,
+    Error: From<T::Err>,
+{
+    Ok(path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::internal(what))?
+        .parse::<T>()?)
 }
 
 #[derive(Debug, Serialize)]
@@ -233,29 +256,24 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
     })
 }
 
-fn lock_node(root: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(root.join("daemon.lock"))?;
-    lock.try_lock().map_err(|error| {
-        Error::internal(format!(
-            "another daemon or recovery operation owns this node: {}",
-            error.report()
-        ))
-    })?;
-    Ok(lock)
+fn lock_node(root: &Path) -> Result<FileLock> {
+    // Recovery inspects a node that exists; it never creates the lock.
+    if fs::symlink_metadata(root.daemon_lock())
+        .ignore_not_found()?
+        .is_none()
+    {
+        return Err(Error::not_found("the node has no daemon lock"));
+    }
+
+    capsid_host::try_lock_file(&root.daemon_lock())?
+        .ok_or_else(|| Error::internal("another daemon or recovery operation owns this node"))
 }
 
 fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
-    let attempts = controller_attempts(root)?;
-    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
+    let (workers, attempts) = worker_attempts(root)?;
     let boot = capsid_host::boot_id()?;
     for worker in workers {
-        if worker.cleanup != CleanupState::ResourcesRemoved
-            && attempts.get(&worker.attempt) != Some(&worker.instance)
-        {
+        if unrecognized(&worker, &attempts) {
             blockers.push(Blocker::UnrecognizedAttempt {
                 instance: worker.instance,
                 attempt: worker.attempt,
@@ -301,7 +319,10 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
     blockers.extend(
         preparation::recovery_blockers(root)?
             .into_iter()
-            .map(|(id, reason)| Blocker::Preparation { id, reason }),
+            .map(|(id, blocker)| Blocker::Preparation {
+                id,
+                reason: blocker.to_string(),
+            }),
     );
     let preparations = OfflineDatabase::open(&root.images_db())?
         .preparations(|preparation: &Preparation| preparation.id)?;
@@ -317,12 +338,8 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
 fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     let mut store = None;
     for directory in capsid_host::sorted_entries(&root.publishers())? {
-        let workload = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| Error::internal("invalid publisher directory"))?
-            .parse::<WorkloadId>()?;
-        if !publication::stopped(root, workload)? {
+        let workload: WorkloadId = entry_id(&directory, "invalid publisher directory")?;
+        if !publication::PublisherState::new(root, workload).stopped()? {
             blockers.push(Blocker::Publisher { workload });
             continue;
         }
@@ -356,7 +373,7 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
     let mut remote_volumes = Vec::new();
     for volume in volumes {
         let Some(node) = volume.worker else {
-            if volume::controller::reserves_resources(root, &volume)? {
+            if volume::reserves_resources(root, &volume)? {
                 blockers.push(Blocker::Volume { id: volume.id });
             }
 
@@ -382,12 +399,8 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
         });
     }
 
-    for directory in capsid_host::sorted_entries(&root.join("volumes"))? {
-        let id = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| Error::internal("invalid volume directory"))?
-            .parse::<VolumeId>()?;
+    for directory in capsid_host::sorted_entries(&root.volumes())? {
+        let id: VolumeId = entry_id(&directory, "invalid volume directory")?;
         if !local.contains(&id) {
             blockers.push(Blocker::Volume { id });
         }

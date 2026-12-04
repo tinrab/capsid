@@ -1,6 +1,10 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::net::SocketAddr;
 
 use capsid_authority::{ControllerStatus, ReplicatedConnection};
+use capsid_cluster::controllers;
+use capsid_cluster_registry::{self as registry, Registry};
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
 use capsid_identity::Identity;
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
@@ -9,11 +13,6 @@ use capsid_model::{
     failure::{Loss, LostWorker},
 };
 use capsid_placement::node::Report;
-
-use capsid_cluster::controllers;
-use capsid_cluster_registry::{self as registry, Registry};
-use capsid_controller::{Context, Request};
-use capsid_error::Result;
 
 pub(crate) struct Controllers;
 
@@ -49,8 +48,7 @@ impl Request for RecordApi {
     type Reply = ();
 
     fn run(self, Context { root, store, .. }: Context<'_>) -> Result<()> {
-        let identity = Arc::new(Identity::load(root)?);
-        Registry::open(&store.authority(), identity)?.record_api(self.node, self.api)
+        Registry::load(store, root)?.record_api(self.node, self.api)
     }
 }
 

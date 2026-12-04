@@ -18,14 +18,14 @@ capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
-capsid-identity = { workspace = true, features = ["sql"] }
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-identity.workspace = true
+capsid-model.workspace = true
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 capsid-task.workspace = true
 ipnet.workspace = true
-nix = { workspace = true, features = ["sched", "net"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+nix = { workspace = true, features = ["sched"] }
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

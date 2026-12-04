@@ -1,14 +1,19 @@
-use std::{collections::BTreeMap, net::TcpListener as StdTcpListener, num::NonZeroU16, sync::Arc};
+use std::{
+    collections::BTreeMap, mem, net::TcpListener as StdTcpListener, num::NonZeroU16, sync::Arc,
+};
 
 use capsid_error::Result;
 use capsid_host::net;
 use capsid_model::{AttemptId, PublishedPort};
 use capsid_protocol::forwarding;
 use capsid_runtime::Channel;
-use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+};
 use tokio_util::sync::CancellationToken;
 
-use super::{
+use crate::{
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
@@ -23,11 +28,7 @@ pub struct TcpPorts {
 
 impl TcpPorts {
     pub fn bind(ports: &[PublishedPort]) -> Result<Self> {
-        let listeners = ports
-            .iter()
-            .map(|port| Ok((listener::bind(port)?, port.clone())))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self::from_listeners(listeners))
+        Ok(Self::from_listeners(listener::bind_all(ports)?))
     }
 
     fn from_listeners(listeners: Vec<(StdTcpListener, PublishedPort)>) -> Self {
@@ -45,7 +46,7 @@ impl TcpPorts {
             attempt,
             ports: self.bindings.clone(),
         };
-        self.start_routed(Routing::create(Backends::create(vec![endpoint])?))
+        self.start_routed(Routing::new(Backends::create(vec![endpoint])?))
     }
 
     pub fn start_routed(&mut self, routing: Routing) -> Result<()> {
@@ -53,7 +54,7 @@ impl TcpPorts {
             return Ok(());
         }
 
-        let listeners = std::mem::take(&mut self.listeners);
+        let listeners = mem::take(&mut self.listeners);
         let connections = self.connections.clone();
         self.server = Some(ServerThread::spawn(
             "TCP publication service",
@@ -89,22 +90,17 @@ async fn serve(
     stop: CancellationToken,
 ) -> Result<()> {
     let permits = Arc::new(Semaphore::new(forwarding::MAX_CONNECTIONS));
-    let mut ports = JoinSet::new();
-    for (listener, binding) in listeners {
-        ports.spawn(serve_port(
-            TcpListener::from_std(listener)?,
+    listener::serve_ports(listeners, |listener, binding| {
+        serve_port(
+            listener,
             binding,
             routing.clone(),
             connections.clone(),
             Arc::clone(&permits),
             stop.clone(),
-        ));
-    }
-
-    while let Some(joined) = ports.join_next().await {
-        joined??;
-    }
-    Ok(())
+        )
+    })
+    .await
 }
 
 async fn serve_port(
@@ -149,7 +145,7 @@ fn select(
 }
 
 async fn forward(
-    mut stream: tokio::net::TcpStream,
+    mut stream: TcpStream,
     endpoint: Endpoint,
     port: NonZeroU16,
     _count: ConnectionCount,

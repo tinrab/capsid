@@ -1,27 +1,29 @@
 use std::path::Path;
 
+use capsid_cluster_protocol::sessions::{Availability, Node};
+use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::Context;
 use capsid_database::StoreError;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_model::{
-    Category, DesiredState, Instance, ObservedState, RequestId, WorkloadId,
+    Category, Instance, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
+    cluster::Role,
     workload::{
-        Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase, Revision, State,
-        Workload,
+        AcquisitionState, Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase,
+        Revision, State, Workload,
     },
 };
 use capsid_protocol::reason;
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, WorkerPresence};
 
-use super::{infrastructure, publishers};
+use crate::{
+    publishers::{self, publishes},
+    sources, updates,
+};
 
-pub fn inspect(
-    root: &Path,
-    store: &ControllerStore,
-    workload: Workload,
-) -> Result<Inspection, Error> {
+pub fn inspect(store: &ControllerStore, root: &Path, workload: Workload) -> Result<Inspection> {
     let revision = store.find_workload_revision(workload.revision)?;
     let replicas = workload
         .replicas
@@ -36,10 +38,7 @@ pub fn inspect(
         ),
         _ => (None, None, None),
     };
-    let publication = if workload.managed_publications()
-        && !revision.spec.launch.published_ports.is_empty()
-        && workload.state != Lifecycle::Removed
-    {
+    let publication = if publishes(&workload, &revision) && workload.state != Lifecycle::Removed {
         Some(publishers::inspect(store, root, workload.id)?)
     } else {
         None
@@ -97,7 +96,7 @@ fn inspect_replica(
         || instance.is_none()
     {
         let source = store.find_revision_source(selected_revision)?;
-        (source.state != capsid_model::workload::AcquisitionState::Deferred).then_some(source)
+        (source.state != AcquisitionState::Deferred).then_some(source)
     } else {
         None
     };
@@ -115,33 +114,23 @@ fn inspect_autoscale(
     workload: &Workload,
     control: Control,
 ) -> Result<autoscale::Inspection> {
-    let queue = if matches!(control.policy.source, Source::Queue { .. }) {
-        Some(store.autoscale_queue(workload.id)?)
-    } else {
-        None
+    let (queue, lifecycle, http_lifecycle) = match control.policy.source {
+        Source::Queue { .. } => {
+            let queue = store.autoscale_queue(workload.id)?;
+            let instances = store.list_workload_instances(workload.id)?;
+            let lifecycle = queue_lifecycle(&control, &queue, workload, &instances);
+            (Some(queue), Some(lifecycle), None)
+        }
+        Source::Http { .. } => {
+            let instances = store.list_workload_instances(workload.id)?;
+            let lifecycle = execution_lifecycle(&control, workload, &instances);
+            (None, None, Some(lifecycle))
+        }
+        Source::Connections { .. } => (None, None, None),
     };
-    let lifecycle = queue
-        .as_ref()
-        .map(|queue| {
-            Ok::<_, StoreError>(queue_lifecycle(
-                &control,
-                queue,
-                workload,
-                &store.list_workload_instances(workload.id)?,
-            ))
-        })
-        .transpose()?;
-    let http_lifecycle = if matches!(control.policy.source, Source::Http { .. }) {
-        Some(execution_lifecycle(
-            &control,
-            workload,
-            &store.list_workload_instances(workload.id)?,
-        ))
-    } else {
-        None
-    };
-    let mut inspection =
-        autoscale::Inspection::new(control, queue, &capsid_host::boot_time()?, lifecycle);
+    // Inspection also answers the guest gateway, which holds no controller context.
+    let boot = capsid_host::boot_time()?;
+    let mut inspection = autoscale::Inspection::new(control, queue, &boot, lifecycle);
     inspection.http_lifecycle = http_lifecycle;
     Ok(inspection)
 }
@@ -152,14 +141,8 @@ pub fn queue_lifecycle(
     workload: &Workload,
     instances: &[Instance],
 ) -> ExecutionLifecycle {
-    match workload.state {
-        Lifecycle::Removed => return ExecutionLifecycle::Removed,
-        Lifecycle::Deleting => return ExecutionLifecycle::Removing,
-        Lifecycle::Active => {}
-    }
-
-    if matches!(control.mode, Mode::Paused { .. }) {
-        return ExecutionLifecycle::Paused;
+    if let Some(lifecycle) = settled_lifecycle(control, workload) {
+        return lifecycle;
     }
 
     if let Some(operation) = &queue.retirement {
@@ -175,19 +158,25 @@ pub fn queue_lifecycle(
     execution_lifecycle(control, workload, instances)
 }
 
+// What removal or a pause decides before any replica is looked at.
+fn settled_lifecycle(control: &Control, workload: &Workload) -> Option<ExecutionLifecycle> {
+    match workload.state {
+        Lifecycle::Removed => Some(ExecutionLifecycle::Removed),
+        Lifecycle::Deleting => Some(ExecutionLifecycle::Removing),
+        Lifecycle::Active if matches!(control.mode, Mode::Paused { .. }) => {
+            Some(ExecutionLifecycle::Paused)
+        }
+        Lifecycle::Active => None,
+    }
+}
+
 fn execution_lifecycle(
     control: &Control,
     workload: &Workload,
     instances: &[Instance],
 ) -> ExecutionLifecycle {
-    match workload.state {
-        Lifecycle::Removed => return ExecutionLifecycle::Removed,
-        Lifecycle::Deleting => return ExecutionLifecycle::Removing,
-        Lifecycle::Active => {}
-    }
-
-    if matches!(control.mode, Mode::Paused { .. }) {
-        return ExecutionLifecycle::Paused;
+    if let Some(lifecycle) = settled_lifecycle(control, workload) {
+        return lifecycle;
     }
 
     if workload
@@ -218,10 +207,7 @@ fn execution_lifecycle(
                     == (State::Bound {
                         instance: instance.id,
                     })
-                    && instance.desired == DesiredState::Running
-                    && matches!(instance.observed,
-                        ObservedState::Running { application_ready, .. }
-                        if application_ready || instance.spec.process.readiness.is_none())
+                    && instance.serves_traffic()
             })
     }) {
         return ExecutionLifecycle::Running;
@@ -238,14 +224,17 @@ fn execution_lifecycle(
     ExecutionLifecycle::Waking { blocked }
 }
 
+fn worker_presence(node: &Node) -> Option<WorkerPresence> {
+    (node.role == Role::Worker).then(|| WorkerPresence {
+        node: node.id,
+        online: node.availability == Availability::Online,
+        reported: node.report.is_some(),
+    })
+}
+
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    if let Some((epoch, nodes)) =
-        capsid_cluster_registry::placement::worker_inventory(context.store, context.root)?
-    {
-        let workers: Vec<_> = nodes
-            .iter()
-            .filter_map(capsid_cluster_protocol::sessions::Node::worker_presence)
-            .collect();
+    if let Some((epoch, nodes)) = worker_inventory(context.store, context.root)? {
+        let workers: Vec<_> = nodes.iter().filter_map(worker_presence).collect();
         context
             .store
             .observe_worker_availability(epoch, &context.boot, &workers)?;
@@ -281,7 +270,9 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     }
 
     let revision = context.store.find_workload_revision(current.revision)?;
-    if publisher_stopped(context.store, context.root, &current, &revision)? {
+    if !publishes(&current, &revision)
+        || publishers::stopped(context.store, context.root, current.id)?
+    {
         context.store.finish_workload_removal(current.id)?;
     }
     Ok(())
@@ -293,7 +284,7 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
         && let Some(rollout) = &replica.rollout
         && !rollout.phase.terminal()
     {
-        return super::updates::poll(context, workload, replica);
+        return updates::poll(context, workload, replica);
     }
 
     match &replica.state {
@@ -337,7 +328,7 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
 fn remove_launches(context: &mut Context<'_>, replica: &Replica) -> Result<bool> {
     let mut done = true;
     for (request, stop, remove) in replica.retirement_launches() {
-        done &= super::updates::remove_launch(context, request, stop, remove)?;
+        done &= updates::remove_launch(context, request, stop, remove)?;
     }
     Ok(done)
 }
@@ -361,8 +352,7 @@ fn launch_blocker(
         return Ok(Some("waiting for exclusive-volume replica cleanup"));
     }
 
-    if workload.managed_publications()
-        && !revision.spec.launch.published_ports.is_empty()
+    if publishes(workload, revision)
         && !publishers::inspect(context.store, context.root, workload.id)?.bound
     {
         return Ok(Some(
@@ -386,8 +376,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
     }
 
     let environment = workload.replica_environment(replica);
-    let launched =
-        super::sources::launch(context, &revision, replica.run_request, true, &environment);
+    let launched = sources::launch(context, &revision, replica.run_request, &environment);
     let state = match launched {
         Ok(Some(creation)) => {
             if fault::run_blocked(context.root, "workload_created", replica.run_request)? {
@@ -401,7 +390,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
             context.store.block_replica(workload.id, replica.id, None)?;
             return Ok(());
         }
-        Err(error) if infrastructure(&error) => return Err(error),
+        Err(error) if error.is_infrastructure() => return Err(error),
         // Autoscaling and job groups hold here at the project's quota.
         Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
             context
@@ -450,21 +439,20 @@ fn retire(
         .flatten()
         .collect::<Vec<_>>();
     let revision = context.store.find_workload_revision(replica.revision)?;
-    let publication =
-        if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
-            let ids = instances
-                .iter()
-                .map(|instance| instance.id)
-                .collect::<Vec<_>>();
-            let Some(publication) =
-                publishers::withdrawn(context.store, context.root, workload.id, &ids)?
-            else {
-                return Ok(());
-            };
-            Some(publication)
-        } else {
-            None
+    let publication = if publishes(workload, &revision) {
+        let ids = instances
+            .iter()
+            .map(|instance| instance.id)
+            .collect::<Vec<_>>();
+        let Some(publication) =
+            publishers::withdrawn(context.store, context.root, workload.id, &ids)?
+        else {
+            return Ok(());
         };
+        Some(publication)
+    } else {
+        None
+    };
     let RetirementPhase::Draining { deadline } = phase else {
         let deadline = context.boot.after(retirement.drain_timeout_ms);
         let draining = State::Retiring {
@@ -490,8 +478,7 @@ fn retire(
                 .is_some_and(|count| *count > 0)
         })
     });
-    if connected && deadline.boot_id == context.boot.boot_id && !deadline.reached_by(&context.boot)
-    {
+    if connected && !deadline.expired_by(&context.boot) {
         return Ok(());
     }
 
@@ -503,17 +490,4 @@ fn retire(
             .observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
     Ok(())
-}
-
-fn publisher_stopped(
-    store: &ControllerStore,
-    root: &Path,
-    workload: &Workload,
-    revision: &Revision,
-) -> Result<bool> {
-    if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
-        publishers::stopped(store, root, workload.id)
-    } else {
-        Ok(true)
-    }
 }

@@ -8,6 +8,7 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
+use capsid_host::{Shutdown, with_deadline};
 use capsid_p2p::{
     Config, IDENTITY_VERSION, Identity, LocalReply, LocalRequest, PeerId, Runtime, Tunnel,
     connect_local, receive_local,
@@ -18,9 +19,11 @@ use serde::Serialize;
 use tokio::{io::AsyncWriteExt, net::UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use demo::{Demo, ECHO_PROTOCOL, OBJECTS_PROTOCOL, Objects};
-
-use crate::{cli::StateDirArgs, output};
+use crate::{
+    cli::StateDirArgs,
+    output,
+    peer::demo::{Demo, ECHO_PROTOCOL, OBJECTS_PROTOCOL, Objects},
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -40,8 +43,8 @@ pub(crate) enum Command {
     Init(StateDirArgs),
 
     Run {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
 
         #[arg(long)]
         config: PathBuf,
@@ -53,70 +56,86 @@ pub(crate) enum Command {
     Inspect(StateDirArgs),
 
     Request {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         peer: PeerId,
+
         protocol: String,
+
         #[arg(long)]
         input: PathBuf,
+
         #[arg(long)]
         output: PathBuf,
     },
 
     Stream {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         peer: PeerId,
+
         protocol: String,
     },
 
     Publish {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         topic: String,
+
         #[arg(long)]
         input: PathBuf,
     },
 
     Subscribe {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         topic: String,
     },
 
     Announce {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         topic: String,
+
         digest: String,
     },
 
     Fetch {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         peer: PeerId,
+
         digest: String,
+
         #[arg(long)]
         output: PathBuf,
     },
 
     Revoke {
-        #[arg(long)]
-        state_dir: PathBuf,
+        #[command(flatten)]
+        state: StateDirArgs,
+
         peer: PeerId,
     },
 }
 
-// Handlers for the demonstration protocols that the p2p acceptance suites use.
+// Handlers for the demonstration protocols that the p2p acceptance suites
+// use; hidden because they are test scaffolding, not a user feature.
 #[derive(Args)]
 pub(crate) struct DemoArgs {
-    #[arg(long)]
+    #[arg(long, hide = true)]
     echo: bool,
 
-    #[arg(long = "object")]
+    #[arg(long = "object", hide = true)]
     objects: Vec<PathBuf>,
 
-    #[arg(long)]
+    #[arg(long, hide = true)]
     validate_announcements: bool,
 }
 
@@ -139,13 +158,13 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
             )?;
         }
         Command::Run {
-            state_dir,
+            state,
             config,
             demo,
-        } => serve(&state_dir, &config, demo).await?,
+        } => serve(&state.state_dir, &config, demo).await?,
         Command::Inspect(args) => print(&args.state_dir, &LocalRequest::Inspect, json).await?,
         Command::Request {
-            state_dir,
+            state,
             peer,
             protocol,
             input,
@@ -157,39 +176,49 @@ pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
                 protocol,
                 bytes,
             };
-            let bytes = response_bytes(call(&state_dir, &request).await?)?;
+            let bytes = response_bytes(call(&state.state_dir, &request).await?)?;
             tokio::fs::write(output, bytes).await?;
         }
         Command::Stream {
-            state_dir,
+            state,
             peer,
             protocol,
-        } => stream(&state_dir, &LocalRequest::Open { peer, protocol }).await?,
+        } => stream(&state.state_dir, &LocalRequest::Open { peer, protocol }).await?,
         Command::Publish {
-            state_dir,
+            state,
             topic,
             input,
         } => {
             let bytes = read(&input, MAX_PUBLISH_BYTES).await?;
-            print(&state_dir, &LocalRequest::Publish { topic, bytes }, json).await?;
+            print(
+                &state.state_dir,
+                &LocalRequest::Publish { topic, bytes },
+                json,
+            )
+            .await?;
         }
-        Command::Subscribe { state_dir, topic } => subscribe(&state_dir, topic, json).await?,
+        Command::Subscribe { state, topic } => subscribe(&state.state_dir, topic, json).await?,
         Command::Announce {
-            state_dir,
+            state,
             topic,
             digest,
         } => {
             let bytes = ContentDigest::from_hex(&digest)?.hex().as_bytes().to_vec();
-            print(&state_dir, &LocalRequest::Publish { topic, bytes }, json).await?;
+            print(
+                &state.state_dir,
+                &LocalRequest::Publish { topic, bytes },
+                json,
+            )
+            .await?;
         }
         Command::Fetch {
-            state_dir,
+            state,
             peer,
             digest,
             output,
-        } => fetch(&state_dir, peer, &digest, &output).await?,
-        Command::Revoke { state_dir, peer } => {
-            print(&state_dir, &LocalRequest::Revoke { peer }, json).await?;
+        } => fetch(&state.state_dir, peer, &digest, &output).await?,
+        Command::Revoke { state, peer } => {
+            print(&state.state_dir, &LocalRequest::Revoke { peer }, json).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -214,6 +243,7 @@ async fn serve(state_dir: &Path, config: &Path, args: DemoArgs) -> Result<()> {
         .validate_announcements
         .then(demo::announcement_validator);
     let runtime = Runtime::start(Identity::load(state_dir)?, config, validator)?;
+    let mut shutdown = Shutdown::listen()?;
     let cancellation = CancellationToken::new();
     let server_cancellation = cancellation.clone();
     let directory = state_dir.to_owned();
@@ -223,11 +253,9 @@ async fn serve(state_dir: &Path, config: &Path, args: DemoArgs) -> Result<()> {
         );
     tokio::select! {
         result = &mut server => Ok(result??),
-        signal = shutdown_signal() => {
+        () = shutdown.requested() => {
             cancellation.cancel();
-            let result = server.await?;
-            signal?;
-            Ok(result?)
+            Ok(server.await??)
         }
     }
 }
@@ -250,7 +278,7 @@ async fn fetch(state_dir: &Path, peer: PeerId, digest: &str, output: &Path) -> R
 }
 
 async fn open(directory: &Path, request: &LocalRequest) -> Result<UnixStream> {
-    let stream = capsid_host::with_deadline(
+    let stream = with_deadline(
         CONNECT_TIMEOUT,
         "local peer API connection",
         connect_local(directory, request),
@@ -270,9 +298,10 @@ async fn print(directory: &Path, request: &LocalRequest, json: bool) -> Result<(
 
 async fn subscribe(directory: &Path, topic: String, json: bool) -> Result<()> {
     let mut stream = open(directory, &LocalRequest::Subscribe { topic }).await?;
+    let mut shutdown = Shutdown::listen()?;
     loop {
         tokio::select! {
-            signal = tokio::signal::ctrl_c() => return Ok(signal?),
+            () = shutdown.requested() => return Ok(()),
             value = reply(&mut stream) => output::describe(json, &value?)?,
         }
     }
@@ -305,14 +334,6 @@ fn response_bytes(reply: LocalReply) -> Result<Vec<u8>> {
     }
 }
 
-async fn shutdown_signal() -> io::Result<()> {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
-    }
-}
-
 async fn reply(stream: &mut UnixStream) -> Result<LocalReply> {
     match receive_local(stream).await? {
         LocalReply::Error { message, uncertain } => Err(Error::internal(if uncertain {
@@ -324,7 +345,7 @@ async fn reply(stream: &mut UnixStream) -> Result<LocalReply> {
     }
 }
 
-async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
+pub(crate) async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || read_bounded(std::fs::File::open(path)?, maximum as u64))
         .await?

@@ -1,3 +1,7 @@
+#[cfg(feature = "fault-injection")]
+use std::fs;
+use std::{path::PathBuf, slice};
+
 use capsid_authority::Authority;
 use capsid_controller::Core;
 use capsid_egress::{
@@ -5,22 +9,16 @@ use capsid_egress::{
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::StateLayout;
+#[cfg(feature = "fault-injection")]
+use capsid_model::PendingReason;
 use capsid_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
-use capsid_store::{NewInstance, Placement, WorkerPresence};
+use capsid_store::{NewInstance, Placement, WorkerPresence, testing::Result};
 
 use super::*;
-
-#[cfg(feature = "fault-injection")]
-use capsid_model::PendingReason;
-#[cfg(feature = "fault-injection")]
-use std::fs;
-use std::{path::PathBuf, slice};
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -30,7 +28,7 @@ struct Fixture {
     instance: Instance,
 }
 
-fn now(millis: u64) -> BootTime {
+fn boot_at(millis: u64) -> BootTime {
     BootTime {
         boot_id: "fixture-boot".into(),
         ms: millis,
@@ -108,7 +106,7 @@ impl Fixture {
     fn context(&mut self, millis: u64) -> Result<Context<'_>> {
         let mut context = self.core.context()?;
         context.wall = UnixMillis::from_ms(millis);
-        context.boot = now(millis);
+        context.boot = boot_at(millis);
         Ok(context)
     }
 
@@ -254,7 +252,7 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
         fixture.run()?.state,
         State::Watching {
             attempt: fixture.instance.attempt,
-            started: now(121000)
+            started: boot_at(121000)
         }
     );
     fixture.poll(121099)?;
@@ -330,11 +328,11 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture
         .core
         .store
-        .observe_worker_availability(1, &now(1000), slice::from_ref(&report))?;
+        .observe_worker_availability(1, &boot_at(1000), slice::from_ref(&report))?;
     fixture
         .core
         .store
-        .observe_worker_availability(1, &now(31000), slice::from_ref(&report))?;
+        .observe_worker_availability(1, &boot_at(31000), slice::from_ref(&report))?;
     fixture.poll(31000)?;
     let unknown = fixture.run()?;
     assert_eq!(unknown.attempts, 1);
@@ -344,7 +342,7 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture
         .core
         .store
-        .observe_worker_availability(1, &now(32000), &[report])?;
+        .observe_worker_availability(1, &boot_at(32000), &[report])?;
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
@@ -456,7 +454,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         fixture
             .core
             .store
-            .start_job(&retry, instance.id, plan, &now(1100), &[])?
+            .start_job(&retry, instance.id, plan, &boot_at(1100), &[])?
     );
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);

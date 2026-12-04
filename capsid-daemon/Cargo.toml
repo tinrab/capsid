@@ -13,27 +13,20 @@ categories = ["virtualization"]
 include.workspace = true
 
 [features]
-fault-injection = [
-    "capsid-cluster/fault-injection",
-    "capsid-egress-authority/fault-injection",
-    "capsid-fault/fault-injection",
-    "capsid-job/fault-injection",
-]
+fault-injection = ["capsid-cluster/fault-injection", "capsid-job/fault-injection"]
 
 [dependencies]
-axum.workspace = true
 capsid-api.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-authority.workspace = true
+capsid-bundle.workspace = true
 capsid-client.workspace = true
 capsid-cluster.workspace = true
 capsid-controller.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true
-capsid-egress-authority.workspace = true
 capsid-error.workspace = true
-capsid-fault.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
 capsid-job.workspace = true
@@ -61,7 +54,6 @@ kvm-ioctls.workspace = true
 nix = { workspace = true, features = ["sched", "net"] }
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
@@ -71,14 +63,14 @@ tokio = { workspace = true, features = [
     "io-util",
     "sync",
     "time",
-    "signal",
-    "process",
     "io-std",
 ] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 
 [dev-dependencies]
+axum.workspace = true
 capsid-database.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

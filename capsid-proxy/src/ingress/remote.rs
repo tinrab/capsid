@@ -6,13 +6,14 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
+use capsid_host::StateLayout;
 use capsid_identity::private_read;
 use capsid_membership::p2p;
 use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use capsid_protocol::forwarding;
 use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
 
-use super::credentials::{Configuration, path};
+use super::credentials::Configuration;
 
 // Opens publisher routes to attempts on other workers.
 pub struct Remotes;
@@ -48,7 +49,7 @@ impl Remote {
         node: NodeId,
     ) -> Result<Self> {
         let remote = Self {
-            path: path(root, workload, target.attempt),
+            path: root.publisher(workload).ingress_route(target.attempt),
             workload,
             target: target.clone(),
             node,

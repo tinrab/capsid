@@ -1,7 +1,6 @@
-use capsid_model::api::{RegistryLogin, RegistryLogout};
-
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
+use capsid_model::api::{RegistryLogin, RegistryLogout};
 
 pub(crate) struct Put {
     pub login: RegistryLogin,

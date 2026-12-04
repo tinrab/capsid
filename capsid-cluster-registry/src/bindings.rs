@@ -1,15 +1,12 @@
-use capsid_cluster_protocol::digest;
+use capsid_cluster_protocol::{BindRequest, Binding, node_role};
 use capsid_error::{Error, Result};
 use capsid_identity::{MemberInfo, PeerDigest};
-use capsid_membership::{
-    node_role,
-    peers::{BindRequest, Binding},
-};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
 use capsid_p2p::PeerId;
+use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Registry, authorize, ensure_capacity};
+use crate::{Registry, authorize, ensure_capacity};
 
 const MAX_RECEIPTS_PER_NODE: u32 = 32;
 
@@ -121,7 +118,7 @@ impl Registry {
         }
 
         let encoded = serde_json::to_vec(request)?;
-        let hash = digest(&serde_json::to_vec(&(replace, &encoded))?);
+        let hash = ContentDigest::of(&serde_json::to_vec(&(replace, &encoded))?);
         let tx = self.connection.write()?;
         // Recheck enrollment after taking the write transaction. Revocation can race
         // the cryptographic preflight, but must never race binding acceptance.
@@ -192,9 +189,10 @@ impl Registry {
     pub fn peer_bindings(&self) -> Result<Vec<Binding>> {
         let mut statement = self.connection.prepare(
             "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
-            n.id=p.node ORDER BY p.node LIMIT 4097",
+            n.id=p.node ORDER BY p.node LIMIT ?1",
         )?;
-        let records = statement.query_map([], |row| {
+        // One past the limit tells a full table from an overfull one.
+        let records = statement.query_map([MAX_BINDINGS + 1], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
         })?;
         let mut bindings = Vec::new();
@@ -215,9 +213,9 @@ impl Registry {
 fn retained_receipt(
     tx: &Transaction<'_>,
     request: &BindRequest,
-    hash: &str,
+    hash: &ContentDigest,
 ) -> Result<Option<Binding>> {
-    let retained: Option<(String, String)> = tx
+    let retained: Option<(ContentDigest, String)> = tx
         .query_row(
             "SELECT hash,record FROM peer_binding_receipts WHERE request=?1",
             [request.request_id],
@@ -227,7 +225,7 @@ fn retained_receipt(
     let Some((retained_hash, record)) = retained else {
         return Ok(None);
     };
-    if hash != retained_hash {
+    if *hash != retained_hash {
         return Err(Error::denied(
             "peer binding request identity conflicts with retained receipt",
         ));
@@ -309,14 +307,14 @@ fn check_peer_key(tx: &Transaction<'_>, peer: PeerId, node: NodeId) -> Result<()
         return Err(Error::denied("peer key has been retired"));
     }
 
-    let owner: Option<String> = tx
+    let owner: Option<NodeId> = tx
         .query_row(
             "SELECT node FROM peer_bindings WHERE peer=?1",
             [peer.to_string()],
             |row| row.get(0),
         )
         .optional()?;
-    if owner.is_some_and(|owner| owner != node.to_string()) {
+    if owner.is_some_and(|owner| owner != node) {
         return Err(Error::denied("peer key is already bound to another node"));
     }
     Ok(())

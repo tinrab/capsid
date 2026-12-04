@@ -20,6 +20,7 @@ use clap::Subcommand;
 use crate::{
     cli::{RequestArgs, TargetArgs},
     output,
+    project::{self, ProjectNames},
 };
 
 const FOLLOW_WAIT: Duration = Duration::from_secs(10);
@@ -176,13 +177,24 @@ async fn remove(client: &Client, target: String, request: RequestArgs, json: boo
 
 async fn list(client: &Client, json: bool) -> Result<()> {
     let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
+    let projects = project::column(client).await?;
+    let projects = projects.as_ref();
     output::show(json, &ledgers, |out| {
-        writeln!(out, "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
+        writeln!(
+            out,
+            "{}NAME\tFIRST\tNEXT\tBYTES\tLEDGER",
+            ProjectNames::header(projects)
+        )?;
         for ledger in &ledgers {
             writeln!(
                 out,
-                "{}\t{}\t{}\t{}\t{}",
-                ledger.name, ledger.first, ledger.next, ledger.bytes, ledger.id
+                "{}{}\t{}\t{}\t{}\t{}",
+                ProjectNames::cell(projects, ledger.project),
+                ledger.name,
+                ledger.first,
+                ledger.next,
+                ledger.bytes,
+                ledger.id
             )?;
         }
         Ok(())

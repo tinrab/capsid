@@ -27,6 +27,13 @@ pub const MAX_WORKLOADS: usize = 128;
 
 pub const MAX_REPLICAS: u16 = 16;
 
+// The variables each replica's environment names it with.
+pub const WORKLOAD_ENVIRONMENT: &str = "CAPSID_WORKLOAD";
+
+pub const REPLICA_ENVIRONMENT: &str = "CAPSID_REPLICA";
+
+pub const REPLICA_ORDINAL_ENVIRONMENT: &str = "CAPSID_REPLICA_ORDINAL";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredSelection {
     pub revision: RevisionId,
@@ -510,13 +517,13 @@ impl Replica {
 impl Workload {
     pub fn replica_environment(&self, replica: &Replica) -> BTreeMap<String, String> {
         BTreeMap::from([
-            ("CAPSID_WORKLOAD".to_owned(), self.name.clone()),
+            (WORKLOAD_ENVIRONMENT.to_owned(), self.name.clone()),
             (
-                "CAPSID_REPLICA".to_owned(),
+                REPLICA_ENVIRONMENT.to_owned(),
                 format!("{}-{}", self.name, replica.ordinal),
             ),
             (
-                "CAPSID_REPLICA_ORDINAL".to_owned(),
+                REPLICA_ORDINAL_ENVIRONMENT.to_owned(),
                 replica.ordinal.to_string(),
             ),
         ])

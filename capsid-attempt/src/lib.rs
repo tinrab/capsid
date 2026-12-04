@@ -1,20 +1,21 @@
 pub mod logs;
 pub mod network;
 pub mod private_network;
+#[cfg(test)]
+mod testing;
 
 use capsid_egress::gateway;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
-    RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
+    RuntimeMode, WorkloadId,
+    checkpoint::RestoreSource,
+    time::{BootId, UnixMillis},
 };
-use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig};
+use capsid_protocol::workspace::RequiredMount;
+use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig, guest_network};
 use serde::{Deserialize, Serialize};
 
 use crate::network::NetworkOptions;
-
-// The file in an attempt directory that holds a pool lease's deadline: the
-// pool controller writes it, and the attempt's supervisor reads it.
-pub const DEADLINE_FILE: &str = "pool-lease.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,11 +30,11 @@ pub struct SupervisorConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restricted_context: Option<gateway::Context>,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreSource>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub startup_workspaces: Vec<capsid_protocol::workspace::RequiredMount>,
+    pub startup_workspaces: Vec<RequiredMount>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<private_network::Context>,
@@ -70,10 +71,7 @@ impl SupervisorConfig {
             spec: &self.spec,
             runtime: &self.runtime,
             purpose: &self.purpose,
-            network: capsid_runtime::guest_network(
-                self.spec.egress,
-                self.private_context.is_some(),
-            ),
+            network: guest_network(self.spec.egress, self.private_context.is_some()),
             disk: if self.restore.is_some() {
                 DiskSource::Checkpoint
             } else if self.require_existing_disk {
@@ -133,7 +131,7 @@ impl Snapshot {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StopIntent {
-    pub requested_ms: u64,
+    pub requested_at: UnixMillis,
 
     pub grace_ms: u64,
 }

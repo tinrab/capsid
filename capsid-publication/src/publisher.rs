@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    thread,
+    process, thread,
     time::{Duration, Instant},
 };
 
@@ -17,14 +17,14 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_runtime::{Channel, Purpose};
-use rusqlite::OptionalExtension;
+use capsid_store::OfflineDatabase;
 
-use super::{
-    http::HttpPorts,
+use crate::{
+    http::{HttpPorts, Policy},
+    record::{ConnectionMetrics, Snapshot},
     routing::{Backends, Endpoint, RemoteConnector, Routing, Upstream},
-    state::Config,
+    state::{Config, load_route},
     tcp::TcpPorts,
-    wire::{self, ConnectionMetrics, Snapshot},
 };
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
@@ -59,7 +59,7 @@ pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnecto
         version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(std::process::id())?,
+        process: capsid_host::process_identity(process::id())?,
         generation: 0,
         bound: false,
         targets: Vec::new(),
@@ -82,7 +82,7 @@ pub fn serve_publisher(root: &Path, id: WorkloadId, remotes: &dyn RemoteConnecto
         applied: false,
         remote_routes: false,
     };
-    while !publisher.dir.stop().exists() {
+    while !publisher.dir.stop().try_exists()? {
         publisher.tick()?;
         thread::sleep(PUBLISHER_TICK);
     }
@@ -120,7 +120,12 @@ impl Ports {
             }
             Self::Http(ports) => {
                 ports.check()?;
-                ports.policy(&capsid_host::read_json(policy_path)?);
+                let policy: Policy = capsid_host::read_json(policy_path)?;
+                if policy.version != versions::STATE_RECORD {
+                    return Err(Error::internal("unsupported HTTP policy version"));
+                }
+
+                ports.policy(&policy);
                 let sample = ports.snapshot();
                 Ok((sample.active.clone(), Some(sample)))
             }
@@ -148,9 +153,10 @@ impl Publisher<'_> {
     fn tick(&mut self) -> Result<()> {
         let previous = self.snapshot.clone();
         self.bind();
-        match wire::load_route(&self.dir.route()) {
+        match load_route(&self.dir.route()) {
             Ok(desired) if desired.follows(self.route.as_ref()) => self.follow(desired),
-            _ => self.reject("publisher route is invalid or moved backwards".into()),
+            Ok(_) => self.reject("publisher route moved backwards".into()),
+            Err(error) => self.reject(reason::of(&error)),
         }
 
         self.sample(&previous)?;
@@ -176,7 +182,7 @@ impl Publisher<'_> {
                 self.snapshot.bound = true;
                 self.snapshot.error = None;
             }
-            Err(e) => self.snapshot.error = Some(reason::of(&e)),
+            Err(error) => self.snapshot.error = Some(reason::of(&error)),
         }
     }
 
@@ -203,7 +209,7 @@ impl Publisher<'_> {
 
                 self.applied = true;
             }
-            Err(e) => self.reject(reason::of(&e)),
+            Err(error) => self.reject(reason::of(&error)),
         }
     }
 
@@ -227,7 +233,7 @@ impl Publisher<'_> {
         let instance = owned_launch(&self.root, id, target)?;
         if let Some(node) = instance.worker {
             if instance.publisher != Some(id)
-                || !declares(&instance.spec.published_ports, &self.config.ports)
+                || !PublishedPort::same_bindings(&self.config.ports, &instance.spec.published_ports)
             {
                 return Err(Error::internal(
                     "remote service route differs from its declared bindings",
@@ -247,7 +253,7 @@ impl Publisher<'_> {
             || backend.instance != target.instance
             || backend.attempt != target.attempt
             || !matches!(backend.purpose, Purpose::Application)
-            || !declares(&backend.spec.published_ports, &self.config.ports)
+            || !PublishedPort::same_bindings(&self.config.ports, &backend.spec.published_ports)
         {
             return Err(Error::internal(
                 "service route does not identify an owned application and its declared bindings",
@@ -305,36 +311,9 @@ impl Publisher<'_> {
 // Reads the instance launched for `target` straight from the controller
 // database, so the publisher keeps routing while the controller is down.
 fn owned_launch(root: &Path, id: WorkloadId, target: &PublicationTarget) -> Result<Instance> {
-    let connection = rusqlite::Connection::open_with_flags(
-        root.controller_db(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    connection.busy_timeout(READ_BUSY_TIMEOUT)?;
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT i.record FROM workload_launches l JOIN instances i ON
-        i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND
-        i.id=?3 AND json_extract(i.record,'$.attempt')=?4",
-            rusqlite::params![
-                id.to_string(),
-                target.revision.to_string(),
-                target.instance.to_string(),
-                target.attempt.to_string()
-            ],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(serde_json::from_str(&record.ok_or_else(|| {
+    let database = OfflineDatabase::open(&root.controller_db())?;
+    database.connection().busy_timeout(READ_BUSY_TIMEOUT)?;
+    database.owned_launch(id, target)?.ok_or_else(|| {
         Error::internal("service target revision or attempt does not match its owned launch")
-    })?)?)
-}
-
-// Whether `declared` holds exactly the publisher's bindings.
-fn declares(declared: &[PublishedPort], bindings: &[PublishedPort]) -> bool {
-    declared.len() == bindings.len()
-        && bindings.iter().all(|binding| {
-            declared.iter().any(|port| {
-                port.bind_address == binding.bind_address && port.host_port == binding.host_port
-            })
-        })
+    })
 }

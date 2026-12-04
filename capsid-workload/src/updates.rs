@@ -7,12 +7,13 @@ use capsid_host::StateLayout;
 use capsid_model::{
     Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     logs::{LogStream, RetainedLog},
+    run::State as RunState,
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
 use capsid_placement::reservation::Footprint;
 use capsid_protocol::reason;
 
-use super::{infrastructure, publishers};
+use crate::{publishers, sources};
 
 pub fn remove_launch(
     context: &mut Context<'_>,
@@ -38,7 +39,7 @@ pub fn remove_launch(
     }
 
     if let Some(intent) = context.store.get_run_intent(request)?
-        && matches!(intent.state, capsid_model::run::State::Pending { .. })
+        && matches!(intent.state, RunState::Pending { .. })
     {
         context.store.cancel_run(request)?;
     }
@@ -123,7 +124,7 @@ pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -
     let Err(error) = advance(context, &update) else {
         return Ok(());
     };
-    if infrastructure(&error) {
+    if error.is_infrastructure() {
         return Err(error);
     }
 
@@ -166,7 +167,7 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
 
             let candidate =
                 candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-            if deadline.boot_id != context.boot.boot_id || deadline.reached_by(&context.boot) {
+            if deadline.expired_by(&context.boot) {
                 return Err(Error::timed_out(format!(
                     "candidate startup/readiness deadline expired; {}",
                     candidate.observed
@@ -188,7 +189,7 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
                     | ObservedState::Unknown { .. }
             ) {
                 return Err(Error::conflict(format!(
-                    "candidate failed readiness or startup: {:?}",
+                    "candidate failed readiness or startup: {}",
                     candidate.observed
                 )));
             }
@@ -255,12 +256,7 @@ fn prepare(
             return Ok(());
         }
 
-        let terminated = if old.worker.is_some() {
-            context.store.remote_restart_ready(old)?
-        } else {
-            context.worker.instance_terminated(old)?
-        };
-        if !terminated || context.management.busy(old.id) {
+        if !context.instance_terminated(old)? || context.management.busy(old.id) {
             return Err(Error::busy(
                 "previous execution or management VM still owns exclusive storage",
             ));
@@ -287,11 +283,10 @@ fn prepare(
     }
 
     let environment = update.workload.replica_environment(update.replica);
-    let launched = match super::sources::launch(
+    let launched = match sources::launch(
         context,
         &revision,
         rollout.selection.run_request,
-        true,
         &environment,
     ) {
         Ok(launched) => launched,
@@ -383,7 +378,7 @@ fn traffic_moved(
     }
 
     let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
-        if deadline.boot_id == context.boot.boot_id && !deadline.reached_by(&context.boot));
+        if !deadline.expired_by(&context.boot));
     let connected = publication
         .connections
         .get(&old.attempt)

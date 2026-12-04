@@ -1,3 +1,4 @@
+use capsid_controller::{Context, Request};
 use capsid_egress::{
     access::{Definition, Entry, RemoveRequest},
     grants::{
@@ -5,13 +6,11 @@ use capsid_egress::{
         Response,
     },
 };
+use capsid_error::{Error, Result};
 use capsid_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis, versions,
 };
 use capsid_store::ControllerStore;
-
-use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
 use capsid_worker::Worker;
 
 fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Result<()> {

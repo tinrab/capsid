@@ -96,7 +96,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let record = find_pool(&tx, pool)?;
         if record.state != State::Active
-            || record.failures >= 5
+            || record.failures >= pool::MAX_REPLENISH_FAILURES
             || record
                 .retry_at
                 .as_ref()

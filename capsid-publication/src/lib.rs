@@ -1,20 +1,18 @@
 mod http;
 mod listener;
 mod publisher;
+mod record;
 pub mod routing;
 mod sample;
 mod state;
 mod tcp;
 #[cfg(test)]
 mod testing;
-pub mod wire;
 
 pub use publisher::serve_publisher;
-pub use sample::connection_sample;
-pub use state::{
-    clear_stop, configure, inspect, mirror, open_directory, open_root, read_route, request_stop,
-    running, stopped, withdraw_all, write_http_policy,
-};
+pub use record::{ConnectionMetrics, Snapshot};
+pub use sample::{ConnectionSample, connection_sample};
+pub use state::{PublisherState, create_root, load_route, save_route, withdraw_all};
 pub use tcp::TcpPorts;
 
 #[cfg(test)]

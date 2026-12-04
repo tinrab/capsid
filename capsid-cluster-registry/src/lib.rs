@@ -1,26 +1,30 @@
 mod bindings;
 mod certificates;
 pub mod placement;
+pub mod poll;
 mod recovery;
+pub mod relay;
 mod sessions;
 mod tokens;
-
-pub mod relay;
 
 use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
 pub use bindings::authorize_peer;
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
-use capsid_host::StateLayout;
+use capsid_error::{Error, Result};
+use capsid_host::{StateLayout, present};
 use capsid_identity::{Identity, PeerDigest};
-use capsid_model::{NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
+use capsid_model::{
+    ClusterId, NodeId,
+    access::ApiEndpoint,
+    cluster::{Endpoint, Role},
+    time::UnixMillis,
+};
+use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 pub use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 pub use sessions::check_epoch;
-
-use capsid_cluster_protocol::{digest, present};
-use capsid_error::{Error, Result};
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
@@ -57,11 +61,17 @@ pub fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
     let addresses = statement
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(addresses
+    // The registry writes these addresses itself, so one that does not parse
+    // is a damaged record rather than a peer to skip.
+    addresses
         .iter()
-        .filter_map(|address| address.parse::<SocketAddr>().ok())
-        .filter_map(|address| Endpoint::try_from(address).ok())
-        .collect())
+        .map(|address| {
+            let address: SocketAddr = address
+                .parse()
+                .map_err(|_| Error::internal("registry holds an invalid controller address"))?;
+            Ok(Endpoint::try_from(address)?)
+        })
+        .collect()
 }
 
 pub fn controller_epoch(connection: &Connection) -> Result<u64> {
@@ -73,12 +83,13 @@ pub fn controller_epoch(connection: &Connection) -> Result<u64> {
     Ok(u64::try_from(generation)?)
 }
 
-pub fn accepted_epoch(connection: &Connection) -> Result<NonZeroU64> {
+pub(crate) fn accepted_epoch(connection: &Connection) -> Result<NonZeroU64> {
     NonZeroU64::new(controller_epoch(connection)?)
         .ok_or_else(|| Error::busy("cluster listener has no accepted incarnation"))
 }
 
-fn ensure_capacity(
+// Fails with a quota error when the count `sql` returns has reached `maximum`.
+pub fn ensure_capacity(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -95,26 +106,24 @@ fn ensure_capacity(
 impl Registry {
     pub fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
         let mut connection = ReplicatedConnection::open_registry(authority)?;
-        let existing = |connection: &ReplicatedConnection| -> Result<bool> {
-            Ok(connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM identity WHERE id=1)",
-                [],
-                |r| r.get(0),
-            )?)
-        };
-        if !existing(&connection)? && !connection.leader() {
+        let existing: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM identity WHERE id=1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !existing && !connection.leader() {
             // A joining controller receives the identity from the leader,
             // which needs this controller's listener running first.
             return Ok(());
         }
 
-        if !existing(&connection)? {
+        if !existing {
             let tx = connection.write()?;
             tx.execute(
                 "INSERT INTO identity VALUES(1,?1,?2)",
                 params![
-                    identity.info.id.to_string(),
-                    digest(identity.info.ca_certificate.as_bytes())
+                    identity.info.id,
+                    ContentDigest::of(identity.info.ca_certificate.as_bytes())
                 ],
             )?;
             tx.execute("INSERT OR IGNORE INTO controller_epoch VALUES(1,0)", [])?;
@@ -172,31 +181,49 @@ impl Registry {
     }
 
     pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
+        Self::open_existing(authority, identity)?.ok_or_else(|| {
+            Error::internal("cluster registry is missing; restore accepted enrollment history")
+        })
+    }
+
+    // A joining controller has no registry identity until the leader's log
+    // replicates it, so `None` is not an error for callers that run before.
+    pub fn open_existing(
+        authority: &Authority,
+        identity: impl Into<Arc<Identity>>,
+    ) -> Result<Option<Self>> {
         let identity = identity.into();
         let connection = ReplicatedConnection::open_registry(authority)?;
-        let (cluster, ca): (String, String) = connection
+        let Some((cluster, ca)) = connection
             .query_row("SELECT cluster,ca FROM identity WHERE id=1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+                Ok((r.get::<_, ClusterId>(0)?, r.get::<_, ContentDigest>(1)?))
             })
             .optional()?
-            .ok_or_else(|| {
-                Error::internal("cluster registry is missing; restore accepted enrollment history")
-            })?;
-        if cluster != identity.info.id.to_string()
-            || ca != digest(identity.info.ca_certificate.as_bytes())
+        else {
+            return Ok(None);
+        };
+        if cluster != identity.info.id
+            || ca != ContentDigest::of(identity.info.ca_certificate.as_bytes())
         {
             return Err(Error::internal(
                 "cluster registry and signing identity do not match",
             ));
         }
-        Ok(Self {
+        Ok(Some(Self {
             connection,
             identity,
-        })
+        }))
     }
 
     pub fn load(store: &ControllerStore, root: &Path) -> Result<Self> {
         Self::open(&store.authority(), Identity::load(root)?)
+    }
+
+    // `None` on a host where `capsid cluster init` has not run.
+    pub fn load_if_initialized(store: &ControllerStore, root: &Path) -> Result<Option<Self>> {
+        Identity::load_if_present(root)?
+            .map(|identity| Self::open(&store.authority(), identity))
+            .transpose()
     }
 
     pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {
@@ -222,12 +249,12 @@ impl Registry {
     // their own removal, which keeps the consensus group's membership.
     pub fn forget(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
-        let role: Option<String> = tx
+        let role: Option<Role> = tx
             .query_row("SELECT role FROM nodes WHERE id=?1", [node], |r| r.get(0))
             .optional()?;
-        match role.as_deref() {
+        match role {
             None => return Err(Error::not_found("cluster node is unknown")),
-            Some("worker") => {}
+            Some(Role::Worker) => {}
             Some(_) => {
                 return Err(Error::conflict(
                     "only a worker can be forgotten; remove a controller with its member ID",
@@ -245,7 +272,7 @@ impl Registry {
     pub fn remove_controller(&mut self, member: u64) -> Result<()> {
         let tx = self.connection.write()?;
         let member = i64::try_from(member)?;
-        let node: Option<String> = tx
+        let node: Option<NodeId> = tx
             .query_row(
                 "SELECT node FROM controllers WHERE member=?1",
                 [member],

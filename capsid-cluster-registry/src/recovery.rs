@@ -1,10 +1,15 @@
-use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest, digest};
+use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_error::{Error, Result};
 use capsid_identity::Certificate;
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
+use capsid_protocol::ContentDigest;
 use rusqlite::{OptionalExtension, params};
 
-use super::{Registry, certificates::Receipt, ensure_capacity};
+use crate::{
+    Registry,
+    certificates::{Receipt, insert_certificate},
+    ensure_capacity,
+};
 
 const MAX_CSR_BYTES: usize = 16 * 1024;
 
@@ -29,8 +34,8 @@ impl Registry {
             )
             .optional()?
             .ok_or_else(|| Error::denied("recovery requires an existing nonrevoked node"))?;
-        let csr_hash = digest(&request.csr);
-        let accepted: Option<(NodeId, String, String)> = tx
+        let csr_hash = ContentDigest::of(&request.csr);
+        let accepted: Option<(NodeId, ContentDigest, String)> = tx
             .query_row(
                 "SELECT node,csr_hash,record FROM credential_recoveries WHERE request=?1",
                 [request.request_id],
@@ -77,16 +82,13 @@ impl Registry {
         )?;
         // Preserve sessions and their generation fence, but retire every previous credential.
         tx.execute("DELETE FROM certificates WHERE node=?1", [request.node])?;
-        tx.execute(
-            "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                certificate.member.certificate_sha256,
-                request.node,
-                Receipt::Recover(request.request_id),
-                csr_hash,
-                certificate.member.expires_at,
-                record
-            ],
+        insert_certificate(
+            &tx,
+            &certificate,
+            request.node,
+            &Receipt::Recover(request.request_id),
+            &csr_hash,
+            &record,
         )?;
         tx.commit()?;
         Ok(RecoveryCertificate {

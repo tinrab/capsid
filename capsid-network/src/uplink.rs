@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, fs::File, net::Ipv4Addr};
 use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 
-use super::{
-    Checkpoint,
+use crate::{
+    FaultPoint,
     command::{self, Interface, Namespace, Route},
     lease::LeaseRecord,
     policy,
@@ -20,7 +20,7 @@ pub(crate) fn attach(
     record: &mut LeaseRecord,
     directory: &AttemptDir,
     parent: &File,
-    checkpoint: Checkpoint<'_>,
+    fault_point: FaultPoint<'_>,
 ) -> Result<BTreeSet<Ipv4Addr>> {
     let interface = record.interface();
     let owner = record.owner();
@@ -34,9 +34,9 @@ pub(crate) fn attach(
             "link", "add", GUEST_LINK, "type", "veth", "peer", "name", &interface,
         ],
     )?;
-    checkpoint.reach("network_link_private")?;
+    fault_point.reach("network_link_private")?;
     command::ip(current, &["link", "set", &interface, "alias", &owner])?;
-    checkpoint.reach("network_link_tagged")?;
+    fault_point.reach("network_link_tagged")?;
     command::ip(
         current,
         &[
@@ -47,7 +47,7 @@ pub(crate) fn attach(
             &command::descriptor_path(parent),
         ],
     )?;
-    checkpoint.reach("network_link_created")?;
+    fault_point.reach("network_link_created")?;
     let node_address = format!("{}/30", record.node_ip());
     command::ip(node, &["addr", "add", &node_address, "dev", &interface])?;
     let uplink = route_device(node, record.options.dns_upstream)?;
@@ -65,7 +65,7 @@ pub(crate) fn attach(
     }
     .render();
     command::nft(node, &rules)?;
-    checkpoint.reach("network_node_policy")?;
+    fault_point.reach("network_node_policy")?;
     command::ip(node, &["link", "set", &interface, "up"])?;
     let peer_address = format!("{}/30", record.peer_ip());
     command::ip(current, &["addr", "add", &peer_address, "dev", GUEST_LINK])?;

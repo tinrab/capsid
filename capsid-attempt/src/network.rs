@@ -1,10 +1,8 @@
 use std::net::Ipv4Addr;
 
-use ipnet::Ipv4Net;
-
-use serde::{Deserialize, Serialize};
-
 use capsid_error::{Error, Result};
+use ipnet::Ipv4Net;
+use serde::{Deserialize, Serialize};
 
 pub const BLOCKED: &str = include_str!("../rules/blocked4.nft");
 
@@ -37,9 +35,10 @@ impl NetworkOptions {
                 .iter()
                 .any(|network| network.contains(&self.dns_upstream))
         {
-            return Err(Error::invalid(
-                "egress requires a public IPv4 DNS upstream and at most 256 protected addresses",
-            ));
+            return Err(Error::invalid(format!(
+                "egress requires a public IPv4 DNS upstream and at most \
+                 {MAX_PROTECTED_ADDRESSES} protected addresses"
+            )));
         }
         Ok(())
     }

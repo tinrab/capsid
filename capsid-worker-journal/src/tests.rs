@@ -11,6 +11,7 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
+use capsid_protocol::ContentDigest;
 
 use crate::{
     WorkerJournal,
@@ -36,7 +37,7 @@ fn test_generation_and_controller_fence_survive_reopen() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().worker_db();
     let mut journal = WorkerJournal::open(&path)?;
-    journal.join_cluster(ClusterId::new(), &"a".repeat(64), Role::Worker)?;
+    journal.join_cluster(ClusterId::new(), &ContentDigest::of(b"a"), Role::Worker)?;
     let first = journal.begin_agent()?;
     assert_eq!((first.tag.generation.get(), first.controller_epoch), (1, 0));
     journal.accept_controller_epoch(NonZeroU64::new(4).ok_or("zero")?)?;
@@ -61,7 +62,7 @@ fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().worker_db();
     let cluster = ClusterId::new();
-    let ca = "b".repeat(64);
+    let ca = ContentDigest::of(b"b");
     let mut journal = WorkerJournal::open(&path)?;
     journal.join_cluster(cluster, &ca, Role::Proxy)?;
     let node = journal.node_id()?;

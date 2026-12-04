@@ -1,12 +1,19 @@
-use std::{fs, io::Cursor, os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::Cursor,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    slice,
+    time::{Duration, SystemTime},
+};
 
 use capsid_file::{Root, Snapshot};
+use capsid_host::StateLayout;
 use capsid_model::{Category, bundle::Mount};
 use capsid_protocol::ContentDigest;
 
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::{SWEEP_GRACE, check, remove, store, sweep, testing::Result};
 
 fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
     let selected = source.join(".");
@@ -36,7 +43,7 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
         bundle: id.clone(),
         target: "/app".into(),
     };
-    check(root.path(), std::slice::from_ref(&mount))?;
+    check(root.path(), slice::from_ref(&mount))?;
     remove(root.path(), &id)?;
     // Removing a bundle this node no longer holds is not an error.
     remove(root.path(), &id)?;

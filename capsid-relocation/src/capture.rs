@@ -1,5 +1,9 @@
 use std::{fs, path::Path};
 
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_checkpoint::{CaptureFailure, CaptureIntent, verify_manifest};
+use capsid_controller::Context;
+use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use capsid_model::{
     ObservedState,
@@ -9,77 +13,64 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_worker_journal::WorkerJournal;
 
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest};
-use capsid_controller::Context;
-use capsid_error::{Error, Result};
-
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    let Context {
-        root,
-        store,
-        worker,
-        ..
-    } = context;
-    let root = *root;
-    for mut record in store.list_checkpoints()? {
-        let old_state = record.state.clone();
-        let old_error = record.last_error.clone();
+    for record in context.store.list_checkpoints()? {
+        let mut next = record.clone();
         // The worker that ran the source captures and deletes its checkpoint
         // files and reports through its observations.
         let remote = !matches!(record.state, State::Deleted)
-            && store.find_instance(record.instance)?.worker.is_some();
+            && context
+                .store
+                .find_instance(record.instance)?
+                .worker
+                .is_some();
         match &record.state {
             State::Creating | State::Deleting if remote => {}
-            State::Creating => capture_or_explain(root, &mut record),
+            State::Creating => capture_or_explain(context.root, &mut next),
             State::Captured => {
-                let instance = store.find_instance(record.instance)?;
-                let terminated = if remote {
-                    store.remote_restart_ready(&instance)?
-                } else {
-                    worker.instance_terminated(&instance)?
-                };
+                let instance = context.store.find_instance(record.instance)?;
                 // A restore starts only an instance observed stopped, which
                 // can trail the worker's termination proof by a command.
                 let stopped = matches!(
                     instance.observed,
                     ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                 );
-                if instance.attempt == record.source_attempt && terminated && stopped {
-                    record.state = State::Ready;
+                if instance.attempt == record.source_attempt
+                    && context.instance_terminated(&instance)?
+                    && stopped
+                {
+                    next.state = State::Ready;
                 }
             }
             State::Restoring { attempt, .. } => {
-                let instance = store.find_instance(record.instance)?;
+                let instance = context.store.find_instance(record.instance)?;
                 if instance.attempt != *attempt {
                     return Err(Error::invalid(
                         "checkpoint restore attempt changed outside its lifecycle owner",
                     ));
                 }
                 match &instance.observed {
-                    ObservedState::Running {
-                        application_ready, ..
-                    } if *application_ready || instance.spec.process.readiness.is_none() => {
-                        record.state = State::Ready;
-                        record.last_error = None;
+                    _ if instance.observed_ready() => {
+                        next.state = State::Ready;
+                        next.last_error = None;
                     }
                     ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
-                        record.last_error = Some(reason.clone());
-                        record.state = State::Ready;
+                        next.last_error = Some(reason.clone());
+                        next.state = State::Ready;
                     }
                     ObservedState::Stopped { .. } => {
-                        record.last_error =
+                        next.last_error =
                             Some("restore attempt stopped before application readiness".into());
-                        record.state = State::Ready;
+                        next.state = State::Ready;
                     }
                     _ => {}
                 }
             }
-            State::Deleting => delete(root, &mut record)?,
+            State::Deleting => delete(context.root, &mut next)?,
             State::Ready | State::Failed { .. } | State::Deleted => {}
         }
-        if record.state != old_state || record.last_error != old_error {
-            store.observe_checkpoint(&record)?;
+        if next != record {
+            context.store.observe_checkpoint(&next)?;
         }
     }
     Ok(())
@@ -87,16 +78,15 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 
 // A worker's share of `poll` for the checkpoints of instances it runs.
 pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
-    for mut record in journal.list_checkpoint_work()? {
-        let old_state = record.state.clone();
-        let old_error = record.last_error.clone();
+    for record in journal.list_checkpoint_work()? {
+        let mut next = record.clone();
         match &record.state {
-            State::Creating => capture_or_explain(root, &mut record),
-            State::Deleting => delete(root, &mut record)?,
+            State::Creating => capture_or_explain(root, &mut next),
+            State::Deleting => delete(root, &mut next)?,
             _ => {}
         }
-        if record.state != old_state || record.last_error != old_error {
-            journal.observe_checkpoint_work(&record)?;
+        if next != record {
+            journal.observe_checkpoint_work(&next)?;
         }
     }
     Ok(())
@@ -106,17 +96,17 @@ fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
     if let Err(error) = capture(root, record) {
         // Missing or unreadable observations cannot release ownership.
         // Preserve the accepted operation and expose why it is pending.
-        record.last_error = Some(format!(
+        record.last_error = Some(reason::truncate(&format!(
             "checkpoint capture ownership could not be reconciled: {}",
             error.report()
-        ));
+        )));
     }
 }
 
 fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
-    fs::remove_dir_all(directory(root, record.id)).ignore_not_found()?;
-    if root.join("checkpoints").try_exists()? {
-        capsid_host::sync_directory(root.join("checkpoints"))?;
+    fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
+    if root.checkpoints().try_exists()? {
+        capsid_host::sync_directory(root.checkpoints())?;
     }
 
     record.manifest = None;
@@ -202,7 +192,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
 
 fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
     let manifest: Manifest =
-        capsid_host::read_json(&directory(root, record.id).join("manifest.json"))?;
+        capsid_host::read_json(&root.checkpoint(record.id).join("manifest.json"))?;
     if manifest.id != record.id
         || manifest.instance != record.instance
         || manifest.source_attempt != record.source_attempt

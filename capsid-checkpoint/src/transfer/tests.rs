@@ -1,21 +1,25 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
-    io::{Seek, SeekFrom},
+    io::{Seek, SeekFrom, Write},
+    path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
-    checkpoint::{Compatibility, Manifest},
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
+    checkpoint::{Artifact, Compatibility, Manifest},
+    versions,
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::testing::valid_name;
+use capsid_transfer::{EXTENT_BYTES, FETCHED, MANIFEST, Retention, Step};
 
-use super::*;
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-use crate::EXTENT_BYTES;
+use crate::{
+    testing::Result,
+    transfer::{FILES, discard, fetch, present, read, receive, sweep, upload},
+};
 
 fn spec() -> InstanceSpec {
     InstanceSpec {
@@ -53,11 +57,11 @@ fn artifact(bytes: &[u8]) -> Artifact {
 // Writes a captured checkpoint whose memory file is mostly a hole.
 fn captured(root: &Path) -> Result<Manifest> {
     let id = CheckpointId::new();
-    let folder = directory(root, id);
+    let folder = root.checkpoint(id);
     fs::create_dir_all(&folder)?;
     let mut memory = File::create(folder.join("memory"))?;
     memory.seek(SeekFrom::Start(3 * EXTENT_BYTES as u64))?;
-    std::io::Write::write_all(&mut memory, b"heap")?;
+    memory.write_all(b"heap")?;
     memory.set_len(6 * EXTENT_BYTES as u64)?;
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
@@ -88,7 +92,7 @@ fn captured(root: &Path) -> Result<Manifest> {
 
 fn same_files(left: &Path, right: &Path, id: CheckpointId) -> Result<bool> {
     for name in FILES.into_iter().chain([MANIFEST]) {
-        if fs::read(directory(left, id).join(name))? != fs::read(directory(right, id).join(name))? {
+        if fs::read(left.checkpoint(id).join(name))? != fs::read(right.checkpoint(id).join(name))? {
             return Ok(false);
         }
     }
@@ -123,14 +127,20 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     })
     .await?;
 
-    fetch(other.path(), id, Some(&manifest), true, |part, offset| {
-        let result = read(controller.path(), id, &part, offset);
-        async move { result }
-    })
+    fetch(
+        other.path(),
+        id,
+        Some(&manifest),
+        Retention::Sweep,
+        |part, offset| {
+            let result = read(controller.path(), id, &part, offset);
+            async move { result }
+        },
+    )
     .await?;
     assert!(same_files(controller.path(), other.path(), id)?);
     assert_eq!(sweep(other.path(), &BTreeSet::new())?, 0);
-    assert!(directory(other.path(), id).join(FETCHED).is_file());
+    assert!(other.path().checkpoint(id).join(FETCHED).is_file());
 
     discard(controller.path(), id)?;
     assert!(!present(controller.path(), id));

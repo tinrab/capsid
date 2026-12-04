@@ -1,11 +1,15 @@
 use std::{path::Path, time::Duration};
 
+use capsid_cluster_protocol::Binding;
 use capsid_error::{Error, Result};
 use capsid_identity::PeerDigest;
-use capsid_model::cluster::Role;
+use capsid_model::{NodeId, cluster::Role};
 use capsid_p2p::PeerId;
 
-use crate::{load_membership, peers};
+use crate::{
+    load_membership,
+    peers::{current_binding, local_binding},
+};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -13,7 +17,7 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Authority {
     local_generation: u64,
-    remote: Option<peers::Binding>,
+    remote: Option<Binding>,
 }
 
 pub async fn with_authority<F: Future<Output = Result<()>>>(
@@ -42,11 +46,11 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
 async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority> {
     let member = load_membership(root, role)?;
     capsid_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
-        let local = peers::local_binding(root, &member).await?;
+        let local = local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {
             None
         } else {
-            Some(peers::current_binding(root, &member, remote).await?)
+            Some(current_binding(root, &member, remote).await?)
         };
         Ok(Authority {
             local_generation: local.generation,
@@ -56,19 +60,14 @@ async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority>
     .await?
 }
 
-pub struct Origin(Option<peers::Binding>);
+pub struct Origin(pub(crate) Option<Binding>);
 
 impl Origin {
-    #[cfg(any(test, feature = "testing"))]
-    pub fn from_test_binding(binding: peers::Binding) -> Self {
-        Self(Some(binding))
-    }
-
     pub fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
         self.member(Role::Worker, None, Some(fingerprint))
     }
 
-    pub fn proxy(&self, node: Option<capsid_model::NodeId>) -> Result<()> {
+    pub fn proxy(&self, node: Option<NodeId>) -> Result<()> {
         self.member(Role::Proxy, node, None)
     }
 
@@ -84,7 +83,7 @@ impl Origin {
     fn member(
         &self,
         role: Role,
-        node: Option<capsid_model::NodeId>,
+        node: Option<NodeId>,
         fingerprint: Option<&PeerDigest>,
     ) -> Result<()> {
         if let Some(binding) = &self.0
@@ -102,14 +101,13 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{Category, ClusterId, NodeId, time::UnixMillis, versions};
+    use capsid_model::{Category, ClusterId, time::UnixMillis, versions};
 
     use super::*;
-
-    type TestResult<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+    use crate::testing::Result as TestResult;
 
     fn member(role: Role) -> Origin {
-        Origin(Some(peers::Binding {
+        Origin(Some(Binding {
             version: versions::STATE_RECORD,
             cluster: ClusterId::new(),
             node: NodeId::new(),
