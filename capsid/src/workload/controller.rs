@@ -12,12 +12,9 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, StoreError};
 
 use super::{infrastructure, publishers};
-use crate::{
-    cluster,
-    controller::Context,
-    error::{Error, Result},
-    fault,
-};
+use crate::{cluster, controller::Context};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) fn inspect(
     root: &Path,

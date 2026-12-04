@@ -21,14 +21,10 @@ use capsid_store::reservation::Reservations;
 use capsid_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    controller::Context,
-    disk::{Disk, DiskLease},
-    error::{Error, Result},
-    fault, recovery,
-    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
-    worker::{Worker, admission::reserved_memory_mib},
-};
+use crate::{controller::Context, disk::{Disk, DiskLease}, recovery, worker::{Worker, admission::reserved_memory_mib}};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     context.management.poll(context.worker)

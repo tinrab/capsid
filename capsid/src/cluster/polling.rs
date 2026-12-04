@@ -4,7 +4,7 @@ use capsid_host::ServiceTask;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // One worker-side loop that polls the controller for the current session.
 pub(crate) trait SessionWork<S>: Send + 'static {

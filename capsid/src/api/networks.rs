@@ -10,7 +10,8 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::networks as control};
-use crate::{error::Result, private_network::Route};
+use capsid_error::Result;
+use capsid_attempt::private_network::Route;
 
 pub(crate) async fn create(
     state: ApiState,

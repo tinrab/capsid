@@ -18,10 +18,8 @@ use capsid_protocol::{
 use capsid_vmm::{firecracker, firecracker::VmState};
 
 use super::{capture, directory, open_file, validate, verify_manifest};
-use crate::{
-    error::{Error, Result},
-    supervisor::SupervisorConfig,
-};
+use capsid_error::{Error, Result};
+use capsid_attempt::SupervisorConfig;
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);

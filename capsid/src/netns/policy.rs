@@ -3,9 +3,8 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 use ipnet::Ipv4Net;
 use serde::Deserialize;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
-const BLOCKED: &str = include_str!("../../../network/blocked4.nft");
 const EGRESS: &str = include_str!("../../../network/egress.nft");
 const EGRESS_PROTECTED: &str = include_str!("../../../network/egress-protected.nft");
 const EGRESS_PROXY: &str = include_str!("../../../network/egress-proxy.nft");
@@ -85,23 +84,6 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
         .join(", ")
 }
 
-pub fn blocked_networks() -> Result<Vec<Ipv4Net>> {
-    let invalid = || Error::internal("invalid embedded destination policy");
-    let value = BLOCKED
-        .split_once("= {")
-        .and_then(|(_, rest)| rest.split_once('}'))
-        .map(|(value, _)| value)
-        .ok_or_else(invalid)?;
-    value
-        .split(',')
-        .map(|network| {
-            network
-                .trim()
-                .parse()
-                .map_err(|error| invalid().with_source(error))
-        })
-        .collect()
-}
 
 pub(crate) struct Node<'a> {
     pub table: &'a str,

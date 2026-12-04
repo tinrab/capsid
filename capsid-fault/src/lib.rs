@@ -10,7 +10,7 @@ use capsid_model::{
 };
 use serde::Serialize;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
@@ -22,7 +22,7 @@ const MAX_SELECTION_BYTES: u64 = 32;
 // What a reached fault was acting on, recorded under its kind's name.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Record {
+pub enum Record {
     Attempt(String),
 
     Transfer(String),
@@ -44,7 +44,7 @@ struct Reached {
     host_boot_id: BootId,
 }
 
-pub(crate) trait Subject: Display {
+pub trait Subject: Display {
     fn record(&self) -> Record;
 }
 
@@ -141,7 +141,7 @@ fn inject(
     Ok(())
 }
 
-pub(crate) fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
+pub fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<()> {
     for selector in [name.to_owned(), format!("{name}-{subject}")] {
         if let Some(fault) = Fault::armed(root, &selector)? {
             fault.reach(subject.record())?;
@@ -151,7 +151,7 @@ pub(crate) fn point<S: Subject>(root: &Path, name: &str, subject: S) -> Result<(
     Ok(())
 }
 
-pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> {
+pub fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result<bool> {
     let Some(fault) = Fault::selected(root, name, &request)? else {
         return Ok(false);
     };
@@ -159,7 +159,7 @@ pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> Result
     Ok(true)
 }
 
-pub(crate) fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "worker_admission_failed",
@@ -176,7 +176,7 @@ pub(crate) fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
+pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
     inject(
         root,
         "restart_capacity_busy",
@@ -186,7 +186,7 @@ pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub(crate) fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
+pub fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
     inject(
         root,
         "service_capacity_busy",
@@ -196,7 +196,7 @@ pub(crate) fn service_capacity(root: &Path, request: RequestId) -> Result<()> {
     )
 }
 
-pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
+pub fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
         FAST_RESTART_DELAY_MS
     } else {
@@ -204,7 +204,7 @@ pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
     }
 }
 
-pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> {
+pub async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> {
     if !ENABLED || !hold_reply(root, name, binding).await? {
         return Ok(());
     }
@@ -215,7 +215,7 @@ pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> 
 }
 
 #[cfg(feature = "fault-injection")]
-pub(crate) async fn delay_reply(root: &Path, name: &str, binding: &str) -> Result<()> {
+pub async fn delay_reply(root: &Path, name: &str, binding: &str) -> Result<()> {
     hold_reply(root, name, binding).await.map(drop)
 }
 
@@ -235,7 +235,7 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> Result<bool> {
 }
 
 #[cfg(feature = "fault-injection")]
-pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()> {
+pub async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> Result<()> {
     let root = root.to_owned();
     tokio::task::spawn_blocking(move || {
         let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {

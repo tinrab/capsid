@@ -35,13 +35,10 @@ use super::{
     assets::Assets,
     cache::{Conversion, ConversionKey},
 };
-use crate::{
-    disk::{self, Ext4},
-    error::{Error, Result},
-    fault, image,
-    storage::{ArtifactCache, Writer, WriterKind},
-    supervisor::{self, ProcessState},
-};
+use crate::{disk::{self, Ext4}, image, storage::{ArtifactCache, Writer, WriterKind}, supervisor};
+use capsid_attempt::ProcessState;
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);

@@ -13,11 +13,8 @@ use super::{
     ALPN,
     credentials::{Configuration, path},
 };
-use crate::{
-    cluster::{p2p, transport},
-    error::{Error, Result},
-    publication::routing::{Connecting, RemoteConnector, RemoteUpstream},
-};
+use crate::{cluster::{p2p, transport}, publication::routing::{Connecting, RemoteConnector, RemoteUpstream}};
+use capsid_error::{Error, Result};
 
 // Opens publisher routes to attempts on other workers.
 pub(crate) struct Remotes;

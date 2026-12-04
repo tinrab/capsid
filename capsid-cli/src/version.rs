@@ -1,6 +1,6 @@
 use std::{io::Write, process::ExitCode};
 
-use capsid::error::Result;
+use capsid_error::Result;
 use capsid_model::{api, versions};
 use serde::Serialize;
 

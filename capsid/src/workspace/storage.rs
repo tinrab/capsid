@@ -9,10 +9,8 @@ use capsid_protocol::{
 };
 use capsid_vmm::Channel;
 
-use crate::{
-    error::{Error, Result},
-    supervisor::{ProcessState, Snapshot, SupervisorConfig},
-};
+use capsid_error::{Error, Result};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 

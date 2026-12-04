@@ -17,11 +17,9 @@ use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::{check_backend, directory};
-use crate::{
-    disk::{self, Disk, DiskClaims, Ext4},
-    error::{Error, Result},
-    fault,
-};
+use crate::disk::{self, Disk, DiskClaims, Ext4};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.

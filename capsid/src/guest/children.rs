@@ -13,13 +13,8 @@ use capsid_store::{ChildDefinition, ControllerStore};
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
-use crate::{
-    api::{Purpose, Selection, select},
-    attachment::{Broker, Operation, Target, result},
-    error::{Error, Result},
-    logs::local,
-    workload::{controller::inspect, sources::template_source},
-};
+use crate::{api::{Purpose, Selection, select}, attachment::{Broker, Operation, Target, result}, logs::local, workload::{controller::inspect, sources::template_source}};
+use capsid_error::{Error, Result};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 

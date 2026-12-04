@@ -18,10 +18,8 @@ pub(crate) use channel::{Channel, ExecutionHandle};
 pub(crate) use request::execute;
 pub(crate) use request::{InstanceUse, Job, Reply, Request};
 
-use crate::{
-    error::Result, management, pool, preparation, pruning, pull, template::files, volume,
-    worker::Worker,
-};
+use capsid_error::Result;
+use crate::{management, pool, preparation, pruning, pull, template::files, volume, worker::Worker};
 
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub(crate) struct Core {

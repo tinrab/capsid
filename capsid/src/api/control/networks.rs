@@ -6,12 +6,9 @@ use capsid_model::{
 use capsid_store::Backend;
 use capsid_vmm::Channel;
 
-use crate::{
-    controller::{Context, Request},
-    error::{Error, Result},
-    private_network::{Route, verify_source},
-    supervisor::SupervisorConfig,
-};
+use crate::controller::{Context, Request};
+use capsid_attempt::{private_network::{Route, verify_source}, SupervisorConfig};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Connect {
     pub(crate) request: ConnectRequest,

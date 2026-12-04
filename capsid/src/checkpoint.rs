@@ -9,14 +9,9 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::WorkerJournal;
 
-use crate::{
-    controller::Context,
-    error::{Error, Result},
-    supervisor::{
-        ProcessState, Snapshot, SupervisorConfig,
-        checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest},
-    },
-};
+use crate::{controller::Context, supervisor::checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest}};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_error::{Error, Result};
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     let Context {

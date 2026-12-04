@@ -6,10 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid::{
-    error::{Error, Result},
-    image::PreparedImage,
-};
+use capsid_error::{Error, Result};
+use capsid::image::PreparedImage;
 use capsid_client::Client;
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,

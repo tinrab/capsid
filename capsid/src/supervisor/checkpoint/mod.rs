@@ -21,11 +21,9 @@ pub(crate) use capture::{cancel_capture, capture, guest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{
-    error::{Error, Result},
-    image::PreparedImage,
-    supervisor::SupervisorConfig,
-};
+use capsid_error::{Error, Result};
+use crate::image::PreparedImage;
+use capsid_attempt::SupervisorConfig;
 
 pub(crate) const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 

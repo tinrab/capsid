@@ -17,16 +17,8 @@ use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 
 use super::parse;
-use crate::{
-    attachment::{Access, Claim, Claimed, PREPARE_TTL, Target},
-    cluster::{
-        attachments::{AttachmentPoll, PROTOCOL, direct::Handshake},
-        dispatch::AttachmentCheck,
-        registry::Registry,
-        transport::{Context, HttpError, Route},
-    },
-    error::{Error, Result},
-};
+use crate::{attachment::{Access, Claim, Claimed, PREPARE_TTL, Target}, cluster::{attachments::{AttachmentPoll, PROTOCOL, direct::Handshake}, dispatch::AttachmentCheck, registry::Registry, transport::{Context, HttpError, Route}}};
+use capsid_error::{Error, Result};
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 

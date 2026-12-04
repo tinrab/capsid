@@ -20,14 +20,8 @@ use super::{
     control::{images as control, instances::ReserveUpload},
     sessions::Permit,
 };
-use crate::{
-    error::{Error, Result},
-    image,
-    preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
-    pruning::{PruneOperation, PruneRequest},
-    pull::{PullOperation, PullRequest},
-    storage::{ObjectSpec, Upload, WriterKind},
-};
+use capsid_error::{Error, Result};
+use crate::{image, preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation}, pruning::{PruneOperation, PruneRequest}, pull::{PullOperation, PullRequest}, storage::{ObjectSpec, Upload, WriterKind}};
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 

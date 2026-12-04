@@ -8,7 +8,7 @@ pub(crate) mod updates;
 pub use definition::read_definition;
 pub(crate) use publishers::Publishers;
 
-use crate::error::Error;
+use capsid_error::Error;
 
 // Store infrastructure failures are retried by the next poll instead of failing a replica.
 fn infrastructure(error: &Error) -> bool {

@@ -10,10 +10,8 @@ use capsid_model::{
 use serde::Serialize;
 
 use super::ApiState;
-use crate::{
-    error::{Error, Result},
-    supervisor::snapshot,
-};
+use capsid_error::{Error, Result};
+use crate::supervisor::snapshot;
 
 pub(crate) async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);

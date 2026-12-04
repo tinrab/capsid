@@ -24,10 +24,8 @@ use super::{
     present,
     proxy::relay,
 };
-use crate::{
-    cluster::transport::{self, Route},
-    error::{Error, Result},
-};
+use crate::cluster::transport::{self, Route};
+use capsid_error::{Error, Result};
 
 pub(crate) const CONTROL_PROTOCOL: &str = "capsid-control-v1";
 

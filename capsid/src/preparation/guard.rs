@@ -18,12 +18,10 @@ use super::{
     PreparationId,
     executor::{Config, FormatterState, Snapshot},
 };
-use crate::{
-    error::{Error, Result},
-    internal::{Invocation, Task},
-    recovery,
-    supervisor::ProcessState,
-};
+use capsid_error::{Error, Result};
+use capsid_task::{Invocation, Task};
+use crate::recovery;
+use capsid_attempt::ProcessState;
 
 const PIPELINE_SECONDS: u64 = 300;
 const WATCH_INTERVAL: Duration = Duration::from_millis(20);

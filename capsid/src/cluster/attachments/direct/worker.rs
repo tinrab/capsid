@@ -14,16 +14,8 @@ use capsid_model::{
 use tokio::sync::watch;
 
 use super::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
-use crate::{
-    attachment::{Operation, Ticket},
-    cluster::{
-        self,
-        membership::load_membership,
-        transport::{self, Route},
-    },
-    error::{Error, Result},
-    worker::ManagementHandle,
-};
+use crate::{attachment::{Operation, Ticket}, cluster::{self, membership::load_membership, transport::{self, Route}}, worker::ManagementHandle};
+use capsid_error::{Error, Result};
 
 const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
 

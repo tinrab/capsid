@@ -26,11 +26,8 @@ use super::{
     peers::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL},
     present,
 };
-use crate::{
-    error::{Error, Result},
-    netns::protection,
-    worker::admission,
-};
+use capsid_error::{Error, Result};
+use crate::{netns::protection, worker::admission};
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {
     present(&root.peer_config())

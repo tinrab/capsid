@@ -5,7 +5,7 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::secrets as control};
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) async fn put(
     state: ApiState,

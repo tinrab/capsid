@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::error::find;
+use capsid_error::find;
 
 #[test]
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result

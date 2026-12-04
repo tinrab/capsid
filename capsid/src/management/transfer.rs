@@ -21,7 +21,7 @@ use tokio::{
 };
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const SENDER_STACK_BYTES: usize = 256 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);

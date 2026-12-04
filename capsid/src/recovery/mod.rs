@@ -26,14 +26,8 @@ use capsid_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use crate::{
-    cluster::proxy::routes,
-    disk::{self, Disk, RecoveryInventory},
-    error::{Error, Result},
-    management,
-    preparation::{self, Preparation},
-    publication, volume,
-};
+use crate::{cluster::proxy::routes, disk::{self, Disk, RecoveryInventory}, management, preparation::{self, Preparation}, publication, volume};
+use capsid_error::{Error, Result};
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
 

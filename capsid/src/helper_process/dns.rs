@@ -4,10 +4,8 @@ use capsid_model::AttemptId;
 use capsid_protocol::network;
 use rustix::process::Resource;
 
-use crate::{
-    error::Result,
-    netns::{self, Budget},
-};
+use capsid_error::Result;
+use crate::netns::{self, Budget};
 
 const MIB: u64 = 1024 * 1024;
 

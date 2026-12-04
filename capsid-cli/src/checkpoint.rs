@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_model::{
     Category, IdempotentRequest, Name, NodeId, OperationState, RequestId,

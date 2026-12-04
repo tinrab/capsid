@@ -10,7 +10,7 @@ use capsid_model::{
 use uuid::Uuid;
 
 use super::{ApiState, control::relocations as control};
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

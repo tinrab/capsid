@@ -11,10 +11,8 @@ use hyper::body::Bytes;
 use tokio::io::AsyncWriteExt;
 
 use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
-use crate::{
-    error::{Error, Result},
-    fault,
-};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 

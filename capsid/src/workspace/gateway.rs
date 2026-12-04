@@ -27,7 +27,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::data::Source;
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 

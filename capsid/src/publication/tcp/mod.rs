@@ -11,7 +11,7 @@ use super::{
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
-use crate::error::Result;
+use capsid_error::Result;
 
 // Published TCP ports that relay each connection to one routed attempt.
 pub(crate) struct TcpPorts {

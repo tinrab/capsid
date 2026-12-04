@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_p2p::{
     Config, IDENTITY_VERSION, Identity, LocalReply, LocalRequest, PeerId, Runtime, Tunnel,
     connect_local, receive_local,

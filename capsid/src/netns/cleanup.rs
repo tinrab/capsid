@@ -9,7 +9,7 @@ use super::{
     daemons::{self, Kind},
     lease::LeaseRecord,
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 const LEASE_SET: &str = "lease4";

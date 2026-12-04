@@ -9,14 +9,8 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStatus, ReplicatedConnection, node::Report};
 
-use crate::{
-    cluster::{
-        controllers,
-        registry::{self, Registry},
-    },
-    controller::{Context, Request},
-    error::Result,
-};
+use crate::{cluster::{controllers, registry::{self, Registry}}, controller::{Context, Request}};
+use capsid_error::Result;
 
 pub(crate) struct Controllers;
 

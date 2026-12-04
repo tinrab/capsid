@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_vmm::Channel;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // One ready attempt that published connections may be routed to.
 #[derive(Clone)]

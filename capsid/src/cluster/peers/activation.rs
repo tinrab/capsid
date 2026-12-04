@@ -6,10 +6,8 @@ use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic},
-    error::{Error, Result},
-};
+use crate::cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic};
+use capsid_error::{Error, Result};
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<capsid_p2p::MemoryReservation> {
     let _node = membership::lock(root)?;

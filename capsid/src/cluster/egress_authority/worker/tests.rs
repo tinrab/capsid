@@ -5,10 +5,8 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{
-    error::{self, retained_category},
-    testing::Result,
-};
+use capsid_error::{self as error, retained_category};
+use crate::testing::Result;
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error::find::<PendingReason>(error).copied()

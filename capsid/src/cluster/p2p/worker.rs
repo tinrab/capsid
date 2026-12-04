@@ -14,10 +14,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::Network;
-use crate::{
-    cluster::{self, attachments::direct, peers},
-    error::{Error, Result},
-};
+use crate::cluster::{self, attachments::direct, peers};
+use capsid_error::{Error, Result};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 

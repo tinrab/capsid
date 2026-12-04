@@ -12,7 +12,7 @@ use super::{
     state::{alive, read_snapshot},
     wire,
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,

@@ -1,0 +1,35 @@
+[package]
+name = "capsid-fault"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Fault-injection points for Capsid's acceptance suites, compiled out unless the fault-injection feature is on."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

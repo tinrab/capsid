@@ -13,10 +13,8 @@ use capsid_model::{
 use capsid_store::Leadership;
 
 use super::ApiState;
-use crate::{
-    access::{Authenticate, Caller},
-    error::{Error, Result},
-};
+use crate::access::{Authenticate, Caller};
+use capsid_error::{Error, Result};
 
 // How a request reached the daemon: the owner of the Unix socket is root,
 // while the network listener admits only tokens.

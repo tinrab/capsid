@@ -19,21 +19,11 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, GuestAction, GuestResult, GuestState, reason};
 use capsid_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
-use super::{
-    ProcessState, Snapshot, StopIntent, SupervisorConfig,
-    boot::{Attempt, instance_directory},
-    checkpoint::{self, CaptureFailure, CaptureIntent},
-    snapshot::{self, Failure, Use},
-    startup,
-};
-use crate::{
-    bundle,
-    error::{Error, Result},
-    fault,
-    netns::NetworkLease,
-    pool::controller::DEADLINE_FILE,
-    publication::TcpPorts,
-};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use super::{boot::{Attempt, instance_directory}, checkpoint::{self, CaptureFailure, CaptureIntent}, snapshot::{self, Failure, Use}, startup};
+use crate::{bundle, netns::NetworkLease, pool::controller::DEADLINE_FILE, publication::TcpPorts};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(2);

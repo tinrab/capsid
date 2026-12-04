@@ -15,10 +15,8 @@ pub(crate) use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{
-    error::{Error, Result},
-    workspace,
-};
+use capsid_error::{Error, Result};
+use crate::workspace;
 
 pub(crate) const MAX_STREAMS: usize = 32;
 

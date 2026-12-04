@@ -17,10 +17,8 @@ use capsid_store::MAX_READ_WAIT;
 use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};
-use crate::{
-    error::Result,
-    guest::{GuestCall, GuestReply, attach, decide_waiting},
-};
+use capsid_error::Result;
+use crate::guest::{GuestCall, GuestReply, attach, decide_waiting};
 
 pub(crate) async fn create(
     state: ApiState,

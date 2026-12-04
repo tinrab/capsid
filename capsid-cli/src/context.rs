@@ -9,10 +9,8 @@ use std::{
     sync::Arc,
 };
 
-use capsid::{
-    cluster::Delegator,
-    error::{Error, Result},
-};
+use capsid::cluster::Delegator;
+use capsid_error::{Error, Result};
 use capsid_client::{Client, Credentials, ssh};
 use capsid_protocol::read_bounded;
 use clap::Subcommand;

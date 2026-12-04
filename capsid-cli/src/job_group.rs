@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid::{error::Result, workload::read_definition};
+use capsid_error::Result;
+use capsid::workload::read_definition;
 use capsid_client::Client;
 use capsid_model::{
     IdempotentRequest, RequestId, Validate,

@@ -17,10 +17,8 @@ use capsid_protocol::{ContentDigest, DigestError, image::ImageFailure, read_boun
 use capsid_vmm::{Artifact, ArtifactError, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{self, io_category},
-    storage::{ManifestSpec, ObjectSpec, Writer},
-};
+use capsid_error::{self as error, ImageError, io_category};
+use crate::storage::{ManifestSpec, ObjectSpec, Writer};
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
 
@@ -29,78 +27,6 @@ pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MANIFEST_SCHEMA: u32 = 3;
 
 const CONTAINER_SCHEMA: u32 = 2;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ImageError {
-    #[error("{path}")]
-    Io { path: PathBuf, source: io::Error },
-
-    #[error("prepared image artifact path must equal its content identity")]
-    Uncached,
-
-    #[error("prepared image manifest exceeds 64 KiB")]
-    TooLarge,
-
-    #[error("prepared image manifest content ID does not match")]
-    ManifestDigest,
-
-    #[error("unsupported prepared image manifest, architecture, runtime, or Firecracker version")]
-    Unsupported,
-
-    #[error("unsupported container manifest or architecture")]
-    UnsupportedContainer,
-
-    #[error("prepared image has an empty application executable")]
-    EmptyExecutable,
-
-    #[error("the prepared image is for the {0} runtime")]
-    Runtime(Runtime),
-
-    #[error("invalid prepared image manifest")]
-    Json(#[from] serde_json::Error),
-
-    #[error("invalid prepared image digest")]
-    Digest(#[from] DigestError),
-
-    #[error("invalid prepared image process")]
-    Protocol(#[from] capsid_protocol::Error),
-
-    #[error("invalid prepared image process")]
-    Model(#[from] capsid_model::Error),
-
-    #[error(transparent)]
-    Artifact(#[from] ArtifactError),
-
-    #[error(transparent)]
-    Archive(#[from] capsid_image::Error),
-
-    #[error(transparent)]
-    Failure(#[from] ImageFailure),
-}
-
-impl ImageError {
-    pub(crate) fn category(&self) -> Category {
-        match self {
-            Self::Io { source, .. } | Self::Artifact(ArtifactError::Io { source, .. }) => {
-                io_category(source)
-            }
-            Self::Model(error) => error.category(),
-            Self::Archive(error) => Category::from_failure(error.category()),
-            Self::Failure(failure) => Category::from_failure(failure.category),
-            _ => Category::InvalidInput,
-        }
-    }
-
-    // The wrapped error of a transparent variant, so error chains reach it.
-    pub(crate) fn inner(&self) -> &(dyn StdError + 'static) {
-        match self {
-            Self::Artifact(error) => error,
-            Self::Archive(error) => error,
-            Self::Failure(failure) => failure,
-            error => error,
-        }
-    }
-}
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
     move |source| ImageError::Io {

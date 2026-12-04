@@ -11,6 +11,10 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-attempt.workspace = true
+capsid-task.workspace = true
+capsid-fault.workspace = true
+capsid-error.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

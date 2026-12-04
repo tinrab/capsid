@@ -13,14 +13,9 @@ use capsid_vmm::Channel;
 use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
-use crate::{
-    attachment::{self, Access, Broker, Operation, Target},
-    cluster,
-    controller::Context,
-    error::{Error, Result},
-    fault,
-    workspace::storage,
-};
+use crate::{attachment::{self, Access, Broker, Operation, Target}, cluster, controller::Context, workspace::storage};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const MAX_PENDING: usize = 4;
 

@@ -10,11 +10,8 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 
-use crate::{
-    controller::{Context, Request},
-    error::{Error, Result},
-    worker::Worker,
-};
+use crate::{controller::{Context, Request}, worker::Worker};
+use capsid_error::{Error, Result};
 
 fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Result<()> {
     let node = worker.inspect_node()?.id;

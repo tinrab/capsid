@@ -11,7 +11,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::testing::reporting, error, testing::Result};
+use crate::{cluster::testing::reporting, testing::Result};
+use capsid_error as error;
 
 fn target() -> Target {
     Target {

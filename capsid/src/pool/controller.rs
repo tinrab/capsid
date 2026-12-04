@@ -9,13 +9,10 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 
-use crate::{
-    controller::Context,
-    error::{Error, Result},
-    fault,
-    supervisor::{ProcessState, Snapshot, SupervisorConfig},
-    workload::updates,
-};
+use crate::{controller::Context, workload::updates};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
 

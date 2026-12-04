@@ -23,11 +23,9 @@ use super::{
     tcp::TcpPorts,
     wire::{self, ConnectionMetrics, Snapshot},
 };
-use crate::{
-    error::{Error, Result},
-    fault,
-    supervisor::SupervisorConfig,
-};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
+use capsid_attempt::SupervisorConfig;
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 

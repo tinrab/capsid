@@ -36,14 +36,10 @@ pub use inspection::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    internal::{Invocation, Task},
-    pull,
-    storage::Roots,
-    supervisor::{self, ProcessState},
-    worker::admission::{self, HostMemory},
-};
+use capsid_error::{Error, Result};
+use capsid_task::{Invocation, Task};
+use crate::{pull, storage::Roots, supervisor, worker::admission::{self, HostMemory}};
+use capsid_attempt::ProcessState;
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -756,7 +752,7 @@ impl Controller {
                 .arg(format!("--property=MemoryMax={BUILDER_MEMORY_MIB}M"))
                 .arg(format!("--property=CPUQuota={}%", BUILDER_VCPUS * 100))
                 .arg(format!("--unit={}", systemd::unit_name(job.attempt)))
-                .args(supervisor::unit_environment())
+                .args(capsid_host::systemd::unit_environment())
                 .arg(&self.drivers.executable);
             command
         } else {

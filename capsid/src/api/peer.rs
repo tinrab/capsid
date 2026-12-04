@@ -5,7 +5,7 @@ use capsid_host::net::hop;
 use capsid_model::{NodeId, api::PEER_DATA_PROTOCOL};
 
 use super::{ApiState, switching_protocols};
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) async fn data(
     state: ApiState,

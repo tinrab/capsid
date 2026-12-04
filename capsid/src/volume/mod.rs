@@ -8,7 +8,7 @@ use capsid_model::VolumeId;
 pub(crate) use controller::Controller;
 pub(crate) use provision::run as run_provisioner;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const EXT4_MAGIC: u64 = 0xef53;
 const XFS_MAGIC: u64 = 0x5846_5342;

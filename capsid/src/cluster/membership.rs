@@ -21,10 +21,8 @@ use super::{
     p2p::{self, Network, PeerTraffic},
     present, transport,
 };
-use crate::{
-    cluster::transport::Route,
-    error::{Error, Result},
-};
+use crate::cluster::transport::Route;
+use capsid_error::{Error, Result};
 
 pub(crate) const RENEW_BEFORE: Duration = Duration::from_secs(3600);
 

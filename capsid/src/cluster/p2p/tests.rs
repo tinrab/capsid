@@ -10,14 +10,8 @@ use capsid_store::{
 };
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
-use crate::{
-    cluster::{
-        self, Service,
-        transport::{Route, Traffic},
-    },
-    error::{self, Error},
-    testing::{Result, free_address},
-};
+use crate::{cluster::{self, Service, transport::{Route, Traffic}}, testing::{Result, free_address}};
+use capsid_error::{self as error, Error};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)

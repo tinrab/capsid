@@ -4,11 +4,8 @@ use capsid_model::{
 };
 use capsid_store::controller::activity::Filter;
 
-use crate::{
-    access::Caller,
-    controller::{Context, Request},
-    error::Result,
-};
+use crate::{access::Caller, controller::{Context, Request}};
+use capsid_error::Result;
 
 pub(crate) struct Record {
     pub(crate) entry: Entry,
@@ -105,7 +102,7 @@ mod tests {
         })
     }
 
-    fn list(core: &mut Core, caller: Caller) -> crate::error::Result<usize> {
+    fn list(core: &mut Core, caller: Caller) -> capsid_error::Result<usize> {
         let query = Query::default();
         Ok(execute(List { caller, query }, core.context()?)?.len())
     }

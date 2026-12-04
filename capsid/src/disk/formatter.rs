@@ -8,15 +8,13 @@ use capsid_host::IgnoreNotFound;
 use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity, versions};
 
 use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
-use crate::{
-    error::{Error, Result},
-    supervisor,
-};
+use capsid_error::{Error, Result};
+use crate::supervisor;
 
 pub(crate) fn preparation_group(
     root: &Path,
     instance: InstanceId,
-    snapshot: &supervisor::Snapshot,
+    snapshot: &capsid_attempt::Snapshot,
 ) -> Result<Option<GroupRecord>> {
     let owner = Owner {
         attempt: snapshot.attempt,
@@ -40,7 +38,7 @@ pub(crate) fn preparation_group(
 pub(crate) fn recover_formatter(
     root: &Path,
     instance: InstanceId,
-    snapshot: &supervisor::Snapshot,
+    snapshot: &capsid_attempt::Snapshot,
 ) -> Result<()> {
     if snapshot.host_boot_id != capsid_host::boot_id()?
         || capsid_host::process_is_live(&snapshot.supervisor)?
@@ -59,7 +57,7 @@ pub(crate) fn recover_formatter(
 pub(crate) fn preparation_terminated(
     root: &Path,
     instance: InstanceId,
-    snapshot: &supervisor::Snapshot,
+    snapshot: &capsid_attempt::Snapshot,
 ) -> Result<bool> {
     if snapshot.host_boot_id != capsid_host::boot_id()? {
         return Ok(true);
@@ -72,7 +70,7 @@ pub(crate) fn preparation_terminated(
     if let Some(group) = preparation_group(root, instance, snapshot)? {
         return group.available(root);
     }
-    Ok(snapshot.disk_claims == supervisor::DiskClaimState::Unclaimed)
+    Ok(snapshot.disk_claims == capsid_attempt::DiskClaimState::Unclaimed)
 }
 
 fn authorize_formatter(

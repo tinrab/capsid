@@ -6,7 +6,7 @@ use std::{
 use capsid_model::{NodeId, access::Principal};
 use capsid_p2p::PeerId;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // Longer than a delegation's grant, so a client that received one in time can
 // still open its stream.

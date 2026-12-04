@@ -10,19 +10,11 @@ use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::versions;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    NetworkOptions,
-    command::{self, Element, Namespace, Ruleset},
-    daemons,
-    lease::LeaseRecord,
-    policy,
-    slots::SLOTS,
-};
-use crate::{
-    cluster,
-    error::{Error, Result},
-    supervisor::{ProcessState, Snapshot as Status},
-};
+use capsid_attempt::network::NetworkOptions;
+use super::{command::{self, Element, Namespace, Ruleset}, daemons, lease::LeaseRecord, policy, slots::SLOTS};
+use crate::cluster;
+use capsid_attempt::{ProcessState, Snapshot as Status};
+use capsid_error::{Error, Result};
 
 const MAX_ADDRESSES: usize = 1024;
 const MAX_TABLE_ELEMENTS: usize = 4096;

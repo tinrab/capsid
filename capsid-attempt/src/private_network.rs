@@ -11,7 +11,7 @@ use capsid_model::{
 use capsid_vmm::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,17 +38,17 @@ pub enum GatewayKind {
     WorkerRelay,
 }
 
-pub(crate) fn verify_source(
+pub fn verify_source(
     root: &Path,
     instance: &Instance,
     request: &capsid_model::private_network::ConnectRequest,
 ) -> Result<()> {
     use capsid_model::{DesiredState, ObservedState, StartupStage};
 
-    use crate::supervisor::{self, ProcessState, SupervisorConfig};
+    use crate::{ProcessState, Snapshot, SupervisorConfig};
     let directory = root.attempt(request.attempt);
     let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
-    let status: supervisor::Snapshot = capsid_host::read_json(&directory.status())?;
+    let status: Snapshot = capsid_host::read_json(&directory.status())?;
     let vmm_live = match &status.runtime {
         ProcessState::Running { process } => capsid_host::process_is_live(process)?,
         _ => false,
@@ -96,7 +96,8 @@ pub struct Route {
 mod tests {
     use capsid_model::NetworkId;
 
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_combined_port_limit_is_checked_before_image_acquisition() -> Result {

@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const MAX_OUTPUT: u64 = 512 * 1024;
 const MAX_ERROR_OUTPUT: u64 = 4096;

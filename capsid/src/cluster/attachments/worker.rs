@@ -28,22 +28,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{AttachmentPoll, Failure, direct, direct::Handshake};
-use crate::{
-    attachment::{self, Claim, Operation, Ticket},
-    cluster::{
-        membership::load_membership,
-        polling::{SessionPoller, SessionWork},
-        transport::{self, Route},
-    },
-    error::{Error, Result},
-    management::transfer,
-    supervisor::{Snapshot, SupervisorConfig},
-    worker::ManagementHandle,
-    workspace::{
-        data::{self, NODE_LIMIT},
-        storage,
-    },
-};
+use crate::{attachment::{self, Claim, Operation, Ticket}, cluster::{membership::load_membership, polling::{SessionPoller, SessionWork}, transport::{self, Route}}, management::transfer, worker::ManagementHandle, workspace::{data::{self, NODE_LIMIT}, storage}};
+use capsid_attempt::{Snapshot, SupervisorConfig};
+use capsid_error::{Error, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 

@@ -6,7 +6,7 @@ use std::{
 
 use capsid_model::{TransferId, access::Principal};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // Longer than an upload's cache lease, so a transfer keeps its owner for as
 // long as its objects can be used.

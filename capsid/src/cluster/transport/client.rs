@@ -17,11 +17,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
-use crate::{
-    attachment::Claim,
-    cluster::attachments::PROTOCOL,
-    error::{self, Error, Result},
-};
+use crate::{attachment::Claim, cluster::attachments::PROTOCOL};
+use capsid_error::{self as error, Error, Result};
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 

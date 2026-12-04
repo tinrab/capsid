@@ -7,7 +7,7 @@ use capsid_model::ProjectId;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::ApiState;
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // A project without a session quota gets half of the daemon's streaming
 // slots, so one project cannot hold every one.

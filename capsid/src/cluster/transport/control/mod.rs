@@ -12,10 +12,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
-use crate::{
-    cluster::{peers::Binding, registry::Registry},
-    error::{Error, Result},
-};
+use crate::cluster::{peers::Binding, registry::Registry};
+use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 

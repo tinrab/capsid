@@ -21,11 +21,8 @@ use super::{
     admission::{host_memory, reserved_memory_mib},
     *,
 };
-use crate::{
-    cluster, image, recovery,
-    supervisor::{self, ProcessState, Snapshot},
-    testing::Result,
-};
+use crate::{cluster, image, recovery, supervisor, testing::Result};
+use capsid_attempt::{ProcessState, Snapshot};
 
 struct TestProcess(Child);
 
@@ -84,7 +81,7 @@ fn uncreated_attempt(
             start_ticks: 0,
         },
         runtime: ProcessState::NotStarted,
-        disk_claims: supervisor::DiskClaimState::Unclaimed,
+        disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,
             reason: None,

@@ -79,20 +79,20 @@ fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparati
     let root = tempfile::tempdir()?;
     let owner = departed_owner()?;
     let instance = InstanceId::new();
-    let mut snapshot = supervisor::Snapshot {
+    let mut snapshot = capsid_attempt::Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: owner.attempt,
         host_boot_id: owner.host_boot_id,
         supervisor: owner.supervisor,
-        runtime: supervisor::ProcessState::NotStarted,
-        disk_claims: supervisor::DiskClaimState::Claimed,
+        runtime: capsid_attempt::ProcessState::NotStarted,
+        disk_claims: capsid_attempt::DiskClaimState::Claimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Preparation,
             reason: None,
         },
     };
     assert!(!preparation_terminated(root.path(), instance, &snapshot)?);
-    snapshot.disk_claims = supervisor::DiskClaimState::Unclaimed;
+    snapshot.disk_claims = capsid_attempt::DiskClaimState::Unclaimed;
     assert!(preparation_terminated(root.path(), instance, &snapshot)?);
     Ok(())
 }

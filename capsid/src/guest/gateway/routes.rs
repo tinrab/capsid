@@ -31,10 +31,8 @@ use super::{
     ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, LEASE_HEADER,
     MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
-use crate::{
-    error::{Error, Result},
-    guest::{Broker, Child, ChildCommand, ChildLogs},
-};
+use capsid_error::{Error, Result};
+use crate::guest::{Broker, Child, ChildCommand, ChildLogs};
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 

@@ -6,10 +6,8 @@ use std::{
     time::Duration,
 };
 
-use capsid::{
-    api::Health,
-    error::{Error, Result},
-};
+use capsid::api::Health;
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_model::api::{self, route};
 use clap::Args;

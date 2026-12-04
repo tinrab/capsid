@@ -17,10 +17,9 @@ use capsid_model::{
 pub(crate) use formatter::{preparation_terminated, recover_formatter, run as run_formatter};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    fault, recovery,
-};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
+use crate::recovery;
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);

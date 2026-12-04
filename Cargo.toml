@@ -4,10 +4,13 @@ resolver = "3"
 members = [
     "capsid",
     "capsid-agent",
+    "capsid-attempt",
     "capsid-builder",
     "capsid-cli",
     "capsid-client",
     "capsid-egress",
+    "capsid-error",
+    "capsid-fault",
     "capsid-files",
     "capsid-guest",
     "capsid-host",
@@ -21,6 +24,7 @@ members = [
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
+    "capsid-task",
     "capsid-vmm",
     "capsid-workspace",
     "xtask",
@@ -29,10 +33,13 @@ members = [
 default-members = [
     "capsid",
     "capsid-agent",
+    "capsid-attempt",
     "capsid-builder",
     "capsid-cli",
     "capsid-client",
     "capsid-egress",
+    "capsid-error",
+    "capsid-fault",
     "capsid-files",
     "capsid-guest",
     "capsid-host",
@@ -46,6 +53,7 @@ default-members = [
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
+    "capsid-task",
     "capsid-vmm",
     "capsid-workspace",
 ]
@@ -58,6 +66,10 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-attempt = { path = "capsid-attempt" }
+capsid-task = { path = "capsid-task" }
+capsid-fault = { path = "capsid-fault" }
+capsid-error = { path = "capsid-error" }
 capsid = { path = "capsid" }
 capsid-client = { path = "capsid-client" }
 capsid-egress = { path = "capsid-egress" }

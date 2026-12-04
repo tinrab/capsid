@@ -16,15 +16,10 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 
 use super::Worker;
-use crate::{
-    disk::{self, Disk, DiskLease},
-    error::{Error, Result, find, retained_category},
-    fault, netns,
-    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig, checkpoint::restore},
-    template::transfer,
-    transfer::checkpoint as checkpoints,
-    worker::IntentStore,
-};
+use crate::{disk::{self, Disk, DiskLease}, netns, supervisor::checkpoint::restore, template::transfer, transfer::checkpoint as checkpoints, worker::IntentStore};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_fault as fault;
+use capsid_error::{Error, Result, find, retained_category};
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 

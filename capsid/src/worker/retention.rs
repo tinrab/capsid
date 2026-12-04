@@ -9,12 +9,10 @@ use capsid_protocol::ErrorReport;
 use capsid_store::{ControllerStore, WorkerJournal};
 
 use super::Worker;
-use crate::{
-    disk,
-    error::{Error, Result},
-    fault,
-    supervisor::{ProcessState, Snapshot},
-};
+use crate::disk;
+use capsid_attempt::{ProcessState, Snapshot};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
@@ -205,7 +203,7 @@ mod tests {
             host_boot_id: worker.boot.clone(),
             supervisor: capsid_host::process_identity(std::process::id())?,
             runtime: ProcessState::NotStarted,
-            disk_claims: supervisor::DiskClaimState::Unclaimed,
+            disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
         };
         capsid_host::atomic_json(&path.status(), &snapshot)?;

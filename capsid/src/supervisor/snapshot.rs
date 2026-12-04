@@ -20,11 +20,9 @@ use capsid_vmm::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    SupervisorConfig,
-    checkpoint::{compatibility, guest, open_file},
-};
-use crate::error::{Error, Result};
+use capsid_attempt::SupervisorConfig;
+use super::checkpoint::{compatibility, guest, open_file};
+use capsid_error::{Error, Result};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
 const FORMAT: u32 = 1;

@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 pub(crate) use sessions::check_epoch;
 
 use super::{digest, present};
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Registry {
     pub(crate) connection: ReplicatedConnection,

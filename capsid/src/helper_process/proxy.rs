@@ -19,10 +19,9 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
 
 use super::LocalAuthority;
-use crate::{
-    error::{Error, Result},
-    netns::{self, NetworkOptions, PROXY_STOP, protection},
-};
+use capsid_error::{Error, Result};
+use crate::netns::{self, PROXY_STOP, protection};
+use capsid_attempt::network::NetworkOptions;
 
 const MAX_DESCRIPTORS: u64 = 512;
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -142,7 +141,7 @@ fn resolver(
     let root: PathBuf = root.to_owned();
     Ok(Resolver::create(
         SocketAddrV4::new(options.dns_upstream, DNS_PORT),
-        netns::blocked_networks()?,
+        capsid_attempt::network::blocked_networks()?,
         protected,
     )?
     .with_live_protection(LiveProtection::new(move || Ok(protection::read(&root)?)))?)

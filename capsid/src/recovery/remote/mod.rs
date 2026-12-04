@@ -8,7 +8,7 @@ use capsid_store::OfflineDatabase;
 use serde::Serialize;
 
 use super::Blocker;
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 #[derive(Debug, Serialize)]
 pub struct RemoteInstance {

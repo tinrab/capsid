@@ -4,10 +4,8 @@ mod follow;
 
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid::{
-    error::{Error, Result},
-    workload::read_definition,
-};
+use capsid_error::{Error, Result};
+use capsid::workload::read_definition;
 use capsid_client::Client;
 use capsid_model::{
     IdempotentRequest, JobRunId, NodeId, RevisionId,

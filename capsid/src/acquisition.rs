@@ -9,12 +9,8 @@ use capsid_model::{
 use capsid_protocol::image::FailureCategory;
 use capsid_store::{ControllerStore, PullJournal};
 
-use crate::{
-    error::{Error, Result},
-    preparation::{self, Availability, Preparation, PreparedRecord},
-    pull::{self, PullOperation, PullRequest},
-    storage::Roots,
-};
+use capsid_error::{Error, Result};
+use crate::{preparation::{self, Availability, Preparation, PreparedRecord}, pull::{self, PullOperation, PullRequest}, storage::Roots};
 
 // Where a run or a workload revision stands in getting its prepared image.
 pub(crate) enum Progress<T> {

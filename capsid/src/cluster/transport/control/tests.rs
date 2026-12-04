@@ -14,17 +14,8 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
-use crate::{
-    cluster::{
-        self,
-        peers::BindRequest,
-        registry::Registry,
-        testing::{authority, enrollment},
-        transport::{Context, Operations},
-    },
-    error::Error,
-    testing::Result,
-};
+use crate::{cluster::{self, peers::BindRequest, registry::Registry, testing::{authority, enrollment}, transport::{Context, Operations}}, testing::Result};
+use capsid_error::Error;
 
 fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     let root = tempfile::tempdir()?;

@@ -12,11 +12,9 @@ use capsid_protocol::ContentDigest;
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
 use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
-use crate::{
-    error::{Error, Result},
-    fault,
-    storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
-};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
+use crate::storage::{ArtifactCache, ObjectSpec, Writer, WriterKind};
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {

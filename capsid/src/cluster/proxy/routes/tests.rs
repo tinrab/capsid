@@ -4,12 +4,8 @@ use capsid_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versio
 use capsid_store::node::NodeAddress;
 
 use super::*;
-use crate::{
-    cluster::{self, dispatch::Worker, testing::Cluster},
-    error,
-    publication::wire::save_route,
-    testing::{Result, free_address},
-};
+use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, publication::wire::save_route, testing::{Result, free_address}};
+use capsid_error as error;
 
 struct Fixture {
     cluster: Cluster,

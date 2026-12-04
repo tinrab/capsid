@@ -8,12 +8,9 @@ use capsid_model::{
 use capsid_protocol::{GuestAction, GuestResult};
 use capsid_vmm::{Channel, RuntimeConfig, label};
 
-use crate::{
-    disk::{Disk, DiskLease, Holder},
-    error::{Error, Result},
-    supervisor::SupervisorConfig,
-    transfer::volume as transfer,
-};
+use crate::{disk::{Disk, DiskLease, Holder}, transfer::volume as transfer};
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 
 // Copies a volume's data for a backup. A volume nothing runs with is copied
 // under its lease lock, which keeps an instance from starting with it; one

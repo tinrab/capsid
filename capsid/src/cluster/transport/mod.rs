@@ -25,11 +25,8 @@ pub use service::Service;
 use tokio::sync::Semaphore;
 
 use super::{p2p, peers};
-use crate::{
-    attachment::Broker,
-    controller::ExecutionHandle,
-    error::{Error, Result},
-};
+use crate::{attachment::Broker, controller::ExecutionHandle};
+use capsid_error::{Error, Result};
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 

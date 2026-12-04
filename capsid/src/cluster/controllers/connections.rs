@@ -23,10 +23,8 @@ use serde::Serialize;
 use tokio_rustls::TlsConnector;
 
 use super::{BODY_LIMIT, controller_address, peer_info};
-use crate::{
-    cluster::transport::{self, HttpError, Route, Traffic},
-    error::{Error, Result},
-};
+use crate::cluster::transport::{self, HttpError, Route, Traffic};
+use capsid_error::{Error, Result};
 
 type Sender = SendRequest<Full<Bytes>>;
 

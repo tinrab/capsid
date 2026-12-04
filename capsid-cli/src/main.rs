@@ -36,7 +36,8 @@ mod workspace;
 
 use std::process::ExitCode;
 
-use capsid::{error::Result, internal};
+use capsid_error::Result;
+use capsid::internal;
 use capsid_client::Client;
 use capsid_protocol::ErrorReport;
 use clap::Parser;

@@ -12,13 +12,8 @@ use capsid_store::{
     ControllerStore, node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB,
 };
 
-use crate::{
-    cluster,
-    controller::{Context, Request},
-    disk::{Disk, DiskLease},
-    error::{Error, Result},
-    relocation, volume,
-};
+use crate::{cluster, controller::{Context, Request}, disk::{Disk, DiskLease}, relocation, volume};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Create {
     pub(crate) request: CreateRequest,

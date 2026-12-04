@@ -17,7 +17,7 @@ use super::{
     http,
     wire::{self, Snapshot},
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

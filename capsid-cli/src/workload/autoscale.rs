@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_model::{
     api::route,

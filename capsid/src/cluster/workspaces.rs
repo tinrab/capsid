@@ -14,13 +14,8 @@ use super::{
     membership::load_membership,
     transport::{self, Route},
 };
-use crate::{
-    error::{Error, Result},
-    workspace::{
-        data::{self, Source},
-        gateway::Connector,
-    },
-};
+use capsid_error::{Error, Result};
+use crate::workspace::{data::{self, Source}, gateway::Connector};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

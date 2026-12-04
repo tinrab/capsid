@@ -29,18 +29,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, HttpError, Operations, control, routes::handle};
-use crate::{
-    attachment::Broker,
-    cluster::{
-        controllers::{self, artifacts},
-        p2p::{self, Network, PeerTraffic},
-        peers,
-        registry::Registry,
-    },
-    controller::ExecutionHandle,
-    error::{self, Error, Result},
-    netns::protection,
-};
+use crate::{attachment::Broker, cluster::{controllers::{self, artifacts}, p2p::{self, Network, PeerTraffic}, peers, registry::Registry}, controller::ExecutionHandle, netns::protection};
+use capsid_error::{self as error, Error, Result};
 
 const MAX_CLIENTS: usize = 32;
 

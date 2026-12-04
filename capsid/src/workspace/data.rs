@@ -18,11 +18,8 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::{
-    attachment::{Broker, Operation, Target},
-    cluster,
-    error::{Error, Result},
-};
+use crate::{attachment::{Broker, Operation, Target}, cluster};
+use capsid_error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 

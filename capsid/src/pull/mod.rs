@@ -19,11 +19,8 @@ pub(crate) use controller::{Controller, poll};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{
-    error::{Error, Result},
-    preparation,
-    storage::{ObjectSpec, Roots},
-};
+use capsid_error::{Error, Result};
+use crate::{preparation, storage::{ObjectSpec, Roots}};
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
 const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;

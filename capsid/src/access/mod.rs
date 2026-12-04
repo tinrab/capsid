@@ -8,10 +8,8 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
-use crate::{
-    controller::{Context, Request},
-    error::{Error, Result},
-};
+use crate::controller::{Context, Request};
+use capsid_error::{Error, Result};
 
 // Who sent a request and the project it acts in; `project` is `None` when a
 // cluster admin selected every project.

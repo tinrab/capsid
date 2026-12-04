@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, WorkerJournal};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub trait IntentStore {
     fn accepted_command(&self, _instance: &Instance) -> Result<NonZeroU64> {

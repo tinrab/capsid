@@ -33,16 +33,9 @@ use super::{
     transport::{self, Route},
     workspaces,
 };
-use crate::{
-    daemon::Host,
-    error::{Error, Result},
-    guest,
-    netns::{NetworkOptions, protection},
-    private_network::GatewayKind,
-    recovery,
-    worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig},
-    workspace,
-};
+use crate::{daemon::Host, guest, netns::protection, recovery, worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig}, workspace};
+use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_error::{Error, Result};
 
 const STATUS: &str = "agent-status.json";
 

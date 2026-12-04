@@ -12,13 +12,8 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::{ControllerStore, NewInstance, node::Capability};
 
-use crate::{
-    cluster::{placement_candidates, restore_candidates},
-    controller::Context,
-    error::{Error, Result},
-    transfer::volume as volumes,
-    volume::backup as volume_backup,
-};
+use crate::{cluster::{placement_candidates, restore_candidates}, controller::Context, transfer::volume as volumes, volume::backup as volume_backup};
+use capsid_error::{Error, Result};
 
 // Starts the moves that drains ask for and advances every move by a step.
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

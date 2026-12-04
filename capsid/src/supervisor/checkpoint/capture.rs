@@ -24,11 +24,9 @@ use capsid_vmm::{
 use super::{
     CaptureIntent, TIMEOUT, compatibility, directory, inspect_artifact, open_file, quota, validate,
 };
-use crate::{
-    error::{Error, Result},
-    image::PreparedImage,
-    supervisor::SupervisorConfig,
-};
+use capsid_error::{Error, Result};
+use crate::image::PreparedImage;
+use capsid_attempt::SupervisorConfig;
 
 const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;

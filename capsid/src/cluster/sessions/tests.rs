@@ -9,11 +9,8 @@ use capsid_model::{
 use capsid_store::node::Ingress;
 
 use super::*;
-use crate::{
-    cluster::{peers, testing::Cluster},
-    error::Error,
-    testing::Result,
-};
+use crate::{cluster::{peers, testing::Cluster}, testing::Result};
+use capsid_error::Error;
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {

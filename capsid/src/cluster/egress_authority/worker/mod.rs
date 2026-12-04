@@ -29,9 +29,9 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::{Action, AuthorityRequest, Termination};
-use crate::error::retained_category;
+use capsid_error::retained_category;
 #[cfg(feature = "fault-injection")]
-use crate::fault;
+use capsid_fault as fault;
 use capsid_egress::{
     gateway,
     grants::{Handle, Scope},
@@ -42,13 +42,8 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use crate::{
-    cluster::{
-        membership::load_membership,
-        transport::{self, Route},
-    },
-    error::{Error, Result},
-};
+use crate::cluster::{membership::load_membership, transport::{self, Route}};
+use capsid_error::{Error, Result};
 
 const SOCKET: &str = "egress.sock";
 

@@ -7,7 +7,7 @@ use capsid_model::{Validate, pool::Spec};
 
 pub(crate) use pending::Pending;
 
-use crate::error::Result;
+use capsid_error::Result;
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 

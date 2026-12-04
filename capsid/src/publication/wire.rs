@@ -8,7 +8,7 @@ use capsid_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) fn load_route(path: &Path) -> Result<Route> {
     let route: Route = capsid_host::read_json(path)?;

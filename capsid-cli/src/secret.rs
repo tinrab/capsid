@@ -4,10 +4,8 @@ use std::{
     process::ExitCode,
 };
 
-use capsid::{
-    api::Health,
-    error::{Error, Result},
-};
+use capsid::api::Health;
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_host::secret::{HostKey, Value};
 use capsid_model::{

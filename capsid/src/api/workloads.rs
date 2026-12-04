@@ -14,7 +14,7 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::workloads as control};
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) async fn deploy(
     state: ApiState,

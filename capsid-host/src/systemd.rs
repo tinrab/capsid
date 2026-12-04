@@ -1,7 +1,9 @@
 use std::{
+    env,
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{self, Command},
 };
 
 use capsid_model::AttemptId;
@@ -42,6 +44,28 @@ impl Unit {
         }
         unit
     }
+}
+
+// The arguments that put a transient unit in this process's network
+// namespace and pass on the environment helpers need.
+pub fn unit_environment() -> Vec<OsString> {
+    let mut arguments = vec![OsString::from(format!(
+        "--property=NetworkNamespacePath=/proc/{}/ns/net",
+        process::id()
+    ))];
+    for (name, value) in env::vars_os() {
+        let forwarded = name.to_str().is_some_and(|name| {
+            matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR") || name.starts_with("CAPSID_")
+        });
+        if forwarded {
+            let mut argument = OsString::from("--setenv=");
+            argument.push(&name);
+            argument.push("=");
+            argument.push(&value);
+            arguments.push(argument);
+        }
+    }
+    arguments
 }
 
 pub fn unit_name(attempt: AttemptId) -> String {

@@ -12,16 +12,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{
-    cluster::{
-        self, Enrollment, peers,
-        sessions::Heartbeat,
-        testing::{Cluster, reporting},
-        transport::Route,
-    },
-    error::Error,
-    testing::{Result, free_address},
-};
+use crate::{cluster::{self, Enrollment, peers, sessions::Heartbeat, testing::{Cluster, reporting}, transport::Route}, testing::{Result, free_address}};
+use capsid_error::Error;
 
 struct Fixture {
     cluster: Cluster,

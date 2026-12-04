@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::{Client, Credentials, Server};
 use capsid_model::{
     ProjectId,

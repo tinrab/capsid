@@ -8,7 +8,7 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting};
-use crate::error::Error;
+use capsid_error::Error;
 
 pub(crate) fn observe(
     store: &mut ControllerStore,

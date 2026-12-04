@@ -80,7 +80,7 @@ pub(crate) fn drivers() -> Drivers {
     }
 }
 
-pub(crate) fn worker(state: &Path) -> crate::error::Result<Worker> {
+pub(crate) fn worker(state: &Path) -> capsid_error::Result<Worker> {
     Worker::open(WorkerConfig::new(
         state.to_owned(),
         RuntimeMode::DiagnosticUnjailed,
@@ -89,7 +89,7 @@ pub(crate) fn worker(state: &Path) -> crate::error::Result<Worker> {
 }
 
 // A controller core over a fresh state directory, as the control actor owns it.
-pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
+pub(crate) fn core(state: &Path) -> capsid_error::Result<Core> {
     let worker = worker(state)?;
     let images = preparation::Controller::open(
         state,
@@ -122,7 +122,7 @@ pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
 
 // Drops the core's controller store before opening it again: a store opened
 // while another handle is alive shares that live group instead of replaying.
-pub(crate) fn reopen_store(core: &mut Core) -> crate::error::Result<()> {
+pub(crate) fn reopen_store(core: &mut Core) -> capsid_error::Result<()> {
     drop(mem::replace(
         &mut core.store,
         ControllerStore::open(&Authority::ephemeral()?)?,

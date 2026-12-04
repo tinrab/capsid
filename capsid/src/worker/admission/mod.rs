@@ -12,10 +12,8 @@ use std::{
 use capsid_model::InstanceSpec;
 use capsid_store::reservation::{Footprint, Reservations};
 
-use crate::{
-    error::{Error, Result},
-    netns,
-};
+use capsid_error::{Error, Result};
+use crate::netns;
 
 // What the worker holds back from new admissions besides the instances it already runs.
 pub(crate) struct Admission {

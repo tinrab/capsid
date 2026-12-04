@@ -13,10 +13,8 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use super::{ApiState, control::bundles as control};
-use crate::{
-    bundle,
-    error::{Error, Result},
-};
+use crate::bundle;
+use capsid_error::{Error, Result};
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 

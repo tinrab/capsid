@@ -2,7 +2,7 @@ use std::path::Path;
 
 use capsid_model::{Validate, workload::Spec};
 
-use crate::error::Result;
+use capsid_error::Result;
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 

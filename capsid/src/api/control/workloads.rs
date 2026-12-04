@@ -12,12 +12,8 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, Resource, StoreError};
 
-use crate::{
-    controller::{Context, Request},
-    error::Result,
-    netns,
-    workload::{controller, sources},
-};
+use crate::{controller::{Context, Request}, netns, workload::{controller, sources}};
+use capsid_error::Result;
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(

@@ -16,7 +16,7 @@ use capsid_model::{
 use capsid_store::node::Ingress;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);
 

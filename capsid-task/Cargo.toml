@@ -1,0 +1,17 @@
+[package]
+name = "capsid-task"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The command line of Capsid's internal helper tasks: how a process re-executes itself as a supervisor, a preparer, or a network helper."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-model = { workspace = true, features = ["sql"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

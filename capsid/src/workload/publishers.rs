@@ -14,13 +14,9 @@ use capsid_model::{
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 
-use crate::{
-    cluster::{self, proxy::routes},
-    controller::Context,
-    error::Result,
-    internal::{Invocation, Task},
-    publication,
-};
+use crate::{cluster::{self, proxy::routes}, controller::Context, publication};
+use capsid_task::{Invocation, Task};
+use capsid_error::Result;
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 

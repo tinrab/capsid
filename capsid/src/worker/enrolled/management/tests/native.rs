@@ -25,13 +25,9 @@ use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
     image, management, protocol,
 };
-use crate::{
-    error::{self, Error},
-    image::PreparedImage,
-    supervisor::{ProcessState, Snapshot, SupervisorConfig},
-    testing::Result,
-    worker::{Enrolled, WorkerConfig},
-};
+use capsid_error::{self as error, Error};
+use crate::{image::PreparedImage, testing::Result, worker::{Enrolled, WorkerConfig}};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 struct Owned {
     root: PathBuf,

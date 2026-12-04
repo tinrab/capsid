@@ -8,7 +8,7 @@ use capsid_host::StateLayout;
 use capsid_identity::{Identity, private_read};
 
 use super::{connectivity::Connectivity, membership::Membership, present};
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();

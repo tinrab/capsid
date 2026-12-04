@@ -20,17 +20,11 @@ use capsid_model::{
 use capsid_vmm::{Channel, Purpose};
 
 use super::Worker;
-use crate::{
-    bundle,
-    error::{Error, Result},
-    fault, image,
-    internal::{Invocation, Task},
-    netns,
-    private_network::{self, GatewayKind},
-    supervisor::{self, SupervisorConfig},
-    volume,
-    worker::IntentStore,
-};
+use crate::{bundle, image, netns, supervisor, volume, worker::IntentStore};
+use capsid_attempt::{private_network::{self, GatewayKind}, SupervisorConfig};
+use capsid_task::{Invocation, Task};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -323,7 +317,7 @@ impl Worker {
                     "--property=CPUQuota={}%",
                     u32::from(spec.resources.vcpus) * 100
                 ))
-                .args(supervisor::unit_environment())
+                .args(capsid_host::systemd::unit_environment())
                 .arg(&self.drivers.executable);
         } else {
             command = Command::new(&self.drivers.executable);

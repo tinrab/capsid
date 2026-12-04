@@ -29,11 +29,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
-use crate::{
-    cluster::guest_calls,
-    error::{Error, Result},
-    workspace::storage,
-};
+use crate::{cluster::guest_calls, workspace::storage};
+use capsid_error::{Error, Result};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 

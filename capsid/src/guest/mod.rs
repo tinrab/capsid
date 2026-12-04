@@ -20,10 +20,8 @@ use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::{
-    attachment,
-    error::{Error, Result},
-};
+use crate::attachment;
+use capsid_error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

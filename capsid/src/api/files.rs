@@ -11,10 +11,8 @@ use super::{
     ApiState,
     control::instances::{DisposeManagement, InspectManagement},
 };
-use crate::{
-    error::{Error, Result},
-    management,
-};
+use capsid_error::{Error, Result};
+use crate::management;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);

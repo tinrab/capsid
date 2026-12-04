@@ -15,15 +15,10 @@ use capsid_store::{ControllerStore, PruneJournal};
 use capsid_vmm::docker;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    acquisition, bundle,
-    controller::Context,
-    error::{Error, Result},
-    fault, image,
-    preparation::{self, PreparedRecord},
-    storage::{ArtifactCache, CacheLock, Roots},
-    supervisor::{SupervisorConfig, snapshot},
-};
+use crate::{acquisition, bundle, controller::Context, image, preparation::{self, PreparedRecord}, storage::{ArtifactCache, CacheLock, Roots}, supervisor::snapshot};
+use capsid_attempt::SupervisorConfig;
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     context.pruner.poll(context.images)?;

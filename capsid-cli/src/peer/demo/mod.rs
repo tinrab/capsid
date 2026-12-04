@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use capsid::error::Error as CapsidError;
+use capsid_error::Error as CapsidError;
 use capsid_p2p::{Error, GossipMessage, Incoming, LocalServer, Result, Runtime, Validator};
 use capsid_protocol::ContentDigest;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
@@ -35,7 +35,7 @@ enum ObjectStatus {
 pub(crate) struct Objects(BTreeMap<ContentDigest, Vec<u8>>);
 
 impl Objects {
-    pub(crate) async fn load(paths: &[PathBuf], frame_bytes: usize) -> capsid::error::Result<Self> {
+    pub(crate) async fn load(paths: &[PathBuf], frame_bytes: usize) -> capsid_error::Result<Self> {
         if paths.len() > MAX_OBJECTS {
             return Err(CapsidError::invalid("object store limit exceeded"));
         }
@@ -86,7 +86,7 @@ fn object_reply(status: ObjectStatus, bytes: &[u8]) -> Vec<u8> {
     response
 }
 
-pub(crate) fn object_payload(response: &[u8]) -> capsid::error::Result<&[u8]> {
+pub(crate) fn object_payload(response: &[u8]) -> capsid_error::Result<&[u8]> {
     let invalid = CapsidError::invalid;
     let Some((status, payload)) = response
         .strip_prefix(OBJECT_RESPONSE)

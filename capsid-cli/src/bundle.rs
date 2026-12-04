@@ -1,6 +1,6 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid::error::Result;
+use capsid_error::Result;
 use capsid_client::Client;
 use capsid_model::{api::route, bundle::Bundle};
 use capsid_protocol::ContentDigest;

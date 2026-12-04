@@ -11,19 +11,8 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
-use crate::{
-    cluster::{
-        ingress::{self, Remote},
-        membership::{self, Renewer},
-        p2p::{Network, PeerTraffic},
-        transport::{self, Route},
-    },
-    error::{Error, Result},
-    publication::{
-        TcpPorts,
-        routing::{Backends, Endpoint, Routing, Upstream},
-    },
-};
+use crate::{cluster::{ingress::{self, Remote}, membership::{self, Renewer}, p2p::{Network, PeerTraffic}, transport::{self, Route}}, publication::{TcpPorts, routing::{Backends, Endpoint, Routing, Upstream}}};
+use capsid_error::{Error, Result};
 
 const STATUS: &str = "proxy-status.json";
 

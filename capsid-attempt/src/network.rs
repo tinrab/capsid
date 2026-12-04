@@ -1,9 +1,12 @@
 use std::net::Ipv4Addr;
 
+use ipnet::Ipv4Net;
+
 use serde::{Deserialize, Serialize};
 
-use super::policy;
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
+
+const BLOCKED: &str = include_str!("../../network/blocked4.nft");
 
 const MAX_PROTECTED_ADDRESSES: usize = 256;
 
@@ -30,7 +33,7 @@ impl NetworkOptions {
     pub fn validate(&self) -> Result<()> {
         if self.protected_addresses.len() > MAX_PROTECTED_ADDRESSES
             || self.protected_addresses.contains(&self.dns_upstream)
-            || policy::blocked_networks()?
+            || blocked_networks()?
                 .iter()
                 .any(|network| network.contains(&self.dns_upstream))
         {
@@ -40,4 +43,22 @@ impl NetworkOptions {
         }
         Ok(())
     }
+}
+
+pub fn blocked_networks() -> Result<Vec<Ipv4Net>> {
+    let invalid = || Error::internal("invalid embedded destination policy");
+    let value = BLOCKED
+        .split_once("= {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(value, _)| value)
+        .ok_or_else(invalid)?;
+    value
+        .split(',')
+        .map(|network| {
+            network
+                .trim()
+                .parse()
+                .map_err(|error| invalid().with_source(error))
+        })
+        .collect()
 }

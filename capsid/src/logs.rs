@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use capsid_protocol::GuestResult;
 
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) fn local(
     root: &Path,

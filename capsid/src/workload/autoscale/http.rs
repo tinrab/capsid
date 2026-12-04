@@ -9,7 +9,8 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Blocked, waiting};
-use crate::{error::Error, publication};
+use capsid_error::Error;
+use crate::publication;
 
 pub(crate) fn observe(
     root: &Path,

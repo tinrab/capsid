@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "guest" => {
             let request: Guest = serde_json::from_slice(&input)?;
-            let config: capsid::supervisor::SupervisorConfig =
+            let config: capsid_attempt::SupervisorConfig =
                 capsid_host::read_json(&root.attempt(request.attempt).supervisor())?;
             if config.attempt != request.attempt {
                 return Err("guest attempt mismatch".into());

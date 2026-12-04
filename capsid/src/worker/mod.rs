@@ -36,15 +36,9 @@ pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
 pub(crate) use retention::admit_metadata;
 
-use crate::{
-    cluster,
-    error::{Error, Result, retained_category},
-    guest,
-    netns::{self, Budget, NetworkOptions, protection},
-    private_network::GatewayKind,
-    supervisor::checkpoint,
-    workspace,
-};
+use crate::{cluster, guest, netns::{self, Budget, protection}, supervisor::checkpoint, workspace};
+use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_error::{Error, Result, retained_category};
 
 // Keeps only the Docker features this host's engine can run.
 fn probe_docker(probes: &Path, docker: &mut DockerDriver) {

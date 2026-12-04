@@ -18,15 +18,8 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
-use crate::{
-    attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket},
-    cluster::{
-        self,
-        proxy::relay::Plan,
-        transport::{self, REQUEST_TIMEOUT},
-    },
-    error::{Error, Result},
-};
+use crate::{attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket}, cluster::{self, proxy::relay::Plan, transport::{self, REQUEST_TIMEOUT}}};
+use capsid_error::{Error, Result};
 
 pub(crate) const ALPN: &[u8] = b"capsid-attachment-v3";
 const GRANT_TTL: Duration = Duration::from_secs(60);

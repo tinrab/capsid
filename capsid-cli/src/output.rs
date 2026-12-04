@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid::error::Error;
+use capsid_error::Error;
 use capsid_model::RequestId;
 use serde::Serialize;
 use serde_json::{Map, Value};

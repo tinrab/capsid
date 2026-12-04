@@ -2,7 +2,6 @@ mod cleanup;
 mod command;
 mod daemons;
 mod lease;
-mod options;
 mod policy;
 mod preflight;
 pub(crate) mod protection;
@@ -16,12 +15,11 @@ pub use cleanup::cleanup;
 pub(crate) use daemons::{limit_resources, owned_lease};
 pub(crate) use lease::PROXY_STOP;
 pub use lease::{NetworkLease, NetworkPlan, Uplink};
-pub use options::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 pub(crate) use policy::Budget;
-pub use policy::blocked_networks;
 pub use preflight::{preflight, preflight_private};
 
-use crate::{error::Result, fault};
+use capsid_error::Result;
+use capsid_fault as fault;
 
 // A fault-injection point on the way through network setup or teardown.
 #[derive(Clone, Copy)]

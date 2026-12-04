@@ -31,11 +31,9 @@ use super::{
     registry::Registry,
     transport,
 };
-use crate::{
-    cluster::transport::Route,
-    error::{Error, Result},
-    private_network,
-};
+use crate::cluster::transport::Route;
+use capsid_attempt::private_network;
+use capsid_error::{Error, Result};
 
 pub(crate) const ALPN: &[u8] = b"capsid-private-service-v1";
 const PLAN_MS: u64 = 5_000;

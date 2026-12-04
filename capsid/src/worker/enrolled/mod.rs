@@ -27,12 +27,8 @@ use capsid_store::{
 pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
-use crate::{
-    checkpoint,
-    cluster::{egress_authority, secret_environment},
-    error::{Error, Result},
-    volume::{self, Controller as Volumes},
-};
+use crate::{checkpoint, cluster::{egress_authority, secret_environment}, volume::{self, Controller as Volumes}};
+use capsid_error::{Error, Result};
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 

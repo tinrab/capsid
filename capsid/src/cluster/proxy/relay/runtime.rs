@@ -38,17 +38,8 @@ use tokio::{
 };
 
 use super::{RelayPoll, Snapshot};
-use crate::{
-    cluster::{
-        attachments, ingress,
-        membership::{self, Renewer},
-        p2p::{self, Network, PeerTraffic},
-        peers::DATA_PROTOCOL,
-        private_services,
-        transport::{self, Route},
-    },
-    error::{Error, Result},
-};
+use crate::cluster::{attachments, ingress, membership::{self, Renewer}, p2p::{self, Network, PeerTraffic}, peers::DATA_PROTOCOL, private_services, transport::{self, Route}};
+use capsid_error::{Error, Result};
 
 const STATUS: &str = "relay-status.json";
 

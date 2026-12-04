@@ -18,7 +18,7 @@ use super::{
     registry::Registry,
     sessions::{Connect, Heartbeat},
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const LOOPBACK: &str = "127.0.0.1:19000";
 

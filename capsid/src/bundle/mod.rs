@@ -22,7 +22,7 @@ use capsid_protocol::{
 use capsid_store::ControllerStore;
 use capsid_vmm::Channel;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 // A pushed bundle is unreferenced until the run that names it is created.
 pub(crate) const SWEEP_GRACE: Duration = Duration::from_secs(600);

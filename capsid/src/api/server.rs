@@ -32,12 +32,8 @@ use super::{
     egress, groups, images, instances, ledgers, network, networks, pools, projects,
     registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
 };
-use crate::{
-    cluster::Service,
-    controller::Channel,
-    error::{Error, Result},
-    storage::ArtifactCache,
-};
+use crate::{cluster::Service, controller::Channel, storage::ArtifactCache};
+use capsid_error::{Error, Result};
 
 const MAX_EGRESS_CALLS: usize = 16;
 

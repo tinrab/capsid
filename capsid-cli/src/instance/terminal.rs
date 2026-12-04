@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_protocol::{
     ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},

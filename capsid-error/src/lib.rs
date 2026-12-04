@@ -1,27 +1,100 @@
-use std::{borrow::Cow, error::Error as StdError, io};
+use std::{borrow::Cow, error::Error as StdError, io, path::PathBuf};
 
 use capsid_host::Categorized;
-use capsid_model::{Category, PendingReason, api::ErrorBody};
+use capsid_model::{Category, PendingReason, Runtime, api::ErrorBody};
 use capsid_protocol::{
-    ErrorReport,
+    DigestError, ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
 use capsid_store::StoreError;
+use capsid_vmm::ArtifactError;
 use serde::{Serialize, Serializer};
 
-use crate::image::ImageError;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ImageError {
+    #[error("{path}")]
+    Io { path: PathBuf, source: io::Error },
+
+    #[error("prepared image artifact path must equal its content identity")]
+    Uncached,
+
+    #[error("prepared image manifest exceeds 64 KiB")]
+    TooLarge,
+
+    #[error("prepared image manifest content ID does not match")]
+    ManifestDigest,
+
+    #[error("unsupported prepared image manifest, architecture, runtime, or Firecracker version")]
+    Unsupported,
+
+    #[error("unsupported container manifest or architecture")]
+    UnsupportedContainer,
+
+    #[error("prepared image has an empty application executable")]
+    EmptyExecutable,
+
+    #[error("the prepared image is for the {0} runtime")]
+    Runtime(Runtime),
+
+    #[error("invalid prepared image manifest")]
+    Json(#[from] serde_json::Error),
+
+    #[error("invalid prepared image digest")]
+    Digest(#[from] DigestError),
+
+    #[error("invalid prepared image process")]
+    Protocol(#[from] capsid_protocol::Error),
+
+    #[error("invalid prepared image process")]
+    Model(#[from] capsid_model::Error),
+
+    #[error(transparent)]
+    Artifact(#[from] ArtifactError),
+
+    #[error(transparent)]
+    Archive(#[from] capsid_image::Error),
+
+    #[error(transparent)]
+    Failure(#[from] ImageFailure),
+}
+
+impl ImageError {
+    pub fn category(&self) -> Category {
+        match self {
+            Self::Io { source, .. } | Self::Artifact(ArtifactError::Io { source, .. }) => {
+                io_category(source)
+            }
+            Self::Model(error) => error.category(),
+            Self::Archive(error) => Category::from_failure(error.category()),
+            Self::Failure(failure) => Category::from_failure(failure.category),
+            _ => Category::InvalidInput,
+        }
+    }
+
+    // The wrapped error of a transparent variant, so error chains reach it.
+    pub fn inner(&self) -> &(dyn StdError + 'static) {
+        match self {
+            Self::Artifact(error) => error,
+            Self::Archive(error) => error,
+            Self::Failure(failure) => failure,
+            error => error,
+        }
+    }
+}
+
+
 const MAX_CHAIN_DEPTH: usize = 16;
 
-pub(crate) const MISDIRECTED_REQUEST: u16 = 421;
+pub const MISDIRECTED_REQUEST: u16 = 421;
 
 pub fn io_category(error: &io::Error) -> Category {
     retained_category(error).unwrap_or_else(|| Category::from_io_kind(error.kind()))
 }
 
-pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
+pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
     chain(error).find_map(|error| {
         if let Some(store) = error.downcast_ref::<StoreError>() {
             return Some(store.category());
@@ -117,13 +190,13 @@ fn files_category(error: &capsid_files::Error) -> Category {
     }
 }
 
-pub(crate) fn find<'a, T: StdError + 'static>(
+pub fn find<'a, T: StdError + 'static>(
     error: &'a (dyn StdError + 'static),
 ) -> Option<&'a T> {
     chain(error).find_map(|error| error.downcast_ref::<T>())
 }
 
-pub(crate) fn leader<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&'a str>> {
+pub fn leader<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&'a str>> {
     chain(error).find_map(|error| {
         if let Some(Error::NotLeader { leader }) = error.downcast_ref::<Error>() {
             return Some(leader.as_deref());
@@ -337,7 +410,7 @@ impl Error {
         Self::new(Category::Internal, message)
     }
 
-    pub(crate) fn not_leader(leader: Option<String>) -> Self {
+    pub fn not_leader(leader: Option<String>) -> Self {
         Self::NotLeader { leader }
     }
 
@@ -421,7 +494,7 @@ impl Error {
         }
     }
 
-    pub(crate) fn failure(&self, fallback: FailureCategory) -> ImageFailure {
+    pub fn failure(&self, fallback: FailureCategory) -> ImageFailure {
         if let Some(failure) = find::<ImageFailure>(self) {
             return failure.clone();
         }
@@ -544,7 +617,8 @@ impl Serialize for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn StdError>> = std::result::Result<T, E>;
 
     #[test]
     fn test_a_wrapped_store_rejection_keeps_its_category() {

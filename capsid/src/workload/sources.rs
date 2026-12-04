@@ -10,18 +10,9 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
-use crate::{
-    acquisition::{self, Progress, Selection},
-    cluster,
-    controller::Context,
-    error::{Error, Result},
-    fault, image,
-    preparation::{self, PreparedRecord},
-    pull,
-    storage::ArtifactCache,
-    template::files,
-    worker::Worker,
-};
+use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, image, preparation::{self, PreparedRecord}, pull, storage::ArtifactCache, template::files, worker::Worker};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) fn select_template(
     root: &Path,

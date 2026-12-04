@@ -5,11 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid::{
-    error::Error,
-    internal,
-    netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
-};
+use capsid_error::Error;
+use capsid::{internal, netns::{NetworkLease, NetworkPlan, Uplink}};
+use capsid_attempt::network::NetworkOptions;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     gateway::{self, Authority, Authorized},
@@ -89,7 +87,7 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.as_slice() {
-        [subcommand, helper @ ..] if subcommand == internal::SUBCOMMAND => {
+        [subcommand, helper @ ..] if subcommand == capsid_task::SUBCOMMAND => {
             internal::run(helper.iter().cloned()).map_err(Error::into_io)
         }
         [command, path] if command == "--network" => run_network(path),
@@ -244,7 +242,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     });
     let resolver = capsid_egress::resolver::Resolver::create(
         SocketAddrV4::new(config.dns_upstream, DNS_PORT),
-        capsid::netns::blocked_networks().map_err(Error::into_io)?,
+        capsid_attempt::network::blocked_networks().map_err(Error::into_io)?,
         config.protected.iter().copied().collect(),
     )
     .map_err(capsid_egress::Error::into_io)?;

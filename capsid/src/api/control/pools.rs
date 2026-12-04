@@ -6,12 +6,8 @@ use capsid_model::{
     },
 };
 
-use crate::{
-    controller::{Context, Reply, Request},
-    error::{Error, Result},
-    pool::controller,
-    template::files,
-};
+use crate::{controller::{Context, Reply, Request}, pool::controller, template::files};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Create {
     pub(crate) request: CreateRequest,

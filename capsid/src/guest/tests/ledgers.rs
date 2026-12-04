@@ -17,7 +17,7 @@ use capsid_store::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::error::Error;
+use capsid_error::Error;
 
 fn conflicted<E: Categorized>(result: std::result::Result<LedgerReply, E>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)
@@ -86,7 +86,7 @@ fn execute(
     node: Option<NodeId>,
     call: &GuestCall,
     now: u64,
-) -> crate::error::Result<LedgerReply> {
+) -> capsid_error::Result<LedgerReply> {
     match crate::guest::execute(
         Path::new("/nonexistent"),
         store,
@@ -149,7 +149,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         }
     );
 
-    let denied = |result: crate::error::Result<LedgerReply>| {
+    let denied = |result: capsid_error::Result<LedgerReply>| {
         matches!(result, Err(Error::Store(StoreError::Denied(_))))
     };
     // A read binding cannot append, and an unbound ledger is invisible.

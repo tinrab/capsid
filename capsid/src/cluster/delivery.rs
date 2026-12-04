@@ -29,16 +29,8 @@ use super::{
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
 };
-use crate::{
-    bundle,
-    error::{Error, Result},
-    image,
-    storage::{ArtifactCache, ManifestSpec, WriterKind},
-    supervisor::snapshot,
-    template::{files, transfer},
-    transfer::{Part, Step, checkpoint as checkpoints, volume as volumes},
-    volume::{backup as volume_backup, directory as volume_directory},
-};
+use crate::{bundle, image, storage::{ArtifactCache, ManifestSpec, WriterKind}, supervisor::snapshot, template::{files, transfer}, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, volume::{backup as volume_backup, directory as volume_directory}};
+use capsid_error::{Error, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 

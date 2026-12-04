@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
@@ -146,7 +146,7 @@ pub(crate) enum Commands {
     #[command(hide = true)]
     Transport(ssh::TransportArgs),
 
-    #[command(name = capsid::internal::SUBCOMMAND, hide = true)]
+    #[command(name = capsid_task::SUBCOMMAND, hide = true)]
     Internal(InternalArgs),
 }
 

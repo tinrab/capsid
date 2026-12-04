@@ -13,7 +13,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
 
 use super::Broker;
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) struct Channel {
     stream: DuplexStream,

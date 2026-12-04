@@ -20,10 +20,8 @@ use hyper::{
 use tokio::time::{Instant, Sleep};
 
 use super::{Admission, Clock, Failure, Shared};
-use crate::{
-    error::{Error, Result},
-    publication::routing::{Endpoint, Upstream},
-};
+use capsid_error::{Error, Result};
+use crate::publication::routing::{Endpoint, Upstream};
 
 const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 

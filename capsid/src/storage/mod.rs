@@ -21,10 +21,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) use upload::Upload;
 use uuid::Uuid;
 
-use crate::{
-    error::{Error, Result},
-    image::{self, MAX_MANIFEST_BYTES},
-};
+use capsid_error::{Error, Result};
+use crate::image::{self, MAX_MANIFEST_BYTES};
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;

@@ -5,7 +5,7 @@ use capsid_store::PoolAccess;
 use tokio::sync::oneshot;
 
 use super::Context;
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T>>;
 

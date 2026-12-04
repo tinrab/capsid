@@ -3,11 +3,8 @@ use capsid_model::{
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
-use crate::{
-    access::Caller,
-    controller::{Context, Request},
-    error::{Error, Result},
-};
+use crate::{access::Caller, controller::{Context, Request}};
+use capsid_error::{Error, Result};
 
 // A project token sees only its own project.
 fn visible(caller: &Caller, project: &Project) -> Result<()> {

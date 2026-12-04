@@ -9,7 +9,7 @@ use super::{
     membership::{load_membership, lock, remove_synced, verify},
     present,
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -43,17 +43,8 @@ use super::{
     registry::{self, Registry},
     secret_environment, workspaces,
 };
-use crate::{
-    attachment::{self, Access, Broker, Target},
-    bundle,
-    controller::{Context, Request},
-    error::{Error, Result},
-    guest::{self, GuestReply},
-    image,
-    template::transfer,
-    transfer::{Part, Step, checkpoint as checkpoints, volume as volumes},
-    workspace::data::{self, Source},
-};
+use crate::{attachment::{self, Access, Broker, Target}, bundle, controller::{Context, Request}, guest::{self, GuestReply}, image, template::transfer, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, workspace::data::{self, Source}};
+use capsid_error::{Error, Result};
 
 pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
 pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;

@@ -16,10 +16,8 @@ use super::{
     Access, Channel, Claim, MAX_ENTRIES, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES,
     Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
 };
-use crate::{
-    error::{Error, Result},
-    workspace::data::{GLOBAL_LIMIT, NODE_LIMIT},
-};
+use capsid_error::{Error, Result};
+use crate::workspace::data::{GLOBAL_LIMIT, NODE_LIMIT};
 
 pub(crate) struct Entry {
     pub(crate) direct: Option<Delegated>,

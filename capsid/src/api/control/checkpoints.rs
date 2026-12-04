@@ -7,16 +7,9 @@ use capsid_model::{
 };
 use capsid_store::{NewInstance, Placement, PoolAccess, node::Capability};
 
-use crate::{
-    cluster,
-    controller::{Context, Request},
-    error::{Error, Result},
-    supervisor::{
-        SupervisorConfig,
-        checkpoint::{quota, verify_manifest},
-    },
-    worker::IntentStore,
-};
+use crate::{cluster, controller::{Context, Request}, supervisor::checkpoint::{quota, verify_manifest}, worker::IntentStore};
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 
 pub(crate) struct Create {
     pub(crate) request: checkpoint::CreateRequest,

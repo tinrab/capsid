@@ -25,16 +25,9 @@ use serde::{Deserialize, Serialize};
 pub(crate) use session::attach_session;
 
 use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
-use crate::{
-    attachment::{self, Access, Operation, Target},
-    cluster::{
-        self,
-        attachments::direct::{self, Held},
-        proxy::relay::Plan,
-    },
-    error::{Error, Result},
-    supervisor::SupervisorConfig,
-};
+use crate::{attachment::{self, Access, Operation, Target}, cluster::{self, attachments::direct::{self, Held}, proxy::relay::Plan}};
+use capsid_attempt::SupervisorConfig;
+use capsid_error::{Error, Result};
 
 const REMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 

@@ -4,10 +4,8 @@ use capsid_identity::{PeerDigest, ScopedGrant};
 use capsid_model::time::UnixMillis;
 use capsid_p2p::PeerId;
 
-use crate::{
-    cluster::{self, peers},
-    error::{Error, Result},
-};
+use crate::cluster::{self, peers};
+use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 

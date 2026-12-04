@@ -9,7 +9,7 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::pools as control};
-use crate::error::Result;
+use capsid_error::Result;
 
 pub(crate) async fn create(
     state: ApiState,

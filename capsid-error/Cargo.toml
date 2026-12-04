@@ -1,0 +1,48 @@
+[package]
+name = "capsid-error"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The error type shared by the Capsid host crates, with its categories and conversions."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+axum.workspace = true
+capsid-client.workspace = true
+capsid-egress.workspace = true
+capsid-files.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-image.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-raft.workspace = true
+capsid-registry.workspace = true
+capsid-store.workspace = true
+capsid-vmm.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

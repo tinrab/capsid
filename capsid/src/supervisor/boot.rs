@@ -28,22 +28,12 @@ use capsid_vmm::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    DiskClaimState, ProcessState, Snapshot, SupervisorConfig, checkpoint,
-    monitor::{self, Monitor},
-    snapshot, startup,
-};
-use crate::{
-    disk::{self, Disk, DiskClaims},
-    error::{Error, Result},
-    fault,
-    image::{self, PreparedImage},
-    internal::{Invocation, Task},
-    netns::{NetworkLease, NetworkPlan, Uplink},
-    publication::TcpPorts,
-    template::files,
-    volume,
-};
+use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
+use super::{checkpoint, monitor::{self, Monitor}, snapshot, startup};
+use crate::{disk::{self, Disk, DiskClaims}, image::{self, PreparedImage}, netns::{NetworkLease, NetworkPlan, Uplink}, publication::TcpPorts, template::files, volume};
+use capsid_task::{Invocation, Task};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

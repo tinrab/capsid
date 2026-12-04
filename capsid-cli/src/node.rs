@@ -1,9 +1,7 @@
 use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
-use capsid::{
-    cluster::{self, peers},
-    error::Result,
-};
+use capsid::cluster::{self, peers};
+use capsid_error::Result;
 use capsid_model::{api::route, cluster::Role};
 use clap::Subcommand;
 

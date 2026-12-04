@@ -5,10 +5,8 @@ use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, State};
-use crate::{
-    error::{Error, Result},
-    image,
-};
+use capsid_error::{Error, Result};
+use crate::image;
 
 const PLATFORM: &str = "linux/amd64";
 

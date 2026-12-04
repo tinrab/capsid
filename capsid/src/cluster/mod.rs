@@ -56,7 +56,7 @@ pub use sessions::{Availability, Node};
 pub use transport::Service;
 pub(crate) use transport::control_destination;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const BODY_LIMIT: usize = 32 * 1024;
 

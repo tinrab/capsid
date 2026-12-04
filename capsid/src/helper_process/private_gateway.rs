@@ -8,11 +8,9 @@ use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    error::{Error, Result},
-    netns,
-    private_network::{Context, GatewayKind, Route},
-};
+use capsid_error::{Error, Result};
+use crate::netns;
+use capsid_attempt::private_network::{Context, GatewayKind, Route};
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVICE_NETWORK: [u8; 2] = [198, 19];

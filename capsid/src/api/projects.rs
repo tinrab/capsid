@@ -14,10 +14,8 @@ use super::{
     ApiState,
     control::{cluster, projects as control},
 };
-use crate::{
-    access::{CreateToken, InspectToken, ListTokens, RevokeToken},
-    error::Result,
-};
+use crate::access::{CreateToken, InspectToken, ListTokens, RevokeToken};
+use capsid_error::Result;
 
 async fn list(state: ApiState) -> Result<Json<Vec<Project>>> {
     let caller = state.caller()?.clone();

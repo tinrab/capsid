@@ -7,7 +7,7 @@ use std::{
 
 use capsid_model::volume::Filesystem;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const MIB: u64 = 1024 * 1024;
 

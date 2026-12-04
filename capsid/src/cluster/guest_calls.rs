@@ -4,11 +4,8 @@ use capsid_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 
 use super::{membership::load_membership, transport};
-use crate::{
-    cluster::transport::Route,
-    error::Result,
-    guest::{GuestCall, GuestReply},
-};
+use crate::{cluster::transport::Route, guest::{GuestCall, GuestReply}};
+use capsid_error::Result;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

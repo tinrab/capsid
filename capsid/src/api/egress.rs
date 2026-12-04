@@ -20,7 +20,7 @@ use capsid_model::{
 use serde::Deserialize;
 
 use super::{ApiState, control::egress as control};
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 

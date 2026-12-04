@@ -4,14 +4,8 @@ use capsid_p2p::PeerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Registry, authorize, ensure_capacity};
-use crate::{
-    cluster::{
-        digest,
-        membership::node_role,
-        peers::{BindRequest, Binding},
-    },
-    error::{Error, Result},
-};
+use crate::cluster::{digest, membership::node_role, peers::{BindRequest, Binding}};
+use capsid_error::{Error, Result};
 
 const MAX_RECEIPTS_PER_NODE: u32 = 32;
 

@@ -18,14 +18,9 @@ use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
     PullRequest, Selection, State, acquire::acquire, get, registry_login,
 };
-use crate::{
-    controller::Context,
-    error::{self, Error, Result},
-    fault,
-    preparation::{self, Availability, ImportRequest},
-    storage::{ArtifactCache, CacheLock, ObjectSpec, Writer},
-    worker::Worker,
-};
+use crate::{controller::Context, preparation::{self, Availability, ImportRequest}, storage::{ArtifactCache, CacheLock, ObjectSpec, Writer}, worker::Worker};
+use capsid_fault as fault;
+use capsid_error::{self as error, Error, Result};
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     let instances = context.store.list_instances();

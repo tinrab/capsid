@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use capsid::error::Result;
+use capsid_error::Result;
 use capsid_client::Client;
 use capsid_model::{
     IdempotentRequest, Validate,

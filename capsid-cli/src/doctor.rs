@@ -1,9 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid::{
-    doctor::{self, CheckStatus, DoctorOptions},
-    error::Result,
-};
+use capsid::doctor::{self, CheckStatus, DoctorOptions};
+use capsid_error::Result;
 use clap::Args;
 
 use crate::output;

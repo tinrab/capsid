@@ -6,10 +6,8 @@ use capsid_protocol::{forwarding, read_frame, write_frame};
 use capsid_store::WorkerJournal;
 use capsid_vmm::Channel;
 
-use crate::{
-    error::{Error, Result},
-    supervisor::{Snapshot, SupervisorConfig},
-};
+use capsid_error::{Error, Result};
+use capsid_attempt::{Snapshot, SupervisorConfig};
 
 // A guest port that a remote worker asked this worker to open.
 pub(crate) struct Backend {

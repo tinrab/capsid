@@ -25,18 +25,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
-use crate::{
-    attachment::{Broker, Operation, Target},
-    cluster::{
-        ConfigurePeer, Grant, Node, RecoveryCertificate, RecoveryRequest,
-        attachments::direct::{Delegation, Held},
-        initialize, p2p, peers, present,
-        proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
-        registry::Registry,
-    },
-    controller::ExecutionHandle,
-    error::{Error, Result},
-};
+use crate::{attachment::{Broker, Operation, Target}, cluster::{ConfigurePeer, Grant, Node, RecoveryCertificate, RecoveryRequest, attachments::direct::{Delegation, Held}, initialize, p2p, peers, present, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use capsid_error::{Error, Result};
 
 const MAX_PEER_STREAMS: usize = 32;
 

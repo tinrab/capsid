@@ -17,12 +17,8 @@ use capsid_store::WorkerJournal;
 use capsid_vmm::{Channel, ManagementRuntime};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    error::{Error, Result},
-    image,
-    management::{self, Controller},
-    worker::Worker,
-};
+use capsid_error::{Error, Result};
+use crate::{image, management::{self, Controller}, worker::Worker};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 

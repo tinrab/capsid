@@ -9,17 +9,9 @@ use capsid_model::{
 use capsid_store::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use rustix::fs::MetadataExt;
 
-use crate::{
-    cluster,
-    error::{Error, Result},
-    fault,
-    netns::protection,
-    pull::ACQUISITION_RESERVATION,
-    worker::{
-        self, Worker,
-        admission::{self, Admission, UploadAllocation, reserved_memory_mib},
-    },
-};
+use crate::{cluster, netns::protection, pull::ACQUISITION_RESERVATION, worker::{self, Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}}};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 impl Worker {
     pub(crate) fn admission_mut(&mut self) -> &mut Admission {

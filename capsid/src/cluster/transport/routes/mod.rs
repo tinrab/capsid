@@ -24,23 +24,11 @@ use super::{
     route::{Audience, Traffic},
 };
 #[cfg(feature = "fault-injection")]
-use crate::fault;
+use capsid_fault as fault;
 use capsid_model::versions;
 
-use crate::{
-    cluster::{
-        Enrollment, Renewal,
-        controllers::{self, artifacts},
-        dispatch::{Call, Caller, Reply, WorkerRequest},
-        egress_authority, guest_calls, peers,
-        proxy::relay,
-        registry::Registry,
-        sessions::{Connect, Disconnect, Heartbeat},
-    },
-    controller,
-    error::{self, Error, Result},
-    guest::{attach, decide_waiting},
-};
+use crate::{cluster::{Enrollment, Renewal, controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls, peers, proxy::relay, registry::Registry, sessions::{Connect, Disconnect, Heartbeat}}, controller, guest::{attach, decide_waiting}};
+use capsid_error::{self as error, Error, Result};
 
 struct SecretBytes {
     bytes: Zeroizing<Vec<u8>>,

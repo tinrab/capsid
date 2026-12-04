@@ -9,13 +9,8 @@ use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
-use crate::{
-    checkpoint,
-    error::{Error, Result},
-    guest::children,
-    job, management, pool, pruning, pull, relocation, restart, runs, template, volume, workload,
-    workspace,
-};
+use crate::{checkpoint, guest::children, job, management, pool, pruning, pull, relocation, restart, runs, template, volume, workload, workspace};
+use capsid_error::{Error, Result};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 

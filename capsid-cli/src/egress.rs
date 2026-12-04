@@ -1,6 +1,6 @@
 use std::{fs::File, path::PathBuf, process::ExitCode};
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_egress::{
     access::{Definition, Entry, PutRequest, RemoveRequest},

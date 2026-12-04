@@ -14,12 +14,8 @@ use capsid_model::{
 use capsid_store::node::{Capability, NodeAddress};
 
 use super::*;
-use crate::{
-    attachment::MAX_STREAMS_PER_NODE,
-    cluster::testing::{Cluster, reporting},
-    error,
-    testing::Result,
-};
+use crate::{attachment::MAX_STREAMS_PER_NODE, cluster::testing::{Cluster, reporting}, testing::Result};
+use capsid_error as error;
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {

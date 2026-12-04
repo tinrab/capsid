@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use capsid::error::Result;
+use capsid_error::Result;
 use capsid_model::{
     job::{Outcome, Run, State as JobState},
     workload::{

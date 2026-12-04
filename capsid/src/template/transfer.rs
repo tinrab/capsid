@@ -15,11 +15,8 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use super::files::{Lock, directory};
-use crate::{
-    error::{Error, Result},
-    supervisor::checkpoint::open_file,
-    transfer::{self, Part, Staging, Step, receive as receive_upload, upload as send_upload},
-};
+use capsid_error::{Error, Result};
+use crate::{supervisor::checkpoint::open_file, transfer::{self, Part, Staging, Step, receive as receive_upload, upload as send_upload}};
 
 pub(crate) const DISK: &str = "private.ext4";
 

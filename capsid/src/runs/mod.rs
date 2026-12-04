@@ -9,16 +9,9 @@ use capsid_model::{
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, StoreError, reservation::Footprint};
 
-use crate::{
-    acquisition::{self, Progress, Selection},
-    cluster::{self, private_services},
-    controller::Context,
-    error::{Error, Result},
-    fault, image, netns, preparation, pull,
-    storage::ArtifactCache,
-    template::files,
-    worker::Worker,
-};
+use crate::{acquisition::{self, Progress, Selection}, cluster::{self, private_services}, controller::Context, image, netns, preparation, pull, storage::ArtifactCache, template::files, worker::Worker};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
     if let Some(creation) = store.get_creation(request)? {

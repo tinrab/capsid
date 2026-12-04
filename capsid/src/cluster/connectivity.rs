@@ -4,7 +4,7 @@ use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::cluster::Endpoint;
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use capsid_error::Result;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(

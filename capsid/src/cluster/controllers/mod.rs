@@ -18,10 +18,8 @@ pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
 use super::{present, registry::Registry, transport};
-use crate::{
-    cluster::transport::Route,
-    error::{Error, Result},
-};
+use crate::cluster::transport::Route;
+use capsid_error::{Error, Result};
 
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
 

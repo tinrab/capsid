@@ -6,11 +6,8 @@ use capsid_model::{
 use capsid_store::PoolAccess;
 use uuid::Uuid;
 
-use crate::{
-    controller::{Context, Request},
-    error::{Error, Result},
-    worker::IntentStore,
-};
+use crate::{controller::{Context, Request}, worker::IntentStore};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Move {
     pub(crate) target: String,

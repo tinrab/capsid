@@ -3,7 +3,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::{Framed, ssh::Endpoint};
 use capsid_model::api;
 use clap::Args;

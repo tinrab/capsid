@@ -31,7 +31,7 @@ use super::{
     listener::{self, ServerThread},
     routing::{Endpoint, Routing},
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 type Clock = Arc<Mutex<Instant>>;
 

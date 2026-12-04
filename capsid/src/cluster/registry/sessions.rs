@@ -12,14 +12,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
-use crate::{
-    cluster::{
-        digest,
-        proxy::relay,
-        sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
-    },
-    error::{Error, Result},
-};
+use crate::cluster::{digest, proxy::relay, sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node}};
+use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {

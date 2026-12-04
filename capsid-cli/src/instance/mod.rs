@@ -7,7 +7,7 @@ mod terminal;
 
 use std::{io::Write, process::ExitCode, time::Duration};
 
-use capsid::error::{Error, Result};
+use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_model::{
     Attempt, AttemptId, Category, Instance, Isolation, NodeId, ObservedState, Operation,

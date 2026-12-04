@@ -10,10 +10,8 @@ use capsid_model::{
 use capsid_protocol::reason;
 
 use super::files;
-use crate::{
-    controller::Context,
-    error::{Error, Result},
-};
+use crate::controller::Context;
+use capsid_error::{Error, Result};
 
 const CAPTURE_INTERVAL: Duration = Duration::from_secs(1);
 

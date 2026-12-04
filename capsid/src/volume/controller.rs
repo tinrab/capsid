@@ -23,14 +23,10 @@ use super::{
     check_backend, directory,
     provision::{self, Config, Publication},
 };
-use crate::{
-    controller::Context,
-    disk::{Disk, DiskLease},
-    error::{Error, Result},
-    fault,
-    internal::{Invocation, Task},
-    transfer::volume as volumes,
-};
+use crate::{controller::Context, disk::{Disk, DiskLease}, transfer::volume as volumes};
+use capsid_task::{Invocation, Task};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
 

@@ -3,11 +3,8 @@ use capsid_model::{
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
-use crate::{
-    controller::{Context, InstanceUse, Request},
-    error::Result,
-    workspace::data::{self, Plan, Source},
-};
+use crate::{controller::{Context, InstanceUse, Request}, workspace::data::{self, Plan, Source}};
+use capsid_error::Result;
 
 pub(crate) struct DataPlan {
     pub(crate) source: Source,

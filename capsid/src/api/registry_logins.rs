@@ -8,7 +8,7 @@ use capsid_model::{
 };
 
 use super::{ApiState, control::registry_logins as control};
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 fn normalize(registry: &str) -> Result<String> {
     let invalid = || Error::invalid("invalid registry host");

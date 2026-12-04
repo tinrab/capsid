@@ -11,10 +11,8 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::PreparedRecord;
-use crate::{
-    error::{Error, Result},
-    image::{self, PreparedImage},
-};
+use capsid_error::{Error, Result};
+use crate::image::{self, PreparedImage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]

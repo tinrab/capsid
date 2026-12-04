@@ -1,10 +1,8 @@
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
-use crate::{
-    controller::{Context, Request},
-    error::Result,
-};
+use crate::controller::{Context, Request};
+use capsid_error::Result;
 
 pub(crate) struct Record {
     pub(crate) bundle: Bundle,

@@ -17,11 +17,8 @@ use capsid_model::{
 use capsid_protocol::{ErrorReport, reason};
 use capsid_store::{ControllerStore, StoreError};
 
-use crate::{
-    controller::Context,
-    error::{Error, Result},
-    publication,
-};
+use crate::{controller::Context, publication};
+use capsid_error::{Error, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 

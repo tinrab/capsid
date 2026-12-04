@@ -14,11 +14,9 @@ use capsid_protocol::network;
 use rustix::process::{Resource, Rlimit};
 
 use super::lease::LeaseRecord;
-use crate::{
-    error::{Error, Result},
-    internal::{Invocation, Task},
-    supervisor,
-};
+use capsid_error::{Error, Result};
+use capsid_task::{Invocation, Task};
+use crate::supervisor;
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);

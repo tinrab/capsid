@@ -20,13 +20,9 @@ use capsid_store::{ControllerStore, node::Capability};
 use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
-use crate::{
-    attachment::{self, Access, Broker, Operation, Target},
-    cluster,
-    controller::Context,
-    error::{Error, Result},
-    fault,
-};
+use crate::{attachment::{self, Access, Broker, Operation, Target}, cluster, controller::Context};
+use capsid_fault as fault;
+use capsid_error::{Error, Result};
 
 const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);

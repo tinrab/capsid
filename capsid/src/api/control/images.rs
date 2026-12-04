@@ -1,14 +1,8 @@
 use capsid_model::{PreparationId, ProjectId, RequestId, TransferId};
 use capsid_protocol::ContentDigest;
 
-use crate::{
-    controller::{Context, Request},
-    error::{Error, Result},
-    preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
-    pruning::{PruneOperation, PruneRequest},
-    pull::{PullOperation, PullRequest},
-    storage::ArtifactCache,
-};
+use crate::{controller::{Context, Request}, preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation}, pruning::{PruneOperation, PruneRequest}, pull::{PullOperation, PullRequest}, storage::ArtifactCache};
+use capsid_error::{Error, Result};
 
 pub(crate) struct Pull {
     pub(crate) request: PullRequest,

@@ -7,7 +7,7 @@ use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const BACKLOG: i32 = 128;
 

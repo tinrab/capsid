@@ -7,7 +7,8 @@ use capsid_model::{
 use capsid_store::ControllerStore;
 
 use super::{Caller, authenticate, secret_digest};
-use crate::{error::Error, testing::Result};
+use capsid_error::Error;
+use crate::testing::Result;
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -40,7 +41,7 @@ fn issue(store: &mut ControllerStore, grant: Grant, expires_at: u64) -> Result<B
     Ok(bearer)
 }
 
-fn denied(result: crate::error::Result<Caller>) -> bool {
+fn denied(result: capsid_error::Result<Caller>) -> bool {
     matches!(result, Err(error) if error.category() == capsid_model::Category::PermissionDenied)
 }
 

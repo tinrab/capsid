@@ -1,0 +1,25 @@
+[package]
+name = "capsid-attempt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The records that describe one Capsid instance attempt: its launch configuration, network options, private network context, and status."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-vmm.workspace = true
+ipnet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

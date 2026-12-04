@@ -1,9 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
-use capsid::{
-    cluster::proxy::{self, relay},
-    error::{Error, Result},
-};
+use capsid::cluster::proxy::{self, relay};
+use capsid_error::{Error, Result};
 use capsid_model::{PublishedPort, cluster::Role};
 use clap::Subcommand;
 use serde::Serialize;

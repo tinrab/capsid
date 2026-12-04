@@ -14,10 +14,8 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{
-    cluster::transport::Route,
-    error::{Error, Result},
-};
+use crate::cluster::transport::Route;
+use capsid_error::{Error, Result};
 
 const RETRY_DELAY: Duration = Duration::from_millis(250);
 

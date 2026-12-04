@@ -8,7 +8,7 @@ use super::{
     Job, Request,
     request::{self, Reply},
 };
-use crate::error::{Error, Result};
+use capsid_error::{Error, Result};
 
 const CONTROL_QUEUE: usize = 128;
 

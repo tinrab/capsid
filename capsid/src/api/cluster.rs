@@ -21,14 +21,8 @@ use capsid_store::{
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
-use crate::{
-    cluster::{
-        self, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
-        peers::{Binding, ReplaceRequest},
-        proxy::{FenceReceipt, FenceRequest, Ownership, relay},
-    },
-    error::{Error, Result},
-};
+use crate::cluster::{self, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest, peers::{Binding, ReplaceRequest}, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use capsid_error::{Error, Result};
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
