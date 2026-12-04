@@ -164,7 +164,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
-    let directory = root.path().conversion(key.hex());
+    let directory = root.path().conversion(&key);
     capsid_host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)

@@ -105,7 +105,7 @@ impl ControllerStore {
             params![
                 (HISTORY_CAPACITY - 1) as i64,
                 COLLECTION_BATCH as i64,
-                after.map(|id| id.to_string()).unwrap_or_default()
+                after
             ],
         )
     }

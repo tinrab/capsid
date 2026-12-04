@@ -22,8 +22,6 @@ const CHILD_INSTANCE: &str = "
         JOIN guest_children g ON g.workload = l.workload
         WHERE i.id = ?1)";
 
-pub(crate) const MIB: u64 = 1024 * 1024;
-
 fn compute(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
     let (vcpus, memory_mib) = children.map_or((0, 0), |budget| (budget.vcpus, budget.memory_mib));
     Usage {

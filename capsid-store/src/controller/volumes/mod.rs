@@ -7,7 +7,7 @@ pub use catalog::VolumeReferences;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest,
+    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest, mib,
     volume::{State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
@@ -133,7 +133,7 @@ pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Rese
             .saturating_add(VOLUME_PROVISIONING_MEMORY_MIB);
         reserved.disk_bytes = reserved
             .disk_bytes
-            .saturating_add(volume.spec.size_mib.saturating_mul(1024 * 1024));
+            .saturating_add(mib(volume.spec.size_mib));
     }
     Ok(reserved)
 }

@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use capsid_controller::{Context, Request};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
@@ -13,7 +11,6 @@ use capsid_model::{
 };
 use capsid_placement::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_relocation as relocation;
-use capsid_store::ControllerStore;
 use capsid_volume as volume;
 
 pub(crate) struct Create {
@@ -30,17 +27,11 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Volume> {
-        let Context {
-            root,
-            worker,
-            store,
-            ..
-        } = context;
         let request = self.request;
         let mut spec = request.spec;
         let backup = match &request.backup {
             Some(target) => {
-                let backup = store.find_backup(target.as_str())?;
+                let backup = context.store.find_backup(target.as_str())?;
                 let name = spec.name;
                 spec = backup.spec.clone();
                 spec.name = name;
@@ -51,7 +42,9 @@ impl Request for Create {
         let spec = Valid::create(spec)?;
         let policy = request.backups.map(Valid::create).transpose()?;
         if let Some(volume) =
-            store.replay_create_volume(request.request_id, &spec, request.worker)?
+            context
+                .store
+                .replay_create_volume(request.request_id, &spec, request.worker)?
         {
             return Ok(volume);
         }
@@ -64,8 +57,8 @@ impl Request for Create {
 
         if let Some(node) = request.worker {
             let candidate = capsid_cluster_registry::placement::placement_candidates(
-                store,
-                root,
+                context.store,
+                context.root,
                 &Default::default(),
             )?
             .into_iter()
@@ -75,8 +68,10 @@ impl Request for Create {
             .ok_or_else(|| {
                 Error::busy("volume creation requires the owning worker online with volume support")
             })?;
-            store.admit_remote_volume(node, &candidate.report, spec.size_mib)?;
-            return Ok(store.create_volume_with(
+            context
+                .store
+                .admit_remote_volume(node, &candidate.report, spec.size_mib)?;
+            return Ok(context.store.create_volume_with(
                 request.request_id,
                 spec,
                 Some(node),
@@ -85,8 +80,9 @@ impl Request for Create {
             )?);
         }
 
-        volume::check_backend(root)?;
-        if volume::reservations(root, store)?.memory_mib / VOLUME_PROVISIONING_MEMORY_MIB
+        volume::check_backend(context.root)?;
+        if volume::reservations(context.root, context.store)?.memory_mib
+            / VOLUME_PROVISIONING_MEMORY_MIB
             >= MAX_PROVISIONING_JOBS as u64
         {
             return Err(Error::busy(
@@ -94,8 +90,12 @@ impl Request for Create {
             ));
         }
 
-        worker.admit_volume(spec.size_mib, &store.list_instances()?)?;
-        Ok(store.create_volume_with(request.request_id, spec, None, backup, policy)?)
+        context
+            .worker
+            .admit_volume(spec.size_mib, &context.store.list_instances()?)?;
+        Ok(context
+            .store
+            .create_volume_with(request.request_id, spec, None, backup, policy)?)
     }
 }
 
@@ -116,21 +116,21 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
-        let volume = store.find_volume(&self.target)?;
-        let references = store.volume_references(volume.id)?;
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let volume = context.store.find_volume(&self.target)?;
+        let references = context.store.volume_references(volume.id)?;
         let restored_from = match volume.source {
-            Some(Source::Backup { id }) => Some(store.find_backup(id)?),
+            Some(Source::Backup { id }) => Some(context.store.find_backup(id)?),
             _ => None,
         };
         Ok(Inspection {
-            backups: store.list_backups(Some(volume.id))?,
+            backups: context.store.list_backups(Some(volume.id))?,
             restored_from,
-            workspaces: store.list_volume_workspaces(volume.id)?,
-            workloads: store.list_volume_workloads(volume.id)?,
+            workspaces: context.store.list_volume_workspaces(volume.id)?,
+            workloads: context.store.list_volume_workloads(volume.id)?,
             ownership: match volume.worker {
                 Some(worker) => Ownership::RemoteUnknown { worker },
-                None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
+                None => DiskLease::ownership(context.root, Disk::Volume(volume.id))?,
             },
             volume,
             instances: references.instances,
@@ -152,15 +152,18 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Volume> {
-        if let Some(volume) = store.replay_remove_volume(&self.target, self.request_id)? {
+    fn run(self, context: Context<'_>) -> Result<Volume> {
+        if let Some(volume) = context
+            .store
+            .replay_remove_volume(&self.target, self.request_id)?
+        {
             return Ok(volume);
         }
 
-        if store.find_volume(&self.target)?.worker.is_none() {
-            volume::check_backend(root)?;
+        if context.store.find_volume(&self.target)?.worker.is_none() {
+            volume::check_backend(context.root)?;
         }
-        Ok(store.remove_volume(&self.target, self.request_id)?)
+        Ok(context.store.remove_volume(&self.target, self.request_id)?)
     }
 }
 
@@ -177,13 +180,13 @@ impl Request for Move {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Volume> {
-        let volume = store.find_volume(&self.target)?;
+    fn run(self, context: Context<'_>) -> Result<Volume> {
+        let volume = context.store.find_volume(&self.target)?;
         let node = match self.request.node {
             Some(node) => {
                 let candidate = capsid_cluster_registry::placement::placement_candidates(
-                    store,
-                    root,
+                    context.store,
+                    context.root,
                     &Default::default(),
                 )?
                 .into_iter()
@@ -194,14 +197,20 @@ impl Request for Move {
                     Error::busy("a volume moves only to an online worker with volume support")
                 })?;
                 if volume.moving.is_none() {
-                    store.admit_remote_volume(node, &candidate.report, volume.spec.size_mib)?;
+                    context.store.admit_remote_volume(
+                        node,
+                        &candidate.report,
+                        volume.spec.size_mib,
+                    )?;
                 }
                 node
             }
-            None => relocation::volume_target(store, root, &volume)?
+            None => relocation::volume_target(context.store, context.root, &volume)?
                 .ok_or_else(|| Error::busy("no other online worker has room for the volume"))?,
         };
-        Ok(store.move_volume(&self.target, &self.request, node, None)?)
+        Ok(context
+            .store
+            .move_volume(&self.target, &self.request, node, None)?)
     }
 }
 
@@ -218,8 +227,10 @@ impl Request for CreateBackup {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Backup> {
-        Ok(store.create_backup(&self.target, &self.request, wall)?)
+    fn run(self, context: Context<'_>) -> Result<Backup> {
+        Ok(context
+            .store
+            .create_backup(&self.target, &self.request, context.wall)?)
     }
 }
 
@@ -230,13 +241,13 @@ pub(crate) struct ListBackups {
 impl Request for ListBackups {
     type Reply = Vec<Backup>;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<Backup>> {
+    fn run(self, context: Context<'_>) -> Result<Vec<Backup>> {
         // A removed volume's backups stay listed under its ID.
         let volume = match self.volume {
-            Some(target) => Some(store.find_volume(target.as_str())?.id),
+            Some(target) => Some(context.store.find_volume(target.as_str())?.id),
             None => None,
         };
-        Ok(store.list_backups(volume)?)
+        Ok(context.store.list_backups(volume)?)
     }
 }
 
@@ -247,8 +258,8 @@ pub(crate) struct GetBackup {
 impl Request for GetBackup {
     type Reply = Backup;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Backup> {
-        Ok(store.find_backup(self.target.as_str())?)
+    fn run(self, context: Context<'_>) -> Result<Backup> {
+        Ok(context.store.find_backup(self.target.as_str())?)
     }
 }
 
@@ -265,8 +276,8 @@ impl Request for RemoveBackup {
         Some(self.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Backup> {
-        Ok(store.remove_backup(&self.target, self.request_id)?)
+    fn run(self, context: Context<'_>) -> Result<Backup> {
+        Ok(context.store.remove_backup(&self.target, self.request_id)?)
     }
 }
 
@@ -283,9 +294,9 @@ impl Request for SetPolicy {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Volume> {
+    fn run(self, context: Context<'_>) -> Result<Volume> {
         let policy = self.request.policy.map(Valid::create).transpose()?;
-        Ok(store.set_backup_policy(&self.target, policy)?)
+        Ok(context.store.set_backup_policy(&self.target, policy)?)
     }
 }
 
@@ -304,45 +315,47 @@ impl Request for Restore {
         Some(self.request.request_id)
     }
 
-    fn run(
-        self,
-        Context {
-            root,
-            worker,
-            store,
-            ..
-        }: Context<'_>,
-    ) -> Result<Volume> {
-        if let Some(volume) = store.replay_restore_volume(&self.target, self.request.request_id)? {
+    fn run(self, context: Context<'_>) -> Result<Volume> {
+        if let Some(volume) = context
+            .store
+            .replay_restore_volume(&self.target, self.request.request_id)?
+        {
             return Ok(volume);
         }
 
-        let old = store.find_volume(&self.target)?;
+        let old = context.store.find_volume(&self.target)?;
         let node = match (self.request.node, old.worker) {
-            (Some(node), _) => Some(admit_on(store, root, node, old.spec.size_mib)?),
+            (Some(node), _) => Some(admit_on(&context, node, old.spec.size_mib)?),
             (None, Some(_)) if old.state == State::Lost => Some(
-                relocation::volume_target(store, root, &old)?
+                relocation::volume_target(context.store, context.root, &old)?
                     .ok_or_else(|| Error::busy("no online worker has room for the volume"))?,
             ),
-            (None, Some(node)) => Some(admit_on(store, root, node, old.spec.size_mib)?),
+            (None, Some(node)) => Some(admit_on(&context, node, old.spec.size_mib)?),
             (None, None) => {
-                volume::check_backend(root)?;
-                worker.admit_volume(old.spec.size_mib, &store.list_instances()?)?;
+                volume::check_backend(context.root)?;
+                context
+                    .worker
+                    .admit_volume(old.spec.size_mib, &context.store.list_instances()?)?;
                 None
             }
         };
-        Ok(store.restore_volume(&self.target, &self.request, node, None)?)
+        Ok(context
+            .store
+            .restore_volume(&self.target, &self.request, node, None)?)
     }
 }
 
-fn admit_on(store: &ControllerStore, root: &Path, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate =
-        capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
-            .into_iter()
-            .find(|candidate| {
-                candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-            })
-            .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
-    store.admit_remote_volume(node, &candidate.report, size_mib)?;
+fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
+    let candidate = capsid_cluster_registry::placement::placement_candidates(
+        context.store,
+        context.root,
+        &Default::default(),
+    )?
+    .into_iter()
+    .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
+    .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+    context
+        .store
+        .admit_remote_volume(node, &candidate.report, size_mib)?;
     Ok(node)
 }

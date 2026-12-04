@@ -1,5 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
+    os::unix::fs::PermissionsExt,
     process,
 };
 
@@ -52,6 +53,8 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
 
 pub(crate) fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
+    // The state root of a real node is private; the daemon creates it that way.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     fs::write(root.path().daemon_lock(), b"")?;
     ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     capsid_worker_journal::WorkerJournal::open(&root.path().worker_db())?;
@@ -191,6 +194,7 @@ fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
 #[test]
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
+    fs::set_permissions(f.root.path(), fs::Permissions::from_mode(0o700))?;
     fs::write(f.root.path().daemon_lock(), b"")?;
     capsid_image_catalog::ImageCatalog::open(f.root.path())?;
     assert!(inspect(f.root.path())?.quiescent);

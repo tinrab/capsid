@@ -157,7 +157,7 @@ pub struct Inventory {
 
 pub fn inspect(root: &Path) -> Result<Inventory> {
     let root = fs::canonicalize(root)?;
-    let _lock = lock_node(&root)?;
+    let _lock = lock_existing_state(&root)?;
     let mut blockers = Vec::new();
     let remote_instances = remote::inspect(&root, &mut blockers)?;
     attempt_blockers(&root, &mut blockers)?;
@@ -191,7 +191,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
     })
 }
 
-fn lock_node(root: &Path) -> Result<FileLock> {
+fn lock_existing_state(root: &Path) -> Result<FileLock> {
     // Recovery inspects a node that exists; it never creates the lock.
     if fs::symlink_metadata(root.daemon_lock())
         .ignore_not_found()?
@@ -200,7 +200,7 @@ fn lock_node(root: &Path) -> Result<FileLock> {
         return Err(Error::not_found("the node has no daemon lock"));
     }
 
-    capsid_host::try_lock_file(&root.daemon_lock())?
+    capsid_host::lock_state(root)?
         .ok_or_else(|| Error::internal("another daemon or recovery operation owns this node"))
 }
 

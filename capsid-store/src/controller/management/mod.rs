@@ -5,6 +5,7 @@ use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, Validate,
     management::{self as protocol, Desired, Intent, Observation, State},
+    mib,
     time::UnixMillis,
 };
 use capsid_placement::{
@@ -242,7 +243,7 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
                     0
                 }),
         );
-        disk = disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
+        disk = disk.saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
     }
 
     let extra = memory_delta(parent, report);
@@ -261,7 +262,7 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
             > report
                 .capacity
                 .storage_available_bytes
-                .saturating_sub(512 * 1024 * 1024)
+                .saturating_sub(mib(512))
                 .saturating_sub(disk)
     {
         return Err(StoreError::busy(

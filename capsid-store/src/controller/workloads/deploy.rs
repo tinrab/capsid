@@ -231,7 +231,7 @@ fn declare(
         DECLARED_WORKLOADS,
         [],
         MAX_WORKLOADS as u64,
-        StoreError::busy("local workload capacity is full"),
+        StoreError::quota_exceeded("local workload capacity is full"),
     )?;
     let workload = Workload {
         created_by,

@@ -688,7 +688,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let request = RequestId::new();
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     let deleting = store.remove_workload(
         "service-0",
@@ -698,7 +698,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     )?;
     assert!(matches!(
         store.deploy_workload(request, Valid::create(spec()?)?, UnixMillis::now()),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     store.observe_replica(
         deleting.id,

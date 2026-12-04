@@ -9,7 +9,8 @@ use capsid_model::{
     workload::{Spec, Workload},
 };
 use rusqlite::{
-    Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type,
+    Connection, Error::FromSqlConversionFailure, OptionalExtension, Params, Row, params,
+    types::Type,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +35,7 @@ pub struct Membership {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Create {
         spec: group::Spec,
@@ -142,7 +143,9 @@ fn insert_receipt(
     // mutation IDs cannot spend another group's cleanup budget.
     let reserved = records::count(connection, RESERVED_RECEIPTS, [])?;
     if count + reserved >= group::MAX_REQUESTS as u64 {
-        return Err(StoreError::busy("job-group receipt history is full"));
+        return Err(StoreError::quota_exceeded(
+            "job-group receipt history is full",
+        ));
     }
 
     receipts::insert(connection, project, RequestKind::JobGroup, id, receipt)
@@ -200,11 +203,11 @@ fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
 fn read_members(
     connection: &Connection,
     filter: &str,
-    parameter: Option<String>,
+    parameters: impl Params,
 ) -> Result<Vec<Membership>> {
     Ok(connection
         .prepare_cached(&format!("{MEMBERS} {filter} ORDER BY queue_order"))?
-        .query_map([parameter], member)?
+        .query_map(parameters, member)?
         .collect::<Result<_, _>>()?)
 }
 
@@ -213,13 +216,13 @@ pub(crate) fn members(
     group: Option<JobGroupId>,
 ) -> Result<Vec<Membership>> {
     match group {
-        Some(group) => read_members(connection, "WHERE group_id = ?1", Some(group.to_string())),
+        Some(group) => read_members(connection, "WHERE group_id = ?1", [group]),
         None => read_members(
             connection,
-            "WHERE ?1 IS NULL AND EXISTS(
+            "WHERE EXISTS(
                 SELECT 1 FROM job_groups g WHERE g.id = group_id AND g.name IS NOT NULL
             )",
-            None,
+            params![],
         ),
     }
 }
@@ -228,12 +231,7 @@ pub(crate) fn membership(
     connection: &Connection,
     workload: WorkloadId,
 ) -> Result<Option<Membership>> {
-    Ok(read_members(
-        connection,
-        "WHERE workload = ?1",
-        Some(workload.to_string()),
-    )?
-    .pop())
+    Ok(read_members(connection, "WHERE workload = ?1", [workload])?.pop())
 }
 
 pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
@@ -342,7 +340,7 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload],
         group::MAX_MEMBER_REQUESTS as u64,
-        StoreError::busy(
+        StoreError::quota_exceeded(
             "group member receipt history is full; replay the original removal request",
         ),
     )

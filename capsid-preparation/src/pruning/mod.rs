@@ -16,7 +16,7 @@ use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,
     image::{
-        PreparedRecord,
+        ConversionKey, PreparedRecord,
         prune::{PruneOperation, PruneRequest, Stage, State},
     },
     template,
@@ -36,7 +36,7 @@ use crate::{
 struct Plan {
     images: Vec<ContentDigest>,
     artifacts: Vec<ContentDigest>,
-    conversions: Vec<String>,
+    conversions: Vec<ConversionKey>,
     used_before: u64,
     catalog: Vec<PreparationId>,
     removed_images: usize,
@@ -315,11 +315,9 @@ fn prepare(
         conversions: claims
             .owned
             .into_iter()
-            .filter_map(|(key, record)| {
-                record
-                    .filter(|record| !roots.images.contains(&record.id))
-                    .map(|_| key)
-            })
+            .flatten()
+            .filter(|record| !roots.images.contains(&record.id))
+            .filter_map(|record| record.conversion)
             .collect(),
         used_before: guard.usage()?.used_bytes,
         catalog: Vec::new(),
@@ -354,7 +352,7 @@ fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
 
 struct Claims {
     locks: Vec<FileLock>,
-    owned: Vec<(String, Option<PreparedRecord>)>,
+    owned: Vec<Option<PreparedRecord>>,
 }
 
 fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
@@ -390,7 +388,7 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         }
 
         if let Some(lock) = lock {
-            claims.owned.push((key, record));
+            claims.owned.push(record);
             claims.locks.push(lock);
         }
     }

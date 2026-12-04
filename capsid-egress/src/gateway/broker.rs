@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use capsid_host::secret::Value;
+use capsid_model::api::valid_credential;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -68,10 +69,7 @@ pub(crate) fn inject(
     credential: Value,
 ) -> Result<()> {
     let bytes = credential.expose();
-    if bytes.is_empty()
-        || bytes.len() > MAX_CREDENTIAL_BYTES
-        || !bytes.iter().all(|byte| (33..=126).contains(byte))
-    {
+    if bytes.len() > MAX_CREDENTIAL_BYTES || !valid_credential(bytes) {
         return Err(Error::denied("invalid broker credential"));
     }
 

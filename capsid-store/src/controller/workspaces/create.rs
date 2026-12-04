@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, ProjectId, WorkspaceId,
+    DesiredState, Instance, ProjectId, WorkspaceId, mib,
     volume::{self, Filesystem, Volume},
     workspace::{self, CreateRequest, Quota, State, Workspace},
 };
@@ -94,7 +94,7 @@ fn check_catalogue(connection: &Connection, project: ProjectId, name: &str) -> R
         "SELECT COUNT(*) FROM workspaces",
         [],
         workspace::MAX_WORKSPACES as u64,
-        StoreError::busy("workspace catalogue is full, including removal records"),
+        StoreError::quota_exceeded("workspace catalogue is full, including removal records"),
     )?;
     if records::exists(
         connection,
@@ -147,12 +147,12 @@ fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Resul
         u64::try_from(reserved).map_err(|_| StoreError::corrupt("workspace reservations"))?;
     let inodes =
         u64::try_from(inodes).map_err(|_| StoreError::corrupt("workspace reservations"))?;
-    let capacity = volume.spec.size_mib * 1024 * 1024 * 7 / 10;
-    let inode_capacity = volume.spec.size_mib * 1024 * 1024 / 16384 * 7 / 10;
+    let capacity = mib(volume.spec.size_mib) * 7 / 10;
+    let inode_capacity = mib(volume.spec.size_mib) / 16384 * 7 / 10;
     if reserved.saturating_add(quota.bytes + workspace::METADATA_BYTES) > capacity
         || inodes.saturating_add(quota.inodes + WORKSPACE_INODE_OVERHEAD) > inode_capacity
     {
-        return Err(StoreError::busy(
+        return Err(StoreError::quota_exceeded(
             "workspace storage quota capacity is exhausted",
         ));
     }
@@ -188,7 +188,7 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         |row| row.get(0),
     )?;
     if !is_storage_uid(uid) {
-        return Err(StoreError::busy(
+        return Err(StoreError::quota_exceeded(
             "workspace storage identities are exhausted",
         ));
     }

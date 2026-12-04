@@ -81,7 +81,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM job_groups",
             [],
             group::MAX_GROUPS as u64,
-            StoreError::busy("retained job-group history is full"),
+            StoreError::quota_exceeded("retained job-group history is full"),
         )?;
         if records::exists(
             &tx,
@@ -162,7 +162,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1",
             [group.id],
             group::MAX_MEMBERS as u64,
-            StoreError::busy("retained job-group membership is full"),
+            StoreError::quota_exceeded("retained job-group membership is full"),
         )?;
         if records::exists(
             &tx,

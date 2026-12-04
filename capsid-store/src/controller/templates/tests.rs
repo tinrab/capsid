@@ -113,7 +113,7 @@ fn test_template_storage_budget_keeps_failed_reservation_out_of_catalogue() -> R
     };
     assert!(matches!(
         store.create_template(&request, STORAGE_BUDGET + 1),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     assert!(store.list_templates()?.is_empty());
     let record = store.create_template(&request, STORAGE_BUDGET)?;
@@ -125,7 +125,7 @@ fn test_template_storage_budget_keeps_failed_reservation_out_of_catalogue() -> R
     };
     assert!(matches!(
         store.create_template(&next, 1),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     assert_eq!(
         store.inspect_template("full")?.catalogue_reserved_bytes,

@@ -84,18 +84,19 @@ fn checkpointing(
 }
 
 fn stopping(context: &mut Context<'_>, record: &mut Relocation, source: &Instance) -> Result<()> {
-    let store = &mut *context.store;
     // The target is chosen before the source stops, so a sandbox that has
     // nowhere to go keeps running.
-    record.node = Some(cold_target(store, context.root, record, source)?);
+    record.node = Some(cold_target(context.store, context.root, record, source)?);
     let lost = match source.worker {
-        Some(worker) => store.worker_lost(worker)?,
+        Some(worker) => context.store.worker_lost(worker)?,
         None => false,
     };
     if lost {
         record.state = State::MovingVolumes;
     } else if source.desired == DesiredState::Running {
-        store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+        context
+            .store
+            .request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
     } else if stopped(source) {
         record.state = State::MovingVolumes;
     }
@@ -107,7 +108,6 @@ fn moving_volumes(
     record: &mut Relocation,
     source: &Instance,
 ) -> Result<()> {
-    let store = &mut *context.store;
     let node = record
         .node
         .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
@@ -116,20 +116,22 @@ fn moving_volumes(
         let to = match volume.to {
             Some(to) => to,
             None => {
-                let new = if store.find_volume(volume.from)?.state == volume::State::Lost {
-                    restore_lost(store, volume, node, source)?
+                let new = if context.store.find_volume(volume.from)?.state == volume::State::Lost {
+                    restore_lost(context.store, volume, node, source)?
                 } else {
                     let request = MoveRequest {
                         request_id: volume.request_id,
                         node: Some(node),
                     };
-                    store.move_volume(volume.from, &request, node, Some(source.id))?
+                    context
+                        .store
+                        .move_volume(volume.from, &request, node, Some(source.id))?
                 };
                 volume.to = Some(new.id);
                 new.id
             }
         };
-        match store.find_volume(to)?.state {
+        match context.store.find_volume(to)?.state {
             volume::State::Ready => {}
             volume::State::Creating => ready = false,
             volume::State::Failed { reason } => {
@@ -144,9 +146,9 @@ fn moving_volumes(
     }
 
     if record.workload.is_some() {
-        store.remap_service(record, context.wall)?;
+        context.store.remap_service(record, context.wall)?;
     } else {
-        let replacement = start(store, context.root, record, source)?;
+        let replacement = start(context.store, context.root, record, source)?;
         record.replacement = Some(replacement.id);
     }
 

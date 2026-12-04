@@ -240,7 +240,7 @@ fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
     let first = f.store.create_workspace(make("large", 64 * 1024 * 1024))?;
     assert!(matches!(
         f.store.create_workspace(make("another", 64 * 1024 * 1024)),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     let next = f.store.create_workspace(make("another", 64 * 1024))?;
     assert_eq!(next.uid, first.uid + 1);
@@ -272,7 +272,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     next.target = "/workspaces/another".into();
     assert!(matches!(
         f.store.attach_workspace("shared", next),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     f.store.detach_workspace(
         value.id,

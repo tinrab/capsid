@@ -69,7 +69,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
-  `capsid-oci-spec` derives in part from oci-spec-rs; `tools/generate_models.py` regenerates its models from the pinned sources in `tests/spec/`.
+  `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.

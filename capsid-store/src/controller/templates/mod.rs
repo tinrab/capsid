@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
+    DesiredState, Instance, InstanceId, MIB, ObservedState, ProjectId, RequestId, RevisionId,
     TemplateId, WorkloadId,
     access::Principal,
     project::Usage,
@@ -231,7 +231,7 @@ fn check_capacity(connection: &Connection, reservation: u64) -> Result<()> {
     let count = records::count(connection, LIVE_TEMPLATES, [])?;
     let requests = receipts::count(connection, RequestKind::Template)?;
     if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
-        return Err(StoreError::busy(
+        return Err(StoreError::quota_exceeded(
             "template catalogue or receipt capacity is full",
         ));
     }
@@ -240,7 +240,9 @@ fn check_capacity(connection: &Connection, reservation: u64) -> Result<()> {
         || reservation > STORAGE_BUDGET
         || reserved(connection)?.saturating_add(reservation) > STORAGE_BUDGET
     {
-        return Err(StoreError::busy("template storage budget is full"));
+        return Err(StoreError::quota_exceeded(
+            "template storage budget is full",
+        ));
     }
     Ok(())
 }
@@ -396,7 +398,7 @@ impl ControllerStore {
             &tx,
             instance.project,
             &Usage {
-                snapshot_mib: reservation.div_ceil(quota::MIB),
+                snapshot_mib: reservation.div_ceil(MIB),
                 ..Usage::default()
             },
         )?;

@@ -97,7 +97,7 @@ impl Named for Workspace {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
     Create {
         input: CreateRequest,
@@ -126,7 +126,9 @@ fn insert_receipt(
     limit: usize,
 ) -> Result<()> {
     if receipts::count(connection, RequestKind::Workspace)? >= limit as u64 {
-        return Err(StoreError::busy("workspace request history is full"));
+        return Err(StoreError::quota_exceeded(
+            "workspace request history is full",
+        ));
     }
     receipts::insert(connection, project, RequestKind::Workspace, id, receipt)
 }

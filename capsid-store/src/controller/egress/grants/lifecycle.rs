@@ -9,7 +9,7 @@ use capsid_egress::{
     },
 };
 use capsid_host::secret::{HostKey, Value};
-use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
+use capsid_model::{EgressGrantId, RequestId, api::valid_credential, time::UnixMillis};
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -114,7 +114,7 @@ impl ControllerStore {
         }
 
         let Definition::Policy(policy) = resolve(&tx, None, reference)?.definition else {
-            return Err(StoreError::conflict("invalid restricted policy"));
+            return Err(StoreError::corrupt("invalid restricted policy"));
         };
         let grant = Grant {
             id: EgressGrantId::new(),
@@ -237,10 +237,7 @@ impl ControllerStore {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
         let value = self.resolve_secret(key, None, route.secret)?;
-        if value.expose().is_empty()
-            || value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES
-            || !value.expose().iter().all(|byte| (33..=126).contains(byte))
-        {
+        if value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
             return Err(StoreError::invalid(
                 "broker credential must contain 1..4096 visible ASCII bytes",
             ));

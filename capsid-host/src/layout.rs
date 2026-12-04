@@ -5,7 +5,7 @@ use std::{
 
 use capsid_model::{
     AttemptId, CheckpointId, DiskStagingId, InstanceId, PreparationId, TemplateId, VolumeId,
-    WorkloadId, logs::LogStream,
+    WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -68,7 +68,7 @@ pub trait StateLayout {
 
     fn conversions(&self) -> PathBuf;
 
-    fn conversion(&self, key: &str) -> PathBuf;
+    fn conversion(&self, key: &ConversionKey) -> PathBuf;
 
     fn preparations(&self) -> PathBuf;
 
@@ -289,8 +289,8 @@ impl StateLayout for Path {
         self.join("conversions")
     }
 
-    fn conversion(&self, key: &str) -> PathBuf {
-        self.conversions().join(key)
+    fn conversion(&self, key: &ConversionKey) -> PathBuf {
+        self.conversions().join(key.hex())
     }
 
     fn preparations(&self) -> PathBuf {

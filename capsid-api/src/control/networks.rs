@@ -19,15 +19,19 @@ pub(crate) struct Connect {
 impl Request for Connect {
     type Reply = Route;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Route> {
+    fn run(self, context: Context<'_>) -> Result<Route> {
         let request = self.request;
         let Backend {
             service,
             instance: target,
-        } = store.private_destination(&request, None)?;
-        verify_source(root, &store.find_instance(request.instance)?, &request)?;
+        } = context.store.private_destination(&request, None)?;
+        verify_source(
+            context.root,
+            &context.store.find_instance(request.instance)?,
+            &request,
+        )?;
         let config: SupervisorConfig =
-            capsid_host::read_json(&root.attempt(target.attempt).supervisor())?;
+            capsid_host::read_json(&context.root.attempt(target.attempt).supervisor())?;
         if config.instance != target.id || config.attempt != target.attempt {
             return Err(Error::conflict("private backend attempt changed"));
         }
@@ -35,7 +39,7 @@ impl Request for Connect {
             service,
             attempt: target.attempt,
             port: request.port,
-            channel: Channel::of(root, &config.launch()),
+            channel: Channel::of(context.root, &config.launch()),
         })
     }
 }
@@ -52,9 +56,13 @@ impl Request for Create {
         Some(self.request_id)
     }
 
-    fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<Network> {
-        let network = store.create_private_network(self.request_id, self.spec)?;
-        worker.update_private_networks(store.list_private_networks()?);
+    fn run(self, context: Context<'_>) -> Result<Network> {
+        let network = context
+            .store
+            .create_private_network(self.request_id, self.spec)?;
+        context
+            .worker
+            .update_private_networks(context.store.list_private_networks()?);
         Ok(network)
     }
 }
@@ -106,9 +114,13 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<Network> {
-        let network = store.remove_private_network(&self.target, self.request_id)?;
-        worker.update_private_networks(store.list_private_networks()?);
+    fn run(self, context: Context<'_>) -> Result<Network> {
+        let network = context
+            .store
+            .remove_private_network(&self.target, self.request_id)?;
+        context
+            .worker
+            .update_private_networks(context.store.list_private_networks()?);
         Ok(network)
     }
 }

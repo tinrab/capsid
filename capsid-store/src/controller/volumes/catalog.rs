@@ -8,6 +8,7 @@ use capsid_model::{
     },
 };
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
@@ -17,8 +18,8 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Receipt {
     Create {
         spec: Spec,

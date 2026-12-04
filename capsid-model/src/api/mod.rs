@@ -40,6 +40,11 @@ pub const CREDENTIAL_VERSION_HEADER: &str = "x-capsid-credential-version";
 
 pub const CREDENTIAL_VERSION: &str = "1";
 
+// A credential goes into an HTTP header value, so it is visible ASCII without spaces.
+pub fn valid_credential(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|byte| (33..=126).contains(byte))
+}
+
 pub const FILES_PROTOCOL: &str = "capsid-files-v1";
 
 pub const EXEC_PROTOCOL: &str = "capsid-exec-v1";

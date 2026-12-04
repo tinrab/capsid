@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use capsid_host::with_deadline;
-use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
+use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route, valid_credential};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Method, StatusCode,
@@ -74,7 +74,7 @@ async fn read_credential(reply: exchange::Reply, limit: usize) -> Result<Zeroizi
         bytes.extend_from_slice(data);
     }
 
-    if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
+    if !valid_credential(&bytes) {
         return Err(Error::internal("invalid credential header value"));
     }
     Ok(bytes)

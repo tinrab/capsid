@@ -50,12 +50,15 @@ impl Request for MoveService {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Relocation> {
-        if let Some(record) = store.get_relocation_request(self.request.request_id)? {
+    fn run(self, context: Context<'_>) -> Result<Relocation> {
+        if let Some(record) = context
+            .store
+            .get_relocation_request(self.request.request_id)?
+        {
             return Ok(record);
         }
 
-        let workload = store.find_workload(self.target.as_str())?;
+        let workload = context.store.find_workload(self.target.as_str())?;
         let instance = workload
             .replicas
             .iter()
@@ -64,7 +67,9 @@ impl Request for MoveService {
                 _ => None,
             })
             .ok_or_else(|| Error::conflict("the service has no serving replica to move"))?;
-        Ok(store.create_relocation(instance, &self.request, None)?)
+        Ok(context
+            .store
+            .create_relocation(instance, &self.request, None)?)
     }
 }
 

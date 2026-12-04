@@ -19,7 +19,7 @@ const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND i
 // between projects, but references are not.
 pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount]) -> Result<()> {
     for mount in mounts {
-        if !records::exists(connection, HELD, params![project, mount.bundle.to_string()])? {
+        if !records::exists(connection, HELD, params![project, mount.bundle])? {
             return Err(StoreError::not_found(
                 Resource::Bundle,
                 mount.bundle.to_string(),
@@ -38,7 +38,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
             ON CONFLICT(project, id) DO NOTHING",
-            params![project, bundle.id.to_string(), encode(bundle)?],
+            params![project, bundle.id, encode(bundle)?],
         )?;
         tx.commit()?;
         Ok(())
@@ -51,7 +51,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let removed = tx.execute(
             "DELETE FROM bundles WHERE project = ?1 AND id = ?2",
-            params![project, id.to_string()],
+            params![project, id],
         )?;
         if removed == 0 {
             return Err(StoreError::not_found(Resource::Bundle, id.to_string()));
@@ -60,7 +60,7 @@ impl ControllerStore {
         let held = records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM bundles WHERE id = ?1)",
-            [id.to_string()],
+            [id],
         )?;
         tx.commit()?;
         Ok(held)

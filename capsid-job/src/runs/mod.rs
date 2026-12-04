@@ -158,16 +158,17 @@ fn admit(
     target: Option<NodeId>,
 ) -> Result<(Vec<VolumeMount>, Vec<WorkspaceMount>)> {
     run.validate()?;
-    let store = &*context.store;
-    store.validate_private_attachment(run.launch.private_network.as_ref())?;
+    context
+        .store
+        .validate_private_attachment(run.launch.private_network.as_ref())?;
     if run.launch.private_network.is_some()
         && let Some(node) = target
     {
-        require_private_worker(store, context.root, node)?;
+        require_private_worker(context.store, context.root, node)?;
     }
 
-    let mounts = store.resolve_mounts(&run.launch.mounts)?;
-    let workspaces = store.resolve_workspaces(&run.launch.workspaces)?;
+    let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
+    let workspaces = context.store.resolve_workspaces(&run.launch.workspaces)?;
     if target.is_none() {
         context.worker.validate_egress(run.launch.egress)?;
         if run.launch.private_network.is_some() {

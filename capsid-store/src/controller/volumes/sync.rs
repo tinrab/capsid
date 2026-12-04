@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ObservedState, versions,
+    ClusterId, NodeId, ObservedState, mib, versions,
     volume::{
         MAX_PROVISIONING_JOBS,
         remote::{self as protocol, Snapshot},
@@ -55,17 +55,14 @@ impl ControllerStore {
             );
             resources.disk_bytes = resources
                 .disk_bytes
-                .saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
+                .saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
         }
 
         let reserved = resources;
         let needed = VOLUME_PROVISIONING_MEMORY_MIB;
         if !reserved.fits_memory(report.capacity.memory_total_mib, needed)
             || !Reservations::default().fits_memory(report.capacity.memory_available_mib, needed)
-            || !reserved.fits_disk(
-                report.capacity.storage_available_bytes,
-                size_mib.saturating_mul(1024 * 1024),
-            )
+            || !reserved.fits_disk(report.capacity.storage_available_bytes, mib(size_mib))
         {
             return Err(StoreError::busy(
                 "owning worker has insufficient unreserved volume capacity",

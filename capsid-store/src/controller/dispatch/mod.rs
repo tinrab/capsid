@@ -649,7 +649,7 @@ fn collected_attempts(
             || current.previous_attempt == Some(proof.attempt)
             || !seen.insert(proof.attempt)
         {
-            return Err(StoreError::conflict("invalid historical cleanup receipt"));
+            return Err(StoreError::invalid("invalid historical cleanup receipt"));
         }
 
         let granted = assigned.collection.as_ref().is_some_and(|grant| {

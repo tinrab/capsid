@@ -13,7 +13,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO prepared_images (project, image) VALUES (?1, ?2)
             ON CONFLICT(project, image) DO NOTHING",
-            params![project, image.to_string()],
+            params![project, image],
         )?;
         tx.commit()?;
         Ok(())
@@ -23,7 +23,7 @@ impl ControllerStore {
         records::exists(
             &self.connection,
             "SELECT EXISTS(SELECT 1 FROM prepared_images WHERE project = ?1 AND image = ?2)",
-            params![project, image.to_string()],
+            params![project, image],
         )
     }
 

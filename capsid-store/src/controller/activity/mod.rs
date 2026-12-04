@@ -40,7 +40,7 @@ impl ControllerStore {
                 entry.at,
                 entry.project,
                 encode(&entry.principal)?,
-                entry.token().map(|id| id.to_string()),
+                entry.token(),
                 encode(entry)?,
             ],
         )?;
@@ -71,7 +71,7 @@ impl ControllerStore {
         let rows = statement.query_map(
             params![
                 filter.project,
-                filter.token.map(|id| id.to_string()),
+                filter.token,
                 principal,
                 filter.since,
                 filter.limit,

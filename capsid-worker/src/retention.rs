@@ -101,11 +101,11 @@ impl Worker {
                 ));
             }
             if snapshot.host_boot_id == self.boot {
-                let vmm_live = match &snapshot.runtime {
+                let runtime_live = match &snapshot.runtime {
                     ProcessState::Running { process } => capsid_host::process_is_live(process)?,
                     _ => false,
                 };
-                if capsid_host::process_is_live(&snapshot.supervisor)? || vmm_live {
+                if capsid_host::process_is_live(&snapshot.supervisor)? || runtime_live {
                     return Err(Error::busy("historical execution is still live"));
                 }
             }

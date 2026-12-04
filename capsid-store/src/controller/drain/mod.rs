@@ -9,6 +9,7 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, failure, relocations},
@@ -20,8 +21,8 @@ struct Drain {
     request: RequestId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Mutation {
     Drain { node: NodeId, timeout_ms: u64 },
     Resume { node: NodeId },
@@ -270,7 +271,7 @@ impl ControllerStore {
         };
         let workload = self.find_workload(id)?;
         if let Some(job) = workload.job {
-            let run = self.find_job_run(workload.id.to_string(), job)?;
+            let run = self.find_job_run(workload.id, job)?;
             return Ok(Blocker::Job {
                 instance: instance.id,
                 active: !matches!(run.state, State::Unknown { .. } | State::Finished { .. }),

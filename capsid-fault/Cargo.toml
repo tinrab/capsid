@@ -18,7 +18,7 @@ fault-injection = []
 [dependencies]
 capsid-error.workspace = true
 capsid-host.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-protocol.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = [
