@@ -18,7 +18,8 @@ use tokio::io::DuplexStream;
 
 use super::parse;
 use capsid_attachment::{Access, Claimed, PREPARE_TTL, Target, AttachmentPoll, direct::Handshake};
-use crate::cluster::{dispatch::AttachmentCheck, registry::Registry, transport::Context};
+use crate::cluster::{dispatch::AttachmentCheck, transport::Context};
+use capsid_cluster_registry::Registry;
 use capsid_cluster_protocol::{Claim, ATTACHMENT_PROTOCOL, HttpError, Route};
 use capsid_error::{Error, Result};
 

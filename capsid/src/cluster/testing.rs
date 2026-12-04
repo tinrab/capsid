@@ -14,7 +14,8 @@ use capsid_store::{
 };
 
 use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};
-use super::{initialize, registry::Registry};
+use super::initialize;
+use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
 
 const LOOPBACK: &str = "127.0.0.1:19000";

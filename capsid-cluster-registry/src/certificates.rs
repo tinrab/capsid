@@ -8,7 +8,7 @@ use capsid_error::{Error, Result};
 
 const MAX_CERTIFICATES_PER_NODE: u32 = 64;
 
-pub(crate) enum Receipt {
+pub enum Receipt {
     Join(String),
     Renew(RequestId),
     Recover(RequestId),
@@ -30,7 +30,7 @@ struct AcceptedRenewal {
     record: String,
 }
 
-pub(crate) fn authorize(
+pub fn authorize(
     connection: &Connection,
     peer: &PeerDigest,
     current: UnixMillis,
@@ -74,7 +74,7 @@ fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Erro
 }
 
 impl Registry {
-    pub(crate) fn authenticate(
+    pub fn authenticate(
         &self,
         peer: &PeerDigest,
         current: UnixMillis,
@@ -83,7 +83,7 @@ impl Registry {
         authorize(&self.connection, peer, current, role)
     }
 
-    pub(crate) fn renew(
+    pub fn renew(
         &mut self,
         peer: &PeerDigest,
         request: &Renewal,

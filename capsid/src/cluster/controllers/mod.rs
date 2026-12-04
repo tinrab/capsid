@@ -18,7 +18,8 @@ pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::present;
-use super::{registry::Registry, transport};
+use capsid_cluster_registry::Registry;
+use super::transport;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 

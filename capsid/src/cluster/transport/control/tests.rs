@@ -14,7 +14,8 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{Peer, bridge, serve};
-use crate::{cluster::{self, registry::Registry, testing::{authority, enrollment}, transport::{Context, Operations}}, testing::Result};
+use crate::{cluster::{self, testing::{authority, enrollment}, transport::{Context, Operations}}, testing::Result};
+use capsid_cluster_registry::Registry;
 use capsid_membership::peers::BindRequest;
 use capsid_error::Error;
 

@@ -17,7 +17,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::digest;
-use crate::cluster::{dispatch::Worker, ingress::{self, Configuration}, registry::{self, Registry, controllers}};
+use crate::cluster::{dispatch::Worker, ingress::{self, Configuration}};
+use capsid_cluster_registry::{self as registry, Registry, controllers};
 use capsid_publication::wire::load_route;
 use capsid_error::{Error, Result};
 

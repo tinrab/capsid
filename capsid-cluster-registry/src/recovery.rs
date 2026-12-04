@@ -11,7 +11,7 @@ const MAX_CSR_BYTES: usize = 16 * 1024;
 const MAX_RECOVERIES: u32 = 4096;
 
 impl Registry {
-    pub(crate) fn recover_credentials(
+    pub fn recover_credentials(
         &mut self,
         request: &RecoveryRequest,
         current: UnixMillis,

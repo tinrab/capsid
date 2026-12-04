@@ -1,8 +1,9 @@
-use std::num::NonZeroU64;
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_identity::PeerDigest;
 use capsid_model::{AgentTag, NodeId};
-use capsid_store::node::NodeAddress;
+use capsid_store::node::{Ingress, NodeAddress};
+use serde::{Deserialize, Serialize};
 
 // The proxy a controller chose to carry a direct attachment to a worker.
 #[derive(Clone)]
@@ -13,4 +14,25 @@ pub struct Plan {
     pub destination: NodeAddress,
     pub worker: NodeId,
     pub epoch: NonZeroU64,
+}
+
+// A relay's report to the controller, and the workers the controller lets it reach.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayPoll {
+    pub version: u32,
+    pub agent: AgentTag,
+    pub sequence: NonZeroU64,
+    pub last_controller_epoch: u64,
+    pub destination: NodeAddress,
+    pub workers: BTreeMap<NodeId, Ingress>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub version: u32,
+    pub node: NodeId,
+    pub epoch: NonZeroU64,
+    pub workers: BTreeMap<NodeId, Ingress>,
 }

@@ -13,7 +13,8 @@ use capsid_model::{
 use capsid_protocol::encoding;
 use capsid_store::{Authority, WorkerJournal};
 
-use crate::{cluster::{self, Service, registry::Registry, transport}, testing::Result};
+use crate::{cluster::{self, Service, transport}, testing::Result};
+use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;
 use capsid_membership as membership;
 use capsid_cluster_protocol::{Enrollment, Renewal, digest, Route};

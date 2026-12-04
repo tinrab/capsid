@@ -37,7 +37,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use capsid_attachment::direct;
-use super::{egress_authority, guest_calls, private_services, proxy::routes as proxy_routes, registry::{self, Registry}, secret_environment, workspaces};
+use super::{egress_authority, guest_calls, private_services, proxy::routes as proxy_routes, secret_environment, workspaces};
+use capsid_cluster_registry::{self as registry, Registry};
 use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
 use crate::{controller::{Context, Request}, guest::{self, GuestReply}, workspace::data};
 use capsid_template::transfer;

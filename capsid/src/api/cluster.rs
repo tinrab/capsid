@@ -243,7 +243,7 @@ pub(crate) async fn cluster_fence_proxy(
     Ok(Json(state.cluster.fence_proxy(node, request).await?))
 }
 
-pub(crate) async fn cluster_relays(state: ApiState) -> Result<Json<Vec<relay::Inspection>>> {
+pub(crate) async fn cluster_relays(state: ApiState) -> Result<Json<Vec<capsid_cluster_registry::relay::Inspection>>> {
     Ok(Json(state.cluster.relays().await?))
 }
 

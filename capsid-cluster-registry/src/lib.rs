@@ -4,27 +4,29 @@ mod recovery;
 mod sessions;
 mod tokens;
 
+pub mod relay;
+
 use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
-pub(crate) use bindings::authorize_peer;
+pub use bindings::authorize_peer;
 use capsid_host::StateLayout;
 use capsid_identity::Identity;
 use capsid_model::{NodeId, access::ApiEndpoint, cluster::Endpoint};
 use capsid_store::{Authority, ControllerStore, FIRST_MEMBER, ReplicatedConnection, registry_path};
-pub(crate) use certificates::authorize;
+pub use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
-pub(crate) use sessions::check_epoch;
+pub use sessions::check_epoch;
 
 use capsid_cluster_protocol::{digest, present};
 use capsid_error::{Error, Result};
 
-pub(crate) struct Registry {
-    pub(crate) connection: ReplicatedConnection,
-    pub(crate) identity: Arc<Identity>,
+pub struct Registry {
+    pub connection: ReplicatedConnection,
+    pub identity: Arc<Identity>,
 }
 
 // The network API of each controller that serves one, in member order.
-pub(crate) fn api_endpoints(connection: &Connection) -> Result<Vec<ApiEndpoint>> {
+pub fn api_endpoints(connection: &Connection) -> Result<Vec<ApiEndpoint>> {
     let mut statement = connection
         .prepare("SELECT node, api FROM controllers WHERE api IS NOT NULL ORDER BY member")?;
     let endpoints = statement
@@ -38,7 +40,7 @@ pub(crate) fn api_endpoints(connection: &Connection) -> Result<Vec<ApiEndpoint>>
     Ok(endpoints)
 }
 
-pub(crate) fn controller_node(connection: &Connection, member: u64) -> Result<Option<NodeId>> {
+pub fn controller_node(connection: &Connection, member: u64) -> Result<Option<NodeId>> {
     Ok(connection
         .query_row(
             "SELECT node FROM controllers WHERE member=?1",
@@ -48,7 +50,7 @@ pub(crate) fn controller_node(connection: &Connection, member: u64) -> Result<Op
         .optional()?)
 }
 
-pub(crate) fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
+pub fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
     let mut statement = connection.prepare("SELECT address FROM controllers ORDER BY member")?;
     let addresses = statement
         .query_map([], |r| r.get::<_, String>(0))?
@@ -60,7 +62,7 @@ pub(crate) fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
         .collect())
 }
 
-pub(crate) fn controller_epoch(connection: &Connection) -> Result<u64> {
+pub fn controller_epoch(connection: &Connection) -> Result<u64> {
     let generation: i64 = connection.query_row(
         "SELECT generation FROM controller_epoch WHERE id=1",
         [],
@@ -69,7 +71,7 @@ pub(crate) fn controller_epoch(connection: &Connection) -> Result<u64> {
     Ok(u64::try_from(generation)?)
 }
 
-pub(crate) fn accepted_epoch(connection: &Connection) -> Result<NonZeroU64> {
+pub fn accepted_epoch(connection: &Connection) -> Result<NonZeroU64> {
     NonZeroU64::new(controller_epoch(connection)?)
         .ok_or_else(|| Error::busy("cluster listener has no accepted incarnation"))
 }
@@ -89,7 +91,7 @@ fn ensure_capacity(
 }
 
 impl Registry {
-    pub(crate) fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
+    pub fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
         let mut connection = ReplicatedConnection::open_registry(authority)?;
         let existing = |connection: &ReplicatedConnection| -> Result<bool> {
             Ok(connection.query_row(
@@ -134,7 +136,7 @@ impl Registry {
 
     // Records where a controller serves the network API, so that clients
     // and followers can name it.
-    pub(crate) fn record_api(&mut self, node: NodeId, api: SocketAddr) -> Result<()> {
+    pub fn record_api(&mut self, node: NodeId, api: SocketAddr) -> Result<()> {
         let tx = self.connection.write()?;
         let changed = tx.execute(
             "UPDATE controllers SET api=?2 WHERE node=?1",
@@ -150,7 +152,7 @@ impl Registry {
         Ok(())
     }
 
-    pub(crate) fn initialized(root: &Path) -> Result<bool> {
+    pub fn initialized(root: &Path) -> Result<bool> {
         let path = registry_path(&root.controller_db());
         if !present(&path)? {
             return Ok(false);
@@ -167,7 +169,7 @@ impl Registry {
             && connection.query_row("SELECT EXISTS(SELECT 1 FROM identity)", [], |r| r.get(0))?)
     }
 
-    pub(crate) fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
+    pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
         let identity = identity.into();
         let connection = ReplicatedConnection::open_registry(authority)?;
         let (cluster, ca): (String, String) = connection
@@ -191,11 +193,11 @@ impl Registry {
         })
     }
 
-    pub(crate) fn load(store: &ControllerStore, root: &Path) -> Result<Self> {
+    pub fn load(store: &ControllerStore, root: &Path) -> Result<Self> {
         Self::open(&store.authority(), Identity::load(root)?)
     }
 
-    pub(crate) fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {
+    pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {
         let own = self.identity.endpoint;
         Ok(iter::once(own)
             .chain(
@@ -206,7 +208,7 @@ impl Registry {
             .collect())
     }
 
-    pub(crate) fn revoke(&mut self, node: NodeId) -> Result<()> {
+    pub fn revoke(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
         if tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node])? == 0 {
             return Err(Error::not_found("cluster node is unknown"));
@@ -216,7 +218,7 @@ impl Registry {
 
     // Revokes a worker the operator declared lost; controllers leave through
     // their own removal, which keeps the consensus group's membership.
-    pub(crate) fn forget(&mut self, node: NodeId) -> Result<()> {
+    pub fn forget(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
         let role: Option<String> = tx
             .query_row("SELECT role FROM nodes WHERE id=?1", [node], |r| r.get(0))
@@ -238,7 +240,7 @@ impl Registry {
         Ok(tx.commit()?)
     }
 
-    pub(crate) fn remove_controller(&mut self, member: u64) -> Result<()> {
+    pub fn remove_controller(&mut self, member: u64) -> Result<()> {
         let tx = self.connection.write()?;
         let member = i64::try_from(member)?;
         let node: Option<String> = tx
@@ -255,7 +257,7 @@ impl Registry {
         Ok(tx.commit()?)
     }
 
-    pub(crate) fn controller_revoked(&self, node: NodeId) -> Result<bool> {
+    pub fn controller_revoked(&self, node: NodeId) -> Result<bool> {
         Ok(self
             .connection
             .query_row(

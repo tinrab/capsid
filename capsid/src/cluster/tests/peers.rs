@@ -8,7 +8,8 @@ use capsid_store::Authority;
 use capsid_membership::peers::BindRequest;
 use capsid_p2p::Identity as PeerIdentity;
 use capsid_cluster_protocol::Renewal;
-use crate::{cluster::{registry::Registry, testing::{authority, enroll}}, testing::Result};
+use capsid_cluster_registry::Registry;
+use crate::{cluster::testing::{authority, enroll}, testing::Result};
 
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {

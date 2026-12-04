@@ -10,7 +10,6 @@ pub(crate) mod ingress;
 mod polling;
 pub(crate) mod private_services;
 pub mod proxy;
-pub(crate) mod registry;
 pub(crate) mod secret_environment;
 mod transport;
 pub(crate) mod workspaces;

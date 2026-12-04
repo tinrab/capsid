@@ -188,7 +188,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             .await?
         }
         Command::Relays => {
-            let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
+            let relays: Vec<capsid_cluster_registry::relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
             output::describe(json, &relays)?;
         }
         Command::Inspect => {

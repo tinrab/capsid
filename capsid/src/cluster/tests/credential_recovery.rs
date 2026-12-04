@@ -7,7 +7,8 @@ use capsid_store::{Authority, WorkerJournal};
 
 use capsid_identity::Membership;
 use capsid_membership::credential_recovery::*;
-use crate::{cluster::{self, Service, registry::Registry}, testing::Result};
+use crate::{cluster::{self, Service}, testing::Result};
+use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;
 use capsid_membership::{load_membership, verify};
 use capsid_cluster_protocol::{Enrollment, digest};

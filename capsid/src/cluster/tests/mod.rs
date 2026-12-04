@@ -4,6 +4,7 @@ mod initialization;
 mod membership;
 mod p2p;
 mod peers;
+mod relay;
 mod sessions;
 mod tokens;
 
@@ -15,7 +16,8 @@ use capsid_protocol::encoding;
 use capsid_store::{ControllerStore, WorkerJournal};
 
 use super::*;
-use crate::{cluster::{registry::Registry, testing::{bootstrap, enrollment}}, testing::Result};
+use capsid_cluster_registry::Registry;
+use crate::{cluster::testing::{bootstrap, enrollment}, testing::Result};
 use capsid_host::testing::free_address;
 use capsid_cluster_protocol::Route;
 

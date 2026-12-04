@@ -12,7 +12,7 @@ const MAX_RECEIPTS_PER_NODE: u32 = 32;
 
 const MAX_BINDINGS: u32 = 4096;
 
-pub(crate) fn authorize_peer(
+pub fn authorize_peer(
     connection: &Connection,
     cluster: ClusterId,
     peer: PeerId,
@@ -46,7 +46,7 @@ pub(crate) fn authorize_peer(
 }
 
 impl Registry {
-    pub(crate) fn authorize_transport_peer(
+    pub fn authorize_transport_peer(
         &self,
         peer: PeerId,
         certificate: &PeerDigest,
@@ -61,7 +61,7 @@ impl Registry {
         )
     }
 
-    pub(crate) fn binding_for_peer(&self, peer: PeerId, current: UnixMillis) -> Result<Binding> {
+    pub fn binding_for_peer(&self, peer: PeerId, current: UnixMillis) -> Result<Binding> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -76,7 +76,7 @@ impl Registry {
         self.authorize_transport_peer(peer, &binding.certificate_sha256, current)
     }
 
-    pub(crate) fn bind_peer(
+    pub fn bind_peer(
         &mut self,
         certificate: &PeerDigest,
         role: Role,
@@ -88,7 +88,7 @@ impl Registry {
         self.write_peer_binding(request, &member, current, None)
     }
 
-    pub(crate) fn replace_peer(
+    pub fn replace_peer(
         &mut self,
         expected: PeerId,
         request: &BindRequest,
@@ -186,7 +186,7 @@ impl Registry {
         Ok(binding)
     }
 
-    pub(crate) fn peer_bindings(&self) -> Result<Vec<Binding>> {
+    pub fn peer_bindings(&self) -> Result<Vec<Binding>> {
         let mut statement = self.connection.prepare(
             "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
             n.id=p.node ORDER BY p.node LIMIT 4097",

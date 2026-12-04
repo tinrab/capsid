@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
 use capsid_cluster_protocol::{digest, sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node}};
-use crate::cluster::proxy::relay;
+use super::relay;
 use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +72,7 @@ fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_epoch(connection: &Connection, epoch: NonZeroU64) -> Result<()> {
+pub fn check_epoch(connection: &Connection, epoch: NonZeroU64) -> Result<()> {
     if controller_epoch(connection)? != epoch.get() {
         return Err(Error::conflict(
             "controller incarnation changed; reconnect before reporting",
@@ -130,7 +130,7 @@ impl Registry {
         Ok((member, stored))
     }
 
-    pub(crate) fn with_execution<T>(
+    pub fn with_execution<T>(
         &mut self,
         peer: &PeerDigest,
         session: WorkerSession,
@@ -140,7 +140,7 @@ impl Registry {
         self.with_attachment_execution(peer, session, epoch, None, action)
     }
 
-    pub(crate) fn with_attachment_execution<T>(
+    pub fn with_attachment_execution<T>(
         &mut self,
         peer: &PeerDigest,
         session: WorkerSession,
@@ -176,7 +176,7 @@ impl Registry {
         Ok(result)
     }
 
-    pub(crate) fn next_controller_epoch(&mut self) -> Result<NonZeroU64> {
+    pub fn next_controller_epoch(&mut self) -> Result<NonZeroU64> {
         let tx = self.connection.write()?;
         let epoch = controller_epoch(&tx)?
             .checked_add(1)
@@ -191,7 +191,7 @@ impl Registry {
         Ok(epoch)
     }
 
-    pub(crate) fn connect(
+    pub fn connect(
         &mut self,
         peer: &PeerDigest,
         request: &Connect,
@@ -254,7 +254,7 @@ impl Registry {
         Ok(connected)
     }
 
-    pub(crate) fn heartbeat(
+    pub fn heartbeat(
         &mut self,
         peer: &PeerDigest,
         request: &Heartbeat,
@@ -345,7 +345,7 @@ impl Registry {
         Ok(report.validate(identity.info.libp2p.is_some())?)
     }
 
-    pub(crate) fn disconnect(
+    pub fn disconnect(
         &mut self,
         peer: &PeerDigest,
         request: &Disconnect,
@@ -381,18 +381,18 @@ impl Registry {
         Ok(closed)
     }
 
-    pub(crate) fn nodes(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
+    pub fn nodes(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
         check_epoch(&self.connection, epoch)?;
         self.nodes_at(epoch, current_ms)
     }
 
-    pub(crate) fn listing(&self, current_ms: u64) -> Result<Vec<Node>> {
+    pub fn listing(&self, current_ms: u64) -> Result<Vec<Node>> {
         let epoch = NonZeroU64::new(controller_epoch(&self.connection)?)
             .ok_or_else(|| Error::internal("invalid controller incarnation"))?;
         self.nodes_at(epoch, current_ms)
     }
 
-    pub(crate) fn node(&self, id: NodeId, current_ms: u64) -> Result<Option<Node>> {
+    pub fn node(&self, id: NodeId, current_ms: u64) -> Result<Option<Node>> {
         // Before the first leadership no worker has a session to observe.
         let epoch = NonZeroU64::new(controller_epoch(&self.connection)?).unwrap_or(NonZeroU64::MIN);
         Ok(self
@@ -403,7 +403,7 @@ impl Registry {
 
     // The one gate for work that targets a worker: the node is an enrolled,
     // unrevoked worker whose last report advertises every required capability.
-    pub(crate) fn require_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
+    pub fn require_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
         let node = self
             .node(id, capsid_host::boot_time()?.ms)?
             .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
@@ -420,7 +420,7 @@ impl Registry {
     }
 
     // Like `require_worker`, for work that needs the worker online now.
-    pub(crate) fn require_online_worker(
+    pub fn require_online_worker(
         &self,
         id: NodeId,
         required: &[Capability],

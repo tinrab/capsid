@@ -13,6 +13,7 @@ members = [
     "capsid-cli",
     "capsid-client",
     "capsid-cluster-protocol",
+    "capsid-cluster-registry",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -57,6 +58,7 @@ default-members = [
     "capsid-cli",
     "capsid-client",
     "capsid-cluster-protocol",
+    "capsid-cluster-registry",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -96,6 +98,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-cluster-registry = { path = "capsid-cluster-registry" }
 capsid-attachment = { path = "capsid-attachment" }
 capsid-egress-authority = { path = "capsid-egress-authority" }
 capsid-membership = { path = "capsid-membership" }

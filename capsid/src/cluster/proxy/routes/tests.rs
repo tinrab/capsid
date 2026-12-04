@@ -500,7 +500,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
 {
     let mut fixture = Fixture::create()?;
     let mut registry = fixture.cluster.registry()?;
-    let relay = cluster::proxy::relay::RelayPoll {
+    let relay = capsid_cluster_protocol::relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,
@@ -510,7 +510,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };
-    cluster::proxy::relay::execute(
+    capsid_cluster_registry::relay::execute(
         &mut registry,
         &fixture.peer,
         fixture.epoch,
@@ -523,7 +523,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
     fixture.send(&fixture.poll())?;
     let mut registry = fixture.cluster.registry()?;
     assert!(
-        cluster::proxy::relay::execute(
+        capsid_cluster_registry::relay::execute(
             &mut registry,
             &fixture.peer,
             fixture.epoch,

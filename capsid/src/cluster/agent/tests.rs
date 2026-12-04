@@ -12,7 +12,8 @@ use capsid_store::{ControllerStore, node::Capacity};
 use capsid_identity::Membership;
 use super::*;
 use capsid_cluster_protocol::{sessions::Availability, Enrollment, Renewal, digest, Route};
-use crate::{cluster::{Service, registry::Registry, require_worker}, testing::Result};
+use crate::{cluster::{Service, require_worker}, testing::Result};
+use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;
 use capsid_membership::{RENEW_BEFORE, load_membership};
 

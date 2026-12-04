@@ -37,7 +37,7 @@ use tokio::{
     time::MissedTickBehavior,
 };
 
-use super::{RelayPoll, Snapshot};
+use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::cluster::{attachments, ingress, private_services, transport};
 use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
 use capsid_cluster_protocol::{DATA_PROTOCOL, Route};

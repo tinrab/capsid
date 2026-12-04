@@ -26,7 +26,8 @@ use capsid_fault as fault;
 use capsid_model::versions;
 
 use capsid_cluster_protocol::{Enrollment, Renewal, sessions::{Connect, Disconnect, Heartbeat}};
-use crate::{cluster::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls, proxy::relay, registry::Registry}, controller, guest::{attach, decide_waiting}};
+use crate::{cluster::{controllers::{self, artifacts}, dispatch::{Call, Caller, Reply, WorkerRequest}, egress_authority, guest_calls, proxy::relay}, controller, guest::{attach, decide_waiting}};
+use capsid_cluster_registry::Registry;
 use capsid_membership::peers;
 use capsid_error::{self as error, Error, Result};
 
@@ -276,7 +277,7 @@ async fn registry(
             match route {
                 Route::ProxyRelay => {
                     let request = parse(&body, "invalid proxy relay poll")?;
-                    json(&relay::execute(
+                    json(&capsid_cluster_registry::relay::execute(
                         &mut registry,
                         &peer,
                         epoch,

@@ -53,7 +53,7 @@ fn token_record(tx: &Transaction<'_>, hash: &str) -> Result<Option<TokenRecord>>
 }
 
 impl Registry {
-    pub(crate) fn join_controller(
+    pub fn join_controller(
         &mut self,
         token: &str,
         node: NodeId,
@@ -119,7 +119,7 @@ impl Registry {
         Ok(member as u64)
     }
 
-    pub(crate) fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {
+    pub fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {
         if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&ttl) {
             return Err(Error::invalid("enrollment TTL must be 1..=3600 seconds"));
         }
@@ -154,7 +154,7 @@ impl Registry {
         })
     }
 
-    pub(crate) fn enroll(
+    pub fn enroll(
         &mut self,
         request: &Enrollment,
         current: UnixMillis,

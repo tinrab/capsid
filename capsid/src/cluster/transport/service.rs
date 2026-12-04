@@ -26,7 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Operations, listener::Listener};
 use capsid_attachment::{Broker, Operation, Target, direct::{Delegation, Held}};
-use crate::{cluster::{ConfigurePeer, initialize, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}, registry::Registry}, controller::ExecutionHandle};
+use crate::{cluster::{ConfigurePeer, initialize, proxy::{self, FenceReceipt, FenceRequest, Ownership, relay}}, controller::ExecutionHandle};
+use capsid_cluster_registry::Registry;
 use capsid_membership::{p2p, peers};
 use capsid_cluster_protocol::{Grant, sessions::Node, RecoveryCertificate, RecoveryRequest, present};
 use capsid_error::{Error, Result};
@@ -111,7 +112,7 @@ impl Service {
                     ));
                 }
 
-                let actor = relay::peer_actor(&registry.connection, proxy, peer)?;
+                let actor = capsid_cluster_registry::relay::peer_actor(&registry.connection, proxy, peer)?;
                 Ok((binding, actor))
             }
         };
@@ -278,7 +279,7 @@ impl Service {
     }
 
     pub(crate) async fn attachment_plan(&self, worker: NodeId) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
-        self.registry(move |registry| relay::select(registry, worker))
+        self.registry(move |registry| capsid_cluster_registry::relay::select(registry, worker))
             .await
     }
 
@@ -296,8 +297,8 @@ impl Service {
             .await
     }
 
-    pub(crate) async fn relays(&self) -> Result<Vec<relay::Inspection>> {
-        self.registry(|registry| relay::inspect(registry)).await
+    pub(crate) async fn relays(&self) -> Result<Vec<capsid_cluster_registry::relay::Inspection>> {
+        self.registry(|registry| capsid_cluster_registry::relay::inspect(registry)).await
     }
 
     pub(crate) async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {

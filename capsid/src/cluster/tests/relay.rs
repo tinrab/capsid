@@ -11,7 +11,9 @@ use capsid_store::{
     node::{Capability, Capacity, Ingress, NodeAddress},
 };
 
-use super::*;
+use crate::cluster::proxy::relay::*;
+use capsid_cluster_registry::relay::*;
+use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::{cluster::{self, testing::Cluster}, testing::Result};
 use capsid_store::testing::reporting;
 use capsid_host::testing::free_address;
