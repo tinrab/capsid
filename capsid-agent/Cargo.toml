@@ -9,7 +9,7 @@ license-file.workspace = true
 
 [dependencies]
 socket2.workspace = true
-capsid-files.workspace = true
+capsid-file.workspace = true
 capsid-guest.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true

@@ -19,7 +19,7 @@ capsid-disk.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
-capsid-files.workspace = true
+capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-membership.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }

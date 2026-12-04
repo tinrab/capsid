@@ -1,0 +1,105 @@
+[package]
+name = "capsid-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The Capsid host service: its API, controllers, workers, and the Firecracker and Docker runtimes."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = [
+    "capsid-cluster/fault-injection",
+    "capsid-egress-authority/fault-injection",
+    "capsid-fault/fault-injection",
+    "capsid-job/fault-injection",
+]
+
+[dependencies]
+capsid-api.workspace = true
+capsid-cluster.workspace = true
+capsid-guest-gateway.workspace = true
+capsid-workload.workspace = true
+capsid-relocation.workspace = true
+capsid-job.workspace = true
+capsid-workspace-host.workspace = true
+capsid-recovery.workspace = true
+capsid-proxy.workspace = true
+capsid-controller.workspace = true
+capsid-worker.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-attachment.workspace = true
+capsid-egress-authority.workspace = true
+capsid-membership.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-preparation.workspace = true
+capsid-supervisor.workspace = true
+capsid-template.workspace = true
+capsid-volume.workspace = true
+capsid-transfer.workspace = true
+capsid-bundle.workspace = true
+capsid-publication.workspace = true
+capsid-network.workspace = true
+capsid-checkpoint.workspace = true
+capsid-artifact.workspace = true
+capsid-disk.workspace = true
+capsid-attempt.workspace = true
+capsid-task.workspace = true
+capsid-fault.workspace = true
+capsid-error.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+capsid-protocol.workspace = true
+capsid-client.workspace = true
+capsid-egress.workspace = true
+capsid-vmm.workspace = true
+capsid-file.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-image.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-registry.workspace = true
+capsid-raft.workspace = true
+capsid-store.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+url.workspace = true
+axum.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+http-body-util.workspace = true
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+futures-util.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+capsid-p2p.workspace = true
+aws-lc-rs.workspace = true
+zeroize.workspace = true
+yamux.workspace = true
+kvm-ioctls.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+goblin.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+nix = { workspace = true, features = ["sched", "net"] }
+ipnet.workspace = true
+hickory-resolver.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+rustls-native-certs.workspace = true
+
+[lints]
+workspace = true

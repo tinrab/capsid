@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use capsid_files::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
+use capsid_file::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
 use capsid_protocol::{
     ContentDigest, VERSION,
     copy::{MAX_BYTES, MAX_ENTRIES},
@@ -447,7 +447,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
     let output = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
     let mut deepest = input.path().join("source");
-    for _ in 0..capsid_files::MAX_DEPTH {
+    for _ in 0..capsid_file::MAX_DEPTH {
         fs::create_dir(&deepest)?;
         deepest.push("d");
     }

@@ -23,7 +23,7 @@ capsid-controller.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
-capsid-files.workspace = true
+capsid-file.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }

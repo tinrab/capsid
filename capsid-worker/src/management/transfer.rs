@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_files::Snapshot;
+use capsid_file::Snapshot;
 use capsid_protocol::{
     ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},

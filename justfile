@@ -112,7 +112,7 @@ test-p2p-capsid *args:
 # Run the capsid CLI; accepts CLI arguments, such as --help or doctor.
 [positional-arguments]
 run *args:
-    cargo run --package capsid-cli --locked -- "$@"
+    cargo run --package capsid --locked -- "$@"
 
 # Time cold, template, and pool starts of a prepared image.
 [positional-arguments]
@@ -278,7 +278,7 @@ test-network report_dir *args:
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]
 test-egress-proxy *args:
-    cargo build --locked --package capsid --example egress_proxy --jobs 4
+    cargo build --locked --package capsid-daemon --example egress_proxy --jobs 4
     {{ python }} scripts/test_egress_proxy.py "$@"
 
 # Exercise restricted networking and broker lifecycles; preparation faults need a fault-injection build.

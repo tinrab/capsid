@@ -1,6 +1,6 @@
 use std::{fs, io::Cursor, os::unix::ffi::OsStrExt, path::Path};
 
-use capsid_files::{Root, Snapshot};
+use capsid_file::{Root, Snapshot};
 use capsid_model::{Category, bundle::Mount};
 use capsid_protocol::ContentDigest;
 

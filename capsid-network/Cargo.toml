@@ -7,9 +7,6 @@ description = "Capsid's guest networking on a Linux host: network namespaces, up
 repository.workspace = true
 license-file.workspace = true
 
-[features]
-fault-injection = []
-
 [dependencies]
 capsid-attempt.workspace = true
 capsid-egress.workspace = true

@@ -40,7 +40,7 @@ pub enum Error {
     Digest(#[from] capsid_protocol::DigestError),
 
     #[error(transparent)]
-    Files(#[from] capsid_files::Error),
+    Files(#[from] capsid_file::Error),
 
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
@@ -145,14 +145,14 @@ fn io_category(error: &io::Error) -> Category {
         .map_or_else(|| Category::from_io_kind(error.kind()), Error::category)
 }
 
-fn files_category(error: &capsid_files::Error) -> Category {
+fn files_category(error: &capsid_file::Error) -> Category {
     match error {
-        capsid_files::Error::Io(error) => io_category(error),
-        capsid_files::Error::Json(_)
-        | capsid_files::Error::Nul(_)
-        | capsid_files::Error::Invalid(_) => Category::InvalidInput,
-        capsid_files::Error::Source(_) => Category::Internal,
-        capsid_files::Error::Interrupted { source, .. } => files_category(source),
+        capsid_file::Error::Io(error) => io_category(error),
+        capsid_file::Error::Json(_)
+        | capsid_file::Error::Nul(_)
+        | capsid_file::Error::Invalid(_) => Category::InvalidInput,
+        capsid_file::Error::Source(_) => Category::Internal,
+        capsid_file::Error::Interrupted { source, .. } => files_category(source),
     }
 }
 

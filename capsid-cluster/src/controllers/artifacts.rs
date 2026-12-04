@@ -507,7 +507,7 @@ async fn fetch(
 mod tests {
     use std::{fs, os::unix::ffi::OsStrExt};
 
-    use capsid_files::{Root, Snapshot};
+    use capsid_file::{Root, Snapshot};
 
     use super::*;
 

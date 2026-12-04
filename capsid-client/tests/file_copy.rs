@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_client::{Client, Result};
-use capsid_files::{Root, Snapshot};
+use capsid_file::{Root, Snapshot};
 use capsid_model::{
     RequestId,
     api::{CopyRequest, route},

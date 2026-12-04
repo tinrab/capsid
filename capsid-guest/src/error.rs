@@ -48,7 +48,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 
     #[error(transparent)]
-    Files(#[from] capsid_files::Error),
+    Files(#[from] capsid_file::Error),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

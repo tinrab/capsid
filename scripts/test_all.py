@@ -232,14 +232,14 @@ def build():
             "--workspace",
             "--locked",
             "--features",
-            "capsid-cli/fault-injection",
+            "capsid/fault-injection",
         ],
         [
             "cargo",
             "build",
             "--locked",
             "-p",
-            "capsid",
+            "capsid-daemon",
             "--example",
             "worker_intent_probe",
         ],
@@ -287,13 +287,13 @@ def main():
     if not (args.root or args.no_build):
         build()
     # The fault suites need a fault-injection build; a plain cargo build or
-    # cargo test of capsid-cli replaces target/debug/capsid with one without it.
+    # cargo test of the capsid package replaces target/debug/capsid with one without it.
     version = json.loads(
         subprocess.check_output([str(REPO / CAPSID), "version", "--json"], text=True)
     )
     if not version.get("fault_injection"):
         parser.error(
-            f"{CAPSID} lacks fault injection; build with --features capsid-cli/fault-injection"
+            f"{CAPSID} lacks fault injection; build with --features capsid/fault-injection"
         )
     summary = output / "summary.json"
     results = []

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_files::{Durability, Owner, Root, Snapshot};
+use capsid_file::{Durability, Owner, Root, Snapshot};
 use capsid_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, ErrorReport, RequestId,

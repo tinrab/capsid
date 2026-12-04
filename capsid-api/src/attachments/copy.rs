@@ -340,7 +340,7 @@ async fn report_failure(upgraded: Upgraded, action: &copy::Action, error: &Error
         copy::Action::Upload { .. } => {
             capsid_protocol::write_frame(&mut bytes, &copy::Response::Rejected { message })
         }
-        copy::Action::Download { .. } => capsid_files::Snapshot::send_failure(&mut bytes, &message),
+        copy::Action::Download { .. } => capsid_file::Snapshot::send_failure(&mut bytes, &message),
     };
     if encoded.is_err() {
         return;

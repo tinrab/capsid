@@ -68,7 +68,7 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
     write_atomic(owner_directory()?, OWNER_FILE, &bytes, 0o600)
 }
 
-pub(crate) fn management_owner(user: &str) -> Result<capsid_files::Owner> {
+pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
     let directory = owner_directory()?;
     let file = match rustix::fs::openat(
         &directory,
@@ -81,7 +81,7 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_files::Owner> {
             // Runtimes predating retained identity can still be managed. Read
             // immutable image accounts, never the host or management accounts.
             let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
-            return Ok(capsid_files::Owner::create(
+            return Ok(capsid_file::Owner::create(
                 identity.uid.as_raw(),
                 identity.gid.as_raw(),
             )?);
@@ -102,7 +102,7 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_files::Owner> {
             "retained identity differs from the original application user",
         ));
     }
-    Ok(capsid_files::Owner::create(saved.uid, saved.gid)?)
+    Ok(capsid_file::Owner::create(saved.uid, saved.gid)?)
 }
 
 pub(crate) struct ApplicationRoot(OwnedFd);

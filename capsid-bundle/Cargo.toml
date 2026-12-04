@@ -9,7 +9,7 @@ license-file.workspace = true
 
 [dependencies]
 capsid-error.workspace = true
-capsid-files.workspace = true
+capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true

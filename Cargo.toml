@@ -11,18 +11,18 @@ members = [
     "capsid-builder",
     "capsid-bundle",
     "capsid-checkpoint",
-    "capsid-cli",
     "capsid-client",
     "capsid-cluster",
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-daemon",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
     "capsid-fault",
-    "capsid-files",
+    "capsid-file",
     "capsid-guest",
     "capsid-guest-gateway",
     "capsid-host",
@@ -67,18 +67,18 @@ default-members = [
     "capsid-builder",
     "capsid-bundle",
     "capsid-checkpoint",
-    "capsid-cli",
     "capsid-client",
     "capsid-cluster",
     "capsid-cluster-protocol",
     "capsid-cluster-registry",
     "capsid-controller",
+    "capsid-daemon",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
     "capsid-fault",
-    "capsid-files",
+    "capsid-file",
     "capsid-guest",
     "capsid-guest-gateway",
     "capsid-host",
@@ -151,10 +151,10 @@ capsid-attempt = { path = "capsid-attempt" }
 capsid-task = { path = "capsid-task" }
 capsid-fault = { path = "capsid-fault" }
 capsid-error = { path = "capsid-error" }
-capsid = { path = "capsid" }
+capsid-daemon = { path = "capsid-daemon" }
 capsid-client = { path = "capsid-client" }
 capsid-egress = { path = "capsid-egress" }
-capsid-files = { path = "capsid-files" }
+capsid-file = { path = "capsid-file" }
 capsid-guest = { path = "capsid-guest" }
 capsid-host = { path = "capsid-host" }
 capsid-identity = { path = "capsid-identity" }

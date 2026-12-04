@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_error::Error;
-use capsid::internal;
+use capsid_daemon::internal;
 use capsid_network::{NetworkLease, NetworkPlan, Uplink};
 use capsid_attempt::network::NetworkOptions;
 use capsid_egress::{

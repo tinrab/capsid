@@ -123,7 +123,7 @@ impl Agent {
         }
 
         let identity = self.root.resolve(&user)?;
-        self.staging = Some(capsid_files::Owner::create(
+        self.staging = Some(capsid_file::Owner::create(
             identity.uid.as_raw(),
             identity.gid.as_raw(),
         )?);

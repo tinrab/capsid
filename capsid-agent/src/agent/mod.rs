@@ -79,7 +79,7 @@ struct RetainedSession {
 
 pub(crate) struct ManagementOwner {
     user: String,
-    owner: capsid_files::Owner,
+    owner: capsid_file::Owner,
 }
 
 pub(crate) struct AcceptedLaunch {
@@ -131,7 +131,7 @@ pub(crate) struct Agent {
     mount_failure: Option<Arc<Error>>,
     boot: BootMode,
     // Owns files the host uploads after StageFiles and before launch.
-    staging: Option<capsid_files::Owner>,
+    staging: Option<capsid_file::Owner>,
     root: ApplicationRoot,
     attempt: AttemptId,
     fresh_template: bool,
@@ -194,7 +194,7 @@ impl Agent {
         }
     }
 
-    pub(crate) fn copy_owner(&self) -> Result<Option<capsid_files::Owner>> {
+    pub(crate) fn copy_owner(&self) -> Result<Option<capsid_file::Owner>> {
         if self.boot.is_management() && self.stop_deadline.is_none() {
             return Ok(self.boot.file_owner().map(|record| record.owner));
         }
@@ -205,7 +205,7 @@ impl Agent {
 
         match &self.main {
             MainProcess::Started { context, .. } if self.forwarding_active() => {
-                Ok(Some(capsid_files::Owner::create(
+                Ok(Some(capsid_file::Owner::create(
                     context.identity.uid.as_raw(),
                     context.identity.gid.as_raw(),
                 )?))

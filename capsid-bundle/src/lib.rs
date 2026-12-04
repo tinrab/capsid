@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_files::Snapshot;
+use capsid_file::Snapshot;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, RequestId,

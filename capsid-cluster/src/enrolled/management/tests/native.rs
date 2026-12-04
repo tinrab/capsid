@@ -444,7 +444,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
 
     fs::write(root.join("payload"), b"worker management payload\0\xff")?;
     let input =
-        capsid_files::Snapshot::capture(&capsid_files::Root::open(&root)?, b"/payload", &root)?;
+        capsid_file::Snapshot::capture(&capsid_file::Root::open(&root)?, b"/payload", &root)?;
     let action = capsid_protocol::copy::Action::Upload {
         path: b"/tmp/copied".to_vec(),
         identity: input.tree().identity()?,

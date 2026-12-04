@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_files::{Durability, Root, Snapshot};
+use capsid_file::{Durability, Root, Snapshot};
 use capsid_model::{
     AttemptId, RequestId,
     api::{CopyRequest, FILES_PROTOCOL, route},
