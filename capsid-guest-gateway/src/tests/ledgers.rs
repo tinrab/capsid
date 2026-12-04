@@ -10,10 +10,8 @@ use capsid_model::{
     },
     time::UnixMillis,
 };
-use capsid_store::{
-    ControllerStore, NewInstance, StoreError,
-    testing::{Result, store, valid_name},
-};
+use capsid_store::{ControllerStore, NewInstance, testing::{Result, store, valid_name}};
+use capsid_database::StoreError;
 use serde_json::{Value, json};
 
 use super::*;

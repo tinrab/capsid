@@ -18,7 +18,8 @@ use capsid_host::StateLayout;
 use capsid_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
 };
-use capsid_store::{ControllerStore, NewInstance, StoreError};
+use capsid_store::{ControllerStore, NewInstance};
+use capsid_database::StoreError;
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;

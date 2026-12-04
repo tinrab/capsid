@@ -6,11 +6,8 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::controller::ControllerStore;
-use crate::{
-    Resource, StoreError, Target,
-    receipts::{self, RequestKind},
-    records,
-};
+use capsid_database::{Resource, StoreError, target::Target, records};
+use crate::receipts::{self, RequestKind};
 
 const BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
 

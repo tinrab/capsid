@@ -20,10 +20,8 @@ use crate::controller::volumes::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{
-    Resource,
-    controller::{find_instance, projects::quota, workloads},
-};
+use capsid_database::Resource;
+use crate::controller::{find_instance, projects::quota, workloads};
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";

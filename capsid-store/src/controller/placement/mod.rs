@@ -4,7 +4,7 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::controller::{drain, failure, find_volume, job_groups, management_reservations, volumes, workloads};
-use crate::StoreError;
+use capsid_database::StoreError;
 use capsid_placement::{self as placement, Candidate, Inputs, Node, Request, Resident};
 
 pub fn select<'a>(

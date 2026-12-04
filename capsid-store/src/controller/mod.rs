@@ -50,10 +50,8 @@ pub use private_network::{Backend, Backends};
 pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
-use crate::{
-    Authority, AuthorityEpoch, ControllerStatus, Resource, StoreError, Target, authority, receipts,
-    records,
-};
+use crate::{Authority, ControllerStatus, authority, receipts};
+use capsid_database::{AuthorityEpoch, Resource, StoreError, target::Target, records};
 use crate::Commits;
 
 pub struct ControllerStore {

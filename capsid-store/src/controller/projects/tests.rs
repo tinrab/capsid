@@ -4,10 +4,8 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{
-    NewInstance, StoreError,
-    testing::{self, Result},
-};
+use crate::{NewInstance, testing::{self, Result}};
+use capsid_database::StoreError;
 
 fn request(name: &str) -> CreateRequest {
     CreateRequest {

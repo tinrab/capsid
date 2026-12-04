@@ -5,7 +5,7 @@ use rusqlite::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{StoreError, records};
+use capsid_database::{StoreError, records};
 
 const SELECT: &str = "SELECT project, record FROM requests WHERE kind=?1 AND request=?2";
 

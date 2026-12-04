@@ -6,7 +6,8 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::controller::projects::{find, usage::usage_except};
-use crate::{StoreError, controller::ControllerStore, records};
+use capsid_database::{StoreError, records};
+use crate::controller::ControllerStore;
 
 const CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l

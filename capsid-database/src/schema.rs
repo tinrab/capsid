@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use capsid_model::versions;
 use rusqlite::Connection;
 
-use crate::{StoreError, Transactions};
+use crate::{StoreError, sql::Transactions};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -564,7 +564,7 @@ const IMAGES: &str = "
     CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Database {
+pub enum Database {
     Controller,
     Registry,
     Worker,
@@ -586,7 +586,7 @@ impl Database {
     }
 }
 
-pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
+pub fn connect(path: &Path) -> Result<Connection, StoreError> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -601,17 +601,17 @@ pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
     Ok(connection)
 }
 
-pub(crate) fn version(connection: &Connection) -> Result<u32, StoreError> {
+pub fn version(connection: &Connection) -> Result<u32, StoreError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-pub(crate) fn create(connection: &Connection, database: Database) -> Result<(), StoreError> {
+pub fn create(connection: &Connection, database: Database) -> Result<(), StoreError> {
     connection.execute_batch(database.schema())?;
     connection.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     Ok(())
 }
 
-pub(crate) fn open(path: &Path, database: Database) -> Result<Connection, StoreError> {
+pub fn open(path: &Path, database: Database) -> Result<Connection, StoreError> {
     let mut connection = connect(path)?;
     let tx = connection.write()?;
     create(&tx, database)?;

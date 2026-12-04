@@ -13,7 +13,8 @@ use crate::controller::projects::{
     ControllerStore,
     quota::{self, MIB},
 };
-use crate::{StoreError, controller::workloads::revision, records};
+use capsid_database::{StoreError, records};
+use crate::controller::workloads::revision;
 
 // Children draw from their parent's budget, which the parent was charged for.
 const INSTANCES: &str = "

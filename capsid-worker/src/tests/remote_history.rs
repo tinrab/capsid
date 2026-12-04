@@ -7,11 +7,8 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{
-    ControllerStore, NewInstance, StoreError, WorkerJournal,
-    testing::{Result, enrolled_journal, image_id, spec},
-    worker::HISTORY_CAPACITY,
-};
+use capsid_store::{ControllerStore, NewInstance, WorkerJournal, testing::{Result, enrolled_journal, image_id, spec}, worker::HISTORY_CAPACITY};
+use capsid_database::StoreError;
 
 use super::*;
 use crate::Worker;

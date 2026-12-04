@@ -9,7 +9,8 @@ use capsid_model::{
     },
 };
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, StoreError};
+use capsid_store::ControllerStore;
+use capsid_database::StoreError;
 
 use super::{infrastructure, publishers};
 use capsid_controller::Context;

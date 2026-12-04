@@ -17,7 +17,8 @@ use crate::controller::egress::{
     receipts::{self, RequestKind},
     records, resolve, validate_selection,
 };
-use crate::{Resource, controller::find_instance};
+use capsid_database::Resource;
+use crate::controller::find_instance;
 
 const PUT_GRANT: &str = "
     INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)

@@ -4,9 +4,9 @@ use capsid_model::ProjectId;
 use rusqlite::{Connection, OptionalExtension, Params, ToSql, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Resource, StoreError, Target};
+use crate::{Resource, StoreError, target::Target};
 
-pub(crate) trait Named: DeserializeOwned {
+pub trait Named: DeserializeOwned {
     type Id: FromStr + ToSql + Display;
 
     const RESOURCE: Resource;
@@ -16,15 +16,15 @@ pub(crate) trait Named: DeserializeOwned {
     const BY_NAME: &'static str;
 }
 
-pub(crate) fn encode<T: Serialize + ?Sized>(record: &T) -> Result<String, StoreError> {
+pub fn encode<T: Serialize + ?Sized>(record: &T) -> Result<String, StoreError> {
     Ok(serde_json::to_string(record)?)
 }
 
-pub(crate) fn decode<T: DeserializeOwned>(record: &str) -> Result<T, StoreError> {
+pub fn decode<T: DeserializeOwned>(record: &str) -> Result<T, StoreError> {
     Ok(serde_json::from_str(record)?)
 }
 
-pub(crate) fn get<T: DeserializeOwned>(
+pub fn get<T: DeserializeOwned>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -37,7 +37,7 @@ pub(crate) fn get<T: DeserializeOwned>(
         .transpose()
 }
 
-pub(crate) fn find<T: DeserializeOwned>(
+pub fn find<T: DeserializeOwned>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -47,7 +47,7 @@ pub(crate) fn find<T: DeserializeOwned>(
     get(connection, sql, params)?.ok_or_else(|| StoreError::not_found(resource, name.to_string()))
 }
 
-pub(crate) fn list<T: DeserializeOwned>(
+pub fn list<T: DeserializeOwned>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -59,7 +59,7 @@ pub(crate) fn list<T: DeserializeOwned>(
         .collect()
 }
 
-pub(crate) fn values<T: rusqlite::types::FromSql>(
+pub fn values<T: rusqlite::types::FromSql>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -70,7 +70,7 @@ pub(crate) fn values<T: rusqlite::types::FromSql>(
         .collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn count(
+pub fn count(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -81,7 +81,7 @@ pub(crate) fn count(
     u64::try_from(count).map_err(|_| StoreError::corrupt("negative row count"))
 }
 
-pub(crate) fn exists(
+pub fn exists(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -91,7 +91,7 @@ pub(crate) fn exists(
         .query_row(params, |row| row.get(0))?)
 }
 
-pub(crate) fn ensure_capacity(
+pub fn ensure_capacity(
     connection: &Connection,
     sql: &str,
     params: impl Params,
@@ -104,7 +104,7 @@ pub(crate) fn ensure_capacity(
     Ok(())
 }
 
-pub(crate) fn get_named<T: Named>(
+pub fn get_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: &Target<T::Id>,
@@ -123,7 +123,7 @@ pub(crate) fn get_named<T: Named>(
     }
 }
 
-pub(crate) fn find_named<T: Named>(
+pub fn find_named<T: Named>(
     connection: &Connection,
     scope: Option<ProjectId>,
     target: impl Into<Target<T::Id>>,
@@ -134,13 +134,13 @@ pub(crate) fn find_named<T: Named>(
 }
 
 // By ID in every project, for the controller's own loops.
-pub(crate) fn get_id<T: Named>(
+pub fn get_id<T: Named>(
     connection: &Connection,
     id: &T::Id,
 ) -> Result<Option<T>, StoreError> {
     get(connection, T::BY_ID, params![id, Option::<ProjectId>::None])
 }
 
-pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T, StoreError> {
+pub fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T, StoreError> {
     get_id(connection, id)?.ok_or_else(|| StoreError::not_found(T::RESOURCE, id.to_string()))
 }

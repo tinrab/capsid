@@ -12,7 +12,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::worker::{StoreError, Transactions, WorkerJournal, agent, node};
-use crate::records;
+use capsid_database::records;
 
 const UPSERT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)

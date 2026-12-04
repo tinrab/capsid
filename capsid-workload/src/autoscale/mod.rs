@@ -15,7 +15,8 @@ use capsid_model::{
     workload::{State, Workload},
 };
 use capsid_protocol::{ErrorReport, reason};
-use capsid_store::{ControllerStore, StoreError};
+use capsid_store::ControllerStore;
+use capsid_database::StoreError;
 
 use capsid_controller::Context;
 use capsid_publication as publication;

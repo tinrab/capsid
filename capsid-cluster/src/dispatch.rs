@@ -28,7 +28,8 @@ use capsid_model::{
     },
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, ManagementLease, StoreError};
+use capsid_store::{ControllerStore, ManagementLease};
+use capsid_database::StoreError;
 use capsid_placement::{self as placement, node::{Capability, Report}, Candidate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

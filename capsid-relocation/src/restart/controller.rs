@@ -7,7 +7,8 @@ use capsid_model::{
     time::BootTime,
 };
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, StoreError};
+use capsid_store::ControllerStore;
+use capsid_database::StoreError;
 use capsid_placement::{node::Capability, Candidate};
 
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};

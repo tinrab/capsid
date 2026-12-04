@@ -17,6 +17,7 @@ members = [
     "capsid-cluster-registry",
     "capsid-controller",
     "capsid-daemon",
+    "capsid-database",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -74,6 +75,7 @@ default-members = [
     "capsid-cluster-registry",
     "capsid-controller",
     "capsid-daemon",
+    "capsid-database",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -122,6 +124,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-database = { path = "capsid-database" }
 capsid-placement = { path = "capsid-placement" }
 capsid-api = { path = "capsid-api" }
 capsid-cluster = { path = "capsid-cluster" }

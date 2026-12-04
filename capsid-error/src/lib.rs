@@ -6,7 +6,7 @@ use capsid_protocol::{
     DigestError, ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_store::StoreError;
+use capsid_database::StoreError;
 use capsid_vmm::ArtifactError;
 use serde::{Serialize, Serializer};
 

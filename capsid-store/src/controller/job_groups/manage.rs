@@ -13,11 +13,8 @@ use crate::controller::job_groups::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
     save, workloads,
 };
-use crate::{
-    Target,
-    controller::{find_intent, jobs, request_in_transaction, save_intent},
-    receipts::{self, RequestKind},
-};
+use capsid_database::target::Target;
+use crate::{controller::{find_intent, jobs, request_in_transaction, save_intent}, receipts::{self, RequestKind}};
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
     target == accepted || target == group.to_string()

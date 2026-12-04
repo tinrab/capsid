@@ -10,7 +10,8 @@ use crate::controller::job_groups::{
     INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
     workloads,
 };
-use crate::{ControllerStore, StoreError, receipts::RequestKind};
+use crate::{ControllerStore, receipts::RequestKind};
+use capsid_database::StoreError;
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 

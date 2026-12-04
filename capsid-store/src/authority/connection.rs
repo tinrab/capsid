@@ -21,7 +21,8 @@ use crate::authority::{
     Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
     Replica, StoreError,
 };
-use crate::{Clock, Commits, authority::group::Proposal, schema};
+use capsid_database::{clock::Clock, schema};
+use crate::{Commits, authority::group::Proposal};
 
 pub struct ReplicatedConnection {
     pub projection: Sqlite,

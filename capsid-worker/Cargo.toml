@@ -55,6 +55,7 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
+capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

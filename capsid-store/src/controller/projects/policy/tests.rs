@@ -11,7 +11,8 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{ControllerStore, NewInstance, StoreError, testing::{self, Result}};
+use crate::{ControllerStore, NewInstance, testing::{self, Result}};
+use capsid_database::StoreError;
 use capsid_placement::{node::{Capability, Capacity, Report, Scheduling}, Candidate};
 
 fn project(store: &mut ControllerStore) -> Result {

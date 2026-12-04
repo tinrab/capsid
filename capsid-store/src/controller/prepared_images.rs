@@ -3,7 +3,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
 use crate::controller::{ControllerStore, StoreError};
-use crate::records;
+use capsid_database::records;
 
 impl ControllerStore {
     // A project may name a prepared image by digest once it published it.

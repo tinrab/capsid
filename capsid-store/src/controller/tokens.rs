@@ -6,11 +6,8 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::controller::ControllerStore;
-use crate::{
-    Resource, StoreError,
-    receipts::{self, RequestKind},
-    records,
-};
+use capsid_database::{Resource, StoreError, records};
+use crate::receipts::{self, RequestKind};
 
 const BY_ID: &str = "SELECT record FROM api_tokens WHERE id = ?1";
 

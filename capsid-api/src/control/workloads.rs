@@ -10,7 +10,8 @@ use capsid_model::{
         Workload,
     },
 };
-use capsid_store::{ControllerStore, Resource, StoreError};
+use capsid_store::ControllerStore;
+use capsid_database::{Resource, StoreError};
 
 use capsid_controller::{Context, Request};
 use capsid_workload::{controller, sources};

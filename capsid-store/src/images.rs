@@ -5,10 +5,7 @@ use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{
-    StoreError, Transactions, records,
-    schema::{self, Database},
-};
+use capsid_database::{StoreError, sql::Transactions, records, schema::{self, Database}};
 
 const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
 

@@ -4,7 +4,8 @@ use capsid_model::{
     RequestId,
     pool::{Claim, ClaimState, End},
 };
-use capsid_store::{ControllerStore, StoreError};
+use capsid_store::ControllerStore;
+use capsid_database::StoreError;
 
 use crate::Reply;
 

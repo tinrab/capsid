@@ -10,7 +10,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::worker::{StoreError, Transactions, WorkerJournal};
-use crate::{Resource, records};
+use capsid_database::{Resource, records};
 
 const WORKER_TABLES: &str = "
     SELECT EXISTS(

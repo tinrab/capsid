@@ -12,10 +12,8 @@ use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::backup::Backup;
 
 use crate::authority::*;
-use crate::{
-    ControllerStore, NewInstance, WorkerJournal, check_controller_binding, schema,
-    testing::{Result, spec},
-};
+use crate::{ControllerStore, NewInstance, WorkerJournal, check_controller_binding, testing::{Result, spec}};
+use capsid_database::schema;
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;

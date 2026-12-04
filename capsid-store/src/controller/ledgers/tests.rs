@@ -5,10 +5,8 @@ use capsid_model::{
 };
 
 use crate::controller::ledgers::*;
-use crate::{
-    NewInstance, StoreError,
-    testing::{self, Result, valid_name},
-};
+use crate::{NewInstance, testing::{self, Result, valid_name}};
+use capsid_database::StoreError;
 
 fn spec(name: &str) -> Spec {
     Spec {

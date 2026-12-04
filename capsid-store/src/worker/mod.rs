@@ -10,7 +10,8 @@ use capsid_model::{AttemptId, worker::WorkerRecord};
 pub use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{AuthorityEpoch, Database, StoreError, Transactions, records, schema};
+use capsid_database::{AuthorityEpoch, StoreError, sql::Transactions, records, schema};
+use crate::Database;
 
 pub const HISTORY_CAPACITY: usize = 16;
 
