@@ -1,0 +1,54 @@
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
+use capsid_model::{
+    RegistryReference,
+    api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
+};
+
+use super::{ApiState, control::registry_logins as control};
+use capsid_error::{Error, Result};
+
+fn normalize(registry: &str) -> Result<String> {
+    let invalid = || Error::invalid("invalid registry host");
+    if registry.is_empty() || registry.contains(['/', '@']) {
+        return Err(invalid());
+    }
+
+    let reference: RegistryReference = format!("{registry}/capsid/login:latest")
+        .parse()
+        .map_err(|_| invalid())?;
+    Ok(reference.registry().to_owned())
+}
+
+pub async fn list(state: ApiState) -> Result<Json<Vec<RegistryLogin>>> {
+    state.call(control::List).await.map(Json)
+}
+
+pub async fn put(
+    state: ApiState,
+    Json(mut login): Json<RegistryLogin>,
+) -> Result<Json<RegistryLogin>> {
+    login.registry = normalize(&login.registry)?;
+    capsid_model::SECRET_NAME.validate(&login.secret)?;
+    state.call(control::Put { login }).await.map(Json)
+}
+
+pub async fn remove(
+    state: ApiState,
+    Json(request): Json<RegistryLogoutRequest>,
+) -> Result<Json<RegistryLogout>> {
+    state
+        .call(control::Remove {
+            registry: normalize(&request.registry)?,
+        })
+        .await
+        .map(Json)
+}
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(route::REGISTRY_LOGINS, get(list).post(put))
+        .route(route::REGISTRY_LOGOUT, post(remove))
+}

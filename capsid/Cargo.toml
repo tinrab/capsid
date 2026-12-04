@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-api.workspace = true
 capsid-cluster.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-workload.workspace = true
@@ -94,16 +95,6 @@ hickory-resolver.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs.workspace = true
-
-[dev-dependencies]
-capsid-controller = { workspace = true, features = ["testing"] }
-capsid-membership = { workspace = true, features = ["testing"] }
-capsid-host = { workspace = true, features = ["testing"] }
-capsid-relay.workspace = true
-capsid-store = { workspace = true, features = ["testing"] }
-capsid-vmm = { workspace = true, features = ["testing"] }
-capsid-worker = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

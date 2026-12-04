@@ -4,7 +4,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid::api::Health;
+use capsid_api::Health;
 use capsid_error::{Error, Result};
 use capsid_client::Client;
 use capsid_host::secret::{HostKey, Value};

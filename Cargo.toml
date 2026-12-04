@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     "capsid",
     "capsid-agent",
+    "capsid-api",
     "capsid-artifact",
     "capsid-attachment",
     "capsid-attempt",
@@ -59,6 +60,7 @@ members = [
 default-members = [
     "capsid",
     "capsid-agent",
+    "capsid-api",
     "capsid-artifact",
     "capsid-attachment",
     "capsid-attempt",
@@ -118,6 +120,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-api = { path = "capsid-api" }
 capsid-cluster = { path = "capsid-cluster" }
 capsid-guest-gateway = { path = "capsid-guest-gateway" }
 capsid-workload = { path = "capsid-workload" }

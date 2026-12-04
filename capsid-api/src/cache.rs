@@ -1,0 +1,44 @@
+use axum::{
+    Json, Router,
+    extract::Path,
+    routing::{get, post},
+};
+use capsid_model::{
+    TransferId,
+    api::{CacheUsage, route},
+};
+use serde::Serialize;
+
+use super::ApiState;
+use capsid_error::{Error, Result};
+use capsid_supervisor::snapshot;
+
+pub async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
+    let (cache, root) = (state.cache, state.root);
+    let usage = tokio::task::spawn_blocking(move || {
+        let mut usage = cache.lock()?.usage()?;
+        (usage.snapshots, usage.snapshot_bytes) = snapshot::usage(&root)?;
+        Ok::<_, Error>(usage)
+    })
+    .await??;
+    Ok(Json(usage))
+}
+
+#[derive(Serialize)]
+pub struct Released {
+    released: TransferId,
+}
+
+pub async fn release_transfer(
+    state: ApiState,
+    Path(id): Path<TransferId>,
+) -> Result<Json<Released>> {
+    tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
+    Ok(Json(Released { released: id }))
+}
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(route::CACHE, get(cache_usage))
+        .route(route::TRANSFER_RELEASE, post(release_transfer))
+}

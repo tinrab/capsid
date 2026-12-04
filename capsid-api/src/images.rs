@@ -1,0 +1,259 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::Path,
+    http::{HeaderMap, header},
+    routing::{get, post, put},
+};
+use capsid_image::MAX_SOURCE_BYTES;
+use capsid_model::{
+    PreparationId, ProjectId, RequestId, TransferId,
+    api::{ShareRequest, route},
+};
+use capsid_protocol::ContentDigest;
+use serde::Serialize;
+
+use super::{
+    ApiState,
+    control::{images as control, instances::ReserveUpload},
+    sessions::Permit,
+};
+use capsid_error::{Error, Result};
+use capsid_artifact::{image, ObjectSpec, Upload, WriterKind};
+use capsid_preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation, pruning::{PruneOperation, PruneRequest}, pull::{PullOperation, PullRequest}};
+
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub async fn upload(
+    state: ApiState,
+    Path(id): Path<ContentDigest>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<ArtifactReceipt>> {
+    capsid_host::with_deadline(
+        UPLOAD_TIMEOUT,
+        "artifact upload",
+        receive_artifact(state, id, headers, body),
+    )
+    .await?
+}
+
+#[derive(Serialize)]
+pub struct ArtifactReceipt {
+    artifact: ContentDigest,
+
+    transfer: TransferId,
+
+    expires_ms: u64,
+}
+
+async fn receive_artifact(
+    state: ApiState,
+    id: ContentDigest,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<ArtifactReceipt>> {
+    let length: u64 = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| Error::invalid("artifact uploads require Content-Length"))?;
+    if length == 0 || length > MAX_SOURCE_BYTES {
+        return Err(Error::invalid("artifact must contain 1 byte to 4 GiB"));
+    }
+
+    let permit = state.session(&state.uploads, "artifact upload")?;
+    let transfer = state.transfer(&headers)?.unwrap_or_else(TransferId::new);
+    let object = ObjectSpec {
+        digest: id.clone(),
+        bytes: length,
+    };
+    let cache = state.cache.clone();
+    let reused = object.clone();
+    let (upload, permit) = tokio::task::spawn_blocking(move || {
+        Upload::reuse(&cache, transfer, &reused).map(|upload| (upload, permit))
+    })
+    .await??;
+    let (upload, permit) = match upload {
+        Some(upload) => (upload, permit),
+        None => stage(&state, transfer, object, permit).await?,
+    };
+    let receipt = upload.receive(body.into_data_stream(), permit).await?;
+    Ok(Json(ArtifactReceipt {
+        artifact: id,
+        transfer: receipt.transfer,
+        expires_ms: receipt.expires_ms,
+    }))
+}
+
+async fn stage(
+    state: &ApiState,
+    transfer: TransferId,
+    object: ObjectSpec,
+    permit: Permit,
+) -> Result<(Upload, Permit)> {
+    let allocation = state
+        .call(ReserveUpload {
+            bytes: object.bytes,
+        })
+        .await?;
+    let cache = state.cache.clone();
+    let root = Arc::clone(&state.root);
+    // The promise follows this task even if its async caller cancels.
+    tokio::task::spawn_blocking(move || {
+        let upload = Upload::stage(&cache, &root, transfer, &object, |file| {
+            allocation.preallocate(file)
+        })?;
+        Ok((upload, permit))
+    })
+    .await?
+}
+
+pub async fn share_image(
+    state: ApiState,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<ImageInspection>> {
+    let name = request
+        .name
+        .ok_or_else(|| Error::invalid("an image share names the image"))?;
+    state
+        .call(control::Share {
+            name,
+            shared: request.shared,
+        })
+        .await
+        .map(Json)
+}
+
+pub async fn pull_image(
+    state: ApiState,
+    Json(mut request): Json<PullRequest>,
+) -> Result<Json<PullOperation>> {
+    // Registry logins belong to a project; a client never names another one.
+    request.project = Some(state.caller()?.scope().unwrap_or(ProjectId::DEFAULT));
+    state.call(control::Pull { request }).await.map(Json)
+}
+
+pub async fn pull_status(
+    state: ApiState,
+    Path(id): Path<RequestId>,
+) -> Result<Json<PullOperation>> {
+    state
+        .call(control::PullStatus { request_id: id })
+        .await
+        .map(Json)
+}
+
+pub async fn import_image(
+    state: ApiState,
+    headers: HeaderMap,
+    Json(request): Json<ImportRequest>,
+) -> Result<Json<Preparation>> {
+    state
+        .call(control::Import {
+            request,
+            transfer: state.transfer(&headers)?,
+        })
+        .await
+        .map(Json)
+}
+
+pub async fn prune(
+    state: ApiState,
+    Json(request): Json<PruneRequest>,
+) -> Result<Json<PruneOperation>> {
+    state.call(control::Prune { request }).await.map(Json)
+}
+
+pub async fn prune_status(
+    state: ApiState,
+    Path(id): Path<RequestId>,
+) -> Result<Json<PruneOperation>> {
+    state
+        .call(control::PruneStatus { request_id: id })
+        .await
+        .map(Json)
+}
+
+pub async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
+    state.call(control::List).await.map(Json)
+}
+
+pub async fn image_inspect(
+    state: ApiState,
+    Path(name): Path<String>,
+) -> Result<Json<ImageInspection>> {
+    state.call(control::Get { name }).await.map(Json)
+}
+
+pub async fn preparation(
+    state: ApiState,
+    Path(id): Path<PreparationId>,
+) -> Result<Json<Preparation>> {
+    state.call(control::GetPreparation { id }).await.map(Json)
+}
+
+#[derive(Serialize)]
+pub struct ImportReceipt {
+    image: ContentDigest,
+
+    transfer: TransferId,
+}
+
+pub async fn import(
+    state: ApiState,
+    Path(target): Path<ContentDigest>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ImportReceipt>> {
+    let transfer = state.transfer(&headers)?.ok_or_else(|| {
+        Error::invalid("publishing a prepared image needs the transfer that uploaded it")
+    })?;
+    let response_id = target.clone();
+    let root = Arc::clone(&state.root);
+    let cache = state.cache.clone();
+    let permit = Arc::clone(&state.uploads)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let _permit = permit;
+        let (objects, manifest) = image::manifest_requirements(&target, &body)?;
+        if !cache.transfer_holds(transfer, &objects)? {
+            return Err(Error::not_found(
+                "upload the image's artifacts in this transfer before publishing it",
+            ));
+        }
+
+        let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
+        image::import_manifest(&root, &target, &body, &writer)?;
+        writer.finish()?;
+        Ok(())
+    })
+    .await??;
+    state
+        .call(control::RecordPrepared {
+            image: response_id.clone(),
+        })
+        .await?;
+    Ok(Json(ImportReceipt {
+        image: response_id,
+        transfer,
+    }))
+}
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(route::IMAGE_IMPORTS, post(import_image))
+        .route(route::IMAGE_CATALOG, get(image_list))
+        .route(route::IMAGE, get(image_inspect))
+        .route(route::IMAGE_SHARES, post(share_image))
+        .route(route::IMAGE_PULLS, post(pull_image))
+        .route(route::IMAGE_PULL, get(pull_status))
+        .route(route::IMAGE_PREPARATION, get(preparation))
+        .route(route::CACHE_PRUNES, post(prune))
+        .route(route::CACHE_PRUNE, get(prune_status))
+        .route(route::ARTIFACT, put(upload))
+        .route(route::PREPARED_IMAGE, post(import))
+}

@@ -1,0 +1,41 @@
+use capsid_model::bundle::Bundle;
+use capsid_protocol::ContentDigest;
+
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
+
+pub struct Record {
+    pub bundle: Bundle,
+}
+
+impl Request for Record {
+    type Reply = Bundle;
+
+    fn run(self, context: Context<'_>) -> Result<Bundle> {
+        context.store.record_bundle(&self.bundle)?;
+        Ok(self.bundle)
+    }
+}
+
+pub struct List;
+
+impl Request for List {
+    type Reply = Vec<Bundle>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Bundle>> {
+        Ok(context.store.list_bundles()?)
+    }
+}
+
+pub struct Remove {
+    pub id: ContentDigest,
+}
+
+// Whether another project still holds the content.
+impl Request for Remove {
+    type Reply = bool;
+
+    fn run(self, context: Context<'_>) -> Result<bool> {
+        Ok(context.store.remove_bundle(&self.id)?)
+    }
+}

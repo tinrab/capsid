@@ -1,0 +1,206 @@
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query},
+    response::Response,
+    routing::{get, post},
+};
+use capsid_egress::{
+    access::{Entry, PutRequest, RemoveRequest},
+    grants::{
+        CredentialRequest, Grant, Inspection, OperationFilter, OperationPage, Request,
+        Response as Granted,
+    },
+};
+use capsid_model::{
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, api::route,
+};
+use serde::Deserialize;
+
+use super::{ApiState, control::egress as control};
+use capsid_error::{Error, Result};
+
+const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn input<T: serde::de::DeserializeOwned + Send>(
+    state: &ApiState,
+    request: axum::extract::Request,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, T)> {
+    let slot = Arc::clone(&state.egress_calls)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("gateway authority capacity exhausted"))?;
+    use axum::extract::FromRequest as _;
+    let Json(value) = tokio::time::timeout(
+        REQUEST_BODY_TIMEOUT,
+        Json::<T>::from_request(request, state),
+    )
+    .await
+    .map_err(|_| Error::timed_out("gateway authority frame timed out"))?
+    .map_err(|_| Error::invalid("invalid gateway authority frame"))?;
+    Ok((slot, value))
+}
+
+struct CredentialBody {
+    value: capsid_host::secret::Value,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for CredentialBody {
+    fn as_ref(&self) -> &[u8] {
+        self.value.expose()
+    }
+}
+
+pub async fn credential(
+    state: ApiState,
+    request: axum::extract::Request,
+) -> Result<Response> {
+    let (slot, request) = input::<CredentialRequest>(&state, request).await?;
+    let value = state.call(control::Credential { request }).await?;
+    use axum::response::IntoResponse as _;
+    Ok((
+        [
+            ("content-type", "application/octet-stream"),
+            ("cache-control", "no-store"),
+            ("x-capsid-credential-version", "1"),
+        ],
+        Bytes::from_owner(CredentialBody { value, _slot: slot }),
+    )
+        .into_response())
+}
+
+pub async fn local(
+    state: ApiState,
+    request: axum::extract::Request,
+) -> Result<Json<Granted>> {
+    let (_slot, request) = input::<Request>(&state, request).await?;
+    state.call(control::Local { request }).await.map(Json)
+}
+
+pub async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
+    state.call(control::GetGrant { id }).await.map(Json)
+}
+
+pub async fn revoke(
+    state: ApiState,
+    Path(id): Path<EgressGrantId>,
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<Grant>> {
+    state.call(control::Revoke { id, request }).await.map(Json)
+}
+
+pub async fn inspection(
+    state: ApiState,
+    Path(id): Path<EgressGrantId>,
+) -> Result<Json<Inspection>> {
+    state.call(control::InspectGrant { id }).await.map(Json)
+}
+
+pub async fn status(
+    state: ApiState,
+    Path(target): Path<String>,
+) -> Result<Json<Inspection>> {
+    state.call(control::Status { target }).await.map(Json)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OperationsPage {
+    after: Option<RequestId>,
+    state: OperationFilter,
+}
+
+pub async fn operations(
+    state: ApiState,
+    Path(id): Path<EgressGrantId>,
+    Query(page): Query<OperationsPage>,
+) -> Result<Json<OperationPage>> {
+    state
+        .call(control::Operations {
+            id,
+            filter: page.state,
+            after: page.after,
+        })
+        .await
+        .map(Json)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    after: Option<String>,
+}
+
+pub async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entry>>> {
+    if page.after.as_ref().is_some_and(|value| value.len() > 64) {
+        return Err(Error::invalid("invalid network catalogue cursor"));
+    }
+    state
+        .call(control::List { after: page.after })
+        .await
+        .map(Json)
+}
+
+pub async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
+    let PutRequest {
+        request_id,
+        name,
+        expected,
+        definition,
+    } = request;
+    state
+        .call(control::Put {
+            request_id,
+            name,
+            expected,
+            definition: Valid::create(definition)?,
+        })
+        .await
+        .map(Json)
+}
+
+pub async fn remove(
+    state: ApiState,
+    Json(request): Json<RemoveRequest>,
+) -> Result<Json<Entry>> {
+    state.call(control::Remove { request }).await.map(Json)
+}
+
+pub async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
+    state.call(control::Named { name }).await.map(Json)
+}
+
+pub async fn revision(
+    state: ApiState,
+    Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
+) -> Result<Json<Entry>> {
+    state
+        .call(control::Revision {
+            reference: PolicyReference { id, revision },
+        })
+        .await
+        .map(Json)
+}
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(route::EGRESS, get(list).post(put))
+        .route(route::EGRESS_REMOVE, post(remove))
+        .route(
+            route::EGRESS_LOCAL,
+            post(local).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            route::EGRESS_CREDENTIAL,
+            post(credential).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(route::EGRESS_GRANT, get(grant))
+        .route(route::INSTANCE_EGRESS, get(status))
+        .route(route::EGRESS_GRANT_INSPECTION, get(inspection))
+        .route(route::EGRESS_GRANT_OPERATIONS, get(operations))
+        .route(route::EGRESS_GRANT_REVOKE, post(revoke))
+        .route(route::EGRESS_NAME, get(inspect))
+        .route(route::EGRESS_REVISION, get(revision))
+}

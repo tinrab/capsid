@@ -1,0 +1,65 @@
+use std::{io::Cursor, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::{self, Body},
+    extract::Path,
+    routing::{get, post, put},
+};
+use capsid_model::{
+    api::route,
+    bundle::{Bundle, MAX_BYTES},
+};
+use capsid_protocol::ContentDigest;
+
+use super::{ApiState, control::bundles as control};
+use capsid_bundle as bundle;
+use capsid_error::{Error, Result};
+
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+// The snapshot stream carries each entry's path and metadata beside its bytes.
+const MAX_STREAM_BYTES: usize = MAX_BYTES as usize + 16 * 1024 * 1024;
+
+pub async fn push(
+    state: ApiState,
+    Path(id): Path<ContentDigest>,
+    body: Body,
+) -> Result<Json<Bundle>> {
+    capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle upload", async move {
+        let bytes = body::to_bytes(body, MAX_STREAM_BYTES)
+            .await
+            .map_err(|_| Error::quota("a bundle upload exceeds 64 MiB"))?;
+        let root = Arc::clone(&state.root);
+        let bundle =
+            tokio::task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
+                .await??;
+        state.call(control::Record { bundle }).await.map(Json)
+    })
+    .await?
+}
+
+pub async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
+    state.call(control::List).await.map(Json)
+}
+
+// Other controllers delete their copies when their sweep finds no record.
+pub async fn remove(
+    state: ApiState,
+    Path(id): Path<ContentDigest>,
+) -> Result<Json<ContentDigest>> {
+    let held = state.call(control::Remove { id: id.clone() }).await?;
+    if !held {
+        let root = Arc::clone(&state.root);
+        let removed = id.clone();
+        tokio::task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+    }
+    Ok(Json(id))
+}
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(route::BUNDLES, get(list))
+        .route(route::BUNDLE, put(push))
+        .route(route::BUNDLE_REMOVE, post(remove))
+}
