@@ -8,7 +8,6 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
-capsid.workspace = true
 capsid-artifact.workspace = true
 capsid-checkpoint.workspace = true
 capsid-disk.workspace = true
