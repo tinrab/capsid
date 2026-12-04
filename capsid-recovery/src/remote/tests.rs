@@ -14,7 +14,9 @@ use capsid_store::{
 
 use super::*;
 use capsid_disk::{Disk, DiskClaims};
-use crate::{recovery::{self, Blocker, tests}, testing::Result};
+use crate::{Blocker, tests};
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[test]
 fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result
@@ -25,14 +27,14 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
-    let first = recovery::inspect(root.path())?;
+    let first = crate::inspect(root.path())?;
     assert!(!first.quiescent);
     assert!(matches!(
         first.blockers.as_slice(),
         [Blocker::RemoteExecution { .. }]
     ));
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(!recovery::inspect(root.path())?.quiescent);
+    assert!(!crate::inspect(root.path())?.quiescent);
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&command_receipt(&command)?))?;
     let mut stopped = command.instance.clone();
@@ -57,7 +59,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             completion: None,
         },
     )?;
-    let report = recovery::inspect(root.path())?;
+    let report = crate::inspect(root.path())?;
     assert!(report.quiescent);
     assert_eq!(report.disks, 0);
     assert_eq!(report.remote_instances.len(), 1);
@@ -80,13 +82,13 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
         )?;
     }
     fs::write(&path, &old)?;
-    let error = recovery::inspect(root.path())
+    let error = crate::inspect(root.path())
         .err()
         .ok_or("stale projection granted quiescence")?;
     assert!(error.to_string().contains("accepted history"), "{error}");
     assert_eq!(fs::read(&path)?, old);
     drop(ControllerStore::open(&Authority::isolated(&path)?)?);
-    assert!(!recovery::inspect(root.path())?.quiescent);
+    assert!(!crate::inspect(root.path())?.quiescent);
     Ok(())
 }
 
@@ -107,9 +109,9 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
         })?,
         Some(node),
     )?;
-    assert!(!recovery::inspect(root.path())?.quiescent);
+    assert!(!crate::inspect(root.path())?.quiescent);
     store.observe_volume(volume.id, State::Ready)?;
-    let ready = recovery::inspect(root.path())?;
+    let ready = crate::inspect(root.path())?;
     assert!(ready.quiescent && ready.remote_instances.is_empty() && ready.disks == 0);
     assert_eq!(ready.remote_volumes.len(), 1);
     assert_eq!(ready.remote_volumes[0].node, node);
@@ -120,12 +122,12 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
         DiskClaims::acquire(root.path(), vec![Disk::Volume(volume.id)], volume.attempt)?;
     local.release()?;
     store.remove_volume("data", RequestId::new())?;
-    let deleting = recovery::inspect(root.path())?;
+    let deleting = crate::inspect(root.path())?;
     assert!(!deleting.quiescent);
     assert!(deleting.blockers.iter().any(|blocker| matches!(blocker, Blocker::RemoteVolume { node: owner, volume: id, .. } if *owner == node && *id == volume.id)));
     assert_eq!(deleting.remote_volumes[0].state, State::Deleting);
     store.observe_volume(volume.id, State::Removed)?;
-    let removed = recovery::inspect(root.path())?;
+    let removed = crate::inspect(root.path())?;
     assert!(removed.quiescent && removed.remote_volumes.is_empty());
     Ok(())
 }
@@ -155,7 +157,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     let mut local =
         DiskClaims::acquire(root.path(), vec![Disk::Volume(volume.id)], volume.attempt)?;
     local.release()?;
-    let failed = recovery::inspect(root.path())?;
+    let failed = crate::inspect(root.path())?;
     assert!(!failed.quiescent);
     assert!(failed.blockers.iter().any(
         |blocker| matches!(blocker, Blocker::RemoteVolume { volume: id, .. } if *id == volume.id)
@@ -187,7 +189,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
     let directory = root.path().join("volumes").join(volume.id.to_string());
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("unrecognized"), b"preserve")?;
-    let report = recovery::inspect(root.path())?;
+    let report = crate::inspect(root.path())?;
     assert!(!report.quiescent);
     assert!(
         report

@@ -10,9 +10,10 @@ use capsid_store::{Authority, NewInstance, testing::valid_name};
 use capsid_vmm::Channel;
 
 use super::*;
-use crate::testing::Result;
 
-pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+pub fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let volume = store.create_volume(

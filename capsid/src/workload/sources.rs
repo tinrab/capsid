@@ -11,7 +11,6 @@ use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
 use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, PreparedRecord, pull};
-use crate::cluster;
 use capsid_controller::Context;
 use capsid_worker::Worker;
 use capsid_template::files;

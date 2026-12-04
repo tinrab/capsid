@@ -35,18 +35,18 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_LISTENERS: usize = 128;
 
 
-pub(crate) type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
+pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
 // Opens a workspace data stream through the cluster for a worker's session.
-pub(crate) type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
+pub type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
 
 #[derive(Clone)]
-pub(crate) enum Endpoint {
+pub enum Endpoint {
     Local(PathBuf),
     Worker(Connector),
 }
 
-pub(crate) struct Service {
+pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
@@ -66,7 +66,7 @@ impl Drop for Listener {
 }
 
 impl Service {
-    pub(crate) fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
+    pub fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
         let (instances, updates) = watch::channel(Vec::<Instance>::new());
         let (session, current) = watch::channel(None);
         let stop = CancellationToken::new();
@@ -89,15 +89,15 @@ impl Service {
         }
     }
 
-    pub(crate) fn handle(&self) -> InstanceFeed {
+    pub fn handle(&self) -> InstanceFeed {
         self.handle.clone()
     }
 
-    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+    pub fn update(&self, session: Option<WorkerSession>) {
         self.session.send_replace(session);
     }
 
-    pub(crate) async fn shutdown(mut self) {
+    pub async fn shutdown(mut self) {
         self.stop.cancel();
         let _ = (&mut self.task).await;
     }

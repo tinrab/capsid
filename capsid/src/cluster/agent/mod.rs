@@ -27,7 +27,9 @@ use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, 
 use capsid_proxy::ingress;
 use capsid_membership::{self as membership, Renewer, renew_locked, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
-use crate::{daemon::Host, guest, recovery, cluster::enrolled::{Authority, Enrolled}, workspace};
+use crate::{daemon::Host, guest, cluster::enrolled::{Authority, Enrolled}};
+use capsid_workspace_host as workspace;
+use capsid_recovery as recovery;
 use capsid_worker::{PrivateGateway, Worker, WorkerConfig};
 use capsid_network::protection;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};

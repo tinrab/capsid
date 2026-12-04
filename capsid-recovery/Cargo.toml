@@ -1,0 +1,34 @@
+[package]
+name = "capsid-recovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Checks a Capsid node's state directory after a restart and inventories what a lost worker left behind."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-disk.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-publication.workspace = true
+capsid-store.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+
+[lints]
+workspace = true

@@ -35,6 +35,7 @@ members = [
     "capsid-proxy",
     "capsid-publication",
     "capsid-raft",
+    "capsid-recovery",
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
@@ -46,6 +47,7 @@ members = [
     "capsid-volume",
     "capsid-worker",
     "capsid-workspace",
+    "capsid-workspace-host",
     "xtask",
 ]
 
@@ -83,6 +85,7 @@ default-members = [
     "capsid-proxy",
     "capsid-publication",
     "capsid-raft",
+    "capsid-recovery",
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
@@ -94,6 +97,7 @@ default-members = [
     "capsid-volume",
     "capsid-worker",
     "capsid-workspace",
+    "capsid-workspace-host",
 ]
 
 [workspace.package]
@@ -104,6 +108,8 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-workspace-host = { path = "capsid-workspace-host" }
+capsid-recovery = { path = "capsid-recovery" }
 capsid-proxy = { path = "capsid-proxy" }
 capsid-controller = { path = "capsid-controller" }
 capsid-worker = { path = "capsid-worker" }

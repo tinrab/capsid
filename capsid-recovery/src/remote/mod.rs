@@ -32,7 +32,7 @@ pub struct RemoteVolume {
     pub state: State,
 }
 
-pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
+pub fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
     let path = root.controller_db();
     let database = OfflineDatabase::open(&path)?;
     capsid_store::check_recovery_projection(database.connection(), &path)?;

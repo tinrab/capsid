@@ -4,7 +4,8 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, NewInstance};
 
-use crate::{recovery, testing::Result};
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[test]
 fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks() -> Result
@@ -74,6 +75,6 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
             CleanupState::ResourcesRemoved
         );
     }
-    recovery::check_worker_history(&root)?;
+    crate::check_worker_history(&root)?;
     Ok(())
 }

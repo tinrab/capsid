@@ -4,7 +4,7 @@ use capsid_model::{
 };
 
 use capsid_controller::{Context, InstanceUse, Request};
-use crate::workspace::data::{self, Plan};
+use capsid_workspace_host::data::{self, Plan};
 use capsid_attachment::workspace::Source;
 use capsid_error::Result;
 

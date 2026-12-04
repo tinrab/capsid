@@ -46,7 +46,7 @@ struct Pending {
     task: JoinHandle<()>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     handle: Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -67,7 +67,7 @@ fn issued(grant: Grant) -> Option<AttemptId> {
     }
 }
 
-pub(crate) fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
+pub fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
     GrantSpec {
         workspace: value.workspace,
         attachment: value.id,
@@ -81,7 +81,7 @@ pub(crate) fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec 
 }
 
 impl Controller {
-    pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
+    pub fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -91,7 +91,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         observe_terminations(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;

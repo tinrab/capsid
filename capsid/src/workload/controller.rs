@@ -12,7 +12,6 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, StoreError};
 
 use super::{infrastructure, publishers};
-use crate::cluster;
 use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};

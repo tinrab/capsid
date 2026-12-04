@@ -10,7 +10,8 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 
 use super::{owner, parse};
-use crate::{cluster::{dispatch::{Call, Caller, Reply, WorkerRequest, WorkspaceDataCheck}, transport::Context, workspaces}, workspace::data};
+use crate::cluster::{dispatch::{Call, Caller, Reply, WorkerRequest, WorkspaceDataCheck}, transport::Context, workspaces};
+use capsid_workspace_host::data;
 use capsid_cluster_protocol::HttpError;
 use capsid_error::{Error, Result};
 

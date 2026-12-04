@@ -15,7 +15,7 @@ use capsid_model::{
 
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use capsid_error::Result;
-use crate::workspace::data;
+use capsid_workspace_host::data;
 use capsid_attachment::workspace::Source;
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);

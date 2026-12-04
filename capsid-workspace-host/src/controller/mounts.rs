@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
-use crate::{cluster, workspace::storage};
+use crate::storage;
 use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -49,7 +49,7 @@ struct Pending {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -58,7 +58,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
+    pub fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -68,7 +68,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;
         self.next

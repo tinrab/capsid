@@ -29,7 +29,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
-use crate::{cluster::guest_calls, workspace::storage};
+use crate::cluster::guest_calls;
+use capsid_workspace_host::storage;
 use capsid_worker::InstanceFeed;
 use capsid_error::{Error, Result};
 

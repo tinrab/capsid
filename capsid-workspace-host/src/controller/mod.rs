@@ -21,7 +21,6 @@ use capsid_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
-use crate::cluster;
 use capsid_controller::Context;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
@@ -30,7 +29,7 @@ const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(9);
 
-pub(crate) use grants::spec as grant_spec;
+pub use grants::spec as grant_spec;
 
 #[derive(Clone)]
 enum Route {
@@ -51,7 +50,7 @@ struct Pending {
     task: JoinHandle<()>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     handle: Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceId, Pending>,
@@ -62,7 +61,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
+    pub fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
             grants: grants::Controller::new(handle.clone(), Arc::clone(&broker)),
             mounts: mounts::Controller::new(handle.clone(), Arc::clone(&broker)),
@@ -74,7 +73,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.grants.poll(context)?;
         self.mounts.poll(context)?;
         self.collect(context)?;

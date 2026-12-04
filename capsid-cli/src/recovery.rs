@@ -13,7 +13,7 @@ pub(crate) enum Command {
 pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
     match command {
         Command::Inspect(args) => {
-            let inventory = capsid::recovery::inspect(&args.state_dir)?;
+            let inventory = capsid_recovery::inspect(&args.state_dir)?;
             output::describe(json, &inventory)?;
             Ok(if inventory.quiescent {
                 ExitCode::SUCCESS

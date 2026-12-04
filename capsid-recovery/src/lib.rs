@@ -36,7 +36,7 @@ use capsid_error::{Error, Result};
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
 
-pub(crate) fn check(root: &Path) -> Result<()> {
+pub fn check(root: &Path) -> Result<()> {
     if fs::symlink_metadata(root.recovery_marker())
         .ignore_not_found()?
         .is_some()
@@ -68,7 +68,7 @@ fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
     Ok(attempts)
 }
 
-pub(crate) fn check_worker_history(root: &Path) -> Result<()> {
+pub fn check_worker_history(root: &Path) -> Result<()> {
     if fs::symlink_metadata(root.worker_db())
         .ignore_not_found()?
         .is_none()

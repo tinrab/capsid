@@ -15,12 +15,12 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) fn endpoint(root: &Path, instance: &Instance) -> Result<Channel> {
+pub fn endpoint(root: &Path, instance: &Instance) -> Result<Channel> {
     check_instance(instance)?;
     execution_endpoint(root, instance).map(|(channel, _)| channel)
 }
 
-pub(crate) fn execution_endpoint(
+pub fn execution_endpoint(
     root: &Path,
     instance: &Instance,
 ) -> Result<(Channel, ProcessIdentity)> {
@@ -51,7 +51,7 @@ pub(crate) fn execution_endpoint(
     Ok((Channel::of(root, &config.launch()), process))
 }
 
-pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> Result<StorageResponse> {
+pub fn exchange(channel: &Channel, request: &StorageRequest) -> Result<StorageResponse> {
     if request.version != VERSION {
         return Err(Error::internal(
             "unsupported workspace storage request version",
@@ -65,7 +65,7 @@ pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> Result<St
     Ok(response)
 }
 
-pub(crate) fn validate_response(
+pub fn validate_response(
     request: &StorageRequest,
     response: &StorageResponse,
 ) -> Result<()> {

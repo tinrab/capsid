@@ -7,7 +7,8 @@ use capsid_store::{NewInstance, testing::management::Fixture};
 use rusqlite::Connection;
 
 use super::*;
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> Result {
@@ -40,7 +41,7 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     Ok(())
 }
 
-pub(crate) fn node() -> Result<tempfile::TempDir> {
+pub fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
     ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;

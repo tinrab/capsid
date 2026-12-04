@@ -6,7 +6,9 @@ use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::Channel;
 
 use super::*;
-use crate::{testing::Result, workspace::controller::tests::fixture as workspace_fixture};
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+use crate::controller::tests::fixture as workspace_fixture;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = workspace_fixture()?;

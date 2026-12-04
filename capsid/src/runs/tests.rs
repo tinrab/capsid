@@ -9,7 +9,7 @@ use capsid_protocol::ContentDigest;
 use capsid_store::{reservation::Reservations, testing::valid_name};
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::testing::Result;
 use capsid_worker::admission;
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {

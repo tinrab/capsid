@@ -15,6 +15,7 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
+capsid-recovery.workspace = true
 capsid-proxy.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-attachment.workspace = true

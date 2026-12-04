@@ -19,29 +19,28 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use capsid_attachment::{Broker, Operation, Target};
-use crate::cluster;
 use capsid_attachment::workspace::{Source, authorize, check_destination, denied};
 use capsid_error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) const PROTOCOL: &str = "capsid-workspace-v1";
+pub const PROTOCOL: &str = "capsid-workspace-v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum DataRoute {
+pub enum DataRoute {
     Local { channel: Channel },
     Remote { target: Target },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Plan {
+pub struct Plan {
     pub destination: DataRoute,
     pub authority: GrantSpec,
 }
 
-pub(crate) fn select(
+pub fn select(
     root: &Path,
     store: &ControllerStore,
     source: Source,
@@ -73,7 +72,7 @@ pub(crate) fn select(
     })
 }
 
-pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
+pub fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
     let mut wire = channel.connect(capsid_protocol::ports::WORKSPACE_DATA, CONNECT_TIMEOUT)?;
     capsid_protocol::write_frame(
         &mut wire,
@@ -96,7 +95,7 @@ pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStre
     Ok(socket.into())
 }
 
-pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
+pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
     match plan.destination {
         DataRoute::Local { channel } => {
             let socket =
@@ -126,7 +125,7 @@ impl Drop for Handshake {
     }
 }
 
-pub(crate) async fn http_open<T>(stream: T, path: &str, body: &impl Serialize) -> Result<Attachment>
+pub async fn http_open<T>(stream: T, path: &str, body: &impl Serialize) -> Result<Attachment>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -174,7 +173,7 @@ where
     )))
 }
 
-pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
+pub fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
     if !hop::requests_upgrade(headers, PROTOCOL) {
         return Err(Error::invalid(
             "workspace data requires its HTTP upgrade protocol",
