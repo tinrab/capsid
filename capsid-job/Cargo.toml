@@ -1,0 +1,38 @@
+[package]
+name = "capsid-job"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid jobs, job groups, and function runs, and the controllers that place and finish them."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+fault-injection = []
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-controller.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-network.workspace = true
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-template.workspace = true
+capsid-worker.workspace = true
+
+[dev-dependencies]
+capsid-controller = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
+capsid-egress.workspace = true
+capsid-host = { workspace = true, features = ["testing"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

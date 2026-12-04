@@ -8,7 +8,7 @@ use capsid_store::controller::job_groups::Observation;
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let mut observations = Vec::new();
     for member in context.store.list_group_memberships()? {
         let mut workload = context.store.find_workload(member.workload)?;

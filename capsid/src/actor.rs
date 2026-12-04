@@ -9,7 +9,8 @@ use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
 use capsid_controller::{Context, Core, Job};
-use crate::{checkpoint, guest::children, job, pool, relocation, restart, runs, workload};
+use crate::{checkpoint, guest::children, pool, relocation, restart, workload};
+use capsid_job::{self as job, runs};
 use capsid_workspace_host as workspace;
 use capsid_worker::management;
 use capsid_preparation::{pruning, pull};

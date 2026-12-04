@@ -9,7 +9,8 @@ use capsid_protocol::ContentDigest;
 use capsid_store::{reservation::Reservations, testing::valid_name};
 
 use super::*;
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_worker::admission;
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {

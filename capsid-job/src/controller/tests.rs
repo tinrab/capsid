@@ -19,7 +19,8 @@ use capsid_model::PendingReason;
 use std::fs;
 use std::{path::PathBuf, slice};
 
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 struct Fixture {
     _root: tempfile::TempDir,

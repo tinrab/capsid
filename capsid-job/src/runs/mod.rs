@@ -18,7 +18,7 @@ use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
+pub fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
     if let Some(creation) = store.get_creation(request)? {
         return Ok(RunResponse::Created(Box::new(creation)));
     }
@@ -29,7 +29,7 @@ pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunR
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
-pub(crate) fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunIntent, Error> {
+pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunIntent, Error> {
     if let Some(creation) = store.get_creation(request)? {
         return Err(Error::conflict(format!(
             "run request already created instance {}; use stop on that instance",
@@ -93,7 +93,7 @@ fn try_create(
     Ok(Some(creation))
 }
 
-pub(crate) fn start(
+pub fn start(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
@@ -216,7 +216,7 @@ fn admit(
     Ok((mounts, workspaces))
 }
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<(), Error> {
+pub fn poll(context: &mut Context<'_>) -> Result<(), Error> {
     let Context {
         root,
         store,

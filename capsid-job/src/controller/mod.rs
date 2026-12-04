@@ -120,7 +120,7 @@ fn owned(attempt: AttemptId, instance: &Instance, message: &'static str) -> Resu
     }
 }
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for workload in context.store.dispatch_workloads()? {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
