@@ -1,9 +1,12 @@
 # Capsid
 
-Capsid runs ordinary Linux applications in Firecracker microVMs, or in Docker containers under runc or gVisor, through one CLI.
-It takes OCI images and runs instances, services, jobs, and sandboxes, on one host or across a cluster of workers.
+<p align="center">
+    Universal workload orchestrator.
+</p>
 
-Capsid is under development and not yet ready for production hosts.
+<div align="center">
+🚧 WORK IN PROGRESS 🚧
+</div>
 
 ## Crates
 
@@ -86,4 +89,4 @@ Capsid is under development and not yet ready for production hosts.
 ### Binaries
 
 - [capsid-daemon](./capsid-daemon): Wires the Capsid host service together: the daemon, its periodic work, helper processes, and doctor checks.
-- [capsid](./capsid): Run Linux applications in Firecracker microVMs or Docker containers from one command line.
+- [capsid](./capsid): Universal workload orchestrator.

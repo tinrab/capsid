@@ -1,6 +1,6 @@
 [package]
 name = "capsid"
-description = "Run Linux applications in Firecracker microVMs or Docker containers from one command line."
+description = "Universal workload orchestrator."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
