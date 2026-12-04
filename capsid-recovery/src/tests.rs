@@ -188,7 +188,7 @@ fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
     fs::write(f.root.path().join("daemon.lock"), b"")?;
-    capsid_store::ImageCatalog::open(f.root.path())?;
+    capsid_image_catalog::ImageCatalog::open(f.root.path())?;
     assert!(inspect(f.root.path())?.quiescent);
     let (_, lease) = f.grant()?;
     for state in [

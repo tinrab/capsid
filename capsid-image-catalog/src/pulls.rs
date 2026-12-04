@@ -90,7 +90,8 @@ mod tests {
     use capsid_model::{ProjectId, RequestId};
 
     use super::PullJournal;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {

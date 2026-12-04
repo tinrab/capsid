@@ -29,6 +29,7 @@ members = [
     "capsid-host",
     "capsid-identity",
     "capsid-image",
+    "capsid-image-catalog",
     "capsid-job",
     "capsid-membership",
     "capsid-model",
@@ -87,6 +88,7 @@ default-members = [
     "capsid-host",
     "capsid-identity",
     "capsid-image",
+    "capsid-image-catalog",
     "capsid-job",
     "capsid-membership",
     "capsid-model",
@@ -124,6 +126,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-image-catalog = { path = "capsid-image-catalog" }
 capsid-database = { path = "capsid-database" }
 capsid-placement = { path = "capsid-placement" }
 capsid-api = { path = "capsid-api" }

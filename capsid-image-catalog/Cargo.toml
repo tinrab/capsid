@@ -1,0 +1,21 @@
+[package]
+name = "capsid-image-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's image databases: the catalog of prepared images and their names, and the journals of registry pulls and cache prunes."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-database.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+serde.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

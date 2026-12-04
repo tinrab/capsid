@@ -14,7 +14,8 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use capsid_registry::{Credentials, RegistryOptions};
-use capsid_store::{ControllerStore, PullJournal};
+use capsid_store::ControllerStore;
+use capsid_image_catalog::pulls::PullJournal;
 use capsid_placement::reservation::Reservations;
 pub use controller::{AcquisitionAdmission, Controller, Launch};
 use serde::{Deserialize, Serialize};

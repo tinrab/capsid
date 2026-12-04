@@ -7,7 +7,8 @@ use capsid_model::{
     workload::AcquisitionState,
 };
 use capsid_protocol::image::FailureCategory;
-use capsid_store::{ControllerStore, PullJournal};
+use capsid_store::ControllerStore;
+use capsid_image_catalog::pulls::PullJournal;
 
 use capsid_error::{Error, Result};
 use crate::{Availability, Preparation, PreparedRecord, pull::{self, PullOperation, PullRequest}};

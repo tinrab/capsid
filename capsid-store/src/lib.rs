@@ -1,9 +1,6 @@
 mod authority;
 mod commits;
 pub mod controller;
-mod images;
-mod prunes;
-mod pulls;
 mod receipts;
 mod recovery;
 #[cfg(any(test, feature = "testing"))]
@@ -23,9 +20,6 @@ pub use controller::{
     Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
     Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,
 };
-pub use images::{CatalogName, ImageCatalog, ImageTransaction};
-pub use prunes::PruneJournal;
-pub use pulls::PullJournal;
 pub use recovery::OfflineDatabase;
 use rusqlite::Connection;
 

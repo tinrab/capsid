@@ -11,7 +11,8 @@ use std::{
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
 use capsid_protocol::{ContentDigest, read_bounded, reason};
-use capsid_store::{ControllerStore, PruneJournal};
+use capsid_store::ControllerStore;
+use capsid_image_catalog::prunes::PruneJournal;
 use capsid_vmm::docker;
 use serde::{Deserialize, Serialize};
 
