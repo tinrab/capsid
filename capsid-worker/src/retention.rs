@@ -6,16 +6,16 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
-    Attempt, versions,
+    Attempt, MIB, versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 
-use super::Worker;
+use crate::Worker;
 
-pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
+pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 
 pub fn admit_metadata(root: &Path) -> Result<()> {
     for path in [root.controller_db(), root.worker_db()] {
@@ -140,13 +140,13 @@ mod tests {
 
     use capsid_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
+        execution::HISTORY_CAPACITY,
     };
     use capsid_runtime::{Drivers, Firecracker};
     use capsid_store::{NewInstance, testing::Result};
-    use capsid_worker_journal::HISTORY_CAPACITY;
 
     use super::*;
-    use crate::WorkerConfig;
+    use crate::{Host, WorkerConfig, tests::open_store};
 
     #[test]
     fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()
@@ -155,10 +155,8 @@ mod tests {
         let state = directory.path().join("state");
         capsid_host::private_directory(&state)?;
         let root = state.as_path();
-        let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-            &root.controller_db(),
-        )?)?;
-        let mut worker = Worker::open(WorkerConfig::new(
+        let mut store = open_store(&root.controller_db())?;
+        let mut worker = Worker::open(WorkerConfig::new(Host::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
             Drivers {
@@ -169,7 +167,7 @@ mod tests {
                 }),
                 docker: None,
             },
-        ))?;
+        )))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
             "resources":capsid_model::Resources::default()

@@ -7,24 +7,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_artifact::{ObjectSpec, Roots};
+use capsid_artifact::Roots;
 use capsid_error::{Error, Result};
 use capsid_host::secret::HostKey;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
-    MIB, PendingReason, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
+    MIB, ProjectId, RegistryReference, RequestId,
+    image::{State as PreparationState, pull::PullOperation},
 };
 use capsid_placement::reservation::Reservations;
-use capsid_protocol::{ContentDigest, image::FailureCategory, read_bounded};
+use capsid_protocol::read_bounded;
 use capsid_registry::{Credentials, RegistryOptions};
 use capsid_store::ControllerStore;
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub use controller::{AcquisitionAdmission, Launch, Puller};
 
-use crate::{Controller, State as PreparationState};
+use crate::Controller;
 
 const PLAN_LIMIT: u64 = 40 * MIB;
 
@@ -44,44 +44,6 @@ pub const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
     disk_bytes: 4 * SOURCE_LIMIT,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PullRequest {
-    pub request_id: RequestId,
-
-    pub reference: RegistryReference,
-
-    #[serde(default)]
-    pub runtime: Runtime,
-
-    // The daemon sets this from the caller; a client's value is replaced.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<ProjectId>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum State {
-    Queued {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<PendingReason>,
-    },
-
-    Resolving,
-
-    Transferring,
-
-    Preparing,
-
-    Ready,
-
-    Failed {
-        reason: String,
-
-        category: FailureCategory,
-    },
-}
 
 pub fn registry_options(
     insecure_registries: Vec<String>,
@@ -119,39 +81,6 @@ pub fn registry_login(
             username,
             password: Zeroizing::new(password.expose().to_vec()),
         }))
-}
-
-// The registry objects a pull resolved and pinned before transferring them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pinned {
-    pub plan: ObjectSpec,
-
-    pub root: ContentDigest,
-
-    pub manifest: ContentDigest,
-
-    pub objects: Vec<ObjectSpec>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PullOperation {
-    pub request: PullRequest,
-
-    pub state: State,
-
-    pub selection: Option<Pinned>,
-
-    pub archive: Option<ObjectSpec>,
-
-    pub preparation: Option<PreparationId>,
-}
-
-impl PullOperation {
-    pub fn pending(&self) -> bool {
-        !matches!(self.state, State::Ready | State::Failed { .. })
-    }
 }
 
 pub fn find(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {

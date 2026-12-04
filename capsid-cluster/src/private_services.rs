@@ -7,7 +7,7 @@ use std::{
 use capsid_attempt::private_network;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{PRIVATE_SERVICE_ALPN, Route};
-use capsid_cluster_registry::{Registry, Worker};
+use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateLayout,
@@ -76,8 +76,9 @@ fn authenticate(
     peer: &PeerDigest,
     session: WorkerSession,
     epoch: NonZeroU64,
+    now: Moment,
 ) -> Result<()> {
-    registry.with_execution(peer, session, epoch, |report| {
+    registry.with_execution(peer, session, epoch, now, |report| {
         if report.serves_private_networks() {
             Ok(())
         } else {
@@ -97,12 +98,12 @@ fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -
         now,
         ..
     } = worker;
-    authenticate(registry, peer, session, epoch)?;
+    authenticate(registry, peer, session, epoch, now)?;
     let Backends {
         service,
         instances: targets,
     } = store.private_destinations(&source, Some(session.node))?;
-    let nodes = registry.nodes(epoch, capsid_host::boot_time()?.ms)?;
+    let nodes = registry.nodes(epoch, now.boot_ms)?;
     let (target, node) = targets
         .into_iter()
         .find_map(|target| {
@@ -141,7 +142,7 @@ fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -
         instance: target.id,
         attempt: target.attempt,
         ingress,
-        expires_ms: now.after(PLAN_MS).as_ms(),
+        expires_ms: now.wall.after(PLAN_MS).as_ms(),
     })
 }
 
@@ -159,15 +160,15 @@ fn check(
         now,
         ..
     } = worker;
-    authenticate(registry, peer, session, epoch)?;
-    authenticate(registry, source_peer, dial.source_session, epoch)?;
+    authenticate(registry, peer, session, epoch, now)?;
+    authenticate(registry, source_peer, dial.source_session, epoch, now)?;
     if session != dial.destination_session {
         return Err(Error::denied(
             "private route belongs to another destination session",
         ));
     }
 
-    let remaining = dial.expires_ms.saturating_sub(now.as_ms());
+    let remaining = dial.expires_ms.saturating_sub(now.wall.as_ms());
     if remaining == 0 || remaining > PLAN_MS {
         return Err(Error::denied("private connection authorization expired"));
     }

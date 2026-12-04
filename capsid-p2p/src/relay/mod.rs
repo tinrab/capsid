@@ -17,7 +17,7 @@ use futures_util::io::{AsyncRead, AsyncWrite};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, Sleep};
 
-use crate::{Error, PeerId, RelayLimits};
+use crate::{Error, PeerId, RelayLimits, Result};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RelayTraffic {
@@ -138,7 +138,7 @@ struct Direction {
 }
 
 impl Direction {
-    fn create(deadline: Instant, traffic: &Arc<traffic::Traffic>) -> io::Result<Self> {
+    fn create(deadline: Instant, traffic: &Arc<traffic::Traffic>) -> Result<Self> {
         Ok(Self {
             idle: Box::pin(tokio::time::sleep_until(deadline)),
             allowance: Box::pin(tokio::time::sleep(Duration::ZERO)),
@@ -156,7 +156,7 @@ struct Policy {
 }
 
 impl Policy {
-    fn create(budget: Arc<Budget>) -> io::Result<Self> {
+    fn create(budget: Arc<Budget>) -> Result<Self> {
         let deadline = Instant::now() + budget.idle;
         Ok(Self {
             read: Direction::create(deadline, &budget.traffic)?,
@@ -200,7 +200,7 @@ impl Policy {
         } else {
             &mut self.write
         };
-        let (count, next) = direction.ticket.take(maximum)?;
+        let (count, next) = direction.ticket.take(maximum).map_err(io::Error::other)?;
         if count > 0 {
             return Poll::Ready(Ok((count, next)));
         }
@@ -237,7 +237,10 @@ impl<S> Io<S> {
     pub(crate) fn create(inner: S, budget: Option<Arc<Budget>>) -> io::Result<Self> {
         Ok(Self {
             inner,
-            policy: budget.map(Policy::create).transpose()?,
+            policy: budget
+                .map(Policy::create)
+                .transpose()
+                .map_err(io::Error::other)?,
         })
     }
 }

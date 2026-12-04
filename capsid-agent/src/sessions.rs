@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    ffi::CString,
     fs::File,
     io::{self, Read, Write},
     os::{fd::AsFd, unix::process::CommandExt},
@@ -19,7 +18,7 @@ use capsid_protocol::{
 use capsid_relay::{Handshake, StopFlag};
 use nix::{
     sys::signal::{Signal, killpg},
-    unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
+    unistd::{Pid, setsid},
 };
 use rustix::{
     fs::{Mode, OFlags},
@@ -28,10 +27,7 @@ use rustix::{
     termios::{self, Winsize},
 };
 
-use crate::{
-    platform,
-    process::{LaunchContext, child_pid},
-};
+use crate::process::{Confinement, LaunchContext, child_pid, command};
 
 const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
 
@@ -100,6 +96,47 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn new(options: Options) -> Self {
+        Self {
+            options,
+            attached: false,
+            initial_attachment_deadline: Some(Instant::now() + INITIAL_ATTACHMENT),
+            sent: 0,
+            output: VecDeque::new(),
+            retained: 0,
+            next: 0,
+            input: VecDeque::new(),
+            eof: !options.stdin,
+            resize: None,
+            signals: VecDeque::new(),
+            outcome: None,
+            drained: false,
+            failure: None,
+        }
+    }
+
+    fn apply(&mut self, input: Input) -> Result<()> {
+        match input {
+            Input::Data { bytes } if bytes.len() <= CHUNK && self.options.stdin && !self.eof => {
+                if self.outcome.is_none() {
+                    self.input.extend(bytes);
+                }
+            }
+            Input::Resize { size } if self.options.tty => {
+                size.validate()?;
+                self.resize = Some(size);
+            }
+            Input::Eof if !self.options.tty => self.eof = true,
+            Input::Signal { signal } if forwarded(signal) => {
+                if self.outcome.is_none() {
+                    self.signals.push_back(Signal::try_from(signal)?);
+                }
+            }
+            _ => return Err(Error::Invalid("invalid input for this command")),
+        }
+        Ok(())
+    }
+
     fn capture_available(&mut self) -> bool {
         while self.retained > BUFFER_BYTES - CHUNK || self.output.len() >= MAX_OUTPUT_CHUNKS {
             let Some(first) = self.output.front() else {
@@ -339,11 +376,7 @@ pub(crate) fn spawn(
         size.validate()?;
     }
 
-    let mut command = Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .env_clear()
-        .env("PATH", "/bin:/usr/bin");
+    let mut command = command(argv);
     if options.tty {
         command.env("TERM", "xterm-256color");
     }
@@ -359,11 +392,8 @@ pub(crate) fn spawn(
         nonblocking(file)?;
     }
 
-    let identity = context.identity.clone();
-    let directory = CString::new(context.settings.working_directory.as_str())
-        .map_err(|_| Error::Invalid("working directory contains NUL"))?;
+    let confinement = Confinement::create(context)?;
     let stdin = io::stdin();
-    let root = platform::application_root_c();
     // SAFETY: all memory and handles are prepared before fork. No allocation,
     // locking, or guest-controlled path resolution happens in the parent root.
     unsafe {
@@ -373,13 +403,7 @@ pub(crate) fn spawn(
                 rustix::process::ioctl_tiocsctty(&stdin)?;
             }
 
-            chroot(root)?;
-            chdir(c"/")?;
-            setgroups(&identity.groups)?;
-            setgid(identity.gid)?;
-            setuid(identity.uid)?;
-            chdir(directory.as_c_str())?;
-            Ok(())
+            confinement.enter()
         });
     }
 
@@ -391,22 +415,7 @@ pub(crate) fn spawn(
         pid,
         input,
         output,
-        state: Arc::new(Mutex::new(State {
-            options,
-            attached: false,
-            initial_attachment_deadline: Some(Instant::now() + INITIAL_ATTACHMENT),
-            sent: 0,
-            output: VecDeque::new(),
-            retained: 0,
-            next: 0,
-            input: VecDeque::new(),
-            eof: !options.stdin,
-            resize: None,
-            signals: VecDeque::new(),
-            outcome: None,
-            drained: false,
-            failure: None,
-        })),
+        state: Arc::new(Mutex::new(State::new(options))),
     })
 }
 
@@ -497,7 +506,7 @@ fn attach(
     attempt: AttemptId,
     stop: &StopFlag,
 ) -> Result<()> {
-    let state = match claim(registry, &request, attempt)? {
+    let state = match claim(registry, &request, attempt) {
         Ok(state) => state,
         Err(reason) => return Ok(write_frame(&mut wire, &Event::Rejected { reason })?),
     };
@@ -569,30 +578,30 @@ fn claim(
     registry: &Registry,
     request: &Attach,
     attempt: AttemptId,
-) -> Result<std::result::Result<SharedState, Rejection>> {
+) -> Result<SharedState, Rejection> {
     let state = if request.version == capsid_protocol::VERSION && request.attempt_id == attempt {
         registry.get(&request.exec_id)
     } else {
         None
     };
     let Some(state) = state else {
-        return Ok(Err(Rejection::Unknown));
+        return Err(Rejection::Unknown);
     };
     {
         let mut claimed = capsid_guest::lock(&state);
         if claimed.attached {
-            return Ok(Err(Rejection::Busy));
+            return Err(Rejection::Busy);
         }
 
         if request.offset > claimed.next {
-            return Ok(Err(Rejection::OffsetAhead));
+            return Err(Rejection::OffsetAhead);
         }
 
         claimed.attached = true;
         claimed.initial_attachment_deadline = None;
         claimed.sent = request.offset;
     }
-    Ok(Ok(state))
+    Ok(state)
 }
 
 fn hung_up(socket: &impl AsFd) -> Result<bool> {
@@ -610,30 +619,6 @@ fn hung_up(socket: &impl AsFd) -> Result<bool> {
     Ok(descriptor[0]
         .revents()
         .intersects(rustix::event::PollFlags::RDHUP | rustix::event::PollFlags::HUP))
-}
-
-impl State {
-    fn apply(&mut self, input: Input) -> Result<()> {
-        match input {
-            Input::Data { bytes } if bytes.len() <= CHUNK && self.options.stdin && !self.eof => {
-                if self.outcome.is_none() {
-                    self.input.extend(bytes);
-                }
-            }
-            Input::Resize { size } if self.options.tty => {
-                size.validate()?;
-                self.resize = Some(size);
-            }
-            Input::Eof if !self.options.tty => self.eof = true,
-            Input::Signal { signal } if forwarded(signal) => {
-                if self.outcome.is_none() {
-                    self.signals.push_back(Signal::try_from(signal)?);
-                }
-            }
-            _ => return Err(Error::Invalid("invalid input for this command")),
-        }
-        Ok(())
-    }
 }
 
 impl Pending {
@@ -683,25 +668,12 @@ mod tests {
     use super::*;
 
     fn empty_state() -> State {
-        State {
-            options: Options {
-                tty: false,
-                stdin: true,
-            },
-            attached: false,
-            initial_attachment_deadline: None,
-            sent: 0,
-            output: VecDeque::new(),
-            retained: 0,
-            next: 0,
-            input: VecDeque::new(),
-            eof: false,
-            resize: None,
-            signals: VecDeque::new(),
-            outcome: None,
-            drained: false,
-            failure: None,
-        }
+        let mut state = State::new(Options {
+            tty: false,
+            stdin: true,
+        });
+        state.initial_attachment_deadline = None;
+        state
     }
 
     #[test]

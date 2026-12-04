@@ -13,7 +13,7 @@ categories = ["database"]
 include.workspace = true
 
 [features]
-testing = ["capsid-authority/testing", "capsid-database/testing"]
+testing = ["capsid-authority/testing", "dep:tempfile"]
 
 [dependencies]
 capsid-authority.workspace = true
@@ -21,20 +21,19 @@ capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
-capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-worker-journal.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-tempfile.workspace = true
+tempfile = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
 capsid-authority = { workspace = true, features = ["testing"] }
-capsid-database = { workspace = true, features = ["testing"] }
+capsid-p2p.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

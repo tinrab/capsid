@@ -13,13 +13,6 @@ mod testing;
 
 pub use assets::guest_agent;
 pub use builds::BuilderConcurrency;
-pub use cache::ConversionKey;
-pub use catalog::{
-    Availability, CatalogEntry, Controller, ImportRequest, Preparation, PreparedRecord,
-    ResolvedSource, Stage, State,
-};
+pub use catalog::Controller;
 pub use executor::run_executor;
 pub use guard::{Blocker, recovery_blockers, run_guard};
-pub use inspection::{
-    CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
-};

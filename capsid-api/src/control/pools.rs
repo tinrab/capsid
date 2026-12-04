@@ -22,24 +22,21 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let Context {
-            root,
-            worker,
-            store,
-            ..
-        } = context;
         let request = self.request;
-        if let Some(record) = store.replay_create_pool(&request)? {
-            return Ok(store.inspect_pool(record.id)?);
+        if let Some(record) = context.store.replay_create_pool(&request)? {
+            return Ok(context.store.inspect_pool(record.id)?);
         }
 
         let spec = Valid::create(request.spec)?;
         let run = spec.run();
-        let template = store.find_template(&spec.template)?;
-        let (manifest, sandbox) = files::select(root, &template, &run)?;
-        worker.validate(&sandbox)?;
-        let record = store.create_pool(request.request_id, spec, template.id, manifest, sandbox)?;
-        Ok(store.inspect_pool(record.id)?)
+        let template = context.store.find_template(&spec.template)?;
+        let (manifest, sandbox) = files::select(context.root, &template, &run)?;
+        context.worker.validate(&sandbox)?;
+        let record =
+            context
+                .store
+                .create_pool(request.request_id, spec, template.id, manifest, sandbox)?;
+        Ok(context.store.inspect_pool(record.id)?)
     }
 }
 

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
-use capsid_attachment::{self as attachment, Broker, Operation};
+use capsid_attachment::{Broker, Operation, request_local};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -13,7 +13,7 @@ use capsid_protocol::{
     workspace::{self, MountStatus},
 };
 use capsid_store::ControllerStore;
-use tokio::{runtime::Handle, task};
+use tokio::runtime::Handle;
 
 use crate::controller::{RETRY_DELAY, Route, Side, select_route, tasks::Tasks};
 
@@ -84,7 +84,13 @@ impl Controller {
             let Some(action) = action(context, &value)? else {
                 continue;
             };
-            let route = match select_route(context.store, context.root, &instance, Side::Client) {
+            let route = match select_route(
+                context.store,
+                context.root,
+                &instance,
+                Side::Client,
+                context.wall,
+            ) {
                 Ok(route) => route,
                 Err(error) => {
                     context.store.block_workspace_attachment(
@@ -218,12 +224,8 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Resul
     let request_id = format!("workspace-{}", work.attachment.execution.id);
     match &work.route {
         Route::Local(socket) => {
-            let socket = socket.clone();
             let attempt = work.attachment.execution.attempt;
-            Ok(
-                task::spawn_blocking(move || socket.request(attempt, &request_id, action))
-                    .await??,
-            )
+            request_local(socket.clone(), attempt, request_id, action).await
         }
         Route::Remote(target) => {
             let mut channel = broker
@@ -232,7 +234,7 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Resul
                     Operation::WorkspaceClient { request_id, action },
                 )
                 .await?;
-            Ok(attachment::result(&mut channel).await?)
+            channel.result().await
         }
     }
 }

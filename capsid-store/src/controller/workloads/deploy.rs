@@ -4,6 +4,7 @@ use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     access::Principal,
     run::RunSource,
+    time::UnixMillis,
     workload::{
         AcquisitionState, Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template,
         UpdateStrategy, Workload,
@@ -269,6 +270,7 @@ pub(crate) fn deploy_with_source(
     spec: Valid<Spec>,
     source: Option<&RunSource>,
     created_by: Option<Principal>,
+    wall: UnixMillis,
 ) -> Result<Workload> {
     let spec = spec.into_inner();
     if let Some(workload) = replayed_deployment(tx, project, id, &spec)? {
@@ -293,8 +295,8 @@ pub(crate) fn deploy_with_source(
     }
 
     reconcile_slots(tx, &mut workload)?;
-    start_rollout(tx, &mut workload)?;
-    update_workload(tx, &workload)?;
+    start_rollout(tx, &mut workload, wall)?;
+    update_workload(tx, &workload, wall)?;
     receipts::insert(
         tx,
         Some(project),
@@ -347,8 +349,13 @@ impl ControllerStore {
         replayed_deployment(&self.connection, self.project(), id, spec)
     }
 
-    pub fn deploy_workload(&mut self, id: RequestId, spec: Valid<Spec>) -> Result<Workload> {
-        self.deploy_workload_with_source(id, spec, None)
+    pub fn deploy_workload(
+        &mut self,
+        id: RequestId,
+        spec: Valid<Spec>,
+        wall: UnixMillis,
+    ) -> Result<Workload> {
+        self.deploy_workload_with_source(id, spec, None, wall)
     }
 
     pub fn deploy_workload_with_source(
@@ -356,6 +363,7 @@ impl ControllerStore {
         id: RequestId,
         spec: Valid<Spec>,
         source: Option<RunSource>,
+        wall: UnixMillis,
     ) -> Result<Workload> {
         let project = self.project();
         let tx = self.connection.write()?;
@@ -369,8 +377,15 @@ impl ControllerStore {
             quota::admit(&tx, project, &quota::replicas(&spec.template.launch, added))?;
         }
 
-        let workload =
-            deploy_with_source(&tx, project, id, spec, source.as_ref(), self.actor.clone())?;
+        let workload = deploy_with_source(
+            &tx,
+            project,
+            id,
+            spec,
+            source.as_ref(),
+            self.actor.clone(),
+            wall,
+        )?;
         tx.commit()?;
         Ok(workload)
     }
@@ -390,6 +405,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         replicas: u16,
+        wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -405,7 +421,7 @@ impl ControllerStore {
             workload.project,
             &quota::replicas(&template.spec.launch, added),
         )?;
-        scale_in_transaction(&tx, &mut workload, replicas)?;
+        scale_in_transaction(&tx, &mut workload, replicas, wall)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(
             &tx,
@@ -428,6 +444,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         selected: RevisionId,
+        wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -452,8 +469,8 @@ impl ControllerStore {
         workload.revision = selected;
         workload.update = template.effective_update();
         reconcile_slots(&tx, &mut workload)?;
-        start_rollout(&tx, &mut workload)?;
-        update_workload(&tx, &workload)?;
+        start_rollout(&tx, &mut workload, wall)?;
+        update_workload(&tx, &workload, wall)?;
         receipts::insert(
             &tx,
             self.scope,

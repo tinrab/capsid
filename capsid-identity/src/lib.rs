@@ -17,7 +17,7 @@ pub use cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, Membe
 pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};
-pub use grants::{CertificateGrant, ScopedGrant, field};
+pub use grants::{CertificateGrant, GRANT_CLOCK_SKEW, ScopedGrant, field, grant_live};
 pub use inspection::{Inspection, SubjectName, inspect, member_node, serves_worker_name};
 pub use membership::{Connectivity, Membership};
 pub use names::{controller_name, grant_uri, member_uri, proxy_name, server_name, worker_name};

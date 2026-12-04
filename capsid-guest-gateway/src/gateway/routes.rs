@@ -28,11 +28,14 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
-use super::{
-    ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, MAX_COMMAND_BYTES,
-    MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
+use crate::{
+    Broker, Child, ChildCommand, ChildLogs, ChildOperation, GuestOperation, GuestReply,
+    MAX_DECISION_WAIT,
+    gateway::{
+        ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
+        authority,
+    },
 };
-use crate::{Broker, Child, ChildCommand, ChildLogs};
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 

@@ -10,19 +10,47 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+const MAX_HOSTNAME_BYTES: usize = 253;
+
+const MAX_LABEL_BYTES: usize = 63;
+
+const MAX_CONCURRENT: u16 = 64;
+
+const MAX_REQUESTS: u64 = 1_000_000;
+
+const MAX_BYTES: u64 = 1 << 40;
+
+const MAX_LIFETIME_SECONDS: u32 = 3600;
+
+const MAX_BROKERS: usize = 8;
+
+const MAX_PERMISSIONS: usize = 128;
+
+const MAX_PASS_THROUGH_HEADERS: usize = 16;
+
+const MAX_HEADER_NAME_BYTES: usize = 64;
+
+const MAX_CREDENTIAL_PREFIX_BYTES: usize = 64;
+
+const MAX_METHODS: usize = 8;
+
+const MAX_PATHS: usize = 64;
+
+const MAX_PATH_BYTES: usize = 2048;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hostname(String);
 
 impl Hostname {
     pub fn parse(value: &str) -> Result<Self> {
-        if value.len() > 253 || !value.is_ascii() || !value.contains('.') {
+        if value.len() > MAX_HOSTNAME_BYTES || !value.is_ascii() || !value.contains('.') {
             return Err(Error::invalid("expected an exact ASCII DNS hostname"));
         }
 
         for label in value.split('.') {
             if label.is_empty()
-                || label.len() > 63
+                || label.len() > MAX_LABEL_BYTES
                 || !label.as_bytes()[0].is_ascii_alphanumeric()
                 || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
                 || !label
@@ -205,10 +233,10 @@ pub struct Limits {
 
 impl Limits {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=64).contains(&self.concurrent)
-            || !(1..=1_000_000).contains(&self.requests)
-            || !(1..=1_099_511_627_776).contains(&self.bytes)
-            || !(1..=3600).contains(&self.lifetime_seconds)
+        if !(1..=MAX_CONCURRENT).contains(&self.concurrent)
+            || !(1..=MAX_REQUESTS).contains(&self.requests)
+            || !(1..=MAX_BYTES).contains(&self.bytes)
+            || !(1..=MAX_LIFETIME_SECONDS).contains(&self.lifetime_seconds)
             || self.idle_seconds == 0
             || self.idle_seconds > self.lifetime_seconds
         {
@@ -232,7 +260,7 @@ pub struct Policy {
 impl Policy {
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
-        if self.brokers.len() > 8 {
+        if self.brokers.len() > MAX_BROKERS {
             return Err(Error::invalid(
                 "too many broker routes in restricted policy",
             ));
@@ -246,12 +274,11 @@ impl Policy {
             }
         }
 
-        if self.permissions.len() > 128 {
+        if self.permissions.len() > MAX_PERMISSIONS {
             return Err(Error::invalid("too many restricted destinations"));
         }
 
-        let unique: BTreeSet<_> = self.permissions.iter().collect();
-        if unique.len() != self.permissions.len() {
+        if has_duplicates(&self.permissions) {
             return Err(Error::invalid(
                 "duplicate restricted destination permission",
             ));
@@ -309,18 +336,17 @@ const RESERVED_HEADERS: &[&str] = &[
 ];
 
 fn validate_headers(names: &[String], credential: &str) -> Result<()> {
-    if names.len() > 16 {
+    if names.len() > MAX_PASS_THROUGH_HEADERS {
         return Err(Error::invalid("too many broker pass-through headers"));
     }
 
-    let unique: BTreeSet<_> = names.iter().collect();
-    if unique.len() != names.len() {
+    if has_duplicates(names) {
         return Err(Error::invalid("duplicate broker pass-through header"));
     }
 
     for name in names {
         if name.is_empty()
-            || name.len() > 64
+            || name.len() > MAX_HEADER_NAME_BYTES
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -349,7 +375,7 @@ impl BrokerRoute {
         if !matches!(
             self.credential_header.as_str(),
             "authorization" | "x-api-key"
-        ) || self.credential_prefix.len() > 64
+        ) || self.credential_prefix.len() > MAX_CREDENTIAL_PREFIX_BYTES
             || !self
                 .credential_prefix
                 .bytes()
@@ -361,9 +387,9 @@ impl BrokerRoute {
         validate_headers(&self.request_headers, &self.credential_header)?;
         validate_headers(&self.response_headers, &self.credential_header)?;
         if self.methods.is_empty()
-            || self.methods.len() > 8
+            || self.methods.len() > MAX_METHODS
             || self.paths.is_empty()
-            || self.paths.len() > 64
+            || self.paths.len() > MAX_PATHS
         {
             return Err(Error::invalid("invalid broker method/path count"));
         }
@@ -380,7 +406,7 @@ impl BrokerRoute {
         for path in &self.paths {
             if !path.starts_with('/')
                 || path.starts_with("//")
-                || path.len() > 2048
+                || path.len() > MAX_PATH_BYTES
                 || !path
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b))
@@ -392,14 +418,15 @@ impl BrokerRoute {
             }
         }
 
-        for values in [&self.methods, &self.paths] {
-            let unique: BTreeSet<_> = values.iter().collect();
-            if unique.len() != values.len() {
-                return Err(Error::invalid("duplicate broker method or path"));
-            }
+        if has_duplicates(&self.methods) || has_duplicates(&self.paths) {
+            return Err(Error::invalid("duplicate broker method or path"));
         }
         Ok(())
     }
+}
+
+fn has_duplicates<T: Ord>(values: &[T]) -> bool {
+    values.iter().collect::<BTreeSet<_>>().len() != values.len()
 }
 
 #[cfg(test)]

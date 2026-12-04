@@ -1,6 +1,7 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
 use capsid_egress::grants::{Handle, Scope};
+use capsid_error::{Error, Result};
 use capsid_host::secret::{HostKey, LaunchEnvironment};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
@@ -11,8 +12,6 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
-
-use capsid_error::{Error, Result};
 
 pub trait IntentStore {
     fn accepted_command(&self, _instance: &Instance) -> Result<NonZeroU64> {
@@ -86,9 +85,10 @@ pub trait IntentStore {
 
 impl IntentStore for ControllerStore {
     fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> Result<()> {
-        let now = i64::try_from(UnixMillis::now().as_ms())?;
         Ok(ControllerStore::confirm_egress_termination(
-            self, &owner, now,
+            self,
+            &owner,
+            UnixMillis::now(),
         )?)
     }
 
@@ -109,8 +109,7 @@ impl IntentStore for ControllerStore {
             instance: instance.id,
             attempt: instance.attempt,
         };
-        let now = i64::try_from(UnixMillis::now().as_ms())?;
-        let grant = self.ensure_egress_grant(scope, now)?;
+        let grant = self.ensure_egress_grant(scope, UnixMillis::now())?;
         Ok(Handle {
             grant: grant.id,
             scope: grant.scope,

@@ -1,6 +1,8 @@
 use std::num::NonZeroU64;
 
-use capsid_model::{ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding};
+use capsid_model::{
+    ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding, time::UnixMillis,
+};
 
 use crate::{
     controller::children::*,
@@ -18,7 +20,7 @@ fn spawn(
     spec: Spec,
 ) -> capsid_database::Result<Child> {
     let child = ChildDefinition::create(parent, spec)?;
-    store.spawn_child(parent, request, child, None)
+    store.spawn_child(parent, request, child, None, UnixMillis::now())
 }
 
 fn denied(result: capsid_database::Result<Child>) -> bool {
@@ -177,7 +179,12 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     assert!(store.list_orphaned_children()?.is_empty());
     store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(store.list_orphaned_children()?, [child.id]);
-    store.remove_workload(child.id.to_string(), RequestId::new())?;
+    store.remove_workload(
+        child.id.to_string(),
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     assert!(store.list_orphaned_children()?.is_empty());
     Ok(())
 }
@@ -252,7 +259,12 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
         spawn(&mut store, &lead, RequestId::new(), child("x")?),
         Err(StoreError::QuotaExceeded(_))
     ));
-    store.remove_workload(first.id.to_string(), RequestId::new())?;
+    store.remove_workload(
+        first.id.to_string(),
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     assert!(store.list_orphaned_children()?.contains(&worker.id));
     Ok(())
 }

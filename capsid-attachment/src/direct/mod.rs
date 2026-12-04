@@ -10,27 +10,26 @@ use capsid_client::Attachment;
 use capsid_cluster_protocol::{REQUEST_TIMEOUT, relay::Plan};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
-use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant};
+use capsid_identity::{
+    Credentials, GRANT_CLOCK_SKEW, Identity, Info, PeerDigest, ScopedGrant, grant_live,
+};
 use capsid_membership::p2p::Origin;
 use capsid_model::{
-    AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
+    AttemptId, ClusterId, InstanceId, NodeId, TicketId, cluster::WorkerSession, time::UnixMillis,
+    versions,
 };
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, copy};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
-use uuid::Uuid;
 
 use crate::{
-    Access, Broker, ClaimState, Delegated, Entry, MAX_TICKET_BYTES, Operation, Target, Ticket,
-    at_capacity,
+    Access, Broker, ClaimState, Delegated, Entry, Failure, MAX_TICKET_BYTES, Operation, Target,
+    Ticket, at_capacity,
 };
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
-
-// How far a grant certificate's validity may lead or trail this host's clock.
-pub const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
 const DRAIN: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -59,7 +58,7 @@ pub struct DirectGrant {
     pub node: NodeId,
     instance: InstanceId,
     attempt: AttemptId,
-    ticket: Uuid,
+    ticket: TicketId,
     // The bare hex of the operation's `ContentDigest`; SPIFFE paths do not allow its `sha256:` prefix.
     operation: String,
     pub proxy: NodeId,
@@ -140,16 +139,10 @@ impl Delegation {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let certificates = capsid_identity::certificates(&self.certificate)?;
-        let leaf = certificates
-            .first()
-            .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
-        let (grant, expires) = DirectGrant::read(leaf.as_ref())?;
-        let now = UnixMillis::now();
+        let (grant, expires) = DirectGrant::read_leaf(&self.certificate)?;
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
-            || expires <= now
-            || expires > now + GRANT_TTL + CLOCK_SKEW
+            || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
             || self.destination.validate().is_err()
         {
             return Err(Error::denied(
@@ -198,7 +191,7 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct DirectRequest {
     pub session: WorkerSession,
-    pub ticket: Uuid,
+    pub ticket: TicketId,
     pub certificate_sha256: PeerDigest,
     pub action: Action,
 }
@@ -212,7 +205,7 @@ pub struct Reply {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handshake {
-    pub failure: Option<super::Failure>,
+    pub failure: Option<Failure>,
 }
 
 fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Grant> {
@@ -239,8 +232,8 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
 // attachment may run.
 fn windows(operation: &Operation) -> (Duration, Duration) {
     match operation {
-        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, capsid_protocol::copy::DEADLINE),
-        Operation::Copy { .. } => (CLAIM_TTL, capsid_protocol::copy::DEADLINE),
+        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::DEADLINE),
+        Operation::Copy { .. } => (CLAIM_TTL, copy::DEADLINE),
         _ => (CLAIM_TTL, SESSION_LIFETIME),
     }
 }
@@ -262,7 +255,7 @@ impl Broker {
         }
 
         let ticket = Ticket {
-            id: Uuid::new_v4(),
+            id: TicketId::new(),
             target,
             operation,
         };
@@ -270,7 +263,7 @@ impl Broker {
         let issued = capsid_identity::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            current - CLOCK_SKEW,
+            current - GRANT_CLOCK_SKEW,
             current + GRANT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;
@@ -286,7 +279,7 @@ impl Broker {
         let id = delegation.ticket.id;
         let mut entries = capsid_host::lock(&self.entries);
         if self.stop.is_cancelled()
-            || at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
+            || at_capacity(&entries, plan.worker, &delegation.ticket.operation)
         {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
@@ -320,7 +313,7 @@ impl Broker {
         Ok(delegation)
     }
 
-    fn spawn_reaper(self: &Arc<Self>, id: Uuid) {
+    fn spawn_reaper(self: &Arc<Self>, id: TicketId) {
         let broker = Arc::downgrade(self);
         let stop = self.stop.clone();
         self.tasks.spawn(async move {
@@ -340,7 +333,7 @@ impl Broker {
     }
 
     // Expires a direct ticket at its deadline; returns whether it is still held.
-    fn reap(&self, id: Uuid) -> bool {
+    fn reap(&self, id: TicketId) -> bool {
         let mut entries = capsid_host::lock(&self.entries);
         let Some(entry) = entries.get(&id) else {
             return false;

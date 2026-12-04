@@ -1,14 +1,19 @@
 use std::path::Path;
 
-use capsid_database::{
-    Result, records,
-    schema::{self, Database},
-    sql::Transactions,
-};
+use capsid_database::{Result, records, schema};
 use capsid_host::StateLayout;
 use capsid_model::{ProjectId, RequestId};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS pulls (request TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS registry_names (
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        request TEXT NOT NULL REFERENCES pulls(request),
+        PRIMARY KEY(project, name)
+    );";
 
 const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
 
@@ -31,7 +36,7 @@ pub struct PullJournal {
 impl PullJournal {
     pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
-            connection: schema::open(&root.pulls_db(), Database::Pulls)?,
+            connection: schema::open(&root.pulls_db(), SCHEMA)?,
         })
     }
 
@@ -55,13 +60,13 @@ impl PullJournal {
     }
 
     pub fn insert<T: Serialize>(
-        &mut self,
+        &self,
         request: RequestId,
         project: ProjectId,
         name: &str,
         record: &T,
     ) -> Result<()> {
-        let tx = self.connection.write()?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         tx.execute(INSERT, params![request, records::encode(record)?])?;
         // Acceptance order fences mutable-name publication, including across crashes.
         tx.execute(CLAIM_NAME, params![project, name, request])?;
@@ -70,11 +75,7 @@ impl PullJournal {
     }
 
     pub fn name_owner(&self, project: ProjectId, name: &str) -> Result<Option<RequestId>> {
-        Ok(self
-            .connection
-            .prepare_cached(NAME_OWNER)?
-            .query_row(params![project, name], |row| row.get(0))
-            .optional()?)
+        records::value(&self.connection, NAME_OWNER, params![project, name])
     }
 }
 
@@ -87,7 +88,7 @@ mod tests {
     #[test]
     fn test_a_registry_name_belongs_to_the_project_that_pulled_it() -> Result {
         let root = tempfile::tempdir()?;
-        let mut journal = PullJournal::open(root.path())?;
+        let journal = PullJournal::open(root.path())?;
         let (team, other) = (ProjectId::new(), ProjectId::new());
         let first = RequestId::new();
         journal.insert(first, team, "registry.example/app:1", &"first")?;

@@ -24,7 +24,7 @@ pub fn connection_sample(
     root: &Path,
     id: WorkloadId,
     minimum: &BootTime,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<ConnectionSample> {
     let snapshot =
         read_snapshot(root, id)?.ok_or_else(|| Error::internal("publication sample is missing"))?;
@@ -38,9 +38,9 @@ pub fn connection_sample(
         .metrics
         .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
     if metrics.version != versions::STATE_RECORD
-        || !metrics.collected_at.reached_by(now)
+        || !metrics.collected_at.reached_by(boot)
         || !minimum.reached_by(&metrics.collected_at)
-        || now.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS
+        || boot.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS
     {
         return Err(Error::internal(
             "publication sample is stale or precedes this observer",

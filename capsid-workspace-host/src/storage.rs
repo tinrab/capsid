@@ -1,5 +1,8 @@
 use std::{path::Path, time::Duration};
 
+use capsid_attachment::workspace::check_instance;
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_model::{Instance, ProcessIdentity};
 use capsid_protocol::{
@@ -8,10 +11,6 @@ use capsid_protocol::{
     workspace::{StorageRequest, StorageResponse},
 };
 use capsid_runtime::Channel;
-
-use capsid_attachment::workspace::check_instance;
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 

@@ -22,7 +22,7 @@ use capsid_model::{
     api::{Revocation, route},
     cluster::{Endpoint, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
-    failure::{ForgetRequest, LostWorker},
+    failure::LostWorker,
 };
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
@@ -232,7 +232,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             output::describe(json, &revocation)?;
         }
         Command::Forget { node, request } => {
-            let request = ForgetRequest {
+            let request = IdempotentRequest {
                 request_id: request.announce("worker loss", json),
             };
             let lost: LostWorker = client

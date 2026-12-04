@@ -226,7 +226,7 @@ impl Agent {
             Some(ReadinessProbe::File { path }) => {
                 readiness::Status::file(self.root.ready_file(path))
             }
-            Some(ReadinessProbe::Http { .. }) => self
+            Some(ReadinessProbe::Http(_)) => self
                 .readiness
                 .as_ref()
                 .map(Monitor::status)

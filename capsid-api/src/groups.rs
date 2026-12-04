@@ -10,7 +10,7 @@ use capsid_model::{
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
 };
 
-use super::{ApiState, control::groups as control};
+use crate::{ApiState, control::groups as control};
 
 pub(crate) async fn create(
     state: ApiState,

@@ -5,6 +5,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, Valid, WorkloadId,
     ledger::Access,
     run::RunSource,
+    time::UnixMillis,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
 use rusqlite::{Connection, params};
@@ -231,6 +232,7 @@ impl ControllerStore {
         request_id: RequestId,
         child: ChildDefinition,
         source: Option<&RunSource>,
+        wall: UnixMillis,
     ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
         let tx = self.connection.write()?;
@@ -279,6 +281,7 @@ impl ControllerStore {
             spec,
             source,
             self.actor.clone(),
+            wall,
         )?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;

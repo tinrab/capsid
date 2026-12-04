@@ -69,7 +69,8 @@ impl Fixture {
             "egress":EgressPolicy::Restricted(policy.reference),
             "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
         }))?;
-        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+        let workload =
+            store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let revision = store.find_workload_revision(workload.revision)?;
         let run = revision.spec.run(revision.id);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -92,6 +93,7 @@ impl Fixture {
             WorkloadState::Bound {
                 instance: instance.id,
             },
+            UnixMillis::now(),
         )?;
         let workload = store.find_workload("batch")?;
         Ok(Self {
@@ -139,7 +141,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Failed {
         stage: StartupStage::Preparation,
-        code: Some(Category::PermissionDenied),
+        category: Some(Category::PermissionDenied),
         reason: "sanitized rejection".into(),
     })?;
     fixture.core.worker.reconcile(&mut fixture.core.store)?;
@@ -151,7 +153,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
         finished.state,
         State::Finished {
             result: Outcome::Failed {
-                code: Some(Category::PermissionDenied),
+                category: Some(Category::PermissionDenied),
                 ..
             }
         }
@@ -376,7 +378,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
             request_id: RequestId::new(),
             scope: scope.clone(),
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     let handle = Handle {
         grant: grant.id,
@@ -390,16 +392,16 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
             destination: Destination::authority("example.com:443", None)?,
             operation: Operation::Connect,
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     fixture
         .core
         .store
-        .reserve_egress_bytes(id, &handle, 7, 1000)?;
+        .reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1000))?;
     fixture
         .core
         .store
-        .confirm_egress_termination(&scope, 1000)?;
+        .confirm_egress_termination(&scope, UnixMillis::from_ms(1000))?;
     let charged = fixture.core.store.find_egress_grant(grant.id)?;
     let Definition::Policy(mut replacement) = fixture
         .core
@@ -475,7 +477,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
                 ..scope
             },
         },
-        121000,
+        UnixMillis::from_ms(121_000),
     )?;
     assert_ne!(allowance.id, grant.id);
     assert_eq!(allowance.policy, grant.policy);

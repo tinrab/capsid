@@ -23,15 +23,14 @@ use capsid_host::{
 };
 use capsid_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
-    Runtime, RuntimeMode, private_network::Network,
+    Runtime, RuntimeMode, Validate, private_network::Network,
 };
 use capsid_network as network;
 use capsid_runtime::{Channel, Purpose};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
 
-use super::Worker;
-use crate::IntentStore;
+use crate::{IntentStore, Worker, admission::reserved_memory_mib};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -305,7 +304,7 @@ impl Worker {
         let mut command = if self.mode == RuntimeMode::Jailed {
             systemd::run_command(
                 attempt,
-                super::admission::reserved_memory_mib(spec)?,
+                reserved_memory_mib(spec)?,
                 u64::from(spec.resources.vcpus),
                 &self.drivers.executable,
             )

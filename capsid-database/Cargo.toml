@@ -1,6 +1,6 @@
 [package]
 name = "capsid-database"
-description = "The schema migrations, record encoding, errors, and transaction helpers that Capsid's SQLite databases share."
+description = "The schema version check, record encoding, errors, targets, and transaction helpers that Capsid's SQLite databases share."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,9 @@ repository.workspace = true
 documentation = "https://docs.rs/capsid-database"
 license.workspace = true
 readme = "README.md"
-keywords = ["capsid", "sqlite", "database", "migrations"]
+keywords = ["capsid", "sqlite", "database", "records"]
 categories = ["database"]
 include.workspace = true
-
-[features]
-testing = []
 
 [dependencies]
 capsid-egress.workspace = true

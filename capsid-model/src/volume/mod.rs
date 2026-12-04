@@ -7,9 +7,11 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, BackupId, InstanceId, Name, NodeId, RequestId, Runtime, Validate, VolumeId,
-    WorkloadId, WorkspaceId,
+    AttemptId, BackupId, InstanceId, Name, NodeId, ProjectId, RequestId, Runtime, Validate,
+    VolumeId, WorkloadId, WorkspaceId,
+    access::Principal,
     error::{Error, Result},
+    is_default,
 };
 
 pub const MAX_PROVISIONING_JOBS: usize = 2;
@@ -166,7 +168,7 @@ pub struct Moving {
 
     // A restore from a backup: the stopped instances that mount the old
     // allocation mount the new one once it is ready.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub restore: bool,
 }
 
@@ -182,7 +184,7 @@ pub enum Export {
 pub struct Volume {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
@@ -206,7 +208,7 @@ pub struct Volume {
 
     pub id: VolumeId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub request_id: RequestId,
 

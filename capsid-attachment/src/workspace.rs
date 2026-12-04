@@ -18,6 +18,14 @@ pub struct Source {
     pub grant: WorkspaceGrantId,
 }
 
+// Opening a data stream also requires a ready client; checks of a stream that
+// is already open do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Opening,
+    Serving,
+}
+
 pub fn denied() -> Error {
     Error::denied(
         "workspace data no longer belongs to the authorized client, grant, or storage execution",
@@ -28,7 +36,7 @@ pub fn authorize(
     store: &ControllerStore,
     source: Source,
     node: Option<NodeId>,
-    opening: bool,
+    phase: Phase,
 ) -> Result<(workspace::Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
     let client = store.find_instance(source.instance)?;
@@ -56,7 +64,7 @@ pub fn authorize(
             attachment.execution.mount,
             MountState::Detached | MountState::Failed
         )
-        || (opening && !workspace::client_ready(&client))
+        || (phase == Phase::Opening && !workspace::client_ready(&client))
     {
         return Err(denied());
     }
@@ -82,7 +90,7 @@ pub fn check_destination(
             grant,
         },
         client.worker,
-        false,
+        Phase::Serving,
     )?;
     if storage.id != target.instance
         || storage.attempt != target.attempt

@@ -6,6 +6,10 @@ use capsid_host::IgnoreNotFound;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     Category, PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
+    image::{
+        Availability, Preparation, PreparedRecord, State,
+        pull::{PullOperation, PullRequest, State as PullState},
+    },
     run::{RunSource, RunStage},
     workload::AcquisitionState,
 };
@@ -13,8 +17,8 @@ use capsid_protocol::image::FailureCategory;
 use capsid_store::ControllerStore;
 
 use crate::{
-    Availability, Controller, Preparation, PreparedRecord, State,
-    pull::{self, PullOperation, PullRequest, Puller},
+    Controller,
+    pull::{self, Puller},
 };
 
 // Where a run or a workload revision stands in getting its prepared image.
@@ -97,14 +101,14 @@ pub fn preparation(
 
 fn pulled(pull: &PullOperation) -> Result<Progress<PreparationId>> {
     let stage = match &pull.state {
-        pull::State::Queued { .. } => RunStage::Queued,
-        pull::State::Resolving => RunStage::Resolving,
-        pull::State::Transferring => RunStage::Transferring,
-        pull::State::Preparing => RunStage::Preparing,
-        pull::State::Failed { reason, category } => {
+        PullState::Queued { .. } => RunStage::Queued,
+        PullState::Resolving => RunStage::Resolving,
+        PullState::Transferring => RunStage::Transferring,
+        PullState::Preparing => RunStage::Preparing,
+        PullState::Failed { reason, category } => {
             return Err(failed(*category, "image acquisition", reason));
         }
-        pull::State::Ready => {
+        PullState::Ready => {
             return pull
                 .preparation
                 .map(Progress::Ready)

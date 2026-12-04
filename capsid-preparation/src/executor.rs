@@ -17,7 +17,11 @@ use capsid_host::{PreparationDir, StateLayout};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, Category, MIB, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
-    logs::RetainedLog, mib, process_defaults, time::BootId, versions,
+    image::{ConversionKey, ImportRequest, PreparedRecord, ResolvedSource, Stage},
+    logs::RetainedLog,
+    mib, process_defaults,
+    time::BootId,
+    versions,
 };
 use capsid_protocol::{
     ContentDigest,
@@ -39,10 +43,10 @@ use capsid_runtime::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ImportRequest, PreparedRecord, ResolvedSource, Stage,
     assets::Assets,
     builds::{BUILDER_GUEST_MIB, BUILDER_VCPUS},
-    cache::{Conversion, ConversionKey},
+    cache::Conversion,
+    catalog::check_source,
     guard,
 };
 
@@ -585,14 +589,7 @@ fn prepare_container(
 ) -> Result<Completed> {
     let limits = ImageLimits::default();
     let archive = root.artifact(&config.request.archive);
-    let size_bytes = fs::metadata(&archive)?.len();
-    if size_bytes > limits.source_bytes {
-        return Err(Error::from(ImageFailure::new(
-            FailureCategory::ResourceLimit,
-            format!("source archive exceeds {} MiB", limits.source_bytes / MIB),
-        )));
-    }
-
+    let size_bytes = check_source(&archive)?;
     let layout = directory.layout();
     let resolved = capsid_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));

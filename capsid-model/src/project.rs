@@ -1,11 +1,13 @@
-use std::{collections::BTreeSet, fmt, ops::RangeInclusive};
+use std::{collections::BTreeSet, fmt, ops::RangeInclusive, str::FromStr};
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, NameRule, ProjectId, RequestId, Runtime,
+    EgressPolicy, Isolation, ProjectId, RequestId, Runtime,
     cluster::Labels,
     error::{Error, Result},
+    name::NameRule,
     time::UnixMillis,
 };
 
@@ -75,16 +77,17 @@ pub struct Quota {
     pub sessions: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Limit {
-    Vcpus,
-    MemoryMib,
-    Gpus,
-    Instances,
-    DiskMib,
-    SnapshotMib,
-    Sessions,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Limit {
+        Vcpus = "vcpus",
+        MemoryMib = "memory_mib",
+        Gpus = "gpus",
+        Instances = "instances",
+        DiskMib = "disk_mib",
+        SnapshotMib = "snapshot_mib",
+        Sessions = "sessions",
+    }
 }
 
 impl Limit {
@@ -98,18 +101,6 @@ impl Limit {
         Self::Sessions,
     ];
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Vcpus => "vcpus",
-            Self::MemoryMib => "memory_mib",
-            Self::Gpus => "gpus",
-            Self::Instances => "instances",
-            Self::DiskMib => "disk_mib",
-            Self::SnapshotMib => "snapshot_mib",
-            Self::Sessions => "sessions",
-        }
-    }
-
     pub fn unit(self) -> &'static str {
         match self {
             Self::Vcpus => "vCPUs",
@@ -121,14 +112,11 @@ impl Limit {
     }
 }
 
-impl std::str::FromStr for Limit {
+impl FromStr for Limit {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|limit| limit.as_str() == value)
-            .ok_or_else(|| {
+        Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
                     "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, or sessions",
                 )
@@ -249,12 +237,13 @@ impl Shortfall {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EgressMode {
-    None,
-    Policies,
-    Public,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum EgressMode {
+        None = "none",
+        Policies = "policies",
+        Public = "public",
+    }
 }
 
 impl EgressMode {
@@ -276,7 +265,7 @@ pub struct RuntimeChoice {
 }
 
 // `RUNTIME` or `RUNTIME/ISOLATION`, such as `docker/gvisor`.
-impl std::str::FromStr for RuntimeChoice {
+impl FromStr for RuntimeChoice {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
@@ -294,18 +283,12 @@ impl fmt::Display for RuntimeChoice {
     }
 }
 
-impl std::str::FromStr for EgressMode {
+impl FromStr for EgressMode {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "none" => Ok(Self::None),
-            "policies" => Ok(Self::Policies),
-            "public" => Ok(Self::Public),
-            _ => Err(Error::invalid(
-                "project egress is none, policies, or public",
-            )),
-        }
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid("project egress is none, policies, or public"))
     }
 }
 
@@ -337,7 +320,7 @@ impl PortRange {
     }
 }
 
-impl std::str::FromStr for PortRange {
+impl FromStr for PortRange {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
@@ -396,7 +379,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    pub fn unrestricted() -> Self {
+    fn unrestricted() -> Self {
         Self {
             runtimes: [Runtime::Firecracker, Runtime::Docker]
                 .into_iter()
@@ -514,6 +497,7 @@ pub struct Remaining {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_project_names_are_dns_labels() {
@@ -524,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_shortfall_names_the_first_exceeded_limit() -> std::result::Result<(), &'static str> {
+    fn test_a_shortfall_names_the_first_exceeded_limit() -> Result {
         let quota = Quota {
             vcpus: Some(16),
             ..Quota::default()

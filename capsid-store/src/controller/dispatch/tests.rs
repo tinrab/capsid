@@ -1,7 +1,7 @@
 use std::fs;
 
-use capsid_authority::Authority;
-use capsid_database::schema::{self, Database};
+use capsid_authority::{Authority, CONTROLLER_SCHEMA};
+use capsid_database::schema;
 use capsid_host::StateLayout;
 use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId, SecretReference,
@@ -42,7 +42,7 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
             .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)
             .is_err()
     );
-    store.worker_command(node, Some(&command_receipt(&command)?))?;
+    store.worker_command(node, Some(&command.receipt()?))?;
     assert_eq!(
         store
             .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)?
@@ -111,7 +111,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
         CleanupState::TerminationConfirmed,
     )?;
     let connection = Connection::open_in_memory()?;
-    schema::create(&connection, Database::Controller)?;
+    schema::create(&connection, CONTROLLER_SCHEMA)?;
     let old = AttemptId::new();
     let save = |observation| -> Result {
         connection.execute(
@@ -219,7 +219,7 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
         serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
     );
-    let received = command_receipt(&first)?;
+    let received = first.receipt()?;
     let next = store
         .worker_command(node, Some(&received))?
         .ok_or("no stop")?;
@@ -252,7 +252,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         CleanupState::Pending,
     )?;
     assert!(store.worker_observation(node, &running).is_err());
-    store.worker_command(node, Some(&command_receipt(&command)?))?;
+    store.worker_command(node, Some(&command.receipt()?))?;
     store.worker_observation(node, &running)?;
     assert!(matches!(
         store.find_instance("remote")?.observed,
@@ -293,13 +293,13 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
     ));
-    let accepted = command_receipt(&command)?;
+    let accepted = command.receipt()?;
     let stop = store
         .worker_command(node, Some(&accepted))?
         .ok_or("no terminal intent")?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
     let start = store
-        .worker_command(node, Some(&command_receipt(&stop)?))?
+        .worker_command(node, Some(&stop.receipt()?))?
         .ok_or("no restart")?;
     let delayed = observation(
         &command,
@@ -330,7 +330,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
-    let receipt = command_receipt(&command)?;
+    let receipt = command.receipt()?;
     store.worker_command(node, Some(&receipt))?;
     let mut completed = observation(
         &command,
@@ -435,7 +435,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         name: Some("parked".into()),
     })?;
     let capture = store
-        .worker_command(node, Some(&command_receipt(&first)?))?
+        .worker_command(node, Some(&first.receipt()?))?
         .ok_or("no capture command")?;
     assert_eq!(capture.instance.id, source.id);
     assert_eq!(
@@ -446,7 +446,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             .collect::<Vec<_>>(),
         [record.id]
     );
-    let mut accepted = command_receipt(&capture)?;
+    let mut accepted = capture.receipt()?;
     store.worker_command(node, Some(&accepted))?;
 
     let mut progress = observation(
@@ -479,7 +479,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         let Some(command) = store.worker_command(node, Some(&accepted))? else {
             break;
         };
-        accepted = command_receipt(&command)?;
+        accepted = command.receipt()?;
         if command.instance.id == source.id {
             assert!(command.checkpoints.is_empty());
         }
@@ -515,11 +515,11 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
         instance: "remote".into(),
         name: Some("parked".into()),
     })?;
-    let mut accepted = command_receipt(&first)?;
+    let mut accepted = first.receipt()?;
     let mut drain = |store: &mut ControllerStore| -> Result<Vec<Command>> {
         let mut commands = Vec::new();
         while let Some(command) = store.worker_command(node, Some(&accepted))? {
-            accepted = command_receipt(&command)?;
+            accepted = command.receipt()?;
             commands.push(command);
         }
         Ok(commands)
@@ -555,7 +555,7 @@ fn test_a_template_capture_from_a_worker_instance_goes_to_that_worker() -> Resul
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = store.worker_command(node, None)?.ok_or("no command")?;
-    let mut accepted = command_receipt(&first)?;
+    let mut accepted = first.receipt()?;
     store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
     store.observe_instance(
         source.id,
@@ -572,7 +572,7 @@ fn test_a_template_capture_from_a_worker_instance_goes_to_that_worker() -> Resul
     )?;
     let mut sent = Vec::new();
     while let Some(command) = store.worker_command(node, Some(&accepted))? {
-        accepted = command_receipt(&command)?;
+        accepted = command.receipt()?;
         sent.extend(command.templates.into_iter().map(|template| template.id));
     }
     assert_eq!(sent, [record.id]);
@@ -582,7 +582,7 @@ fn test_a_template_capture_from_a_worker_instance_goes_to_that_worker() -> Resul
     store.observe_template(&record, &ready)?;
     let mut later = Vec::new();
     while let Some(command) = store.worker_command(node, Some(&accepted))? {
-        accepted = command_receipt(&command)?;
+        accepted = command.receipt()?;
         later.push(command.templates.len());
     }
     assert_eq!(later, [0]);

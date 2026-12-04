@@ -80,7 +80,9 @@ pub fn reject_internal(request: RequestId) -> Result<()> {
 }
 
 fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
-    context.worker.admission_mut().acquisitions = context.pulls.reservations();
+    context
+        .worker
+        .reserve_acquisitions(context.pulls.reservations());
     if let Some(id) = request.request_id() {
         reject_internal(id)?;
     }

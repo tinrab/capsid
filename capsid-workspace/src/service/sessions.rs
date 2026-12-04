@@ -14,11 +14,12 @@ use capsid_protocol::{
 };
 use capsid_relay::Handshake;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use uuid::Uuid;
 
-use super::Service;
 use crate::{
     Role, SESSION_GATE,
     journal::{Journal, Session},
+    service::Service,
 };
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -31,7 +32,7 @@ fn start_ticks(pid: u32) -> Result<Option<u64>> {
         .map(|stat| stat.start_ticks))
 }
 
-pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
+pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
     if journal.boot != boot {
         return Ok(());
     }

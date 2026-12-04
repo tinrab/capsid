@@ -12,7 +12,7 @@ use capsid_authority::Authority;
 use capsid_cluster_protocol::{
     BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, sessions::Node,
 };
-use capsid_cluster_registry::{Registry, relay};
+use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -27,7 +27,7 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_p2p::PeerId;
+use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
 use capsid_placement::node::NodeAddress;
 use capsid_proxy::{self as proxy, FenceReceipt, FenceRequest, Ownership};
 use hyper::upgrade::OnUpgrade;
@@ -36,7 +36,8 @@ use tokio::{sync::Mutex, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ConfigurePeer, initialize,
+    ConfigurePeer,
+    bootstrap::initialize,
     transport::{Operations, listener::Listener},
 };
 
@@ -45,6 +46,8 @@ const MAX_PEER_STREAMS: usize = 32;
 const PEER_UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+const PEER_RUNTIME_TIMEOUT: Duration = Duration::from_secs(3);
 
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
@@ -257,6 +260,29 @@ impl Service {
             .await
     }
 
+    // This controller's libp2p runtime, when it answers in time as the peer and
+    // cluster `info` names.
+    pub async fn peer_runtime(&self, info: &Info) -> Option<Box<Inspection>> {
+        let query = async {
+            let mut socket =
+                capsid_p2p::connect_control(&self.root.peer(), &LocalRequest::Inspect).await?;
+            capsid_p2p::receive_local::<LocalReply>(&mut socket).await
+        };
+        match tokio::time::timeout(PEER_RUNTIME_TIMEOUT, query).await {
+            Ok(Ok(LocalReply::Inspected(inspection)))
+                if Some(inspection.status.peer) == info.libp2p
+                    && inspection
+                        .status
+                        .management
+                        .as_ref()
+                        .is_some_and(|management| management.domain == info.id.to_string()) =>
+            {
+                Some(inspection)
+            }
+            _ => None,
+        }
+    }
+
     pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
         self.registry(move |registry| registry.token(role, ttl, UnixMillis::now()))
             .await
@@ -274,7 +300,7 @@ impl Service {
         &self,
         worker: NodeId,
     ) -> Result<Option<capsid_cluster_protocol::relay::Plan>> {
-        self.registry(move |registry| relay::select(registry, worker))
+        self.registry(move |registry| registry.select_relay(worker, Moment::now()?))
             .await
     }
 
@@ -293,7 +319,8 @@ impl Service {
     }
 
     pub async fn relays(&self) -> Result<Vec<relay::Inspection>> {
-        self.registry(|registry| relay::inspect(registry)).await
+        self.registry(|registry| registry.relays(Moment::now()?))
+            .await
     }
 
     pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
@@ -332,14 +359,15 @@ async fn proxy_peer(
     operations
         .run(move || {
             let registry = Registry::open(&authority, identity)?;
-            let binding = registry.binding_for_peer(peer, UnixMillis::now())?;
+            let now = Moment::now()?;
+            let binding = registry.binding_for_peer(peer, now.wall)?;
             if binding.role != Role::Proxy || binding.node != proxy {
                 return Err(Error::denied(
                     "peer attachment destination is not an enrolled proxy",
                 ));
             }
 
-            let actor = relay::peer_actor(&registry.connection, proxy, peer)?;
+            let actor = relay::peer_actor(&registry.connection, proxy, peer, now)?;
             Ok(ProxyPeer { binding, actor })
         })
         .await

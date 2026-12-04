@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_protocol::{
-    ReadinessProbe,
+    HttpProbe,
     readiness::{CheckResult, Status},
 };
 use capsid_relay::StopFlag;
@@ -32,22 +32,12 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
-    pub(crate) fn start(probe: &ReadinessProbe) -> io::Result<Option<Self>> {
-        let ReadinessProbe::Http {
-            port,
-            path,
-            interval_ms,
-            timeout_ms,
-            success_threshold,
-            failure_threshold,
-        } = probe
-        else {
-            return Ok(None);
-        };
-        let (port, path) = (*port, path.clone());
-        let (success_threshold, failure_threshold) = (*success_threshold, *failure_threshold);
-        let interval = Duration::from_millis(*interval_ms);
-        let timeout = Duration::from_millis(*timeout_ms);
+    pub(crate) fn start(probe: &HttpProbe) -> io::Result<Self> {
+        let (port, path) = (probe.port, probe.path.clone());
+        let (success_threshold, failure_threshold) =
+            (probe.success_threshold, probe.failure_threshold);
+        let interval = Duration::from_millis(probe.interval_ms);
+        let timeout = Duration::from_millis(probe.timeout_ms);
         let state = Arc::new(Mutex::new(Observation::default()));
         let stop = StopFlag::default();
         let (output, stopped) = (Arc::clone(&state), stop.clone());
@@ -75,12 +65,12 @@ impl Monitor {
                     }
                 }
             })?;
-        Ok(Some(Self {
+        Ok(Self {
             state,
             stop,
             worker: Some(worker),
             stale_after: interval + timeout + STALE_MARGIN,
-        }))
+        })
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -303,8 +293,11 @@ mod tests {
                 let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
             }
         });
-        let probe: ReadinessProbe = serde_json::from_value(serde_json::json!({"kind":"http","port":port,"path":"/", "interval_ms":300,"timeout_ms":50})).map_err(io::Error::other)?;
-        let monitor = Monitor::start(&probe)?.ok_or_else(|| io::Error::other("missing monitor"))?;
+        let probe: HttpProbe = serde_json::from_value(
+            serde_json::json!({"port":port,"path":"/", "interval_ms":300,"timeout_ms":50}),
+        )
+        .map_err(io::Error::other)?;
+        let monitor = Monitor::start(&probe)?;
         let first = receive
             .recv_timeout(Duration::from_secs(2))
             .map_err(io::Error::other)?;

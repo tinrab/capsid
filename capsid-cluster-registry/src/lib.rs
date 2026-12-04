@@ -306,5 +306,22 @@ pub struct Worker<'a> {
     pub store: &'a mut ControllerStore,
     pub peer: &'a PeerDigest,
     pub epoch: NonZeroU64,
-    pub now: UnixMillis,
+    pub now: Moment,
+}
+
+// The time a registry check runs at: the wall clock dates certificates and
+// bindings, and the milliseconds since boot date worker and relay liveness.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    pub wall: UnixMillis,
+    pub boot_ms: u64,
+}
+
+impl Moment {
+    pub fn now() -> Result<Self> {
+        Ok(Self {
+            wall: UnixMillis::now(),
+            boot_ms: capsid_host::boot_time()?.ms,
+        })
+    }
 }

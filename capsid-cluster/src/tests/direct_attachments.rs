@@ -14,7 +14,7 @@ use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, Category, ClusterId, InstanceId, NodeId,
+    AgentId, AgentTag, AttemptId, Category, ClusterId, InstanceId, NodeId, TicketId,
     cluster::{Role, WorkerSession},
     logs::LogStream,
     time::UnixMillis,
@@ -198,7 +198,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
             "node" => changed.ticket.target.node = NodeId::new(),
             "instance" => changed.ticket.target.instance = InstanceId::new(),
             "attempt" => changed.ticket.target.attempt = AttemptId::new(),
-            "ticket" => changed.ticket.id = Uuid::new_v4(),
+            "ticket" => changed.ticket.id = TicketId::new(),
             "action" => {
                 changed.ticket.operation = Operation::Attach {
                     exec_id: Uuid::new_v4().to_string(),
@@ -277,7 +277,7 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
             )?
             .is_empty()
     );
-    let usage = serde_json::to_value(broker.usage()?)?;
+    let usage = serde_json::to_value(broker.usage())?;
     assert_eq!(usage["delegated_streams"], 1);
     assert_eq!(usage["controller_streams"], 0);
     let cancel = broker
@@ -390,7 +390,7 @@ async fn test_draining_tickets_give_their_worker_capacity_to_the_next_operation(
         request.action = Action::Close;
         broker.direct_apply(&request, true)?;
     }
-    let usage = broker.usage()?;
+    let usage = broker.usage();
     assert_eq!((usage.active, usage.draining), (0, MAX_STREAMS_PER_NODE));
     fixture.delegate(&broker, Box::new(()))?;
     broker.shutdown().await;

@@ -1,25 +1,30 @@
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use capsid_cluster_protocol::Claim;
 use capsid_error::{Error, Result};
-use capsid_model::{NodeId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession};
+use capsid_model::{
+    NodeId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
+};
 use capsid_placement::node::Report;
+use capsid_protocol::GuestResult;
 use tokio::{
     io::DuplexStream,
     sync::{OwnedSemaphorePermit, Semaphore, oneshot},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use uuid::Uuid;
 
 use crate::{
     Access, Channel, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES, MAX_STREAMS,
     MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation, PENDING_TTL, PREPARE_TTL, Registration,
     Target, Ticket, direct::Grant,
 };
+
+// How long a worker may take to answer a guest request once its attachment is open.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Entry {
     pub(crate) direct: Option<Delegated>,
@@ -51,7 +56,7 @@ pub(crate) enum ClaimState {
 pub struct Broker {
     data: OnceLock<Arc<Semaphore>>,
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
-    pub(crate) entries: Mutex<BTreeMap<Uuid, Entry>>,
+    pub(crate) entries: Mutex<BTreeMap<TicketId, Entry>>,
     pub tasks: TaskTracker,
     pub(crate) stop: CancellationToken,
 }
@@ -96,7 +101,7 @@ impl Broker {
         })
     }
 
-    pub fn usage(&self) -> Result<AttachmentUsage> {
+    pub fn usage(&self) -> AttachmentUsage {
         let entries = capsid_host::lock(&self.entries);
         let pending = entries
             .values()
@@ -108,7 +113,7 @@ impl Broker {
                             .is_some_and(|d| d.claim == ClaimState::Pending))
             })
             .count();
-        Ok(AttachmentUsage {
+        AttachmentUsage {
             controller_streams: entries
                 .values()
                 .filter(|e| e.direct.is_none() && !e.ticket.operation.is_data())
@@ -133,7 +138,7 @@ impl Broker {
                 .count(),
             workspace_data_global_limit: MAX_DATA_STREAMS,
             workspace_data_per_worker_limit: MAX_DATA_STREAMS_PER_NODE,
-        })
+        }
     }
 
     pub async fn open(self: &Arc<Self>, target: Target, operation: Operation) -> Result<Channel> {
@@ -144,12 +149,12 @@ impl Broker {
             )));
         }
 
-        let id = Uuid::new_v4();
+        let id = TicketId::new();
         let cancel = self.stop.child_token();
-        let (response, receive) = oneshot::channel();
+        let (response, mut receive) = oneshot::channel();
         {
             let mut entries = capsid_host::lock(&self.entries);
-            if self.stop.is_cancelled() || at_capacity(&entries, target.node, operation.is_data()) {
+            if self.stop.is_cancelled() || at_capacity(&entries, target.node, &operation) {
                 return Err(Error::busy("remote attachment capacity is unavailable"));
             }
 
@@ -175,7 +180,6 @@ impl Broker {
             broker: Arc::clone(self),
             id,
         };
-        let mut receive = receive;
         let stream = match tokio::time::timeout(PENDING_TTL, &mut receive).await {
             Ok(result) => result,
             Err(_) => {
@@ -196,6 +200,26 @@ impl Broker {
             )
         })??;
         Ok(Channel::new(stream, &cancel, registration))
+    }
+
+    // Opens a control, logs, or result attachment and waits for the guest's answer.
+    pub async fn request(
+        self: &Arc<Self>,
+        target: Target,
+        operation: Operation,
+    ) -> Result<GuestResult> {
+        let waiting = match operation {
+            Operation::Control { .. } => "remote command response (its outcome may be uncertain)",
+            Operation::Logs { .. } => "remote log response",
+            Operation::Result { .. } => "remote result response",
+            _ => {
+                return Err(Error::internal(
+                    "attachment operation does not answer with a guest result",
+                ));
+            }
+        };
+        let mut channel = self.open(target, operation).await?;
+        capsid_host::with_deadline(REPLY_TIMEOUT, waiting, channel.result()).await?
     }
 
     pub fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {
@@ -234,7 +258,7 @@ impl Broker {
         Ok(tickets)
     }
 
-    fn claimed(&self, id: Uuid) -> Result<bool> {
+    fn claimed(&self, id: TicketId) -> Result<bool> {
         let entries = capsid_host::lock(&self.entries);
         Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
     }
@@ -292,7 +316,12 @@ impl Entry {
     }
 }
 
-pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
+pub(crate) fn at_capacity(
+    entries: &BTreeMap<TicketId, Entry>,
+    node: NodeId,
+    operation: &Operation,
+) -> bool {
+    let data = operation.is_data();
     let (global, per_node) = if data {
         (MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE)
     } else {
@@ -311,19 +340,19 @@ pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: b
 
 #[cfg(feature = "testing")]
 impl Broker {
-    pub fn ticket_cancel(&self, ticket: Uuid) -> Option<CancellationToken> {
+    pub fn ticket_cancel(&self, ticket: TicketId) -> Option<CancellationToken> {
         capsid_host::lock(&self.entries)
             .get(&ticket)
             .map(|entry| entry.cancel.clone())
     }
 
-    pub fn ticket_deadline(&self, ticket: Uuid) -> Option<Instant> {
+    pub fn ticket_deadline(&self, ticket: TicketId) -> Option<Instant> {
         capsid_host::lock(&self.entries)
             .get(&ticket)
             .map(|entry| entry.deadline)
     }
 
-    pub fn expire_ticket(&self, ticket: Uuid) -> bool {
+    pub fn expire_ticket(&self, ticket: TicketId) -> bool {
         capsid_host::lock(&self.entries)
             .get_mut(&ticket)
             .map(|entry| entry.deadline = Instant::now())

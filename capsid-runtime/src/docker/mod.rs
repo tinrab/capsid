@@ -24,7 +24,7 @@ use bollard::{
     },
 };
 use capsid_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
-use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
+use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId, mib};
 use capsid_protocol::{
     ContentDigest, ErrorReport,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
@@ -233,7 +233,8 @@ pub(crate) fn spec(
         ..Default::default()
     };
     let resources = &launch.spec.resources;
-    let memory = i64::from(resources.memory_mib) * 1024 * 1024;
+    let memory = i64::try_from(mib(resources.memory_mib.into()))
+        .map_err(|_| Error::invalid("memory limit is out of range"))?;
     let unsupported = |message| Error::unsupported(message);
     let runtime = match (launch.spec.isolation, resources.gpus) {
         (Isolation::Standard, _) => None,
@@ -324,12 +325,7 @@ impl Engine {
     }
 
     pub fn kill(&self, instance: InstanceId) -> Result<()> {
-        Container {
-            engine: self.clone(),
-            name: container_name(instance),
-            pid: 0,
-        }
-        .kill()
+        kill_container(self, container_name(instance))
     }
 
     pub fn remove(&self, instance: InstanceId) -> Result<()> {
@@ -627,6 +623,25 @@ pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) 
     )?)
 }
 
+// A container that is gone or already stopped needs no kill.
+fn kill_container(engine: &Engine, name: String) -> Result<()> {
+    engine.call(move |client| async move {
+        match client
+            .kill_container(
+                &name,
+                Some(KillContainerOptions {
+                    signal: "SIGKILL".to_owned(),
+                }),
+            )
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if not_found(&error) || conflict(&error) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })
+}
+
 fn volume_name(id: VolumeId) -> String {
     format!("capsid-volume-{id}")
 }
@@ -655,22 +670,7 @@ impl Container {
     }
 
     pub fn kill(&mut self) -> Result<()> {
-        let name = self.name.clone();
-        self.engine.call(move |client| async move {
-            match client
-                .kill_container(
-                    &name,
-                    Some(KillContainerOptions {
-                        signal: "SIGKILL".to_owned(),
-                    }),
-                )
-                .await
-            {
-                Ok(()) => Ok(()),
-                Err(error) if not_found(&error) || conflict(&error) => Ok(()),
-                Err(error) => Err(error.into()),
-            }
-        })
+        kill_container(&self.engine, self.name.clone())
     }
 
     pub fn wait(&mut self) -> Result<Exit> {

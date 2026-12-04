@@ -15,20 +15,21 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout, systemd};
 use capsid_model::{
-    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
-    RuntimeMode,
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, MIB, ObservedState, RequestId,
+    Runtime, RuntimeMode, Validate,
     management::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     time::UnixMillis,
     versions,
 };
 use capsid_placement::reservation::Reservations;
+use capsid_protocol::copy;
 use capsid_runtime::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib};
 
 fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
-    capsid_protocol::copy::MAX_BYTES
+    copy::MAX_BYTES
         + runtime.map_or(0, |runtime| {
             runtime.kernel.size_bytes + runtime.runtime.size_bytes
         })
@@ -63,7 +64,7 @@ enum Phase {
 struct Boot {
     id: AttemptId,
     request: RequestId,
-    expires_ms: u64,
+    expires_at: UnixMillis,
     runtime: Option<ManagementRuntime>,
 }
 
@@ -152,7 +153,7 @@ impl Controller {
                 .to_str()
                 .ok_or_else(|| Error::internal("invalid management job name"))?
                 .parse()?;
-            let path = entry.path().join("job.json");
+            let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
             let mut job: Job = match capsid_host::read_json_optional(&path)? {
@@ -162,12 +163,8 @@ impl Controller {
                         let temporary = temporary?;
                         let metadata = fs::symlink_metadata(temporary.path())?;
                         let name = temporary.file_name();
-                        let id = name
-                            .to_str()
-                            .and_then(|name| name.strip_prefix('.'))
-                            .and_then(|name| name.strip_suffix(".tmp"));
                         if !metadata.is_file()
-                            || id.is_none_or(|id| id.parse::<uuid::Uuid>().is_err())
+                            || !name.to_str().is_some_and(capsid_host::is_atomic_temporary)
                         {
                             return Err(Error::internal(
                                 "unrecognized unpublished management metadata; collection refused",
@@ -210,7 +207,7 @@ impl Controller {
 
     fn save(&self, job: &Job) -> Result<()> {
         Ok(capsid_host::atomic_json(
-            &self.directory(job.config.attempt).join("job.json"),
+            &self.root.management_job(job.config.attempt),
             job,
         )?)
     }
@@ -253,9 +250,7 @@ impl Controller {
             Boot {
                 id: AttemptId::new(),
                 request,
-                expires_ms: UnixMillis::now()
-                    .after(capsid_protocol::copy::DEADLINE.as_millis() as u64)
-                    .as_ms(),
+                expires_at: UnixMillis::now() + copy::DEADLINE,
                 runtime: self.assets.clone(),
             },
             worker,
@@ -287,7 +282,7 @@ impl Controller {
             Boot {
                 id: intent.id,
                 request: intent.request,
-                expires_ms: intent.expires_at.as_ms(),
+                expires_at: intent.expires_at,
                 runtime,
             },
             worker,
@@ -335,7 +330,7 @@ impl Controller {
         worker.admit_management(
             &spec,
             all,
-            staging_bytes(boot.runtime.as_ref()).div_ceil(1024 * 1024),
+            staging_bytes(boot.runtime.as_ref()).div_ceil(MIB),
         )?;
         let attempt = boot.id;
         if self.directory(attempt).try_exists()? || self.root.attempt(attempt).try_exists()? {
@@ -357,7 +352,7 @@ impl Controller {
                 publisher: None,
                 require_existing_disk: true,
                 purpose: Purpose::Files {
-                    expires_ms: boot.expires_ms,
+                    expires_at: boot.expires_at,
                     runtime: boot.runtime,
                 },
                 network: Default::default(),
@@ -391,7 +386,7 @@ impl Controller {
     }
 
     pub fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
-        let path = self.directory(id).join("job.json");
+        let path = self.root.management_job(id);
         let job = self
             .jobs
             .get_mut(&id)
@@ -457,9 +452,15 @@ impl Controller {
     }
 
     pub fn matches(&self, intent: &Intent) -> bool {
-        self.jobs.get(&intent.id).is_some_and(|job|job.instance==intent.instance
-            && job.source_attempt==intent.source_attempt && job.request==intent.request
-            && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_at.as_ms()))
+        self.jobs.get(&intent.id).is_some_and(|job| {
+            job.instance == intent.instance
+                && job.source_attempt == intent.source_attempt
+                && job.request == intent.request
+                && matches!(
+                    job.config.purpose,
+                    Purpose::Files { expires_at, .. } if expires_at == intent.expires_at
+                )
+        })
     }
 
     fn poll_one(&mut self, id: AttemptId, worker: &mut Worker) -> Result<()> {
@@ -669,8 +670,8 @@ impl Controller {
             fs::remove_dir_all(garbage)?;
         }
 
-        capsid_host::sync_directory(self.root.join("management"))?;
-        capsid_host::sync_directory(self.root.join("management-gc"))?;
+        capsid_host::sync_directory(self.root.management())?;
+        capsid_host::sync_directory(self.root.management_garbage())?;
         Ok(true)
     }
 }
@@ -685,13 +686,13 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
 
 pub fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
-    for directory in capsid_host::sorted_entries(&root.join("management"))? {
+    for directory in capsid_host::sorted_entries(&root.management())? {
         let attempt = directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid management directory"))?
             .parse::<AttemptId>()?;
-        let path = directory.join("job.json");
+        let path = root.management_job(attempt);
         if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
             if !capsid_host::sorted_entries(&directory)?.is_empty() {
                 blocked.push(attempt);

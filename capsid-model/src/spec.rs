@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    Validate, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
     ledger::Binding,
@@ -55,9 +55,10 @@ impl ChildBudget {
             || self.memory_mib == 0
             || self.images.is_empty() && self.templates.is_empty()
         {
-            return Err(Error::invalid(
-                "a children budget needs max between 1 and 256, vcpus, memory, and at least one image or template",
-            ));
+            return Err(Error::invalid(format!(
+                "a children budget needs max between 1 and {}, vcpus, memory, and at least one image or template",
+                Self::MAX_CHILDREN
+            )));
         }
         Ok(())
     }
@@ -252,8 +253,12 @@ impl Launch {
             self.workspaces.iter().map(|mount| mount.access),
         )
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Launch {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         self.runtime.validate_isolation(self.isolation)?;
         self.source.validate(self.runtime)?;
         if let Some(attachment) = &self.private_network {
@@ -329,11 +334,6 @@ pub struct RunSpec {
 }
 
 impl RunSpec {
-    pub fn validate(&self) -> Result<()> {
-        self.launch.restart.validate(self.auto_remove)?;
-        self.launch.validate()
-    }
-
     // The image's defaults apply where the run leaves a setting out.
     pub fn resolve(
         &self,
@@ -383,6 +383,15 @@ impl RunSpec {
             runtime: launch.runtime,
             isolation: launch.isolation,
         })
+    }
+}
+
+impl Validate for RunSpec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        self.launch.restart.validate(self.auto_remove)?;
+        self.launch.validate()
     }
 }
 
@@ -460,7 +469,22 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
-    pub fn validate(&self) -> Result<()> {
+    pub fn has_exclusive_storage(&self) -> bool {
+        exclusive_storage(
+            self.mounts.len(),
+            self.workspaces.iter().map(|mount| mount.access),
+        )
+    }
+
+    pub fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
+        tcp_ports(&self.published_ports, self.private_network.as_ref())
+    }
+}
+
+impl Validate for InstanceSpec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
         validate_secret_bindings(&self.secret_environment, &self.environment)?;
@@ -494,17 +518,6 @@ impl InstanceSpec {
 
         self.tcp_ports()?;
         Ok(())
-    }
-
-    pub fn has_exclusive_storage(&self) -> bool {
-        exclusive_storage(
-            self.mounts.len(),
-            self.workspaces.iter().map(|mount| mount.access),
-        )
-    }
-
-    pub fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
-        tcp_ports(&self.published_ports, self.private_network.as_ref())
     }
 }
 

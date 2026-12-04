@@ -36,6 +36,16 @@ const PUT_CATALOG: &str = "
     INSERT INTO egress_catalog (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
+const REVISION: &str = "
+    SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
+    WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project = ?3)";
+
+const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
+
+const RELEASE_NAME: &str = "
+    UPDATE egress_catalog SET name = NULL
+    WHERE id = ?1 AND revision = ?2 AND name IS NOT NULL";
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Mutation {
@@ -56,14 +66,6 @@ struct Receipt {
     result: Entry,
 }
 
-fn revision(reference: PolicyReference) -> Result<i64> {
-    if reference.id.is_nil() {
-        return Err(StoreError::conflict("invalid network catalogue identity"));
-    }
-    i64::try_from(reference.revision.get())
-        .map_err(|_| StoreError::conflict("invalid network catalogue revision"))
-}
-
 // With a project, a revision another project owns is unavailable.
 fn resolve(
     connection: &Connection,
@@ -72,14 +74,20 @@ fn resolve(
 ) -> Result<Entry> {
     let entry: Entry = records::get(
         connection,
-        "SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
-         WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project = ?3)",
-        params![reference.id.to_string(), revision(reference)?, project],
+        REVISION,
+        params![
+            reference.id.to_string(),
+            records::signed(reference.revision.get())?,
+            project
+        ],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
-    entry.definition.validate()?;
+    entry
+        .definition
+        .validate()
+        .map_err(|_| StoreError::corrupt("network catalogue revision"))?;
     if entry.reference != reference {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "network catalogue revision identity mismatch",
         ));
     }
@@ -119,6 +127,38 @@ fn validate_brokers(
         }
     }
     Ok(())
+}
+
+// The reference a put writes: a new policy for a new name, or the next
+// revision of the expected current one, which keeps its kind.
+fn next_reference(
+    current: Option<Entry>,
+    expected: Option<PolicyReference>,
+    definition: &Definition,
+) -> Result<PolicyReference> {
+    match (current, expected) {
+        (None, None) => Ok(PolicyReference {
+            id: Uuid::new_v4(),
+            revision: NonZeroU64::MIN,
+        }),
+        (Some(entry), Some(expected)) if entry.reference == expected => {
+            if mem::discriminant(&entry.definition) != mem::discriminant(definition) {
+                return Err(StoreError::conflict(
+                    "network catalogue kind cannot change across revisions",
+                ));
+            }
+
+            let next = records::next_sequence(expected.revision.get(), "network revision")?;
+            Ok(PolicyReference {
+                id: expected.id,
+                revision: NonZeroU64::new(next)
+                    .ok_or_else(|| StoreError::corrupt("network revision"))?,
+            })
+        }
+        _ => Err(StoreError::conflict(
+            "network revision precondition does not match",
+        )),
+    }
 }
 
 fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Option<Entry>> {
@@ -169,66 +209,38 @@ impl ControllerStore {
             validate_brokers(&tx, Some(project), policy)?;
         }
 
-        if let Definition::Broker(route) = &definition {
-            let secret_revision = i64::try_from(route.secret.revision.get())
-                .map_err(|_| StoreError::conflict("invalid broker secret revision"))?;
-            if !records::exists(
+        if let Definition::Broker(route) = &definition
+            && !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![route.secret.id.to_string(), secret_revision, project],
-            )? {
-                return Err(StoreError::conflict("broker secret revision unavailable"));
-            }
+                params![
+                    route.secret.id.to_string(),
+                    records::signed(route.secret.revision.get())?,
+                    project
+                ],
+            )?
+        {
+            return Err(StoreError::conflict("broker secret revision unavailable"));
         }
 
-        let reference = match (current(&tx, project, name)?, expected) {
-            (None, None) => PolicyReference {
-                id: Uuid::new_v4(),
-                revision: NonZeroU64::MIN,
-            },
-            (Some(entry), Some(expected)) if entry.reference == expected => {
-                if mem::discriminant(&entry.definition) != mem::discriminant(&definition) {
-                    return Err(StoreError::conflict(
-                        "network catalogue kind cannot change across revisions",
-                    ));
-                }
-
-                let current = records::unsigned(revision(expected)?)?;
-                let next = records::next_sequence(current, "network revision")?;
-                PolicyReference {
-                    id: expected.id,
-                    revision: NonZeroU64::new(next)
-                        .ok_or_else(|| StoreError::corrupt("network revision"))?,
-                }
-            }
-            _ => {
-                return Err(StoreError::conflict(
-                    "network revision precondition does not match",
-                ));
-            }
-        };
+        let reference = next_reference(current(&tx, project, name)?, expected, &definition)?;
         let entry = Entry {
             name: name.to_owned(),
             reference,
             definition,
         };
-        tx.execute(
-            PUT_CATALOG,
-            params![
-                reference.id.to_string(),
-                name,
-                revision(reference)?,
-                project
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)",
-            params![
-                reference.id.to_string(),
-                revision(reference)?,
-                records::encode(&entry)?
-            ],
-        )?;
+        let stored = records::signed(reference.revision.get())?;
+        tx.prepare_cached(PUT_CATALOG)?.execute(params![
+            reference.id.to_string(),
+            name,
+            stored,
+            project
+        ])?;
+        tx.prepare_cached(INSERT_REVISION)?.execute(params![
+            reference.id.to_string(),
+            stored,
+            records::encode(&entry)?
+        ])?;
         let receipt = Receipt {
             mutation,
             result: entry.clone(),
@@ -258,10 +270,10 @@ impl ControllerStore {
         }
 
         let entry = resolve(&tx, self.scope, reference)?;
-        let changed = tx.execute(
-            "UPDATE egress_catalog SET name = NULL WHERE id = ?1 AND revision = ?2 AND name IS NOT NULL",
-            params![reference.id.to_string(), revision(reference)?],
-        )?;
+        let changed = tx.prepare_cached(RELEASE_NAME)?.execute(params![
+            reference.id.to_string(),
+            records::signed(reference.revision.get())?
+        ])?;
         if changed != 1 {
             return Err(StoreError::conflict(
                 "network revision is not current or name is already removed",

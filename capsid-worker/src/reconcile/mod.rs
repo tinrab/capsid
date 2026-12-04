@@ -1,29 +1,28 @@
+mod removal;
+mod stop;
+
 use std::{
     fs,
     time::{Duration, Instant},
 };
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
-use capsid_checkpoint::{restore, transfer as checkpoints};
-use capsid_disk::{self as disk, Disk, DiskLease};
+use capsid_attempt::{ProcessState, Snapshot};
+use capsid_checkpoint::transfer as checkpoints;
+use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result, find, retained_category};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, systemd};
 use capsid_model::{
-    AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
-    RuntimeMode, StartupStage,
+    Category, DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage,
     logs::{LogStream, RetainedLog},
-    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_network as network;
 use capsid_protocol::{ErrorReport, reason};
 use capsid_template::transfer;
 
-use super::Worker;
-use crate::IntentStore;
+use crate::{IntentStore, Worker};
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 
@@ -223,101 +222,6 @@ impl Worker {
         Ok(false)
     }
 
-    fn remove(
-        &mut self,
-        instance: &Instance,
-        directory: &AttemptDir,
-        snapshot: Option<&Snapshot>,
-        journal: Option<WorkerRecord>,
-        store: &mut impl IntentStore,
-    ) -> Result<()> {
-        if self.live(snapshot)? {
-            return self.stop(instance, directory);
-        }
-
-        let mut record = journal.unwrap_or_else(|| WorkerRecord {
-            instance: instance.id,
-            attempt: instance.attempt,
-            host_boot_id: self.boot.clone(),
-            supervisor: snapshot.map(|s| s.supervisor.clone()),
-            observed: instance.observed.clone(),
-            cleanup: CleanupState::Pending,
-        });
-        if record.cleanup == CleanupState::Pending {
-            self.confirm_stopped(instance, snapshot)?;
-            self.finish_egress(instance, store)?;
-        }
-
-        let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
-        fault::point(&self.root, "worker_deleting", instance.attempt)?;
-        for attempt in store.attempts(instance.id)? {
-            self.remove_attempt(instance, attempt.id)?;
-        }
-
-        fault::point(&self.root, "worker_deleted_attempt", instance.attempt)?;
-        if instance.spec.runtime == Runtime::Docker {
-            self.drivers.engine()?.remove(instance.id)?;
-        }
-
-        let private = self.root.instance(instance.id);
-        if private.exists() {
-            fs::remove_dir_all(private)?;
-        }
-
-        for parent in [
-            self.root.attempts(),
-            self.root.instances(),
-            self.root.firecracker_jails(),
-        ] {
-            if parent.exists() {
-                capsid_host::sync_directory(parent)?;
-            }
-        }
-
-        record.observed = ObservedState::Removed;
-        record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.put(&record)?;
-        store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
-        Ok(())
-    }
-
-    fn remove_attempt(&mut self, instance: &Instance, attempt: AttemptId) -> Result<()> {
-        if attempt != instance.attempt {
-            let previous = self.journal.get(attempt)?;
-            if previous.is_none_or(|record| {
-                record.instance != instance.id || record.cleanup == CleanupState::Pending
-            }) {
-                return Err(Error::internal(
-                    "prior attempt cleanup has no termination proof",
-                ));
-            }
-        }
-
-        disk::collect_attempt(&self.root, attempt)?;
-        let owned = self.root.attempt(attempt);
-        if owned.try_exists()? {
-            fs::remove_dir_all(owned)?;
-        }
-
-        let jail = self.root.jail(attempt);
-        if jail.try_exists()? {
-            fs::remove_dir_all(jail)?;
-        }
-
-        if attempt != instance.attempt {
-            for parent in [self.root.attempts(), self.root.firecracker_jails()] {
-                if parent.exists() {
-                    capsid_host::sync_directory(parent)?;
-                }
-            }
-            if let Some(mut previous) = self.journal.get(attempt)? {
-                previous.cleanup = CleanupState::ResourcesRemoved;
-                self.journal.put(&previous)?;
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn adopt(
         &mut self,
         instance: &Instance,
@@ -409,14 +313,14 @@ impl Worker {
             current.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
         ) {
-            let read = |name: &str| -> Result<RetainedLog> {
+            let read = |stream: LogStream| -> Result<RetainedLog> {
                 let log: RetainedLog =
-                    capsid_host::read_json_optional(&directory.join(name))?.unwrap_or_default();
+                    capsid_host::read_json_optional(&directory.log(stream))?.unwrap_or_default();
                 log.validate()?;
                 Ok(log)
             };
-            let application = read(LogStream::Application.file_name())?;
-            let serial = read(LogStream::Serial.file_name())?;
+            let application = read(LogStream::Application)?;
+            let serial = read(LogStream::Serial)?;
             fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
             if store.complete(instance.id, instance.attempt, &application, &serial)? {
                 fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;
@@ -565,7 +469,7 @@ impl Worker {
             instance.id,
             instance.attempt,
             ObservedState::Failed {
-                code: retained_category(error),
+                category: retained_category(error),
                 stage: StartupStage::Admission,
                 reason: reason::of(&error),
             },
@@ -604,7 +508,7 @@ impl Worker {
             }
         } else {
             ObservedState::Failed {
-                code: retained_category(error),
+                category: retained_category(error),
                 stage: StartupStage::Preparation,
                 reason: reason::of(&error),
             }
@@ -683,126 +587,6 @@ impl Worker {
             };
             let proof = self.journal.get(instance.attempt)?;
             store.finish_egress(scope, proof)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn confirm_stopped(
-        &mut self,
-        instance: &Instance,
-        snapshot: Option<&Snapshot>,
-    ) -> Result<()> {
-        if snapshot.is_none()
-            && self.journal.get(instance.attempt)?.is_some_and(|record| {
-                record.cleanup == CleanupState::Pending && record.supervisor.is_some()
-            })
-        {
-            return Err(Error::internal(
-                "supervisor metadata missing; recorded execution termination remains unconfirmed",
-            ));
-        }
-
-        if self.live(snapshot)? {
-            return Err(Error::internal("execution is still live"));
-        }
-
-        if let Some(snapshot) = snapshot
-            && !disk::preparation_terminated(&self.root, instance.id, snapshot)?
-        {
-            return Err(Error::internal(
-                "application disk writer termination remains unconfirmed",
-            ));
-        }
-
-        if self.mode == RuntimeMode::DiagnosticUnjailed
-            && (snapshot.is_none()
-                || snapshot.is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
-            && self.root.attempt(instance.attempt).launch_intent().exists()
-        {
-            return Err(Error::internal(
-                "VMM creation has no authoritative result; termination remains uncertain",
-            ));
-        }
-
-        if self.mode == RuntimeMode::Jailed {
-            if !systemd::is_inactive(instance.attempt)? {
-                return Err(Error::internal(
-                    "systemd has not confirmed the VM service stopped",
-                ));
-            }
-            if systemd::cgroup_directory(instance.attempt).exists() {
-                return Err(Error::internal("VM cgroup cleanup remains pending"));
-            }
-        }
-
-        network::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
-        let config_path = self.root.attempt(instance.attempt).supervisor();
-        match capsid_host::read_json_optional::<SupervisorConfig>(&config_path)? {
-            Some(config)
-                if config.instance == instance.id && config.attempt == instance.attempt =>
-            {
-                restore::release_inputs(&self.root, &config)?;
-            }
-            Some(_) => {
-                return Err(Error::internal(
-                    "checkpoint cleanup changed its attempt owner",
-                ));
-            }
-            None => {}
-        }
-
-        let mut record = self
-            .journal
-            .get(instance.attempt)?
-            .unwrap_or_else(|| WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
-                supervisor: snapshot.map(|snapshot| snapshot.supervisor.clone()),
-                observed: instance.observed.clone(),
-                cleanup: CleanupState::Pending,
-            });
-        record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.put(&record)?;
-        Ok(())
-    }
-
-    pub fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
-        if !directory.stop().exists() {
-            capsid_host::atomic_json(
-                &directory.stop(),
-                &StopIntent {
-                    requested_at: UnixMillis::now(),
-                    grace_ms: 1500,
-                },
-            )?;
-        }
-
-        if instance.spec.runtime == Runtime::Docker {
-            if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
-                && !capsid_host::process_is_live(&snapshot.supervisor)?
-                && matches!(snapshot.runtime, ProcessState::Running { .. })
-            {
-                self.drivers.engine()?.kill(instance.id)?;
-            }
-            return Ok(());
-        }
-
-        if self.mode == RuntimeMode::Jailed {
-            // The service supervisor handles the normal deadline. systemd remains
-            // the authority if a supervisor was killed and only its VMM survived.
-            let snapshot = capsid_host::read_json_optional::<Snapshot>(&directory.status())?;
-            if let Some(snapshot) = snapshot
-                && !capsid_host::process_is_live(&snapshot.supervisor)?
-            {
-                systemd::stop(instance.attempt)?;
-            }
-        } else if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
-            && snapshot.host_boot_id == self.boot
-            && !capsid_host::process_is_live(&snapshot.supervisor)?
-            && let ProcessState::Running { process } = &snapshot.runtime
-        {
-            capsid_host::terminate_process(process)?;
         }
         Ok(())
     }

@@ -26,6 +26,7 @@ capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
 capsid-template.workspace = true
+capsid-transfer.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
 

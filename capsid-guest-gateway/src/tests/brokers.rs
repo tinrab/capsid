@@ -92,7 +92,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
                 ..grant.scope
             },
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     let handle = Handle {
         grant: issued.id,
@@ -103,7 +103,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         method: "POST".into(),
         path: "/v1/messages".into(),
     };
-    store.reserve_egress_operation(RequestId::new(), &handle, target, 1000)?;
+    store.reserve_egress_operation(RequestId::new(), &handle, target, UnixMillis::from_ms(1000))?;
     let GuestReply::Brokers(routes) = execute(
         root.path(),
         &mut store,

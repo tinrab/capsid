@@ -1,7 +1,7 @@
 use std::fs;
 
-use capsid_model::ARCHITECTURE;
-use capsid_protocol::builder;
+use capsid_model::{ARCHITECTURE, RequestId, image::PreparedRecord};
+use capsid_protocol::{builder, image::ImageDefaults};
 use capsid_runtime::firecracker;
 
 use super::*;

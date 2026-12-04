@@ -1,4 +1,4 @@
-use std::{fmt::Display, str::FromStr};
+use std::{fmt::Display, str::FromStr, time::Duration};
 
 use capsid_model::{ClusterId, time::UnixMillis};
 
@@ -6,7 +6,17 @@ use crate::{
     error::{Error, Result},
     inspection::{SubjectName, inspect},
     names::{SPIFFE_PREFIX, grant_uri},
+    pem::leaf,
 };
+
+// How far a grant certificate's validity may lead or trail a host's clock.
+pub const GRANT_CLOCK_SKEW: Duration = Duration::from_secs(30);
+
+// A grant is live until it expires, and never for longer than the lifetime
+// its issuer grants plus the clock skew it allows.
+pub fn grant_live(expires_at: UnixMillis, now: UnixMillis, lifetime: Duration) -> bool {
+    expires_at > now && expires_at <= now + lifetime + GRANT_CLOCK_SKEW
+}
 
 // A short-lived client certificate whose single SAN URI names a cluster, a
 // scope, and the fields that scope binds; the URI must round-trip exactly.
@@ -31,6 +41,11 @@ pub trait ScopedGrant: Sized {
             return Err(Error::Noncanonical(Self::SCOPE));
         }
         Ok((grant, certificate.expires_at))
+    }
+
+    // Reads the grant from the leaf of a PEM certificate chain.
+    fn read_leaf(pem: &str) -> Result<(Self, UnixMillis)> {
+        Self::read(leaf(pem)?.as_ref())
     }
 }
 

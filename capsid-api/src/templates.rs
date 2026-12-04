@@ -10,7 +10,7 @@ use capsid_model::{
     template::{CreateRequest, Inspection},
 };
 
-use super::{ApiState, control::templates as control};
+use crate::{ApiState, control::templates as control};
 
 pub(crate) async fn create(
     state: ApiState,

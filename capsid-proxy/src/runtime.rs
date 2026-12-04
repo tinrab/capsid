@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     agent::{self, Agent},
     ingress::{self, Remote},
-    routes::{Close, Observation, Released, RoutePoll, Snapshot},
+    routes::{Close, Observation, Released, RouteAssignment, RoutePoll},
 };
 
 const MAX_SERVICE_BYTES: usize = 128;
@@ -112,9 +112,9 @@ pub async fn release(root: &Path) -> Result<()> {
 }
 
 fn validate(
-    snapshot: &Snapshot,
+    snapshot: &RouteAssignment,
     member: &Membership,
-    previous: Option<&Snapshot>,
+    previous: Option<&RouteAssignment>,
     ports: &[PublishedPort],
 ) -> Result<()> {
     if snapshot.version != versions::CLUSTER_PROTOCOL
@@ -210,8 +210,8 @@ struct ServiceProxy<'a> {
     observation: Observation,
     routing: Routing,
     publications: Option<TcpPorts>,
-    accepted: Option<Snapshot>,
-    previous: Option<Snapshot>,
+    accepted: Option<RouteAssignment>,
+    previous: Option<RouteAssignment>,
     status: ProxyStatus,
 }
 
@@ -231,7 +231,8 @@ impl<'a> ServiceProxy<'a> {
             process,
         } = Agent::begin(root)?;
         let member = renewer.membership();
-        let previous: Option<Snapshot> = private_read(&root.proxy_route()).ignore_not_found()?;
+        let previous: Option<RouteAssignment> =
+            private_read(&root.proxy_route()).ignore_not_found()?;
         if let Some(cached) = &previous {
             validate(cached, member, None, &definition.ports)?;
             if cached.epoch.get() > controller_epoch {
@@ -334,7 +335,7 @@ impl<'a> ServiceProxy<'a> {
         Ok(())
     }
 
-    async fn poll(&mut self) -> Result<Snapshot> {
+    async fn poll(&mut self) -> Result<RouteAssignment> {
         let service = self
             .accepted
             .as_ref()
@@ -362,7 +363,7 @@ impl<'a> ServiceProxy<'a> {
         .await
     }
 
-    fn accept(&mut self, snapshot: Snapshot) -> Result<Next> {
+    fn accept(&mut self, snapshot: RouteAssignment) -> Result<Next> {
         validate(
             &snapshot,
             self.renewer.membership(),

@@ -9,7 +9,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, RestoreSource},
-    execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
+    execution::{COLLECTION_BATCH, Command, MAX_COMMAND_BYTES, Observation, Receipt},
     logs::LogStream,
     management::Intent,
     template::Template,
@@ -17,7 +17,6 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::ContentDigest;
-use capsid_worker_journal::COLLECTION_BATCH;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -255,7 +254,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut channel = channel(&tx, node)?.unwrap_or_default();
         if let Some(pending) = &channel.pending {
-            let receipt = command_receipt(pending)?;
+            let receipt = pending.receipt()?;
             if received == Some(&receipt) {
                 channel.accepted = Some(receipt);
                 channel.pending = None;

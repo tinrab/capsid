@@ -195,7 +195,8 @@ fn bound_workload(
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = valid_name("serving");
@@ -218,6 +219,7 @@ fn bound_workload(
         State::Bound {
             instance: instance.id,
         },
+        UnixMillis::now(),
     )?;
     store.observe_instance(
         instance.id,
@@ -286,6 +288,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
                 request_id: RequestId::new(),
                 allow_unknown: false,
             },
+            UnixMillis::now(),
             &boot_time()?
         ),
         Err(StoreError::Busy(_))
@@ -331,6 +334,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
             reason: "candidate failed".into(),
         },
         None,
+        UnixMillis::now(),
     )?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);

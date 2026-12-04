@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AttemptId, InstanceId, LeaseToken, LedgerId, Name, RequestId, Validate,
+    AttemptId, InstanceId, LeaseToken, LedgerId, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -136,7 +136,7 @@ pub enum State {
 pub struct Ledger {
     pub id: LedgerId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub name: Name,
 
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn test_entries_count_the_retained_window() -> Result {
         let ledger = Ledger {
-            project: crate::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             id: LedgerId::new(),
             name: "orders".parse()?,
             limits: Limits::default(),

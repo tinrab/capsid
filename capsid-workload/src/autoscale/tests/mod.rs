@@ -2,7 +2,9 @@ mod zero;
 
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
+use capsid_model::{
+    Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy, time::UnixMillis,
+};
 use capsid_store::{NewInstance, testing::Result};
 
 use super::*;
@@ -132,7 +134,11 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(specification)?,
+        UnixMillis::now(),
+    )?;
     let mut workers = Vec::new();
     for replica in &workload.replicas {
         let revision = store.find_workload_revision(replica.revision)?;
@@ -162,6 +168,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             State::Bound {
                 instance: instance.id,
             },
+            UnixMillis::now(),
         )?;
         workers.push(Activity {
             target: PublicationTarget {
@@ -174,7 +181,13 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     }
     let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        runtime.scale(store, root.path(), control, &time(millis))?;
+        runtime.scale(
+            store,
+            root.path(),
+            control,
+            UnixMillis::now(),
+            &time(millis),
+        )?;
         Ok(())
     };
     let runtime = Controller::new();

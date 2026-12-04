@@ -96,7 +96,30 @@ pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()
     Ok(())
 }
 
-pub(crate) fn deleting(connection: &Transaction<'_>, workload: &Workload) -> Result<()> {
+pub(crate) fn deleting(
+    connection: &Transaction<'_>,
+    workload: &Workload,
+    boot: &BootTime,
+) -> Result<()> {
+    settle_removal(connection, workload, Some(boot))
+}
+
+// Removal admits only a stopped instance, so its run never becomes unknown
+// here and needs no boot time.
+pub(crate) fn instance_removing(connection: &Transaction<'_>, instance: &Instance) -> Result<()> {
+    if let Some(workload) = workloads::owner(connection, instance.id)? {
+        settle_removal(connection, &workload, None)?;
+    }
+    Ok(())
+}
+
+// Ends the run of a job that is being removed. A run whose instance went
+// unknown before it was watched records `boot` as the time it started.
+fn settle_removal(
+    connection: &Transaction<'_>,
+    workload: &Workload,
+    boot: Option<&BootTime>,
+) -> Result<()> {
     let Some(id) = workload.job else {
         return Ok(());
     };
@@ -113,14 +136,20 @@ pub(crate) fn deleting(connection: &Transaction<'_>, workload: &Workload) -> Res
         if let ObservedState::Unknown { reason } = &instance.observed
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
-            let started = if let State::Watching { started, .. } = &run.state {
-                started.clone()
-            } else {
-                run.attempts = run
-                    .attempts
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::conflict("job attempt counter exhausted"))?;
-                connection.clock().boot_time()?
+            let started = match (&run.state, boot) {
+                (State::Watching { started, .. }, _) => started.clone(),
+                (_, Some(boot)) => {
+                    run.attempts = run
+                        .attempts
+                        .checked_add(1)
+                        .ok_or_else(|| StoreError::conflict("job attempt counter exhausted"))?;
+                    boot.clone()
+                }
+                (_, None) => {
+                    return Err(StoreError::conflict(
+                        "stop the instance and confirm termination before removal",
+                    ));
+                }
             };
             run.state = State::Unknown {
                 attempt: instance.attempt,
@@ -145,13 +174,6 @@ pub(crate) fn deleting(connection: &Transaction<'_>, workload: &Workload) -> Res
         };
     }
     update_run(connection, &run)
-}
-
-pub(crate) fn instance_removing(connection: &Transaction<'_>, instance: &Instance) -> Result<()> {
-    if let Some(workload) = workloads::owner(connection, instance.id)? {
-        deleting(connection, &workload)?;
-    }
-    Ok(())
 }
 
 fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>> {
@@ -252,16 +274,16 @@ fn start_next(
     workload: &mut Workload,
     current: &Run,
     instance: &Instance,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<JobRunId> {
-    let next = retry_run(workload, current, instance, now);
+    let next = retry_run(workload, current, instance, boot);
     insert(connection, &next)?;
     job_groups::retry_member(connection, workload.id, next.id)?;
     workload.job = Some(next.id);
     Ok(next.id)
 }
 
-fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: &BootTime) -> Run {
+fn retry_run(workload: &Workload, current: &Run, instance: &Instance, boot: &BootTime) -> Run {
     let previous = match &current.state {
         State::Unknown { reason, .. } => ObservedState::Unknown {
             reason: reason.clone(),
@@ -283,7 +305,7 @@ fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: &Boot
                 stop: RequestId::internal(),
                 start: RequestId::internal(),
                 delay_ms: 0,
-                not_before: now.clone(),
+                not_before: boot.clone(),
             }),
             blocked: None,
         },
@@ -349,7 +371,8 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         request: &RetryRequest,
-        now: &BootTime,
+        wall: UnixMillis,
+        boot: &BootTime,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -373,8 +396,8 @@ impl ControllerStore {
             ));
         }
 
-        let next = start_next(&tx, &mut workload, &current, &instance, now)?;
-        workloads::update_workload(&tx, &workload)?;
+        let next = start_next(&tx, &mut workload, &current, &instance, boot)?;
+        workloads::update_workload(&tx, &workload, wall)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -396,7 +419,7 @@ impl ControllerStore {
     pub fn schedule_job(
         &mut self,
         workload: WorkloadId,
-        now: UnixMillis,
+        wall: UnixMillis,
         boot: &BootTime,
     ) -> Result<()> {
         let tx = self.connection.write()?;
@@ -409,7 +432,7 @@ impl ControllerStore {
         };
         let Some(schedule) = settings.scheduled()? else {
             if workload.schedule.take().is_some() {
-                workloads::update_workload(&tx, &workload)?;
+                workloads::update_workload(&tx, &workload, wall)?;
                 tx.commit()?;
             }
             return Ok(());
@@ -417,12 +440,12 @@ impl ControllerStore {
 
         let before = workload.schedule.clone();
         let mut state = before.clone().unwrap_or(schedule::State {
-            last_slot: now,
+            last_slot: wall,
             ..Default::default()
         });
         let current = find(&tx, id)?;
         let finished = matches!(current.state, State::Finished { .. });
-        if let Some(slot) = schedule.due(state.last_slot, now) {
+        if let Some(slot) = schedule.due(state.last_slot, wall) {
             state.last_slot = slot;
             if finished || settings.concurrency != Concurrency::Skip {
                 state.pending = true;
@@ -443,10 +466,10 @@ impl ControllerStore {
             }
         }
 
-        state.next_slot = schedule.next_after(state.last_slot.max(now));
+        state.next_slot = schedule.next_after(state.last_slot.max(wall));
         if before.as_ref() != Some(&state) {
             workload.schedule = Some(state);
-            workloads::update_workload(&tx, &workload)?;
+            workloads::update_workload(&tx, &workload, wall)?;
             tx.commit()?;
         }
         Ok(())
@@ -474,11 +497,11 @@ impl ControllerStore {
         run: &Run,
         instance: InstanceId,
         plan: &RetryPlan,
-        now: &BootTime,
+        boot: &BootTime,
         candidates: &[Candidate],
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        if selected(&tx, run)?.is_none() || !plan.not_before.reached_by(now) {
+        if selected(&tx, run)?.is_none() || !plan.not_before.reached_by(boot) {
             return Ok(false);
         }
 

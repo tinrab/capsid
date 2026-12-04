@@ -1,26 +1,25 @@
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{fs, path::Path, sync::Arc};
 
 use capsid_attachment::{
-    Broker, Operation, Target, result,
+    Broker, Operation, Target, request_local,
     selection::{Purpose, Selection, select},
 };
 use capsid_attempt::logs::local;
 use capsid_error::{Error, Result};
-use capsid_host::{IgnoreNotFound, StateLayout};
+use capsid_host::{IgnoreNotFound, StateLayout, boot_time};
 use capsid_model::{
     AttemptId, Instance, RequestId,
     job::State,
     logs::LogStream,
+    time::{BootTime, UnixMillis},
     workload::{Inspection, Workload},
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use capsid_store::{ChildDefinition, ControllerStore};
-use capsid_workload::{controller::inspect, sources::template_source};
+use capsid_workload::{inspect, sources::template_source};
 use serde::{Deserialize, Serialize};
 
-use super::{ChildOperation, GuestReply};
-
-const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+use crate::{ChildOperation, GuestReply};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -53,7 +52,8 @@ pub fn execute(
         ChildOperation::Spawn { request, spec } => {
             let child = ChildDefinition::create(parent, (**spec).clone())?;
             let source = template_source(store, root, child.spec())?;
-            let child = store.spawn_child(parent, *request, child, source.as_ref())?;
+            let child =
+                store.spawn_child(parent, *request, child, source.as_ref(), UnixMillis::now())?;
             describe(root, store, &child.name, child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(
@@ -98,7 +98,8 @@ pub fn execute(
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
-            let workload = store.remove_workload(workload.id, *request)?;
+            let workload =
+                store.remove_workload(workload.id, *request, UnixMillis::now(), &boot_time()?)?;
             describe(root, store, name, workload)
         }
     }
@@ -112,9 +113,8 @@ fn child_logs(
     offset: u64,
     stream: LogStream,
 ) -> Result<GuestReply> {
-    let target = instance.id.to_string();
     let purpose = Purpose::Logs { offset, stream };
-    match select(store, root, &target, attempt, purpose)? {
+    match select(store, root, instance.id, attempt, purpose, &boot_time()?)? {
         Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
         Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
             target,
@@ -132,8 +132,14 @@ fn child_result(
     attempt: Option<AttemptId>,
     offset: u64,
 ) -> Result<GuestReply> {
-    let target = instance.id.to_string();
-    match select(store, root, &target, attempt, Purpose::Result)? {
+    match select(
+        store,
+        root,
+        instance.id,
+        attempt,
+        Purpose::Result,
+        &boot_time()?,
+    )? {
         Selection::Local { attempt, .. } => {
             let chunk = match fs::read(root.attempt(attempt).result()).ignore_not_found()? {
                 Some(result) => GuestResult::result_chunk(&result, offset),
@@ -158,8 +164,14 @@ fn child_exec(
     argv: Option<&[String]>,
 ) -> Result<GuestReply> {
     let expected = attempt.unwrap_or(instance.attempt);
-    let target = instance.id.to_string();
-    let selection = select(store, root, &target, Some(expected), Purpose::Command)?;
+    let selection = select(
+        store,
+        root,
+        instance.id,
+        Some(expected),
+        Purpose::Command,
+        &boot_time()?,
+    )?;
     if !matches!(
         selection,
         Selection::Remote { .. }
@@ -197,7 +209,9 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
             stream,
         } => {
             let attempt = target.attempt;
-            let reply = remote(broker, target, Operation::Logs { offset, stream }).await?;
+            let reply = broker
+                .request(target, Operation::Logs { offset, stream })
+                .await?;
             logs(reply, attempt)
         }
         Attachment::Exec {
@@ -208,34 +222,22 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
             Selection::Remote { target } => {
                 let attempt = target.attempt;
                 let operation = Operation::Control { request_id, action };
-                exec(remote(broker, target, operation).await?, attempt)
+                exec(broker.request(target, operation).await?, attempt)
             }
             Selection::Local {
                 channel: Some(channel),
                 attempt,
                 ..
-            } => {
-                let reply = tokio::task::spawn_blocking(move || {
-                    channel.request(attempt, &request_id, action)
-                })
-                .await??;
-                exec(reply, attempt)
-            }
+            } => exec(
+                request_local(channel, attempt, request_id, action).await?,
+                attempt,
+            ),
             _ => Err(Error::internal("child command has no running VM")),
         },
         Attachment::Result { target, offset } => Ok(GuestReply::Result(
-            remote(broker, target, Operation::Result { offset }).await?,
+            broker.request(target, Operation::Result { offset }).await?,
         )),
     }
-}
-
-async fn remote(broker: &Arc<Broker>, target: Target, operation: Operation) -> Result<GuestResult> {
-    let mut channel = broker.open(target, operation).await?;
-    tokio::time::timeout(REPLY_TIMEOUT, result(&mut channel))
-        .await
-        .map_err(|_| {
-            Error::timed_out("child worker reply timed out; a command's outcome may be uncertain")
-        })?
 }
 
 #[derive(Serialize, Deserialize)]
@@ -381,9 +383,9 @@ fn describe_child(
     })
 }
 
-pub fn reap(store: &mut ControllerStore) -> Result<()> {
+pub fn reap(store: &mut ControllerStore, wall: UnixMillis, boot: &BootTime) -> Result<()> {
     for workload in store.list_orphaned_children()? {
-        store.remove_workload(workload, RequestId::new())?;
+        store.remove_workload(workload, RequestId::new(), wall, boot)?;
     }
     Ok(())
 }

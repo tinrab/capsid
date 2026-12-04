@@ -67,7 +67,7 @@ pub struct Close {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Snapshot {
+pub struct RouteAssignment {
     pub version: u32,
     pub cluster: ClusterId,
     pub node: NodeId,
@@ -170,7 +170,7 @@ pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Re
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
 }
 
-pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
+pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssignment> {
     let Worker {
         root,
         registry,
@@ -180,7 +180,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
         now,
     } = worker;
     let tx = registry.connection.write()?;
-    let member = registry::authorize(&tx, peer, now, Role::Proxy)?;
+    let member = registry::authorize(&tx, peer, now.wall, Role::Proxy)?;
     let relay: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
         [member.node],
@@ -232,7 +232,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
-    Ok(Snapshot {
+    Ok(RouteAssignment {
         version: versions::CLUSTER_PROTOCOL,
         cluster: member.cluster,
         node: member.node,
@@ -388,14 +388,19 @@ fn ingress(
         .collect()
 }
 
-pub fn close(registry: &mut Registry, peer: &PeerDigest, request: Close) -> Result<Released> {
+pub fn close(
+    registry: &mut Registry,
+    peer: &PeerDigest,
+    request: Close,
+    now: UnixMillis,
+) -> Result<Released> {
     // Revocation can remove authority but must not prevent proof of listener release.
     let record: Option<String> = registry
         .connection
         .query_row(
             "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
             c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
-            params![peer, UnixMillis::now()],
+            params![peer, now],
             |r| r.get(0),
         )
         .optional()?;

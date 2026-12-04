@@ -2,6 +2,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId, RevisionId,
     relocation::Relocation,
+    time::UnixMillis,
     workload::{Kind, Lifecycle, Placement, State, Workload},
 };
 use rusqlite::Connection;
@@ -92,7 +93,7 @@ impl ControllerStore {
     // template resolves the volume names to their new allocations, the
     // replica on the old worker retires, and a replica launched under the
     // move's replacement request takes its place. Repeating it does nothing.
-    pub fn remap_service(&mut self, record: &Relocation) -> Result<()> {
+    pub fn remap_service(&mut self, record: &Relocation, wall: UnixMillis) -> Result<()> {
         let id = record
             .workload
             .ok_or_else(|| StoreError::conflict("the move is not a service's"))?;
@@ -125,7 +126,7 @@ impl ControllerStore {
             .ok_or_else(|| StoreError::conflict("the moved replica no longer serves"))?;
         retire(&tx, replica, drain_timeout_ms)?;
         add_replica(&tx, &mut workload, record.replacement_request)?;
-        update_workload(&tx, &workload)?;
+        update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
     }

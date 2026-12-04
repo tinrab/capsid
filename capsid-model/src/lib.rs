@@ -10,6 +10,7 @@ mod egress;
 mod error;
 pub mod execution;
 pub mod failure;
+pub mod image;
 mod instance;
 pub mod job;
 pub mod ledger;
@@ -42,33 +43,27 @@ pub mod worker;
 pub mod workload;
 pub mod workspace;
 
+use serde::{Deserialize, Serialize};
+
 pub use capsid_protocol::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId,
     OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch,
-    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TokenId, TransferId, VolumeId,
-    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId, TokenId, TransferId,
+    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
-    accepts_observation,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{
-    IMAGE_ALIAS, MAX_IMAGE_ALIAS_LEN, MAX_NAME_LEN, MAX_SECRET_NAME_LEN, MAX_SELECTOR_LEN, NAME,
-    Name, NameRule, SECRET_NAME, SELECTOR,
-};
+pub use name::{IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
-pub use runtime::{
-    ARCHITECTURE, Isolation, MAX_MEMORY_MIB, MAX_VCPUS, MAX_WRITABLE_MIB, MIN_MEMORY_MIB,
-    MIN_WRITABLE_MIB, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode,
-};
+pub use runtime::{ARCHITECTURE, Isolation, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
-use serde::{Deserialize, Serialize};
 pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source, process_defaults,
 };
@@ -85,7 +80,7 @@ pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-pub fn one<T: From<u8>>() -> T {
+pub(crate) fn one<T: From<u8>>() -> T {
     T::from(1)
 }
 

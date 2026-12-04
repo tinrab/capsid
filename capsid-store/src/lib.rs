@@ -11,6 +11,3 @@ pub use controller::{
     RecoveryOwnership, VolumeReferences, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
-
-#[cfg(test)]
-mod tests;

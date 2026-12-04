@@ -23,8 +23,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
-use crate::calls;
+use crate::{GuestCall, GuestOperation, GuestReply, calls};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 

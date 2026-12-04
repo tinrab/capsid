@@ -13,7 +13,7 @@ use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::Uni
 use capsid_protocol::forwarding;
 use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
 
-use super::credentials::Configuration;
+use crate::ingress::credentials::Configuration;
 
 // Opens publisher routes to attempts on other workers.
 pub struct Remotes;

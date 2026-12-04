@@ -11,7 +11,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, ControlTransport, Info};
 use capsid_model::{
-    Category, ClusterId, NodeId, RequestId,
+    Category, ClusterId, NodeId, RequestId, TicketId,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
@@ -19,7 +19,6 @@ use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
 use capsid_placement::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
-use uuid::Uuid;
 
 pub use binding::{BindRequest, Binding, Check, ReplaceRequest};
 pub use client::{
@@ -268,5 +267,5 @@ pub struct RecoveryCertificate {
 pub struct Claim {
     pub session: WorkerSession,
 
-    pub ticket: Uuid,
+    pub ticket: TicketId,
 }

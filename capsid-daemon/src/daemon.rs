@@ -183,7 +183,6 @@ fn open_worker(
     secret_key: Option<Arc<HostKey>>,
 ) -> Result<Worker> {
     let mut worker = Worker::open(WorkerConfig {
-        network: host.network,
         workspace_gateway: Some(gateways.workspace.handle()),
         guest_gateway: Some(gateways.guest.handle()),
         private_gateway: Some(PrivateGateway {
@@ -192,10 +191,10 @@ fn open_worker(
         }),
         private_networks: store.list_private_networks()?,
         secret_key,
-        ..WorkerConfig::new(host.root, host.mode, host.drivers)
+        ..WorkerConfig::new(host)
     })?;
     worker.bind_controller(store)?;
-    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
+    worker.reserve_publications(store.publication_memory_mib()?);
     Ok(worker)
 }
 

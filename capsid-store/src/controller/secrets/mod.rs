@@ -4,8 +4,11 @@ use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
 use capsid_model::{
     ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata,
+    validate_secret_bindings,
 };
+use capsid_protocol::ProcessSettings;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -26,7 +29,19 @@ const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+const SECRETS: &str = "SELECT COUNT(*) FROM managed_secrets";
+
+const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2";
+
+const LIST: &str = "
+    SELECT name, id, revision FROM managed_secrets
+    WHERE ?1 IS NULL OR project = ?1 ORDER BY name";
+
+const BIND_KEY: &str = "INSERT INTO managed_secret_key VALUES (1, ?1)";
+
+const INSERT_REVISION: &str = "INSERT INTO managed_secret_revisions VALUES (?1, ?2, ?3)";
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     expected: Option<SecretReference>,
@@ -45,7 +60,7 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
         }
         Ok(true)
     } else {
-        if records::count(connection, "SELECT COUNT(*) FROM managed_secrets", [])? != 0 {
+        if records::count(connection, SECRETS, [])? != 0 {
             return Err(StoreError::conflict(
                 "managed secret key binding is missing",
             ));
@@ -60,11 +75,10 @@ pub(crate) fn metadata(
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
     let row = connection
-        .query_row(
-            "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2",
-            params![name, project],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-        )
+        .prepare_cached(METADATA)?
+        .query_row(params![name, project], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
         .optional()?;
     row.map(|(id, revision)| stored_metadata(name.to_owned(), id, revision))
         .transpose()
@@ -75,9 +89,7 @@ fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMeta
         name,
         reference: SecretReference {
             id: Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("secret identity"))?,
-            revision: u64::try_from(revision)
-                .ok()
-                .and_then(NonZeroU64::new)
+            revision: NonZeroU64::new(records::unsigned(revision)?)
                 .ok_or_else(|| StoreError::corrupt("secret revision"))?,
         },
     })
@@ -94,18 +106,17 @@ fn resolve(
     let envelope = records::value::<Vec<u8>>(
         connection,
         REVISION_ENVELOPE,
-        params![reference.id.to_string(), sql_revision(reference)?, project],
+        params![
+            reference.id.to_string(),
+            records::signed(reference.revision.get())?,
+            project
+        ],
     )?
     .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     Ok(key.open(
         Context::create(authority, reference.id, reference.revision.get())?,
         &envelope,
     )?)
-}
-
-fn sql_revision(reference: SecretReference) -> Result<i64> {
-    i64::try_from(reference.revision.get())
-        .map_err(|_| StoreError::conflict("secret revision exceeds the database limit"))
 }
 
 impl ControllerStore {
@@ -115,7 +126,7 @@ impl ControllerStore {
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
         argv: &[String],
-        settings: &capsid_protocol::ProcessSettings,
+        settings: &ProcessSettings,
     ) -> Result<LaunchEnvironment> {
         let environment = self.secret_values(key, bindings, ordinary)?;
         environment.validate_launch(argv, settings, &[])?;
@@ -137,7 +148,7 @@ impl ControllerStore {
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<LaunchEnvironment> {
-        capsid_model::validate_secret_bindings(bindings, ordinary)?;
+        validate_secret_bindings(bindings, ordinary)?;
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let key = key.ok_or(StoreError::busy("managed secret key is unavailable"))?;
@@ -160,11 +171,9 @@ impl ControllerStore {
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>> {
-        let mut statement = self.connection.prepare(
-            "SELECT name, id, revision FROM managed_secrets
-                 WHERE ?1 IS NULL OR project = ?1 ORDER BY name",
-        )?;
-        let rows = statement
+        let rows = self
+            .connection
+            .prepare_cached(LIST)?
             .query_map([self.scope], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -203,9 +212,7 @@ impl ControllerStore {
                 || !resolve(&tx, key, authority, Some(project), receipt.result.reference)?
                     .matches(plaintext)
             {
-                return Err(StoreError::conflict(
-                    "secret request ID was used with different input",
-                ));
+                return Err(RequestKind::ManagedSecret.reused());
             }
             return Ok(receipt.result);
         }
@@ -232,23 +239,24 @@ impl ControllerStore {
             name: name.to_owned(),
             reference,
         };
-        let stored_revision = sql_revision(reference)?;
+        let stored_revision = records::signed(revision)?;
         let envelope = key.seal(Context::create(authority, id, revision)?, plaintext)?;
         if !bound {
-            tx.execute(
-                "INSERT INTO managed_secret_key VALUES (1, ?1)",
-                [key.seal(key_context(authority)?, KEY_CHECK)?],
-            )?;
+            tx.prepare_cached(BIND_KEY)?
+                .execute([key.seal(key_context(authority)?, KEY_CHECK)?])?;
         }
 
-        tx.execute(
-            PUT_SECRET,
-            params![id.to_string(), name, stored_revision, project],
-        )?;
-        tx.execute(
-            "INSERT INTO managed_secret_revisions VALUES (?1, ?2, ?3)",
-            params![id.to_string(), stored_revision, envelope],
-        )?;
+        tx.prepare_cached(PUT_SECRET)?.execute(params![
+            id.to_string(),
+            name,
+            stored_revision,
+            project
+        ])?;
+        tx.prepare_cached(INSERT_REVISION)?.execute(params![
+            id.to_string(),
+            stored_revision,
+            envelope
+        ])?;
         let receipt = Receipt {
             expected,
             result: result.clone(),

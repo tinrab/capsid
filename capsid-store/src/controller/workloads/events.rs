@@ -2,6 +2,7 @@ use capsid_authority::Transaction;
 use capsid_database::{Result, records};
 use capsid_model::{
     InstanceId, ReplicaId, RevisionId,
+    time::UnixMillis,
     workload::{Replica, State, UpdatePhase, Workload},
 };
 use serde::Serialize;
@@ -94,7 +95,12 @@ fn rollout_phase(replica: &Replica) -> Option<(RevisionId, Phase)> {
         .map(|rollout| (rollout.selection.revision, Phase::from(&rollout.phase)))
 }
 
-pub(crate) fn record_changes(tx: &Transaction<'_>, old: &Workload, new: &Workload) -> Result<()> {
+pub(crate) fn record_changes(
+    tx: &Transaction<'_>,
+    old: &Workload,
+    new: &Workload,
+    wall: UnixMillis,
+) -> Result<()> {
     let enabled = records::value::<Option<bool>>(tx, EVENTS_ENABLED, [new.revision])?.flatten();
     if enabled != Some(true) {
         return Ok(());
@@ -143,9 +149,8 @@ pub(crate) fn record_changes(tx: &Transaction<'_>, old: &Workload, new: &Workloa
     }
 
     let name = events_name(&new.name);
-    let now = tx.clock().wall();
     for event in events {
-        record_event(tx, new.project, &name, serde_json::to_value(event)?, now)?;
+        record_event(tx, new.project, &name, serde_json::to_value(event)?, wall)?;
     }
     Ok(())
 }

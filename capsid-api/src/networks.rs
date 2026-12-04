@@ -11,7 +11,7 @@ use capsid_model::{
     private_network::{ConnectRequest, CreateRequest, Inspection, Network},
 };
 
-use super::{ApiState, control::networks as control};
+use crate::{ApiState, control::networks as control};
 
 pub(crate) async fn create(
     state: ApiState,

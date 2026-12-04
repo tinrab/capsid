@@ -239,7 +239,7 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
         .store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
-    let now = i64::try_from(capsid_model::time::UnixMillis::now().as_ms())?;
+    let now = capsid_model::time::UnixMillis::now();
     let grant = core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -284,7 +284,7 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
     };
     assert!(dispatch(close(forged), &mut core).is_err());
     let response = dispatch(close(handle.clone()), &mut core)?;
-    assert!(response.now_ms >= now);
+    assert!(response.now_ms >= i64::try_from(now.as_ms())?);
     let details = serde_json::to_value(dispatch(InspectGrant { id: grant.id }, &mut core)?)?;
     assert_eq!(details["grant"]["scope"]["node"], node.to_string());
     assert_eq!(details["remaining"]["bytes"], 1017);

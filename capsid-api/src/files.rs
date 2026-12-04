@@ -9,7 +9,7 @@ use capsid_worker::management;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
-use super::{
+use crate::{
     ApiState,
     control::instances::{DisposeManagement, InspectManagement},
 };

@@ -248,7 +248,6 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
     let grant = store
         .get_attempt_egress_grant(instance.attempt)?
         .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
-    let now = i64::try_from(now.as_ms())?;
     let inspection = store.inspect_egress_grant(grant.id, now)?;
     Ok(inspection
         .brokers

@@ -7,14 +7,13 @@ use std::{
     },
 };
 
+use capsid_protocol::reason;
 use tokio::{
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-
-use capsid_protocol::reason;
 
 use crate::diagnostic;
 

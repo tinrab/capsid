@@ -140,7 +140,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             Err(error) => {
                 if let Some(status) = self.child.try_wait()? {
                     self.observe(ObservedState::Failed {
-                        code: None,
+                        category: None,
                         stage: StartupStage::Boot,
                         reason: reason::truncate(&format!(
                             "runtime exited before guest startup: {status}"
@@ -288,9 +288,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(None);
         };
         let deadline = &accepted.selection.deadline;
-        let now = capsid_host::boot_time()?;
-        let remaining = Duration::from_millis(deadline.remaining_ms(&now));
-        if deadline.expired_by(&now) {
+        let boot = capsid_host::boot_time()?;
+        let remaining = Duration::from_millis(deadline.remaining_ms(&boot));
+        if deadline.expired_by(&boot) {
             self.publications.disable();
             self.deadlines.stop.get_or_insert_with(Instant::now);
         }
@@ -389,7 +389,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         } else {
             ObservedState::Failed {
-                code: None,
+                category: None,
                 stage: StartupStage::Boot,
                 reason: reason::truncate(&format!("runtime exited during guest startup: {status}")),
             }
@@ -471,7 +471,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Application,
                     reason: reason::truncate(&message),
                 });
@@ -495,7 +495,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
         {
             return self.kill(ObservedState::Failed {
-                code: None,
+                category: None,
                 stage: StartupStage::Application,
                 reason: reason::of(&error),
             });
@@ -548,7 +548,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     },
                 )?;
                 return self.kill(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Boot,
                     reason,
                 });
@@ -580,7 +580,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             );
             if !self.workspace_capable {
                 return self.kill(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Workspaces,
                     reason: "guest does not support required workspace startup mounts".into(),
                 });
@@ -627,7 +627,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 state: GuestState::LaunchFailed { message },
             }) => {
                 return self.kill(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Application,
                     reason: reason::truncate(&message),
                 });
@@ -696,7 +696,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn startup_expired(&mut self) -> Result<ControlFlow<()>> {
         let observed = if let Some(reason) = self.workspace_blocked.take() {
             ObservedState::Failed {
-                code: None,
+                category: None,
                 stage: StartupStage::Workspaces,
                 reason: reason::truncate(&format!(
                     "required workspace startup deadline expired: {reason}"
@@ -709,7 +709,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         } else {
             ObservedState::Failed {
-                code: None,
+                category: None,
                 stage: StartupStage::Boot,
                 reason: "guest readiness deadline expired".to_owned(),
             }

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, Isolation, NodeId, Runtime, WorkloadId, cluster::Labels,
-    execution::ACTIVE_CAPACITY,
+    execution::ACTIVE_CAPACITY, mib,
 };
 
 use crate::{
@@ -157,7 +157,7 @@ fn load(
         .saturating_add(peer_memory)
         .saturating_add(node.reserved.memory_mib);
     let writable = if request.restarting.is_none() {
-        u64::from(spec.resources.writable_mib) * 1024 * 1024
+        mib(u64::from(spec.resources.writable_mib))
     } else {
         0
     };
@@ -182,7 +182,7 @@ fn load(
             ram = ram.saturating_add(memory(&instance.spec));
         }
 
-        disk = disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
+        disk = disk.saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
     }
 
     // Available disk already excludes allocated backing. Charging complete

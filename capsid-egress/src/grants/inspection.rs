@@ -3,10 +3,10 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use capsid_model::{PolicyReference, RequestId};
 use serde::{Deserialize, Serialize};
 
-use super::{Grant, Reservation, Usage};
 use crate::{
     access::{BrokerRoute, Policy},
     error::Error,
+    grants::{Grant, Reservation, Usage},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

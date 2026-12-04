@@ -3,7 +3,7 @@ use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Grant, Handle, Issue, Scope},
 };
-use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid};
+use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid, time::UnixMillis};
 
 use crate::{
     ControllerStore, NewInstance,
@@ -57,7 +57,7 @@ pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fix
             attempt: creation.instance.attempt,
         },
     };
-    let grant = store.issue_egress_grant(issue.clone(), 1000)?;
+    let grant = store.issue_egress_grant(issue.clone(), UnixMillis::from_ms(1000))?;
     let handle = Handle {
         grant: grant.id,
         scope: grant.scope.clone(),

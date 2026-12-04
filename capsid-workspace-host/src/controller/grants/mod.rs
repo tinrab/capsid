@@ -6,7 +6,6 @@ use std::{
 };
 
 use capsid_attachment::Broker;
-
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -199,7 +198,13 @@ impl Controller {
         mut value: Attachment,
         storage: &Instance,
     ) -> Result<()> {
-        let route = match select_route(context.store, context.root, storage, Side::Storage) {
+        let route = match select_route(
+            context.store,
+            context.root,
+            storage,
+            Side::Storage,
+            context.wall,
+        ) {
             Ok(route) => route,
             Err(error) => {
                 context.store.block_workspace_attachment(

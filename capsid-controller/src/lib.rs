@@ -83,17 +83,16 @@ pub struct Context<'a> {
 impl Context<'_> {
     // Returns the helper reservations: file management, volume provisioning, and template files.
     pub fn refresh_admission(&mut self) -> Result<Reservations> {
-        let admission = self.worker.admission_mut();
         // An unreadable owner must never leave a previously smaller budget usable.
-        admission.auxiliary = None;
-        admission.acquisitions = self.pulls.reservations();
+        self.worker.reserve_auxiliary(None);
+        self.worker.reserve_acquisitions(self.pulls.reservations());
         let helpers = self.management.reservations()?
             + volume::reservations(self.root, self.store)?
             + files::reservations(self.root, self.store)?;
         let resources = self.images.reservations()? + helpers;
-        let admission = self.worker.admission_mut();
-        admission.publication_memory_mib = self.store.publication_memory_mib()?;
-        admission.auxiliary = Some(resources);
+        self.worker
+            .reserve_publications(self.store.publication_memory_mib()?);
+        self.worker.reserve_auxiliary(Some(resources));
         Ok(helpers)
     }
 
@@ -103,6 +102,16 @@ impl Context<'_> {
             Ok(self.store.remote_restart_ready(instance)?)
         } else {
             self.worker.instance_terminated(instance)
+        }
+    }
+
+    // Like `instance_terminated`; locally it also checks that the retained disk or
+    // container the next attempt reuses is still there.
+    pub fn restart_ready(&self, instance: &Instance) -> Result<bool> {
+        if instance.worker.is_some() {
+            Ok(self.store.remote_restart_ready(instance)?)
+        } else {
+            self.worker.restart_ready(instance)
         }
     }
 

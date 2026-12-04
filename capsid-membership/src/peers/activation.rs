@@ -2,13 +2,13 @@ use std::path::Path;
 
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{Connectivity, Membership, private_read};
+use capsid_identity::{Connectivity, private_read};
 use capsid_model::{ClusterId, NodeId, cluster::Role, versions};
 use capsid_p2p::{Config, Identity, IdentityStore, MemoryReservation, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    load_membership, lock,
+    load_enrolled, load_membership, lock,
     p2p::{self, PeerTraffic},
     pending_authority,
 };
@@ -23,13 +23,9 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<MemoryReservat
     } else if let Some((cluster, role)) = pending_authority(root)? {
         (cluster, peer_traffic(root, role)?)
     } else {
-        // The role names which membership to load, so read it before validating.
-        let role = private_read::<Membership>(&root.membership())?
-            .certificate
-            .member
-            .role;
-        let member = load_membership(root, role)?;
-        (member.cluster, peer_traffic(root, role)?)
+        let member = load_enrolled(root)?;
+        let traffic = peer_traffic(root, member.certificate.member.role)?;
+        (member.cluster, traffic)
     };
     check_activation(root, cluster.id, peer)?;
     let prepared = p2p::prepare_profile(profile, &cluster, peer, traffic)?;

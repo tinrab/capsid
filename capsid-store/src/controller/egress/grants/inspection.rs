@@ -8,13 +8,13 @@ use capsid_egress::{
         Reservation, State, Usage,
     },
 };
-use capsid_model::{EgressGrantId, RequestId};
+use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
     egress::{
-        grants::{execution, load, operation, policy},
+        grants::{execution, load, millis, operation, policy},
         resolve,
     },
 };
@@ -43,11 +43,8 @@ fn page(
         }
     }
 
-    let mut operations: Vec<Reservation> = records::list(
-        connection,
-        &operation_query(filter),
-        params![grant, after.map(|id| id.to_string()).unwrap_or_default()],
-    )?;
+    let mut operations: Vec<Reservation> =
+        records::list(connection, operation_query(filter), params![grant, after])?;
     let next = if operations.len() > 64 {
         operations.truncate(64);
         operations.last().map(|operation| operation.id)
@@ -57,33 +54,46 @@ fn page(
     Ok(OperationPage { operations, next })
 }
 
-pub(crate) fn operation_query(filter: OperationFilter) -> String {
-    // Predicates are fixed by the enum. State/outcome indexes keep closed history
-    // out of open/uncertain queries; ID ranges avoid rescanning preceding pages.
-    let (index, predicate) = match filter {
-        OperationFilter::All => ("egress_operations_grant_id", "1"),
-        OperationFilter::Open => (
-            "egress_operations_state",
-            "state IN ('admitted', 'dispatched')",
-        ),
-        OperationFilter::Closed => ("egress_operations_state", "state = 'closed'"),
-        OperationFilter::Uncertain => ("egress_operations_outcome", "outcome = 'uncertain'"),
-    };
-    // Do not let ORDER BY choose a full history scan for the sparse open set.
-    // There are at most 64 outstanding operations to sort.
-    format!(
-        "SELECT record FROM egress_operations INDEXED BY {index}
-        WHERE grant_id = ?1 AND id > ?2 AND {predicate}
-        ORDER BY id
-        LIMIT 65"
-    )
+// State and outcome indexes keep closed history out of open and uncertain
+// queries, and ID ranges avoid rescanning preceding pages. The index is named
+// so ORDER BY does not choose a full history scan for the sparse open set;
+// there are at most 64 outstanding operations to sort.
+const ALL_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '')
+    ORDER BY id
+    LIMIT 65";
+
+const OPEN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
+    ORDER BY id
+    LIMIT 65";
+
+const CLOSED_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
+    ORDER BY id
+    LIMIT 65";
+
+const UNCERTAIN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
+    ORDER BY id
+    LIMIT 65";
+
+pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
+    match filter {
+        OperationFilter::All => ALL_OPERATIONS,
+        OperationFilter::Open => OPEN_OPERATIONS,
+        OperationFilter::Closed => CLOSED_OPERATIONS,
+        OperationFilter::Uncertain => UNCERTAIN_OPERATIONS,
+    }
 }
 
 impl ControllerStore {
-    pub fn inspect_egress_grant(&self, id: EgressGrantId, now_ms: i64) -> Result<Inspection> {
-        if now_ms < 0 {
-            return Err(StoreError::conflict("invalid network inspection time"));
-        }
+    pub fn inspect_egress_grant(&self, id: EgressGrantId, now: UnixMillis) -> Result<Inspection> {
+        let now_ms = millis(now)?;
 
         let tx = self.connection.snapshot()?;
         let grant = load(&tx, id)?;
@@ -109,7 +119,7 @@ impl ControllerStore {
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&tx, None, *reference)?.definition else {
-                return Err(StoreError::conflict("invalid broker revision"));
+                return Err(StoreError::corrupt("invalid broker revision"));
             };
             let usage = grant.brokers.get(name).cloned().unwrap_or_default();
             let available = balances(&route.limits, &usage);

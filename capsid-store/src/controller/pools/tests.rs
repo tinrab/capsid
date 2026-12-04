@@ -304,8 +304,8 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
 fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result {
     let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
-    let now = capsid_host::boot_time()?;
-    let lease = PoolAccess::Lease(&now);
+    let boot = capsid_host::boot_time()?;
+    let lease = PoolAccess::Lease(&boot);
     assert!(fixture.store.pool_access(instance.id, lease).is_err());
     let reserved = fixture.claim()?;
     assert!(fixture.store.pool_access(instance.id, lease).is_err());

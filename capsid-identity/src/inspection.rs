@@ -2,9 +2,10 @@ use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
 use x509_parser::extensions::GeneralName;
 
 use crate::{
+    authority::unix_millis,
     error::{Error, Result},
     names::{grant_uri, worker_name},
-    pem::certificates,
+    pem::leaf,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,18 +53,12 @@ pub fn inspect(der: &[u8]) -> Result<Inspection> {
         client_auth: usage.as_ref().is_some_and(|usage| usage.value.client_auth),
         server_auth: usage.as_ref().is_some_and(|usage| usage.value.server_auth),
         names,
-        expires_at: UnixMillis::from_secs(
-            u64::try_from(certificate.validity().not_after.timestamp()).unwrap_or(0),
-        ),
+        expires_at: unix_millis(certificate.validity().not_after.to_datetime()),
     })
 }
 
 pub fn serves_worker_name(certificate: &str, node: NodeId) -> Result<bool> {
-    let certificates = certificates(certificate)?;
-    let leaf = certificates
-        .first()
-        .ok_or(Error::Invalid("certificate chain is empty"))?;
-    let inspection = inspect(leaf.as_ref())?;
+    let inspection = inspect(leaf(certificate)?.as_ref())?;
     let name = SubjectName::Dns(worker_name(node));
     Ok(inspection.server_auth && inspection.names.contains(&name))
 }

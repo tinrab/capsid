@@ -1,15 +1,14 @@
 use std::{
-    fs::{self, File},
+    fs,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 
-use capsid_authority::*;
+use capsid_authority::{Authority, log_path};
 use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
-use capsid_worker_journal::{WorkerJournal, check_controller_binding};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
 use crate::{
@@ -29,56 +28,6 @@ fn save_database(source: &Sqlite, path: &Path) -> Result {
 
 fn restore_database(saved: &Path, path: &Path) -> Result {
     save_database(&Sqlite::open(saved)?, path)
-}
-
-#[test]
-fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = root.path().controller_db();
-    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let mut worker = WorkerJournal::open(&root.path().worker_db())?;
-    worker.bind_authority(&store.authority_epoch()?)?;
-    drop(store);
-    drop(worker);
-    let other = root.path().join("other.db");
-    drop(ControllerStore::open(&Authority::isolated(&other)?)?);
-    fs::copy(log_path(&other), log_path(&path))?;
-    assert!(matches!(
-        check_controller_binding(root.path()),
-        Err(StoreError::Authority(_))
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = root.path().worker_db();
-    File::create(&path)?;
-    check_controller_binding(root.path())?;
-    assert_eq!(fs::metadata(path)?.len(), 0);
-    assert!(!root.path().controller_db().exists());
-    Ok(())
-}
-
-#[test]
-fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
-    for mutation in [
-        "DELETE FROM controller_authority",
-        "DROP TABLE controller_authority",
-    ] {
-        let root = tempfile::tempdir()?;
-        let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
-        worker.bind_authority(&store.authority_epoch()?)?;
-        worker.connection.execute_batch(mutation)?;
-        drop(worker);
-        assert!(matches!(
-            check_controller_binding(root.path()),
-            Err(StoreError::Authority(_))
-        ));
-    }
-    Ok(())
 }
 
 #[test]
@@ -204,7 +153,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     let status = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "tests::authority::test_second_owner_child",
+            "controller::tests::authority::test_second_owner_child",
             "--nocapture",
         ])
         .env("CAPSID_OWNER_TEST_PATH", &path)

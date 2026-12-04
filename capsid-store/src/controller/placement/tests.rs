@@ -165,13 +165,18 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let definition: capsid_model::workload::Spec = serde_json::from_value(
         serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
-    let workload = store.submit_group_job("batch", RequestId::new(), Valid::create(definition)?)?;
+    let workload = store.submit_group_job(
+        "batch",
+        RequestId::new(),
+        Valid::create(definition)?,
+        UnixMillis::now(),
+    )?;
     let member = store
         .list_group_memberships()?
         .pop()
         .ok_or("missing member")?;
     let run = store.find_job_run("member", workload.job.ok_or("missing run")?)?;
-    let now = capsid_host::boot_time()?;
+    let boot = capsid_host::boot_time()?;
     store.reconcile_job_groups(
         &[Observation {
             member,
@@ -179,7 +184,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: None,
             terminated: true,
         }],
-        &now,
+        &boot,
     )?;
     let replica = workload.job_replica().ok_or("missing replica")?;
     let (named, spec) = input("first")?;
@@ -199,6 +204,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         capsid_model::workload::State::Bound {
             instance: creation.instance.id,
         },
+        UnixMillis::now(),
     )?;
     let connection = Connection::open(&path)?;
     let (_, next) = input("next")?;
@@ -239,7 +245,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: Some(instance.clone()),
             terminated: false,
         }],
-        &now,
+        &boot,
     )?;
     assert!(matches!(
         select(
@@ -261,7 +267,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             instance: Some(instance),
             terminated: true,
         }],
-        &now,
+        &boot,
     )?;
     assert_eq!(
         select(
@@ -920,7 +926,11 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
         "egress":"none", "placement":{"mode":"cluster"}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(declaration)?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(declaration)?,
+        UnixMillis::now(),
+    )?;
     let (run, spec) = input("sibling-one")?;
     store.create_instance(
         NewInstance::new(workload.replicas[0].run_request, spec)

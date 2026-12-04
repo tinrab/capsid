@@ -14,9 +14,12 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         if context.store.find_job_group(member.group)?.state == State::Removing
             && workload.state == Lifecycle::Active
         {
-            workload = context
-                .store
-                .remove_workload(member.workload, member.remove)?;
+            workload = context.store.remove_workload(
+                member.workload,
+                member.remove,
+                context.wall,
+                &context.boot,
+            )?;
         }
 
         let run = context.store.find_job_run(

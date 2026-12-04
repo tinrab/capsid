@@ -6,7 +6,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_cluster_protocol::{CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic};
+use capsid_cluster_protocol::{
+    CLUSTER_HOST, CONTROLLER_BODY_LIMIT, HttpError, Route, Traffic, connect_tls,
+};
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
@@ -21,11 +23,9 @@ use hyper::{
     },
 };
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::ServerName;
 use serde::Serialize;
-use tokio_rustls::TlsConnector;
 
-use super::{controller_address, peer_info};
+use crate::controllers::{controller_address, peer_info};
 
 type Sender = SendRequest<Full<Bytes>>;
 
@@ -129,12 +129,14 @@ impl ControllerConnections {
     async fn open(&self, identity: &Identity, address: SocketAddr) -> Result<Sender> {
         let info = peer_info(identity, address)?;
         let issued = self.credentials(identity)?;
-        let config = Arc::new(capsid_identity::client(&info, Some(issued.credentials()))?);
-        let stream =
-            capsid_cluster_protocol::connect(&self.root, &info, info.primary()?, Traffic::Control)
-                .await?;
-        let name = ServerName::IpAddress(address.ip().into());
-        let stream = TlsConnector::from(config).connect(name, stream).await?;
+        let stream = connect_tls(
+            &self.root,
+            &info,
+            info.primary()?,
+            Traffic::Control,
+            Some(issued.credentials()),
+        )
+        .await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
             .map_err(HttpError::from)?;

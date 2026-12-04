@@ -12,7 +12,7 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_database::StoreError;
 use capsid_error::{self as error, Error};
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, find_executable};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
@@ -26,7 +26,7 @@ use capsid_placement::node::Capability;
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{Channel, Drivers, Firecracker};
 use capsid_store::{ControllerStore, NewInstance};
-use capsid_worker::WorkerConfig;
+use capsid_worker::{Host, WorkerConfig};
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
@@ -243,12 +243,7 @@ fn native_drivers() -> Result<Drivers> {
     let capsid = PathBuf::from(
         std::env::var_os("CAPSID_NATIVE_CAPSID").ok_or("CAPSID_NATIVE_CAPSID is required")?,
     );
-    let find = |name: &str| {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .ok_or("native VMM binary missing")
-    };
+    let find = |name: &str| find_executable(name).ok_or("missing Firecracker binary on PATH");
     Ok(Drivers {
         executable: fs::canonicalize(capsid)?,
         firecracker: Some(Firecracker {
@@ -261,11 +256,11 @@ fn native_drivers() -> Result<Drivers> {
 
 fn start_runtime(worker_root: &Path, drivers: &Drivers) -> error::Result<Enrolled> {
     Enrolled::start(
-        Worker::open(WorkerConfig::new(
+        Worker::open(WorkerConfig::new(Host::new(
             worker_root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
             drivers.clone(),
-        ))?,
+        )))?,
         Default::default(),
     )
 }
@@ -349,7 +344,7 @@ fn download(
 }
 
 #[test]
-#[ignore = "requires KVM, CAPSID_NATIVE_CAPSID, CAPSID_NATIVE_ASSETS, and native VMM binaries"]
+#[ignore = "requires KVM, CAPSID_NATIVE_CAPSID, CAPSID_NATIVE_ASSETS, and Firecracker on PATH"]
 fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Result {
     let root = tempfile::Builder::new()
         .prefix("capsid-management-native-")
@@ -367,11 +362,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         std::env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,
     );
     let drivers = native_drivers()?;
-    drop(Worker::open(WorkerConfig::new(
+    drop(Worker::open(WorkerConfig::new(Host::new(
         worker_root.clone(),
         RuntimeMode::DiagnosticUnjailed,
         drivers.clone(),
-    ))?);
+    )))?);
     let original = PreparedImage::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hello/prepared.json"),
     )?;

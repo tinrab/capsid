@@ -5,7 +5,7 @@ use croner::{
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Result, time::UnixMillis};
+use crate::{error::Result, is_default, time::UnixMillis};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,7 +19,7 @@ pub enum Concurrency {
 }
 
 impl Concurrency {
-    pub fn is_skip(&self) -> bool {
+    pub(crate) fn is_skip(&self) -> bool {
         *self == Self::Skip
     }
 }
@@ -32,7 +32,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_slot: Option<UnixMillis>,
 
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pending: bool,
 
     #[serde(default)]

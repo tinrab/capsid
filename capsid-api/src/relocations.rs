@@ -10,7 +10,7 @@ use capsid_model::{
     relocation::{MoveRequest, Relocation},
 };
 
-use super::{ApiState, control::relocations as control};
+use crate::{ApiState, control::relocations as control};
 
 pub(crate) async fn create(
     state: ApiState,

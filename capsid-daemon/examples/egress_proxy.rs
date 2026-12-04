@@ -17,6 +17,7 @@ use capsid_error::Error;
 use capsid_host::StateLayout;
 use capsid_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
+    time::UnixMillis,
 };
 use capsid_network::{NetworkLease, NetworkPlan, Uplink};
 use capsid_store::{ControllerStore, NewInstance};
@@ -118,13 +119,6 @@ enum ReplyLoss {
     },
 }
 
-fn now() -> io::Result<i64> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    i64::try_from(elapsed.as_millis()).map_err(io::Error::other)
-}
-
 impl Authority for Fixture {
     async fn request(&self, action: Action) -> capsid_egress::Result<Authorized> {
         Ok(self.account(action).await?)
@@ -142,9 +136,8 @@ impl Fixture {
             _ => "",
         };
         let mut store = capsid_host::lock(&self.store);
-        let now_ms = now()?;
         let response = store
-            .egress_request(&self.handle, action, now_ms)
+            .egress_request(&self.handle, action, UnixMillis::now())
             .map_err(StoreError::into_io)?;
         let mut loss = capsid_host::lock(&self.loss);
         if matches!(*loss, ReplyLoss::Armed(selected) if selected == stage) {
@@ -223,7 +216,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                     attempt: instance.attempt,
                 },
             },
-            now()?,
+            UnixMillis::now(),
         )
         .map_err(io::Error::other)?;
     let id: EgressGrantId = grant.id;
@@ -284,7 +277,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             line = lines.next_line() => {
                 match line?.as_deref() {
                     Some("inspect") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.find_egress_grant(id).map_err(io::Error::other)?, "inspect")?,
-                    Some("revoke") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.revoke_egress_grant(RequestId::new(), id, now()?).map_err(io::Error::other)?, "revoked")?,
+                    Some("revoke") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.revoke_egress_grant(RequestId::new(), id, UnixMillis::now()).map_err(io::Error::other)?, "revoked")?,
                     Some(command @ ("lose-reserve" | "lose-dispatch" | "lose-credit" | "lose-close")) => {
                         let stage = match command {
                             "lose-reserve" => "reserve",

@@ -57,7 +57,7 @@ impl Peer {
                 AUTHORITY_INTERVAL,
                 "management peer authority check",
                 connection.operations.run(move || {
-                    Registry::open(&authority, identity)?.authorize_transport_peer(
+                    Registry::open(&authority, identity)?.authorize_peer(
                         peer,
                         &certificate,
                         UnixMillis::now(),

@@ -1,6 +1,7 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
     DesiredState, OperationKind, RequestId, WorkloadId,
+    time::{BootTime, UnixMillis},
     workload::{Lifecycle, State, Workload},
 };
 
@@ -19,6 +20,8 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
+        wall: UnixMillis,
+        boot: &BootTime,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -42,7 +45,7 @@ impl ControllerStore {
         let mut workload = find(&tx, self.scope, &target)?;
         job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
-            jobs::deleting(&tx, &workload)?;
+            jobs::deleting(&tx, &workload, boot)?;
             autoscale::pause(&tx, workload.id, "declaration removal")?;
             workload.state = Lifecycle::Deleting;
             for replica in &mut workload.replicas {
@@ -55,7 +58,7 @@ impl ControllerStore {
                 }
             }
 
-            update_workload(&tx, &workload)?;
+            update_workload(&tx, &workload, wall)?;
         }
 
         for replica in &workload.replicas {
@@ -96,7 +99,7 @@ impl ControllerStore {
         Ok(workload)
     }
 
-    pub fn finish_workload_removal(&mut self, id: WorkloadId) -> Result<()> {
+    pub fn finish_workload_removal(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Deleting
@@ -107,7 +110,7 @@ impl ControllerStore {
         {
             jobs::removed(&tx, &workload)?;
             workload.state = Lifecycle::Removed;
-            update_workload(&tx, &workload)?;
+            update_workload(&tx, &workload, wall)?;
         }
 
         tx.commit()?;

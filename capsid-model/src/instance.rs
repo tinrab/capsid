@@ -1,11 +1,11 @@
 use std::fmt;
 
-use capsid_protocol::ExitOutcome;
+use capsid_protocol::{ExitOutcome, readiness, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Category, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
-    WorkloadId, is_default, restart::Control,
+    ProjectId, WorkloadId, access::Principal, is_default, restart::Control,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ pub enum ObservedState {
         application_ready: bool,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        readiness: Option<capsid_protocol::readiness::Status>,
+        readiness: Option<readiness::Status>,
     },
 
     Stopped {
@@ -100,7 +100,7 @@ pub enum ObservedState {
         stage: StartupStage,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<Category>,
+        category: Option<Category>,
 
         reason: String,
     },
@@ -132,7 +132,7 @@ impl fmt::Display for ObservedState {
                 readiness: Some(status),
                 ..
             } => match &status.last_result {
-                Some(capsid_protocol::readiness::CheckResult::Success) => {
+                Some(readiness::CheckResult::Success) => {
                     f.write_str("application is running; readiness threshold is not yet met")
                 }
                 Some(result) => write!(f, "application is running; {result}"),
@@ -160,10 +160,10 @@ impl fmt::Display for ObservedState {
 pub struct Instance {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub startup_workspaces: Vec<capsid_protocol::workspace::RequiredMount>,
+    pub startup_workspaces: Vec<RequiredMount>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_group: Option<JobGroupId>,
@@ -190,7 +190,7 @@ pub struct Instance {
 
     pub id: InstanceId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub attempt: AttemptId,
 
@@ -248,63 +248,60 @@ impl Instance {
         self.observed
             .serves_traffic(self.spec.process.readiness.is_some())
     }
-}
 
-pub fn accepts_observation(
-    instance: &Instance,
-    attempt: AttemptId,
-    observed: &ObservedState,
-) -> bool {
-    if instance.attempt != attempt || matches!(instance.observed, ObservedState::Removed) {
-        return false;
-    }
+    pub fn accepts_observation(&self, attempt: AttemptId, observed: &ObservedState) -> bool {
+        if self.attempt != attempt || matches!(self.observed, ObservedState::Removed) {
+            return false;
+        }
 
-    if *observed == ObservedState::Removed && instance.desired != DesiredState::Absent {
-        return false;
-    }
+        if *observed == ObservedState::Removed && self.desired != DesiredState::Absent {
+            return false;
+        }
 
-    if matches!(instance.observed, ObservedState::Stopped { .. })
-        && !matches!(
+        if matches!(self.observed, ObservedState::Stopped { .. })
+            && !matches!(
+                observed,
+                ObservedState::Stopped { .. } | ObservedState::Removed
+            )
+        {
+            return false;
+        }
+
+        match (&self.observed, observed) {
+            (
+                ObservedState::Stopped {
+                    outcome: Some(known),
+                },
+                ObservedState::Stopped { outcome },
+            ) if outcome.as_ref() != Some(known) => return false,
+            (ObservedState::Failed { .. }, _)
+                if *observed != ObservedState::Removed && *observed != self.observed =>
+            {
+                return false;
+            }
+            (
+                ObservedState::Pending { stage: old, .. },
+                ObservedState::Pending { stage: new, .. },
+            ) if new < old => {
+                return false;
+            }
+            (ObservedState::Running { .. }, ObservedState::Pending { .. }) => return false,
+            _ => {}
+        }
+
+        if matches!(
+            self.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        ) && matches!(
             observed,
-            ObservedState::Stopped { .. } | ObservedState::Removed
-        )
-    {
-        return false;
-    }
-
-    match (&instance.observed, observed) {
-        (
-            ObservedState::Stopped {
-                outcome: Some(known),
-            },
-            ObservedState::Stopped { outcome },
-        ) if outcome.as_ref() != Some(known) => return false,
-        (ObservedState::Failed { .. }, _)
-            if *observed != ObservedState::Removed && *observed != instance.observed =>
-        {
+            ObservedState::Pending { .. } | ObservedState::Running { .. }
+        ) {
             return false;
         }
-        (ObservedState::Pending { stage: old, .. }, ObservedState::Pending { stage: new, .. })
-            if new < old =>
-        {
+
+        if self.desired == DesiredState::Absent && *observed != ObservedState::Removed {
             return false;
         }
-        (ObservedState::Running { .. }, ObservedState::Pending { .. }) => return false,
-        _ => {}
+        true
     }
-
-    if matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    ) && matches!(
-        observed,
-        ObservedState::Pending { .. } | ObservedState::Running { .. }
-    ) {
-        return false;
-    }
-
-    if instance.desired == DesiredState::Absent && *observed != ObservedState::Removed {
-        return false;
-    }
-    true
 }

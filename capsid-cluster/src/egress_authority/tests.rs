@@ -1,14 +1,11 @@
 use capsid_cluster_protocol::sessions;
-use capsid_cluster_registry::Worker;
+use capsid_cluster_registry::{Moment, Worker};
 use capsid_egress::access;
 use capsid_error as error;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, Valid,
-    cluster::WorkerSession,
-    execution::{self, Command},
-    time::UnixMillis,
+    OperationKind, RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis,
     versions,
 };
 use capsid_placement::node::{Capability, Capacity};
@@ -95,9 +92,9 @@ impl Fixture {
 
     fn request(&mut self, action: Action) -> error::Result<Vec<u8>> {
         let channel = if matches!(&action, Action::Credential { .. }) {
-            Channel::Credential
+            AuthorityRoute::Credential
         } else {
-            Channel::Grant
+            AuthorityRoute::Grant
         };
         let mut registry = self.cluster.registry()?;
         let worker = Worker {
@@ -106,7 +103,7 @@ impl Fixture {
             store: &mut self.store,
             peer: &self.peer,
             epoch: self.epoch,
-            now: UnixMillis::now(),
+            now: Moment::now()?,
         };
         execute(
             worker,
@@ -122,10 +119,8 @@ impl Fixture {
     }
 
     fn accept(&mut self) -> Result {
-        self.store.worker_command(
-            self.session.node,
-            Some(&execution::command_receipt(&self.command)?),
-        )?;
+        self.store
+            .worker_command(self.session.node, Some(&self.command.receipt()?))?;
         Ok(())
     }
 

@@ -8,7 +8,7 @@ use capsid_model::{
     restart::{Origin, Phase},
 };
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-#[derive(Serialize, serde::Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
     Create {
@@ -79,6 +79,12 @@ const INSERT_CHECKPOINT: &str =
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
+const UPDATE_CHECKPOINT: &str = "
+    UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
+    WHERE id = ?2";
+
+const LIST: &str = "SELECT record FROM checkpoints WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid";
+
 impl Named for Checkpoint {
     type Id = CheckpointId;
 
@@ -91,7 +97,7 @@ impl Named for Checkpoint {
         "SELECT record FROM checkpoints WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
+fn find_by_id(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
     named::find_id::<Checkpoint>(connection, &id)
 }
 
@@ -101,17 +107,21 @@ fn update_checkpoint(connection: &Connection, record: &Checkpoint) -> Result<()>
     } else {
         record.name.as_deref()
     };
-    connection.execute(
-        "UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
-        WHERE id = ?2",
-        params![records::encode(record)?, record.id.to_string(), name],
-    )?;
-    Ok(())
+    records::update(
+        connection,
+        UPDATE_CHECKPOINT,
+        params![records::encode(record)?, record.id, name],
+        Resource::Checkpoint,
+        record.id,
+    )
 }
 
 fn fail_operation(connection: &Connection, request: RequestId, reason: String) -> Result<()> {
     let mut operation = find_operation_for_request(connection, request)?;
-    operation.state = OperationState::Failed { code: None, reason };
+    operation.state = OperationState::Failed {
+        category: None,
+        reason,
+    };
     update_operation(connection, &operation)
 }
 
@@ -235,7 +245,7 @@ fn mutation_target(
         },
     )?;
     match replayed {
-        Some(checkpoint) => Ok((find(connection, checkpoint)?, true)),
+        Some(checkpoint) => Ok((find_by_id(connection, checkpoint)?, true)),
         None => Ok((named::find_named(connection, scope, target)?, false)),
     }
 }
@@ -249,7 +259,7 @@ pub(crate) fn admit_fork(
     checkpoint: CheckpointId,
     fork: &Instance,
 ) -> Result<()> {
-    let mut record = find(connection, checkpoint)?;
+    let mut record = find_by_id(connection, checkpoint)?;
     if !matches!(record.state, State::Ready) {
         return Err(StoreError::conflict("checkpoint is not ready to fork"));
     }
@@ -320,7 +330,7 @@ pub(crate) fn observe_worker(
     reported: &[Checkpoint],
 ) -> Result<()> {
     for report in reported {
-        let mut record = find(connection, report.id)?;
+        let mut record = find_by_id(connection, report.id)?;
         if record.instance != instance || record.source_attempt != report.source_attempt {
             return Err(StoreError::conflict(
                 "worker checkpoint progress belongs to another instance",
@@ -392,15 +402,12 @@ pub(crate) fn insert(
         restores: Vec::new(),
         export: None,
     };
-    tx.execute(
-        INSERT_CHECKPOINT,
-        params![
-            record.id.to_string(),
-            record.name,
-            record.instance,
-            records::encode(&record)?
-        ],
-    )?;
+    tx.prepare_cached(INSERT_CHECKPOINT)?.execute(params![
+        record.id,
+        record.name,
+        record.instance,
+        records::encode(&record)?
+    ])?;
     receipts::insert(
         tx,
         Some(instance.project),
@@ -473,16 +480,12 @@ impl ControllerStore {
                 _ => None,
             },
         )?
-        .map(|checkpoint| find(&self.connection, checkpoint))
+        .map(|checkpoint| find_by_id(&self.connection, checkpoint))
         .transpose()
     }
 
     pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM checkpoints WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
-            [self.scope],
-        )
+        records::list(&self.connection, LIST, [self.scope])
     }
 
     pub fn find_checkpoint(&self, target: impl Into<Target<CheckpointId>>) -> Result<Checkpoint> {
@@ -660,7 +663,7 @@ impl ControllerStore {
 
     pub fn finish_checkpoint_export(&mut self, id: CheckpointId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut record = find(&tx, id)?;
+        let mut record = find_by_id(&tx, id)?;
         if record.export != Some(Export::Requested) {
             return Err(StoreError::conflict("checkpoint export was not requested"));
         }
@@ -680,7 +683,7 @@ impl ControllerStore {
 }
 
 fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
-    let old = find(tx, record.id)?;
+    let old = find_by_id(tx, record.id)?;
     // A fork may have added a restore since the observer read the record.
     if old.instance != record.instance
         || old.source_attempt != record.source_attempt

@@ -209,7 +209,7 @@ def main():
     # The fault suites need a fault-injection build; a plain cargo build or
     # cargo test of the capsid package replaces target/debug/capsid with one without it.
     version = json.loads(
-        subprocess.check_output([str(CAPSID), "version", "--json"], text=True)
+        subprocess.check_output([str(CAPSID), "--json", "version"], text=True)
     )
     if not version.get("fault_injection"):
         parser.error(

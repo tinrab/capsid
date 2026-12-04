@@ -9,7 +9,7 @@ use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net};
-use capsid_identity::{PeerDigest, ScopedGrant};
+use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
     cluster::{Endpoint, Role, WorkerSession},
@@ -18,7 +18,7 @@ use capsid_model::{
 use capsid_protocol::forwarding;
 use capsid_proxy::{
     backend::Backend,
-    ingress::credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
+    ingress::credentials::{GRANT_TTL, IngressGrant},
 };
 use capsid_runtime::Purpose;
 use tokio::{net::TcpListener, sync::watch};
@@ -139,8 +139,7 @@ where
         ));
     }
 
-    let remaining = expires.duration_since(UnixMillis::now());
-    if remaining.is_zero() || remaining > GRANT_TTL + CLOCK_SKEW {
+    if !grant_live(expires, UnixMillis::now(), GRANT_TTL) {
         return Err(Error::denied("ingress grant lifetime is invalid"));
     }
 

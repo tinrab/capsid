@@ -9,10 +9,10 @@ use capsid_model::{
     },
     time::UnixMillis,
 };
+use capsid_protocol::{ContentDigest, Hasher};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{
     controller::{ControllerStore, instances::find_instance},
@@ -23,6 +23,38 @@ use crate::{
 const EVENTS_KEPT: u64 = 1000;
 
 const LIVE_LEDGERS: &str = "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL";
+
+const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
+
+const INSERT: &str = "
+    INSERT INTO ledgers (id, name, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+
+const LOAD: &str = "SELECT record FROM ledgers WHERE id = ?1";
+
+const LIST: &str = "
+    SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    ORDER BY name";
+
+const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
+
+const RELEASE_NAME: &str = "UPDATE ledgers SET name = NULL, record = ?2 WHERE id = ?1";
+
+const RELEASED_BEFORE: &str =
+    "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position < ?2";
+
+const DELETE_BEFORE: &str = "DELETE FROM ledger_entries WHERE ledger = ?1 AND position < ?2";
+
+const RELEASED_THROUGH: &str =
+    "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position <= ?2";
+
+const DELETE_THROUGH: &str = "DELETE FROM ledger_entries WHERE ledger = ?1 AND position <= ?2";
+
+const DELETE_ENTRIES: &str = "DELETE FROM ledger_entries WHERE ledger = ?1";
+
+const DELETE_SNAPSHOT: &str = "DELETE FROM ledger_snapshots WHERE ledger = ?1";
+
+const SNAPSHOT: &str = "SELECT record FROM ledger_snapshots WHERE ledger = ?1";
 
 const INSERT_ENTRY: &str =
     "INSERT INTO ledger_entries (ledger, position, bytes, record) VALUES (?1, ?2, ?3, ?4)";
@@ -66,16 +98,22 @@ fn ensure_ledger_capacity(connection: &Connection) -> Result<()> {
         LIVE_LEDGERS,
         [],
         MAX_LEDGERS as u64,
-        StoreError::busy("ledger catalogue is full"),
+        StoreError::quota_exceeded("ledger catalogue is full"),
     )
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
-    connection.execute(
-        "INSERT INTO ledgers (id, name, record, project) VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
-        params![ledger.id, ledger.name, records::encode(ledger)?],
-    )?;
+    connection.prepare_cached(INSERT)?.execute(params![
+        ledger.id,
+        ledger.name,
+        records::encode(ledger)?
+    ])?;
     Ok(())
+}
+
+// The SQL position of a ledger index; indexes past the stored range never fit.
+fn sql_position(index: u64) -> Result<i64> {
+    i64::try_from(index).map_err(|_| StoreError::quota_exceeded("ledger index limit reached"))
 }
 
 fn released_bytes(
@@ -84,7 +122,9 @@ fn released_bytes(
     ledger: LedgerId,
     position: i64,
 ) -> Result<u64> {
-    let released: i64 = connection.query_row(sql, params![ledger, position], |row| row.get(0))?;
+    let released: i64 = connection
+        .prepare_cached(sql)?
+        .query_row(params![ledger, position], |row| row.get(0))?;
     records::unsigned(released)
 }
 
@@ -94,11 +134,7 @@ pub(crate) fn events_name(workload: &str) -> String {
 
 pub(crate) fn ensure_events(connection: &Connection, project: ProjectId, name: &str) -> Result<()> {
     NAME.validate(name)?;
-    if records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)",
-        params![name, project],
-    )? {
+    if records::exists(connection, NAME_TAKEN, params![name, project])? {
         return Ok(());
     }
 
@@ -135,27 +171,18 @@ pub(crate) fn record_event(
     if ledger.entries() >= kept || ledger.bytes + size > ledger.limits.bytes {
         // Keep the newest half and record where the dropped events ended.
         let cut = ledger.next - kept / 2;
-        let position = i64::try_from(cut).unwrap_or(i64::MAX);
-        let released = released_bytes(
-            tx,
-            "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
-            ledger.id,
-            position,
-        )?;
-        tx.execute(
-            "DELETE FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
-            params![ledger.id, position],
-        )?;
+        let position = sql_position(cut)?;
+        let released = released_bytes(tx, RELEASED_BEFORE, ledger.id, position)?;
+        tx.prepare_cached(DELETE_BEFORE)?
+            .execute(params![ledger.id, position])?;
         let snapshot = Snapshot {
             index: cut - 1,
             writer: Writer::Controller,
             committed_ms: now.as_ms(),
             data: json!({ "kind": "truncated" }),
         };
-        tx.execute(
-            PUT_SNAPSHOT,
-            params![ledger.id, records::encode(&snapshot)?],
-        )?;
+        tx.prepare_cached(PUT_SNAPSHOT)?
+            .execute(params![ledger.id, records::encode(&snapshot)?])?;
         ledger.first = ledger.first.max(cut);
         ledger.bytes = ledger.bytes.saturating_sub(released);
     }
@@ -167,16 +194,12 @@ pub(crate) fn record_event(
         committed_ms: now.as_ms(),
         data,
     };
-    tx.execute(
-        INSERT_ENTRY,
-        params![
-            ledger.id,
-            i64::try_from(entry.index)
-                .map_err(|_| StoreError::busy("ledger index limit reached"))?,
-            records::signed(size)?,
-            records::encode(&entry)?
-        ],
-    )?;
+    tx.prepare_cached(INSERT_ENTRY)?.execute(params![
+        ledger.id,
+        sql_position(entry.index)?,
+        records::signed(size)?,
+        records::encode(&entry)?
+    ])?;
     tx.ledger_appended(ledger.id);
     ledger.next += 1;
     ledger.bytes += size;
@@ -197,28 +220,29 @@ enum Receipt {
     Append {
         ledger: LedgerId,
         writer: Writer,
-        input: String,
+        input: ContentDigest,
         index: u64,
     },
     Snapshot {
         ledger: LedgerId,
         writer: Writer,
-        input: String,
+        input: ContentDigest,
         snapshot: Snapshot,
     },
 }
 
 fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
-    records::find(
-        connection,
-        "SELECT record FROM ledgers WHERE id = ?1",
-        [id],
-        Resource::Ledger,
-        id,
-    )
+    records::find(connection, LOAD, [id], Resource::Ledger, id)
 }
 
-const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
+// A removed ledger keeps its record for receipts but is gone for every reader.
+fn load_active(connection: &Connection, id: LedgerId) -> Result<Ledger> {
+    let ledger = load(connection, id)?;
+    if ledger.state != State::Active {
+        return Err(StoreError::not_found(Resource::Ledger, id.to_string()));
+    }
+    Ok(ledger)
+}
 
 fn update_ledger(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::update(
@@ -230,11 +254,12 @@ fn update_ledger(connection: &Connection, ledger: &Ledger) -> Result<()> {
     )
 }
 
-fn input_digest(request: &AppendRequest, data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(request.expected_next.unwrap_or(0).to_be_bytes());
+// What a write request carries, so a replay with other content is refused.
+fn input_digest(index: u64, data: &[u8]) -> ContentDigest {
+    let mut hasher = Hasher::default();
+    hasher.update(&index.to_be_bytes());
     hasher.update(data);
-    format!("{:x}", hasher.finalize())
+    hasher.digest()
 }
 
 impl ControllerStore {
@@ -255,11 +280,7 @@ impl ControllerStore {
             return Ok(ledger);
         }
 
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)",
-            params![spec.name.as_str(), project],
-        )? {
+        if records::exists(&tx, NAME_TAKEN, params![spec.name.as_str(), project])? {
             return Err(StoreError::conflict("ledger name is already in use"));
         }
 
@@ -292,12 +313,7 @@ impl ControllerStore {
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
-             ORDER BY name",
-            [self.scope],
-        )
+        records::list(&self.connection, LIST, [self.scope])
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {
@@ -334,18 +350,18 @@ impl ControllerStore {
             ));
         }
 
-        tx.execute("DELETE FROM ledger_entries WHERE ledger = ?1", [ledger.id])?;
-        tx.execute(
-            "DELETE FROM ledger_snapshots WHERE ledger = ?1",
-            [ledger.id],
-        )?;
+        tx.prepare_cached(DELETE_ENTRIES)?.execute([ledger.id])?;
+        tx.prepare_cached(DELETE_SNAPSHOT)?.execute([ledger.id])?;
         ledger.state = State::Removed;
         ledger.first = ledger.next;
         ledger.bytes = 0;
         ledger.lease = None;
-        tx.execute(
-            "UPDATE ledgers SET name = NULL, record = ?2 WHERE id = ?1",
+        records::update(
+            &tx,
+            RELEASE_NAME,
             params![ledger.id, records::encode(&ledger)?],
+            Resource::Ledger,
+            ledger.id,
         )?;
         receipts::insert(
             &tx,
@@ -369,7 +385,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Appended> {
         let data = request.encoded()?;
-        let input = input_digest(request, &data);
+        let input = input_digest(request.expected_next.unwrap_or(0), &data);
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -390,11 +406,7 @@ impl ControllerStore {
             return Ok(Appended { ledger, index });
         }
 
-        let mut current = load(&tx, ledger)?;
-        if current.state != State::Active {
-            return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
-        }
-
+        let mut current = load_active(&tx, ledger)?;
         check_lease(&current, request.lease, now)?;
         if let Some(expected) = request.expected_next
             && expected != current.next
@@ -421,16 +433,12 @@ impl ControllerStore {
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.execute(
-            INSERT_ENTRY,
-            params![
-                ledger,
-                i64::try_from(entry.index)
-                    .map_err(|_| StoreError::busy("ledger index limit reached"))?,
-                records::signed(data.len() as u64)?,
-                records::encode(&entry)?
-            ],
-        )?;
+        tx.prepare_cached(INSERT_ENTRY)?.execute(params![
+            ledger,
+            sql_position(entry.index)?,
+            records::signed(size)?,
+            records::encode(&entry)?
+        ])?;
         tx.ledger_appended(ledger);
         current.next += 1;
         current.bytes += size;
@@ -507,10 +515,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Snapshot> {
         let data = request.encoded()?;
-        let mut hasher = Sha256::new();
-        hasher.update(request.index.to_be_bytes());
-        hasher.update(&data);
-        let input = format!("{:x}", hasher.finalize());
+        let input = input_digest(request.index, &data);
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -531,11 +536,7 @@ impl ControllerStore {
             return Ok(snapshot);
         }
 
-        let mut current = load(&tx, ledger)?;
-        if current.state != State::Active {
-            return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
-        }
-
+        let mut current = load_active(&tx, ledger)?;
         check_lease(&current, request.lease, now)?;
         if request.index == 0 || request.index >= current.next {
             return Err(StoreError::invalid(format!(
@@ -550,24 +551,18 @@ impl ControllerStore {
             ));
         }
 
-        let position = i64::try_from(request.index).unwrap_or(i64::MAX);
-        let released = released_bytes(
-            &tx,
-            "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position <= ?2",
-            ledger,
-            position,
-        )?;
-        tx.execute(
-            "DELETE FROM ledger_entries WHERE ledger = ?1 AND position <= ?2",
-            params![ledger, position],
-        )?;
+        let position = sql_position(request.index)?;
+        let released = released_bytes(&tx, RELEASED_THROUGH, ledger, position)?;
+        tx.prepare_cached(DELETE_THROUGH)?
+            .execute(params![ledger, position])?;
         let snapshot = Snapshot {
             index: request.index,
             writer,
             committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
-        tx.execute(PUT_SNAPSHOT, params![ledger, records::encode(&snapshot)?])?;
+        tx.prepare_cached(PUT_SNAPSHOT)?
+            .execute(params![ledger, records::encode(&snapshot)?])?;
         current.first = current.first.max(request.index + 1);
         current.bytes = current.bytes.saturating_sub(released);
         update_ledger(&tx, &current)?;
@@ -601,11 +596,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        let mut current = load(&tx, ledger)?;
-        if current.state != State::Active {
-            return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
-        }
-
+        let mut current = load_active(&tx, ledger)?;
         let held = match current.lease {
             Some(lease) if now < lease.expires_at && holds(&tx, lease.holder)? => Some(lease),
             _ => None,
@@ -630,11 +621,7 @@ impl ControllerStore {
     }
 
     pub fn read_ledger(&self, ledger: LedgerId, query: Query) -> Result<Page> {
-        let current = load(&self.connection, ledger)?;
-        if current.state != State::Active {
-            return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
-        }
-
+        let current = load_active(&self.connection, ledger)?;
         let mut from = query.from.max(1);
         let mut covered = None;
         if from < current.first {
@@ -648,21 +635,21 @@ impl ControllerStore {
         }
 
         let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
-        let mut statement = self.connection.prepare_cached(READ_ENTRIES)?;
-        let rows = statement
+        // No entry lies past the tail, so a later start reads nothing either way.
+        let start = sql_position(from.min(current.next))?;
+        let rows = self
+            .connection
+            .prepare_cached(READ_ENTRIES)?
             .query_map(
-                params![
-                    ledger,
-                    i64::try_from(from).unwrap_or(i64::MAX),
-                    limit as i64
-                ],
-                |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, String>(1)?)),
+                params![ledger, start, records::signed(limit as u64)?],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let mut entries = Vec::new();
         let mut bytes = 0;
         for (size, record) in rows {
-            if !entries.is_empty() && bytes + size > MAX_READ_BYTES {
+            let size = records::unsigned(size)?;
+            if !entries.is_empty() && bytes + size > MAX_READ_BYTES as u64 {
                 break;
             }
 
@@ -683,11 +670,7 @@ impl ControllerStore {
 }
 
 fn snapshot(connection: &Connection, ledger: LedgerId) -> Result<Option<Snapshot>> {
-    records::get(
-        connection,
-        "SELECT record FROM ledger_snapshots WHERE ledger = ?1",
-        [ledger],
-    )
+    records::get(connection, SNAPSHOT, [ledger])
 }
 
 fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now: UnixMillis) -> Result<()> {

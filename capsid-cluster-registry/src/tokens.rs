@@ -133,11 +133,9 @@ impl Registry {
             )));
         }
 
-        let token = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let mut bytes = [0_u8; TOKEN_LENGTH / 2];
+        aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("random source failed"))?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let expires_at = current + Duration::from_secs(u64::from(ttl));
         let tx = self.connection.write()?;
         tx.execute("DELETE FROM tokens WHERE expires<?1", [current - CERT_TTL])?;

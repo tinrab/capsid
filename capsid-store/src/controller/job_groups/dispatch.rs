@@ -61,7 +61,7 @@ struct Eligible {
 fn observe_member(
     tx: &Transaction<'_>,
     observation: &Observation,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<Option<Eligible>> {
     let Some(mut member) = membership(tx, observation.member.workload)? else {
         return Ok(None);
@@ -104,7 +104,7 @@ fn observe_member(
         JobState::Pending => replica.state == ReplicaState::Pending && instance.is_none(),
         JobState::Retrying { plan, .. } => {
             observation.terminated
-                && plan.not_before.reached_by(now)
+                && plan.not_before.reached_by(boot)
                 && instance.as_ref().is_some_and(|instance| {
                     instance.attempt == plan.attempt
                         && matches!(
@@ -210,13 +210,13 @@ impl ControllerStore {
     pub fn reconcile_job_groups(
         &mut self,
         observations: &[Observation],
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut groups: Vec<Group> = records::list(&tx, LIVE_GROUPS, [])?;
         let mut eligible = Vec::new();
         for observation in observations {
-            eligible.extend(observe_member(&tx, observation, now)?);
+            eligible.extend(observe_member(&tx, observation, boot)?);
         }
 
         dispatch(&tx, &mut groups, eligible)?;

@@ -5,11 +5,12 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
     api::{CacheUsage, ShareRequest, route},
-};
-use capsid_preparation::{
-    self as preparation, Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation,
-    pruning::{self, PruneOperation, PruneRequest},
-    pull::{self, PullOperation, PullRequest},
+    image::{
+        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation,
+        State as PreparationState,
+        prune::{self, PruneOperation, PruneRequest},
+        pull::{self, PullOperation, PullRequest},
+    },
 };
 use clap::{Args, Subcommand};
 
@@ -247,7 +248,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             };
             let operation: PruneOperation = client.post(route::CACHE_PRUNES, &request).await?;
             let operation = wait_prune(client, operation, request.request_id).await?;
-            let pruning::State::Complete {
+            let prune::State::Complete {
                 images,
                 artifacts,
                 reclaimed_bytes,
@@ -278,9 +279,9 @@ async fn wait_prune(
         async || {
             let operation = observed.next().await?;
             match &operation.state {
-                pruning::State::Complete { .. } => Ok(Some(operation)),
-                pruning::State::Failed { reason } => Err(Error::internal(reason.clone())),
-                pruning::State::Running { .. } => Ok(None),
+                prune::State::Complete { .. } => Ok(Some(operation)),
+                prune::State::Failed { reason } => Err(Error::internal(reason.clone())),
+                prune::State::Running { .. } => Ok(None),
             }
         },
         || format!("cache prune {request} is still pending; retry with the same --request-id"),
@@ -288,13 +289,13 @@ async fn wait_prune(
     .await
 }
 
-fn preparation_name(state: &preparation::State) -> &'static str {
+fn preparation_name(state: &PreparationState) -> &'static str {
     match state {
-        preparation::State::Queued => "queued",
-        preparation::State::Preparing { .. } => "preparing",
-        preparation::State::Ready { .. } => "ready",
-        preparation::State::Failed { .. } => "failed",
-        preparation::State::Unknown { .. } => "unknown",
+        PreparationState::Queued => "queued",
+        PreparationState::Preparing { .. } => "preparing",
+        PreparationState::Ready { .. } => "ready",
+        PreparationState::Failed { .. } => "failed",
+        PreparationState::Unknown { .. } => "unknown",
     }
 }
 
@@ -312,7 +313,7 @@ async fn wait_preparation(
         async || {
             let preparation = observed.next().await?;
             let progress = match &preparation.state {
-                preparation::State::Preparing { stage } => stage.as_str(),
+                PreparationState::Preparing { stage } => stage.as_str(),
                 state => preparation_name(state),
             };
             if progress != previous {
@@ -324,17 +325,17 @@ async fn wait_preparation(
             }
 
             match &preparation.state {
-                preparation::State::Ready { .. } if preparation.availability == Availability::Evicted => {
+                PreparationState::Ready { .. } if preparation.availability == Availability::Evicted => {
                     Err(Error::conflict(
                         "this import completed but its cache was evicted; use a new request ID to prepare it again",
                     ))
                 }
-                preparation::State::Ready { .. } => Ok(Some(preparation)),
-                preparation::State::Failed { reason, category } => Err(Error::new(
+                PreparationState::Ready { .. } => Ok(Some(preparation)),
+                PreparationState::Failed { reason, category } => Err(Error::new(
                     Category::from_failure(*category),
                     category.diagnostic("image preparation", reason),
                 )),
-                preparation::State::Unknown { reason } => Err(Error::internal(reason.clone())),
+                PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),
                 _ => Ok(None),
             }
         },

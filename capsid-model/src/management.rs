@@ -1,13 +1,13 @@
-use capsid_protocol::{ContentDigest, reason};
+use capsid_protocol::{ContentDigest, copy, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, RequestId,
+    AttemptId, InstanceId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
-pub const MAX_JOBS: usize = capsid_protocol::copy::MAX_ACTIVE;
+pub const MAX_JOBS: usize = copy::MAX_ACTIVE;
 
 pub const MEMORY_MIB: u32 = 256;
 
@@ -19,7 +19,7 @@ pub struct Request {
 
     pub request: RequestId,
 
-    pub action: capsid_protocol::copy::Action,
+    pub action: copy::Action,
 
     pub runtime_image: Option<ContentDigest>,
 
@@ -71,18 +71,18 @@ pub enum State {
     Terminated {
         error: Option<String>,
 
-        receipt: Option<capsid_protocol::copy::Receipt>,
+        receipt: Option<copy::Receipt>,
     },
 
     Released {
         error: Option<String>,
 
-        receipt: Option<capsid_protocol::copy::Receipt>,
+        receipt: Option<copy::Receipt>,
     },
 }
 
 impl State {
-    pub fn receipt(&self) -> Option<&capsid_protocol::copy::Receipt> {
+    pub fn receipt(&self) -> Option<&copy::Receipt> {
         match self {
             Self::Terminated { receipt, .. } | Self::Released { receipt, .. } => receipt.as_ref(),
             _ => None,
@@ -137,25 +137,11 @@ pub struct Observation {
     pub state: State,
 }
 
-pub fn action_digest(action: &capsid_protocol::copy::Action) -> Result<ContentDigest> {
+pub fn action_digest(action: &copy::Action) -> Result<ContentDigest> {
     Ok(ContentDigest::of(&serde_json::to_vec(action)?))
 }
 
 impl Intent {
-    pub fn validate(&self) -> Result<()> {
-        if self.id == self.source_attempt
-            || self.request.is_internal()
-            || self.temporary_bytes < capsid_protocol::copy::MAX_BYTES
-            || self.expires_at <= self.created_at
-            || self.expires_at.duration_since(self.created_at) > capsid_protocol::copy::DEADLINE
-        {
-            return Err(Error::invalid(
-                "invalid management identity, assets, or expiry",
-            ));
-        }
-        Ok(())
-    }
-
     pub fn open_at(&self, now: UnixMillis) -> bool {
         self.desired == Desired::Open && now < self.expires_at
     }
@@ -165,6 +151,24 @@ impl Intent {
         original.desired = incoming.desired;
         original == *incoming
             && !(self.desired == Desired::Closed && incoming.desired == Desired::Open)
+    }
+}
+
+impl Validate for Intent {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        if self.id == self.source_attempt
+            || self.request.is_internal()
+            || self.temporary_bytes < copy::MAX_BYTES
+            || self.expires_at <= self.created_at
+            || self.expires_at.duration_since(self.created_at) > copy::DEADLINE
+        {
+            return Err(Error::invalid(
+                "invalid management identity, assets, or expiry",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -183,8 +187,8 @@ impl Observation {
                     .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
                         r.request_id != intent.request
-                            || r.entries > capsid_protocol::copy::MAX_ENTRIES
-                            || r.bytes > capsid_protocol::copy::MAX_BYTES
+                            || r.entries > copy::MAX_ENTRIES
+                            || r.bytes > copy::MAX_BYTES
                     })
             })
         {

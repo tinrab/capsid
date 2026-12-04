@@ -164,7 +164,7 @@ class Function:
             try:
                 return guest.spawn(name, image, **definition)
             except guest.CapsidError as error:
-                if error.code != "quota_exceeded" or time.monotonic() > deadline:
+                if error.category != "quota_exceeded" or time.monotonic() > deadline:
                     raise
             time.sleep(CHILD_SLOT_INTERVAL)
 

@@ -11,7 +11,7 @@ use capsid_model::{
 use capsid_supervisor::snapshot;
 use serde::Serialize;
 
-use super::ApiState;
+use crate::ApiState;
 
 pub(crate) async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);

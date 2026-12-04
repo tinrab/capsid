@@ -9,11 +9,11 @@ use capsid_model::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
     },
 };
-use capsid_workload::read_definition;
 use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
+    definition::read_definition,
     output,
 };
 

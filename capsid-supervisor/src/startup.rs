@@ -26,13 +26,13 @@ pub(crate) enum Boundary {
 }
 
 pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Boundary) -> Result<()> {
-    let now = capsid_host::boot_time()?;
+    let boot = capsid_host::boot_time()?;
     let path = directory.startup();
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
         Timeline {
             version: versions::STATE_RECORD,
             attempt,
-            preparation_started: now.clone(),
+            preparation_started: boot.clone(),
             files_ready: None,
             runtime_started: None,
             management_ready: None,
@@ -43,7 +43,7 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
     };
     if timeline.version != versions::STATE_RECORD
         || timeline.attempt != attempt
-        || !timeline.preparation_started.reached_by(&now)
+        || !timeline.preparation_started.reached_by(&boot)
     {
         return Err(Error::internal(
             "startup timing ownership or host boot changed",
@@ -52,14 +52,14 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
 
     match boundary {
         Boundary::Preparation => {}
-        Boundary::FilesReady => timeline.files_ready = Some(now),
-        Boundary::RuntimeStarted => timeline.runtime_started = Some(now),
+        Boundary::FilesReady => timeline.files_ready = Some(boot),
+        Boundary::RuntimeStarted => timeline.runtime_started = Some(boot),
         Boundary::ManagementReady => {
             if timeline.management_ready.is_some() {
                 return Ok(());
             }
 
-            timeline.management_ready = Some(now);
+            timeline.management_ready = Some(boot);
         }
     }
     Ok(capsid_host::atomic_json(&path, &timeline)?)

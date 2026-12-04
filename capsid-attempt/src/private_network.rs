@@ -88,7 +88,7 @@ pub struct Route {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{NetworkId, Resources, RunSpec, private_network::tcp_ports};
+    use capsid_model::{NetworkId, Resources, RunSpec, Validate, private_network::tcp_ports};
     use serde_json::json;
 
     use crate::testing::Result;

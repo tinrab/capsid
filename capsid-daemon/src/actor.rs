@@ -126,7 +126,7 @@ impl Actor {
                 return;
             }
         };
-        core.worker.admission_mut().publication_memory_mib = publication_memory;
+        core.worker.reserve_publications(publication_memory);
         let mut context = match core.context() {
             Ok(context) => context,
             Err(error) => {
@@ -135,7 +135,10 @@ impl Actor {
             }
         };
         report("service publications", publishers.poll(&mut context));
-        report("guest children", children::reap(context.store));
+        report(
+            "guest children",
+            children::reap(context.store, context.wall, &context.boot),
+        );
         report("cache pruning", context.pruner.poll(context.images));
         if bundles_swept.is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL) {
             *bundles_swept = Some(Instant::now());
@@ -144,7 +147,9 @@ impl Actor {
 
         let helpers = context.refresh_admission();
         report("registry acquisition", poll_pulls(&mut context));
-        context.worker.admission_mut().acquisitions = context.pulls.reservations();
+        context
+            .worker
+            .reserve_acquisitions(context.pulls.reservations());
         if let Err(error) = &helpers {
             diagnostic::error!("shared resource reservations: {}", error.report());
         }
@@ -192,10 +197,7 @@ fn reconcile_controllers(
     report("run acquisition", runs::poll(context));
     report("job-group reconciliation", job::group::poll(context));
     report("revision acquisition", workload::sources::poll(context));
-    report(
-        "workload reconciliation",
-        workload::controller::poll(context),
-    );
+    report("workload reconciliation", workload::poll(context));
     report(
         "remote management expiry",
         context.store.expire_management(context.wall),
@@ -206,7 +208,7 @@ fn reconcile_controllers(
         volumes.poll_admitted(context.store, |_, _| Ok(true)),
     );
     report("workspace storage reconciliation", workspaces.poll(context));
-    report("job reconciliation", job::controller::poll(context));
+    report("job reconciliation", job::poll(context));
     report("checkpoint reconciliation", capture::poll(context));
     report("sandbox moves", relocation::poll(context));
     report("filesystem templates", templates.poll(context));

@@ -126,27 +126,29 @@ impl FromStr for StopSignal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReadinessProbe {
-    File {
-        path: String,
-    },
+    File { path: String },
 
-    Http {
-        port: NonZeroU16,
+    Http(HttpProbe),
+}
 
-        path: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpProbe {
+    pub port: NonZeroU16,
 
-        #[serde(default = "default_interval")]
-        interval_ms: u64,
+    pub path: String,
 
-        #[serde(default = "default_timeout")]
-        timeout_ms: u64,
+    #[serde(default = "default_interval")]
+    pub interval_ms: u64,
 
-        #[serde(default = "default_success")]
-        success_threshold: u16,
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
 
-        #[serde(default = "default_failure")]
-        failure_threshold: u16,
-    },
+    #[serde(default = "default_success")]
+    pub success_threshold: u16,
+
+    #[serde(default = "default_failure")]
+    pub failure_threshold: u16,
 }
 
 fn default_interval() -> u64 {
@@ -170,7 +172,7 @@ impl ReadinessProbe {
         let (port, path) = input
             .split_once(':')
             .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
-        let probe = Self::Http {
+        let probe = Self::Http(HttpProbe {
             port: port
                 .parse()
                 .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
@@ -179,7 +181,7 @@ impl ReadinessProbe {
             timeout_ms: default_timeout(),
             success_threshold: default_success(),
             failure_threshold: default_failure(),
-        };
+        });
         probe.validate()?;
         Ok(probe)
     }
@@ -187,39 +189,37 @@ impl ReadinessProbe {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::File { path } => validate_path(path),
-            Self::Http {
-                path,
-                interval_ms,
-                timeout_ms,
-                success_threshold,
-                failure_threshold,
-                ..
-            } => {
-                if !path.starts_with('/')
-                    || path.starts_with("//")
-                    || path.len() > MAX_HTTP_PATH_BYTES
-                    || path
-                        .bytes()
-                        .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
-                {
-                    return Err(Error::Invalid(
-                        "HTTP readiness requires an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
-                    ));
-                }
-
-                if !(100..=60_000).contains(interval_ms)
-                    || !(50..=5_000).contains(timeout_ms)
-                    || timeout_ms > interval_ms
-                    || !(1..=10).contains(success_threshold)
-                    || !(1..=10).contains(failure_threshold)
-                {
-                    return Err(Error::Invalid(
-                        "readiness requires interval 100..60000 ms, timeout 50..5000 ms no greater than interval, and thresholds 1..10",
-                    ));
-                }
-                Ok(())
-            }
+            Self::Http(probe) => probe.validate(),
         }
+    }
+}
+
+impl HttpProbe {
+    pub fn validate(&self) -> Result<()> {
+        let path = &self.path;
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.len() > MAX_HTTP_PATH_BYTES
+            || path
+                .bytes()
+                .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
+        {
+            return Err(Error::Invalid(
+                "HTTP readiness requires an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
+            ));
+        }
+
+        if !(100..=60_000).contains(&self.interval_ms)
+            || !(50..=5_000).contains(&self.timeout_ms)
+            || self.timeout_ms > self.interval_ms
+            || !(1..=10).contains(&self.success_threshold)
+            || !(1..=10).contains(&self.failure_threshold)
+        {
+            return Err(Error::Invalid(
+                "readiness requires interval 100..60000 ms, timeout 50..5000 ms no greater than interval, and thresholds 1..10",
+            ));
+        }
+        Ok(())
     }
 }
 

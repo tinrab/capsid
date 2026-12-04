@@ -42,22 +42,8 @@ lint fix="false" package="" features="all":
         features=(--features "$3")
     fi
 
-    # `warnings` covers every warn-by-default lint, including clippy::all; the
-    # rest are allow-by-default.
-    disallow=(
-        warnings
-        unused_extern_crates
-        unused_import_braces
-        unused_qualifications
-        clippy::clone_on_ref_ptr
-    )
-    lint_flags=()
-    for lint in "${disallow[@]}"; do
-        lint_flags+=(-D "$lint")
-    done
-
     {{ python }} scripts/dev.py
-    cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- "${lint_flags[@]}"
+    cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
 
 # Type-check every workspace target and feature without building executables.
 check:

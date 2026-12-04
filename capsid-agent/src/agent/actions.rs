@@ -5,19 +5,19 @@ use std::{
 
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
-    path,
+    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, ReadinessProbe, VERSION,
+    WorkspaceGrantId, path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
 };
 use nix::sys::signal::{Signal, killpg};
 
-use super::{
-    AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
-    RetainedSession,
-};
 use crate::{
+    agent::{
+        AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
+        RetainedSession,
+    },
     identity,
     process::{LaunchContext, spawn, validate_command},
     readiness::Monitor,
@@ -254,13 +254,10 @@ impl Agent {
             env: launch.env,
         };
         identity::remember_owner(&context.settings.user, &context.identity)?;
-        let monitor = context
-            .settings
-            .readiness
-            .as_ref()
-            .map(Monitor::start)
-            .transpose()?
-            .flatten();
+        let monitor = match &context.settings.readiness {
+            Some(ReadinessProbe::Http(probe)) => Some(Monitor::start(probe)?),
+            Some(ReadinessProbe::File { .. }) | None => None,
+        };
         let process = spawn(&launch.argv, &context, Some(Arc::clone(&self.logs)))?;
         self.readiness = monitor;
         Ok(MainProcess::Started { process, context })

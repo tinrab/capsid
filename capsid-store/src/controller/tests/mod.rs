@@ -1,20 +1,14 @@
-mod creation;
-mod lifecycle;
-mod run_intent;
+mod authority;
 mod volumes;
 
 use capsid_database::{Resource, StoreError};
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, DesiredState, InstanceId, Launch, NamedCreation, NodeId, ObservedState,
-    OperationKind, OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage,
-    VolumeMount, VolumeMountRequest,
-    logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
+    Launch, NamedCreation, NodeId, ObservedState, OperationKind, PreparationId, RequestId, RunSpec,
+    Source, VolumeMount, VolumeMountRequest,
     run::RunSource,
     volume::{self, Volume},
-    worker::{CleanupState, WorkerRecord},
 };
-use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{volumes::validate_placed_mounts, *},

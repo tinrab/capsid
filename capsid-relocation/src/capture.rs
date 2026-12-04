@@ -11,6 +11,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{ErrorReport, reason};
+use capsid_transfer::MANIFEST;
 use capsid_worker_journal::WorkerJournal;
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -191,8 +192,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
 }
 
 fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
-    let manifest: Manifest =
-        capsid_host::read_json(&root.checkpoint(record.id).join("manifest.json"))?;
+    let manifest: Manifest = capsid_host::read_json(&root.checkpoint(record.id).join(MANIFEST))?;
     if manifest.id != record.id
         || manifest.instance != record.instance
         || manifest.source_attempt != record.source_attempt

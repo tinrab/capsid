@@ -44,11 +44,11 @@ pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
     InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId,
     OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch,
-    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TokenId, TransferId, VolumeId,
-    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId, TokenId, TransferId,
+    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{
-    ExecOverrides, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
+    ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
     MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
     validate_process_input,
 };

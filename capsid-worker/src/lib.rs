@@ -1,9 +1,8 @@
-pub mod management;
-
-pub mod admission;
+mod admission;
 mod feed;
 mod intent;
 mod launch;
+pub mod management;
 mod reconcile;
 mod retention;
 #[cfg(any(test, feature = "testing"))]
@@ -20,7 +19,9 @@ use std::{
     time::Instant,
 };
 
-use admission::Admission;
+use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use capsid_checkpoint as checkpoint;
+use capsid_error::{Error, Result, retained_category};
 use capsid_host::{
     StateLayout, diagnostic,
     secret::{HostKey, LaunchEnvironment},
@@ -29,6 +30,7 @@ use capsid_model::{
     AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, Runtime, RuntimeMode,
     checkpoint::Compatibility, private_network::Network, time::BootId,
 };
+use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
@@ -37,14 +39,14 @@ use capsid_protocol::ErrorReport;
 use capsid_runtime::{DockerDriver, Drivers};
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
-pub use feed::InstanceFeed;
-pub use intent::IntentStore;
-pub use retention::admit_metadata;
 
-use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
-use capsid_checkpoint as checkpoint;
-use capsid_error::{Error, Result, retained_category};
-use capsid_network::{self as network, Budget, protection};
+use crate::admission::Admission;
+pub use crate::{
+    admission::{UploadAllocation, reserved_memory_mib},
+    feed::InstanceFeed,
+    intent::IntentStore,
+    retention::admit_metadata,
+};
 
 // Keeps only the Docker features this host's engine can run.
 fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
@@ -95,14 +97,19 @@ pub struct Host {
     pub network: NetworkOptions,
 }
 
+impl Host {
+    pub fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
+        Self {
+            root,
+            mode,
+            drivers,
+            network: NetworkOptions::default(),
+        }
+    }
+}
+
 pub struct WorkerConfig {
-    pub root: PathBuf,
-
-    pub mode: RuntimeMode,
-
-    pub drivers: Drivers,
-
-    pub network: NetworkOptions,
+    pub host: Host,
 
     pub workspace_gateway: Option<InstanceFeed>,
 
@@ -116,12 +123,9 @@ pub struct WorkerConfig {
 }
 
 impl WorkerConfig {
-    pub fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
+    pub fn new(host: Host) -> Self {
         Self {
-            root,
-            mode,
-            drivers,
-            network: NetworkOptions::default(),
+            host,
             workspace_gateway: None,
             guest_gateway: None,
             private_gateway: None,
@@ -149,7 +153,7 @@ pub struct Worker {
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
-    pub admission: Admission,
+    admission: Admission,
     network: NetworkOptions,
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.
@@ -243,10 +247,13 @@ impl Worker {
 
     pub fn open(config: WorkerConfig) -> Result<Self> {
         let WorkerConfig {
-            root,
-            mode,
-            mut drivers,
-            network,
+            host:
+                Host {
+                    root,
+                    mode,
+                    mut drivers,
+                    network,
+                },
             workspace_gateway,
             guest_gateway,
             private_gateway,
@@ -274,7 +281,7 @@ impl Worker {
         }
 
         if let Some(docker) = &mut drivers.docker {
-            probe_docker(&root.join("gvisor-probe"), docker);
+            probe_docker(&root.gvisor_probes(), docker);
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;

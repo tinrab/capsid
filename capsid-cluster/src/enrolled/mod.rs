@@ -145,7 +145,7 @@ enum Stop {
 }
 
 pub struct Enrolled {
-    report: Arc<Mutex<Result<Report>>>,
+    report: Arc<Mutex<Result<Report, Arc<Error>>>>,
     stop: mpsc::SyncSender<Stop>,
     task: Option<thread::JoinHandle<()>>,
     management: ManagementHandle,
@@ -175,55 +175,25 @@ impl Enrolled {
             }
         }
 
-        let mut volumes = Volumes::open(&worker.root, worker.mode, worker.drivers.clone())?;
-        worker.admission.volumes = volume::reservations(&worker.root, &intents).ok();
+        let volumes = Volumes::open(&worker.root, worker.mode, worker.drivers.clone())?;
+        let reserved = volume::reservations(&worker.root, &intents).ok();
+        worker.reserve_volumes(reserved);
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
         let saved = Arc::clone(&report);
         let (stop, stopping) = mpsc::sync_channel(1);
         let (commands, receiving) = mpsc::sync_channel(16);
+        let runtime = Runtime {
+            worker,
+            intents,
+            volumes,
+            management,
+            authority,
+        };
         let task = thread::Builder::new()
             .name("capsid-worker".into())
-            .spawn(move || {
-                loop {
-                    if let Ok(stop) = stopping.try_recv() {
-                        if matches!(stop, Stop::Graceful) {
-                            management.shutdown(&mut worker, &mut intents);
-                        }
-
-                        break;
-                    }
-
-                    if let Err(error) = management.poll(&mut worker, &mut intents) {
-                        diagnostic::error!("worker management cleanup: {}", error.report());
-                    }
-
-                    if let Err(error) = capture::poll_worker(&worker.root, &mut intents) {
-                        diagnostic::error!("worker checkpoints: {}", error.report());
-                    }
-
-                    let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
-                    worker.admission.volumes = volume::reservations(&worker.root, &intents).ok();
-                    if let Err(error) = volume_result {
-                        diagnostic::error!("worker volume reconciliation: {}", error.report());
-                    }
-
-                    let current = worker
-                        .reconcile(&mut Journal {
-                            journal: &mut intents,
-                            authority: &authority,
-                        })
-                        .and_then(|()| worker.collect_remote_history(&mut intents))
-                        .and_then(|()| inspect(&worker));
-                    *capsid_host::lock(&saved) = current;
-                    match receiving.recv_timeout(COMMAND_POLL_INTERVAL) {
-                        Ok(command) => management.dispatch(command, &mut worker, &mut intents),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                }
-            })?;
+            .spawn(move || runtime.run(&saved, &stopping, &receiving))?;
         Ok(Self {
             report,
             stop,
@@ -251,7 +221,77 @@ impl Enrolled {
         capsid_host::lock(&self.report)
             .as_ref()
             .map(Clone::clone)
-            .map_err(|error| Error::new(error.category(), error.report().to_string()))
+            .map_err(|error| {
+                Error::new(error.category(), "worker report failed").with_source(Arc::clone(error))
+            })
+    }
+}
+
+// What the worker thread owns.
+struct Runtime {
+    worker: Worker,
+    intents: WorkerJournal,
+    volumes: Volumes,
+    management: management::Coordinator,
+    authority: Authority,
+}
+
+impl Runtime {
+    // Reconciles until a stop arrives or the handle that sends commands is gone.
+    fn run(
+        mut self,
+        report: &Mutex<Result<Report, Arc<Error>>>,
+        stopping: &mpsc::Receiver<Stop>,
+        commands: &mpsc::Receiver<management::Message>,
+    ) {
+        loop {
+            if let Ok(stop) = stopping.try_recv() {
+                if matches!(stop, Stop::Graceful) {
+                    self.management
+                        .shutdown(&mut self.worker, &mut self.intents);
+                }
+
+                break;
+            }
+
+            *capsid_host::lock(report) = self.reconcile().map_err(Arc::new);
+            match commands.recv_timeout(COMMAND_POLL_INTERVAL) {
+                Ok(command) => {
+                    self.management
+                        .dispatch(command, &mut self.worker, &mut self.intents);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    // One pass over management, checkpoints, volumes, and instances; returns the
+    // node report the controller reads next.
+    fn reconcile(&mut self) -> Result<Report> {
+        let (worker, intents) = (&mut self.worker, &mut self.intents);
+        if let Err(error) = self.management.poll(worker, intents) {
+            diagnostic::error!("worker management cleanup: {}", error.report());
+        }
+
+        if let Err(error) = capture::poll_worker(&worker.root, intents) {
+            diagnostic::error!("worker checkpoints: {}", error.report());
+        }
+
+        let volume_result = poll_volumes(&mut self.volumes, worker, intents);
+        let reserved = volume::reservations(&worker.root, &*intents).ok();
+        worker.reserve_volumes(reserved);
+        if let Err(error) = volume_result {
+            diagnostic::error!("worker volume reconciliation: {}", error.report());
+        }
+
+        worker
+            .reconcile(&mut Journal {
+                journal: intents,
+                authority: &self.authority,
+            })
+            .and_then(|()| worker.collect_remote_history(intents))
+            .and_then(|()| inspect(worker))
     }
 }
 
@@ -277,14 +317,14 @@ fn poll_volumes(
                 Ok::<_, Error>(total + volume::reservation(&root, volume)?)
             })?;
         let own = volume::reservation(&root, volume)?;
-        worker.admission.volumes = Some(Reservations {
+        worker.reserve_volumes(Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
-        });
+        }));
         let result = worker
             .admit_volume(own.disk_bytes.div_ceil(MIB), &all)
             .is_ok();
-        worker.admission.volumes = Some(total);
+        worker.reserve_volumes(Some(total));
         Ok(result)
     })
 }

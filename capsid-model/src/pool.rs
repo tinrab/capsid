@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
-use capsid_protocol::named_enum;
+use capsid_protocol::{ContentDigest, ReadinessProbe, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId,
-    PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
+    ProjectId, PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
+    access::Principal,
     error::{Error, Result},
     one,
     run::RunIntent,
@@ -80,7 +81,7 @@ pub struct Spec {
     pub environment: BTreeMap<String, String>,
 
     #[serde(default)]
-    pub readiness: Option<capsid_protocol::ReadinessProbe>,
+    pub readiness: Option<ReadinessProbe>,
 }
 
 impl Validate for Spec {
@@ -146,11 +147,11 @@ pub enum State {
 pub struct Pool {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     pub id: PoolId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub request_id: RequestId,
 
@@ -158,7 +159,7 @@ pub struct Pool {
 
     pub template: TemplateId,
 
-    pub manifest: capsid_protocol::ContentDigest,
+    pub manifest: ContentDigest,
 
     pub sandbox: InstanceSpec,
 

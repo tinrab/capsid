@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use capsid_attachment::{Access, AttachmentPoll, Claimed, PREPARE_TTL, Target, direct::Handshake};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
+use capsid_cluster_registry::Moment;
 use capsid_error::{Error, Result};
 use capsid_host::{
     diagnostic,
@@ -58,9 +59,11 @@ pub(crate) async fn serve(
     );
     let (tickets, claimed) = connection
         .registry(move |registry| {
-            registry.with_execution(&certificate, session, epoch, |report| match claim {
-                Some(claim) => Ok((Vec::new(), Some(broker.claim(claim)?))),
-                None => Ok((broker.poll(session, report)?, None)),
+            registry.with_execution(&certificate, session, epoch, Moment::now()?, |report| {
+                match claim {
+                    Some(claim) => Ok((Vec::new(), Some(broker.claim(claim)?))),
+                    None => Ok((broker.poll(session, report)?, None)),
+                }
             })
         })
         .await?;
@@ -158,7 +161,13 @@ impl Attachment {
             let (certificate, session, epoch) = (self.peer.clone(), self.session, connection.epoch);
             connection
                 .registry(move |registry| {
-                    registry.with_execution(&certificate, session, epoch, |_| Ok(()))
+                    registry.with_execution(
+                        &certificate,
+                        session,
+                        epoch,
+                        Moment::now()?,
+                        |_| Ok(()),
+                    )
                 })
                 .await?;
             connection

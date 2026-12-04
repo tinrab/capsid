@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     RequestId, WorkloadId,
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
-    time::BootTime,
+    time::{BootTime, UnixMillis},
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 use rusqlite::{Connection, params};
@@ -222,7 +222,8 @@ impl ControllerStore {
         expected_workload: u64,
         mut next: Control,
         target: Option<u16>,
-        now: &BootTime,
+        wall: UnixMillis,
+        boot: &BootTime,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let Some(current) = get(&tx, next.workload)? else {
@@ -254,7 +255,7 @@ impl ControllerStore {
             })?;
             let decision = Decision {
                 request_id: RequestId::new(),
-                accepted_at: now.clone(),
+                accepted_at: boot.clone(),
                 policy_generation: current.generation,
                 workload_generation: workload.generation,
                 previous_replicas: workload.desired_replicas,
@@ -278,7 +279,7 @@ impl ControllerStore {
                 autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
             }
 
-            workloads::scale_in_transaction(&tx, &mut workload, target)?;
+            workloads::scale_in_transaction(&tx, &mut workload, target, wall)?;
             let selection = DesiredSelection {
                 revision: workload.revision,
                 replicas: workload.desired_replicas,
@@ -296,7 +297,7 @@ impl ControllerStore {
                 },
             )?;
             next.last_decision = Some(decision);
-            next.cooldown_until = Some(now.after(next.policy.cooldown_ms));
+            next.cooldown_until = Some(boot.after(next.policy.cooldown_ms));
             next.window = None;
             next.progress = Progress::Scaling;
         }

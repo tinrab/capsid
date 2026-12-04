@@ -215,6 +215,13 @@ pub fn atomic_write(
     result
 }
 
+// Whether a directory entry is a temporary file `atomic_write` left behind.
+pub fn is_atomic_temporary(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .is_some_and(|id| id.parse::<Uuid>().is_ok())
+}
+
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, |file| {
         serde_json::to_writer(&mut *file, value)?;

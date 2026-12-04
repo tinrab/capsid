@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
 // Reads a workload, job-group, or pool definition from a TOML file.
-pub fn read_definition<T>(path: &Path) -> Result<T>
+pub(crate) fn read_definition<T>(path: &Path) -> Result<T>
 where
     T: DeserializeOwned + Validate<Error = ModelError>,
 {
@@ -24,9 +24,9 @@ mod tests {
         pool,
         workload::{Kind, Spec},
     };
-    use capsid_store::testing::Result;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_a_pool_definition_reads_from_toml_with_defaults() -> Result {

@@ -1,10 +1,11 @@
 use std::{collections::BTreeSet, fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
+use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId,
-    Validate,
+    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
+    PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
 };
 
@@ -110,7 +111,7 @@ impl From<ServicePort> for String {
 }
 
 impl ServicePort {
-    pub fn validate_distinct(ports: &[Self]) -> Result<()> {
+    fn validate_distinct(ports: &[Self]) -> Result<()> {
         let mut seen = BTreeSet::new();
         if ports.iter().any(|p| !seen.insert(p)) {
             return Err(Error::invalid("duplicate private service port"));
@@ -184,7 +185,7 @@ pub struct Service {
 pub struct Network {
     pub id: NetworkId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub name: DnsLabel,
 
@@ -284,7 +285,7 @@ pub fn tcp_ports(
                 .flat_map(|a| a.provide.iter().map(|p| p.port)),
         )
         .collect();
-    if ports.len() > capsid_protocol::forwarding::MAX_PORTS {
+    if ports.len() > forwarding::MAX_PORTS {
         return Err(Error::invalid(
             "too many combined private and published TCP ports",
         ));
@@ -293,7 +294,6 @@ pub fn tcp_ports(
 }
 
 pub fn active(instance: &Instance) -> bool {
-    use crate::{DesiredState, ObservedState, StartupStage};
     instance.desired == DesiredState::Running
         && matches!(
             instance.observed,
@@ -364,7 +364,7 @@ mod tests {
             ports: vec![5432.try_into()?],
         };
         let network = Network {
-            project: crate::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             id,
             name: "app".parse()?,
             services: vec![service],

@@ -23,8 +23,8 @@ pub use deadline::{poll_until, poll_until_async, timed_out, with_deadline};
 pub use error::{Categorized, Error, Result};
 pub use files::{
     FileKind, IgnoreNotFound, NOBODY, atomic_json, atomic_write, chown_nobody, clone_file,
-    fchown_nobody, file_kind, find_executable, present, private_directory, read_json,
-    read_json_optional, read_toml, remove_synced, rename_durable, require_regular_file,
+    fchown_nobody, file_kind, find_executable, is_atomic_temporary, present, private_directory,
+    read_json, read_json_optional, read_toml, remove_synced, rename_durable, require_regular_file,
     sorted_entries, sync_directory, sync_parent,
 };
 pub use layout::{

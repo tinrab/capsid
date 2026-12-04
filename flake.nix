@@ -218,6 +218,9 @@
             git
             python3
             openssh
+
+            # Formats Markdown and JSON for `just format`.
+            oxfmt
           ];
 
           buildInputs = with pkgs; [

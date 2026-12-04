@@ -1,15 +1,14 @@
 use std::path::Path;
 
-use capsid_host::{StateLayout, diagnostic};
-use capsid_model::TransferId;
-use capsid_protocol::{ContentDigest, ErrorReport};
-use capsid_runtime::ManagementRuntime;
-
 use capsid_artifact::{
     ArtifactCache, ManifestSpec, WriterKind,
     image::{self, PreparedImage},
 };
 use capsid_error::{Error, Result};
+use capsid_host::{StateLayout, diagnostic};
+use capsid_model::TransferId;
+use capsid_protocol::{ContentDigest, ErrorReport};
+use capsid_runtime::ManagementRuntime;
 
 pub struct Prepared {
     pub image: Option<ContentDigest>,

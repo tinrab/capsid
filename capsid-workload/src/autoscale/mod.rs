@@ -14,7 +14,7 @@ use capsid_model::{
     DesiredState, ObserverId,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
-    time::BootTime,
+    time::{BootTime, UnixMillis},
     workload::{State, Workload},
 };
 use capsid_protocol::{ErrorReport, reason};
@@ -79,7 +79,13 @@ impl Controller {
         self.last_poll = Some(context.now);
         context.store.reconcile_queue_retirements(&context.boot)?;
         for control in context.store.list_autoscale_controls()? {
-            if let Err(error) = self.scale(context.store, context.root, control, &context.boot) {
+            if let Err(error) = self.scale(
+                context.store,
+                context.root,
+                control,
+                context.wall,
+                &context.boot,
+            ) {
                 diagnostic::error!("service autoscaling: {}", error.report());
             }
         }
@@ -91,6 +97,7 @@ impl Controller {
         store: &mut ControllerStore,
         root: &Path,
         mut control: Control,
+        wall: UnixMillis,
         boot: &BootTime,
     ) -> Result<()> {
         let workload = store.find_workload(control.workload)?;
@@ -144,7 +151,7 @@ impl Controller {
                 }
             }
         };
-        store.observe_autoscale(workload.generation, control, target, boot)?;
+        store.observe_autoscale(workload.generation, control, target, wall, boot)?;
         Ok(())
     }
 }

@@ -30,7 +30,7 @@ use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
 
-use super::ControllerConnections;
+use crate::controllers::{ControllerConnections, controller_address};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -417,7 +417,7 @@ async fn request(
     peer: &str,
     fetch: &Fetch,
 ) -> Result<Vec<u8>> {
-    let address = super::controller_address(peer)?;
+    let address = controller_address(peer)?;
     connections
         .request(identity, address, Route::ControllerArtifact, fetch)
         .await

@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-database/badge.svg)](https://docs.rs/capsid-database)
 ![License](https://img.shields.io/crates/l/capsid-database.svg)
 
-The schema migrations, record encoding, errors, and transaction helpers that Capsid's SQLite databases share.
+The schema version check, record encoding, errors, targets, and transaction helpers that Capsid's SQLite databases share.

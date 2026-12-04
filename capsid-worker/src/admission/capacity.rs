@@ -5,7 +5,7 @@ use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
-    StartupStage,
+    StartupStage, mib,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_network::protection;
@@ -15,12 +15,13 @@ use rustix::fs::MetadataExt;
 
 use crate::{
     Worker,
-    admission::{self, Admission, UploadAllocation, reserved_memory_mib},
+    admission::{self, UploadAllocation, reserved_memory_mib},
+    retention::admit_metadata,
 };
 
 impl AcquisitionAdmission for Worker {
     fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        self.admission.acquisitions = reservations;
+        Worker::reserve_acquisitions(self, reservations);
     }
 
     fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>> {
@@ -29,8 +30,21 @@ impl AcquisitionAdmission for Worker {
 }
 
 impl Worker {
-    pub fn admission_mut(&mut self) -> &mut Admission {
-        &mut self.admission
+    // `None` holds every admission back until the helper owners can be read again.
+    pub fn reserve_auxiliary(&mut self, reservations: Option<Reservations>) {
+        self.admission.auxiliary = reservations;
+    }
+
+    pub fn reserve_volumes(&mut self, reservations: Option<Reservations>) {
+        self.admission.volumes = reservations;
+    }
+
+    pub fn reserve_publications(&mut self, memory_mib: u64) {
+        self.admission.publication_memory_mib = memory_mib;
+    }
+
+    pub fn reserve_acquisitions(&mut self, reservations: Reservations) {
+        self.admission.acquisitions = reservations;
     }
 
     pub fn auxiliary(&self) -> Option<Reservations> {
@@ -139,7 +153,7 @@ impl Worker {
     }
 
     pub fn admit_replacement(&self, footprint: Footprint<'_>, all: &[Instance]) -> Result<()> {
-        crate::admit_metadata(&self.root)?;
+        admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
@@ -244,7 +258,7 @@ impl Worker {
             };
             resources += Reservations {
                 memory_mib: reserved_memory_mib(&instance.spec)?,
-                disk_bytes: (u64::from(instance.spec.resources.writable_mib) * 1024 * 1024)
+                disk_bytes: mib(u64::from(instance.spec.resources.writable_mib))
                     .saturating_sub(allocated),
             };
         }
@@ -406,7 +420,7 @@ impl Worker {
     }
 
     pub fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
-        crate::admit_metadata(&self.root)?;
+        admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(
@@ -458,7 +472,7 @@ impl Worker {
 
         let disk = rustix::fs::statvfs(&self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
-        if !shared.fits_disk(available, disk_mib.saturating_mul(1024 * 1024)) {
+        if !shared.fits_disk(available, mib(disk_mib)) {
             return Err(Error::from(PendingReason::DiskCapacity));
         }
         Ok(())

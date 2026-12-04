@@ -29,8 +29,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{AGENT, Client, Docker, Engine, POLL, inspect};
-use crate::error::{Error, Result};
+use crate::{
+    docker::{AGENT, Client, Docker, Engine, POLL, inspect},
+    error::{Error, Result},
+};
 
 const IMAGE: &str = "capsid-probe:1";
 const LABEL: &str = "capsid.probe";

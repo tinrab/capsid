@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{InstanceSpec, Name, OperationKind, RunSpec, Valid};
+use capsid_model::{InstanceSpec, Name, OperationKind, RunSpec, Valid, time::UnixMillis};
 
 use crate::{
     NewInstance,
@@ -191,6 +191,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         accepted,
         Valid::create(definition.clone())?,
         Some(selection),
+        UnixMillis::now(),
     )?;
     let pinned = store.find_revision_source(first.revision)?;
     store.remove_template("python", RequestId::new())?;
@@ -198,7 +199,11 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_revision_source(first.revision)?, pinned);
     assert_eq!(
-        store.deploy_workload(accepted, Valid::create(definition.clone())?)?,
+        store.deploy_workload(
+            accepted,
+            Valid::create(definition.clone())?,
+            UnixMillis::now()
+        )?,
         first
     );
     let (mut rejected, selection) = job_source(&store, &record, "new-service")?;
@@ -207,7 +212,8 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         store.deploy_workload_with_source(
             RequestId::new(),
             Valid::create(rejected)?,
-            Some(selection)
+            Some(selection),
+            UnixMillis::now(),
         ),
         Err(StoreError::Conflict(_))
     ));
@@ -227,6 +233,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         RequestId::new(),
         Valid::create(definition)?,
         Some(selection),
+        UnixMillis::now(),
     )?;
     assert_ne!(updated.revision, first.revision);
     let owners = store.inspect_template("python")?;
@@ -235,13 +242,14 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     assert_eq!(owners.revision_consumers[0].revision, first.revision);
     assert!(owners.revision_consumers[0].instances.is_empty());
 
-    store.scale_workload("workers", RequestId::new(), 2)?;
+    store.scale_workload("workers", RequestId::new(), 2, UnixMillis::now())?;
     let rollback = RequestId::new();
-    let restored = store.rollback_workload("workers", rollback, first.revision)?;
+    let restored =
+        store.rollback_workload("workers", rollback, first.revision, UnixMillis::now())?;
     assert_eq!(restored.desired_replicas, 2);
     assert_eq!(store.find_revision_source(restored.revision)?, pinned);
     assert_eq!(
-        store.rollback_workload("workers", rollback, first.revision)?,
+        store.rollback_workload("workers", rollback, first.revision, UnixMillis::now())?,
         restored
     );
     assert_eq!(
@@ -249,16 +257,22 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         updated.revision
     );
 
-    let deleting = store.remove_workload("workers", RequestId::new())?;
+    let deleting = store.remove_workload(
+        "workers",
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     for replica in deleting.replicas {
         store.observe_replica(
             deleting.id,
             replica.id,
             &replica.state,
             capsid_model::workload::State::Removed,
+            UnixMillis::now(),
         )?;
     }
-    store.finish_workload_removal(first.id)?;
+    store.finish_workload_removal(first.id, UnixMillis::now())?;
     assert!(
         store
             .inspect_template("python")?
@@ -295,6 +309,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
         request,
         Valid::create(definition.clone())?,
         Some(source),
+        UnixMillis::now(),
     )?;
     assert!(!store.group_launch_admitted(first.id)?);
     assert!(
@@ -324,7 +339,8 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
                 group.id.to_string(),
                 request,
                 Valid::create(definition)?,
-                None
+                None,
+                UnixMillis::now(),
             )?
             .id,
         first.id
@@ -335,7 +351,8 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
             group.id.to_string(),
             RequestId::new(),
             Valid::create(definition)?,
-            Some(source)
+            Some(source),
+            UnixMillis::now(),
         ),
         Err(StoreError::Conflict(_))
     ));
@@ -351,8 +368,12 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
     let record = ready(&mut store, &record)?;
     let request = RequestId::new();
     let (definition, selection) = job_source(&store, &record, "task")?;
-    let workload =
-        store.deploy_workload_with_source(request, Valid::create(definition)?, Some(selection))?;
+    let workload = store.deploy_workload_with_source(
+        request,
+        Valid::create(definition)?,
+        Some(selection),
+        UnixMillis::now(),
+    )?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.find_revision_source(revision.id)?;
     let AcquisitionState::Ready {
@@ -387,15 +408,21 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
         store.inspect_template("python")?.workload_consumers,
         vec![workload.id]
     );
-    let deleting = store.remove_workload(workload.id.to_string(), RequestId::new())?;
+    let deleting = store.remove_workload(
+        workload.id.to_string(),
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     let replica = deleting.job_replica().ok_or("missing replica")?;
     store.observe_replica(
         deleting.id,
         replica.id,
         &replica.state,
         capsid_model::workload::State::Removed,
+        UnixMillis::now(),
     )?;
-    store.finish_workload_removal(deleting.id)?;
+    store.finish_workload_removal(deleting.id, UnixMillis::now())?;
     // A declaration tombstone cannot hide a retained execution's disk ownership.
     assert_eq!(
         store.inspect_template("python")?.workload_consumers,
@@ -448,7 +475,7 @@ fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
             quota: Default::default(),
             policy: None,
         },
-        capsid_model::time::UnixMillis::from_ms(1),
+        UnixMillis::from_ms(1),
     )?;
     store.set_scope(Some(team.id));
     assert!(store.find_template("python").is_err());

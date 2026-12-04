@@ -2,8 +2,8 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, RequestId,
-    RuntimeMode, cluster::Labels,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
+    RequestId, RuntimeMode, access::Principal, cluster::Labels, is_default,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,13 +107,13 @@ impl State {
 pub struct Checkpoint {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     pub last_error: Option<String>,
 
     pub id: CheckpointId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub name: Option<String>,
 
@@ -181,7 +181,7 @@ pub struct RestoreReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreSource {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub fork: bool,
 
     pub checkpoint: CheckpointId,

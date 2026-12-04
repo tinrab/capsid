@@ -9,20 +9,20 @@ use std::{
     },
 };
 
+use capsid_error::{Error, Result};
 use capsid_model::InstanceSpec;
+use capsid_network as network;
+use capsid_p2p::MemoryReservation;
 use capsid_placement::reservation::{Footprint, Reservations};
 
-use capsid_error::{Error, Result};
-use capsid_network as network;
-
 // What the worker holds back from new admissions besides the instances it already runs.
-pub struct Admission {
-    pub auxiliary: Option<Reservations>,
-    pub volumes: Option<Reservations>,
-    pub publication_memory_mib: u64,
-    pub peer_network: Option<capsid_p2p::MemoryReservation>,
-    pub uploads: UploadBudget,
-    pub acquisitions: Reservations,
+pub(crate) struct Admission {
+    pub(crate) auxiliary: Option<Reservations>,
+    pub(crate) volumes: Option<Reservations>,
+    pub(crate) publication_memory_mib: u64,
+    pub(crate) peer_network: Option<MemoryReservation>,
+    pub(crate) uploads: UploadBudget,
+    pub(crate) acquisitions: Reservations,
 }
 
 impl Default for Admission {
@@ -39,19 +39,19 @@ impl Default for Admission {
 }
 
 #[derive(Default)]
-pub struct UploadBudget {
+pub(crate) struct UploadBudget {
     pending: Arc<AtomicU64>,
 }
 
 impl UploadBudget {
-    pub fn reservations(&self) -> Reservations {
+    pub(crate) fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: 0,
             disk_bytes: self.pending.load(Ordering::Acquire),
         }
     }
 
-    pub fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
+    pub(crate) fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
         let mut current = self.pending.load(Ordering::Acquire);
         loop {
             let updated = current

@@ -18,12 +18,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, rejection, request, response,
-    server,
-};
 use crate::{
     error::{Error, Result},
+    gateway::server::{
+        Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, rejection, request,
+        response, server,
+    },
     resolver::Resolver,
 };
 

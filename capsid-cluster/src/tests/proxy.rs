@@ -243,7 +243,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let identity = Identity::load(root.path())?;
     assert_eq!(
         Registry::open(service.authority(), identity.clone())?
-            .authenticate(
+            .authorize(
                 &worker_member.certificate_sha256,
                 UnixMillis::now(),
                 Role::Worker

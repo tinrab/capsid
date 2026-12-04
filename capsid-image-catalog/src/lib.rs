@@ -5,11 +5,7 @@ mod testing;
 
 use std::path::Path;
 
-use capsid_database::{
-    Result, StoreError, records,
-    schema::{self, Database},
-    sql::Transactions,
-};
+use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateLayout;
 use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
 use capsid_protocol::ContentDigest;
@@ -18,6 +14,28 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use prunes::PruneJournal;
 pub use pulls::PullJournal;
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS preparations (
+        id TEXT PRIMARY KEY,
+        cache_key TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS preparation_cache ON preparations(cache_key);
+    CREATE TABLE IF NOT EXISTS imports (
+        request TEXT PRIMARY KEY,
+        spec TEXT NOT NULL,
+        preparation TEXT NOT NULL REFERENCES preparations(id)
+    );
+    CREATE TABLE IF NOT EXISTS image_names (
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        preparation TEXT NOT NULL REFERENCES preparations(id),
+        shared INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project, name, runtime)
+    );
+    CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
 
 const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
 
@@ -81,7 +99,7 @@ pub struct ImageCatalog {
 impl ImageCatalog {
     pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
-            connection: schema::open(&root.images_db(), Database::Images)?,
+            connection: schema::open(&root.images_db(), SCHEMA)?,
         })
     }
 
@@ -164,15 +182,9 @@ impl ImageCatalog {
         let row: Option<(bool, String)> = self
             .connection
             .prepare_cached(RESOLVE)?
-            .query_row(
-                params![
-                    project,
-                    ProjectId::DEFAULT,
-                    name,
-                    runtime.map(|runtime| runtime.to_string())
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(params![project, ProjectId::DEFAULT, name, runtime], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?;
         row.map(|(shared, record)| {
             Ok(CatalogName {
@@ -211,13 +223,8 @@ impl ImageTransaction<'_> {
         name: &str,
         runtime: Runtime,
     ) -> Result<Option<(PreparationId, T)>> {
-        let owner: Option<PreparationId> = self
-            .0
-            .prepare_cached(NAME_OWNER)?
-            .query_row(params![project, name, runtime.to_string()], |row| {
-                row.get(0)
-            })
-            .optional()?;
+        let owner: Option<PreparationId> =
+            records::value(&self.0, NAME_OWNER, params![project, name, runtime])?;
         let Some(owner) = owner else {
             return Ok(None);
         };
@@ -295,11 +302,8 @@ fn put_name(
     runtime: Runtime,
     preparation: PreparationId,
 ) -> Result<()> {
-    connection.prepare_cached(PUT_NAME)?.execute(params![
-        project,
-        name,
-        runtime.to_string(),
-        preparation
-    ])?;
+    connection
+        .prepare_cached(PUT_NAME)?
+        .execute(params![project, name, runtime, preparation])?;
     Ok(())
 }

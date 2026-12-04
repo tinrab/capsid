@@ -9,7 +9,7 @@ use capsid_model::{
     pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Inspection, Pool},
 };
 
-use super::{ApiState, control::pools as control};
+use crate::{ApiState, control::pools as control};
 
 pub(crate) async fn create(
     state: ApiState,

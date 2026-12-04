@@ -603,3 +603,6 @@ fn launch_project(
         (None, None) => Ok(ProjectId::DEFAULT),
     }
 }
+
+#[cfg(test)]
+mod tests;

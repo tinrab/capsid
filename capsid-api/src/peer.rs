@@ -7,7 +7,7 @@ use capsid_host::net::hop;
 use capsid_model::{NodeId, api::PEER_DATA_PROTOCOL};
 use capsid_p2p::PeerId;
 
-use super::{ApiState, switching_protocols};
+use crate::{ApiState, switching_protocols};
 
 pub(crate) async fn data(
     state: ApiState,

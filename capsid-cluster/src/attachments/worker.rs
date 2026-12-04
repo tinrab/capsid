@@ -21,7 +21,7 @@ use capsid_host::{
 };
 use capsid_membership::load_membership;
 use capsid_model::{
-    AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
+    AttemptId, DesiredState, Instance, RequestId, TicketId,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
@@ -35,7 +35,6 @@ use capsid_workspace_host::{data, storage};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use crate::{
     attachments::direct_worker,
@@ -88,9 +87,9 @@ impl Attachments {
 struct Tickets {
     root: PathBuf,
     management: ManagementHandle,
-    channels: JoinSet<Uuid>,
+    channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
-    active: BTreeMap<Uuid, bool>,
+    active: BTreeMap<TicketId, bool>,
     poll_error: Option<String>,
 }
 
@@ -397,8 +396,10 @@ impl Running<'_> {
             .published_ports
             .iter()
             .any(|declared| declared.guest_port == port)
-            || !matches!(self.snapshot.observed, ObservedState::Running { application_ready, .. }
-                if application_ready || instance.spec.process.readiness.is_none())
+            || !self
+                .snapshot
+                .observed
+                .serves_traffic(instance.spec.process.readiness.is_some())
             || self.config.instance != instance.id
             || self.config.attempt != attempt
             || self.config.spec != instance.spec
@@ -464,7 +465,7 @@ pub async fn answer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
     let prepared =
         tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
     let failure = prepared.as_ref().err().map(|error| Failure {
-        busy: error.category() == Category::Conflict,
+        category: error.category(),
         message: reason::of(&error),
     });
     write_frame(&mut channel, &Handshake { failure })
@@ -593,6 +594,8 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
 
 #[cfg(test)]
 mod tests {
+    use capsid_model::Category;
+
     use super::*;
 
     #[test]

@@ -26,7 +26,13 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let parent = parent(&mut store, Some(budget()))?;
     let definition = ChildDefinition::create(&parent, child("worker")?)?;
     let worker = store
-        .spawn_child(&parent, RequestId::new(), definition, None)?
+        .spawn_child(
+            &parent,
+            RequestId::new(),
+            definition,
+            None,
+            UnixMillis::now(),
+        )?
         .workload;
     let instance = bind(&mut store, &worker, None)?;
     let command = |name: &str, attempt| GuestCall {

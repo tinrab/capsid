@@ -2,12 +2,14 @@ use std::{fmt, str::FromStr};
 
 use capsid_model::{
     BackupId, CheckpointId, InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId, PoolId,
-    ProjectId, RequestId, TemplateId, TokenId, VolumeId, WorkloadId, WorkspaceId,
+    ProjectId, RequestId, RevisionId, TemplateId, TokenId, VolumeId, WorkloadId, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target<Id> {
     Id(Id),
+    // Not a `capsid_model::Name`: a lookup only compares against names the
+    // store validated when it wrote them, so an invalid one is simply not found.
     Name(String),
 }
 
@@ -92,6 +94,7 @@ target!(
     PoolId,
     ProjectId,
     RequestId,
+    RevisionId,
     TemplateId,
     TokenId,
     VolumeId,

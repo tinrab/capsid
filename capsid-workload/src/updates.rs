@@ -98,6 +98,7 @@ impl Update<'_> {
             self.rollout,
             phase,
             promote,
+            context.wall,
         )?;
         Ok(())
     }

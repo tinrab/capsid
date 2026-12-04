@@ -628,7 +628,6 @@ dependencies = [
  "capsid-runtime",
  "capsid-task",
  "capsid-worker",
- "capsid-workload",
  "clap",
  "futures-util",
  "rustix",
@@ -637,6 +636,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml",
 ]
 
 [[package]]
@@ -689,7 +689,6 @@ dependencies = [
  "capsid-network",
  "capsid-p2p",
  "capsid-placement",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
  "capsid-relocation",
@@ -740,6 +739,7 @@ dependencies = [
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
+ "capsid-database",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -754,7 +754,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -784,7 +783,6 @@ dependencies = [
  "serde",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -940,13 +938,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "uuid",
 ]
 
 [[package]]
 name = "capsid-cluster-registry"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aws-lc-rs",
  "capsid-authority",
  "capsid-cluster-protocol",
  "capsid-error",
@@ -960,7 +958,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -1482,7 +1479,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
- "uuid",
 ]
 
 [[package]]
@@ -1595,6 +1591,7 @@ dependencies = [
  "capsid-protocol",
  "capsid-store",
  "capsid-template",
+ "capsid-transfer",
  "capsid-volume",
  "capsid-worker-journal",
 ]
@@ -1637,7 +1634,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]
@@ -1818,10 +1814,8 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-template",
- "serde",
  "serde_json",
  "tempfile",
- "toml",
  "uuid",
 ]
 

@@ -1,3 +1,4 @@
+use capsid_database::StoreError;
 use capsid_host::StateLayout;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
@@ -6,8 +7,8 @@ use capsid_model::{
 };
 
 use crate::{
-    controller::tests::*,
-    testing::{Result, valid_name},
+    controller::*,
+    testing::{self, Result, valid_name},
 };
 
 fn input(name: &str) -> RunSpec {

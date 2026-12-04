@@ -255,8 +255,8 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
                 },
             };
             match &reply.operation.state {
-                OperationState::Failed { reason, code } => Err(Error::new(
-                    code.unwrap_or(Category::Internal),
+                OperationState::Failed { reason, category } => Err(Error::new(
+                    category.unwrap_or(Category::Internal),
                     reason.clone(),
                 )),
                 OperationState::Complete if !restoring(&reply) => Ok(Some(reply)),

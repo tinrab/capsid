@@ -132,9 +132,8 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 The root [Cargo.toml](../Cargo.toml) defines the workspace baseline:
 
 - `unsafe_code = "deny"`.
-- `unreachable_pub = "warn"`.
-- `clippy::unwrap_used = "warn"`.
-- `clippy::expect_used = "warn"`.
+- `unreachable_pub`, `unused_extern_crates`, `unused_import_braces`, and `unused_qualifications` at `warn`.
+- `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::clone_on_ref_ptr` at `warn`.
 
 Workspace members inherit these through `[lints] workspace = true`. `just lint` denies warnings across every workspace target and feature, including tests. Fix diagnostics before considering an exception.
 

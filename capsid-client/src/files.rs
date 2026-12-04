@@ -49,11 +49,7 @@ impl Client {
     pub async fn push_bundle(&self, source: &Path) -> Result<Bundle> {
         let source = fs::canonicalize(source)?.join(".");
         let stream = tokio::task::spawn_blocking(move || -> Result<_> {
-            let snapshot = Snapshot::capture(
-                &Root::open(Path::new("/"))?,
-                source.as_os_str().as_bytes(),
-                &env::temp_dir(),
-            )?;
+            let snapshot = capture(&source)?;
             let mut stream = Vec::new();
             snapshot.send(&mut stream)?;
             Ok((snapshot.tree().identity()?, stream))
@@ -79,14 +75,7 @@ impl Client {
         destination: Vec<u8>,
     ) -> Result<Receipt> {
         let source = local_path(source)?;
-        let snapshot = tokio::task::spawn_blocking(move || {
-            Snapshot::capture(
-                &Root::open(Path::new("/"))?,
-                source.as_os_str().as_bytes(),
-                &env::temp_dir(),
-            )
-        })
-        .await??;
+        let snapshot = tokio::task::spawn_blocking(move || capture(&source)).await??;
         let identity = snapshot.tree().identity()?;
         let expected_entries = snapshot.tree().entries.len();
         let expected_bytes = snapshot.size_bytes();
@@ -227,6 +216,15 @@ impl Client {
         )
         .await?
     }
+}
+
+// Spools a local path's snapshot through the temporary directory.
+fn capture(source: &Path) -> Result<Snapshot> {
+    Ok(Snapshot::capture(
+        &Root::open(Path::new("/"))?,
+        source.as_os_str().as_bytes(),
+        &env::temp_dir(),
+    )?)
 }
 
 fn expect_eof(wire: &mut impl io::Read) -> Result<()> {

@@ -30,7 +30,7 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use tokio::task::JoinSet;
 
-use super::{
+use crate::{
     dispatch::{
         Artifact, Asset, BundleChunk, CheckpointChunk, Image, Polled, Subject, TemplateChunk,
         Upload, VolumeChunk, WorkerPoll,

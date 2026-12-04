@@ -12,7 +12,7 @@ use capsid_model::{
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::ContentDigest;
 use capsid_store::testing::{Result, valid_name};
-use capsid_worker::admission;
+use capsid_worker::reserved_memory_mib;
 
 use super::*;
 
@@ -57,10 +57,10 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     transaction.insert_preparation(id, &cache_key, &preparation)?;
     transaction.put_name(ProjectId::DEFAULT, "cached", Runtime::Firecracker, id)?;
     transaction.commit()?;
-    core.worker.admission_mut().auxiliary = Some(Reservations {
+    core.worker.reserve_auxiliary(Some(Reservations {
         memory_mib: capsid_host::host_memory()?.total_mib,
         disk_bytes: 0,
-    });
+    }));
     let request = RequestId::new();
     let run: RunSpec = serde_json::from_value(serde_json::json!({
         "name":"waiting","image":"cached","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -97,7 +97,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         start(&mut core.context()?, request, run, target)?,
         RunResponse::Pending(_)
     ));
-    core.worker.admission_mut().auxiliary = Some(Reservations::default());
+    core.worker.reserve_auxiliary(Some(Reservations::default()));
     poll(&mut core.context()?)?;
     if target.is_some() {
         assert!(
@@ -134,7 +134,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         core.worker
             .reservations(&core.store.list_instances()?, None)?
             .memory_mib,
-        admission::reserved_memory_mib(&created.instance.spec)?
+        reserved_memory_mib(&created.instance.spec)?
     );
     assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     Ok(())
@@ -221,10 +221,10 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         },
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
-    core.worker.admission_mut().auxiliary = Some(Reservations {
+    core.worker.reserve_auxiliary(Some(Reservations {
         memory_mib: capsid_host::host_memory()?.total_mib,
         disk_bytes: 0,
-    });
+    }));
     poll(&mut core.context()?)?;
     capsid_controller::testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;

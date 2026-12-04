@@ -15,7 +15,7 @@ use std::{
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
     DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity, Route,
-    relay::{MAX_RELAY_WORKERS, RelayPoll, Snapshot},
+    relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -441,7 +441,7 @@ impl<'a> Relay<'a> {
             destination: self.status.destination,
             workers: self.acknowledged.clone(),
         });
-        let response = capsid_cluster_protocol::request::<Snapshot>(
+        let response = capsid_cluster_protocol::request::<RelayAssignment>(
             self.root,
             &member.cluster,
             Some(member.credentials()),
@@ -464,7 +464,7 @@ impl<'a> Relay<'a> {
         self.save()
     }
 
-    fn apply(&mut self, snapshot: Snapshot) -> Result<()> {
+    fn apply(&mut self, snapshot: RelayAssignment) -> Result<()> {
         if snapshot.version != versions::CLUSTER_PROTOCOL
             || snapshot.node != self.status.node
             || snapshot.epoch.get() < self.epoch

@@ -4,7 +4,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use capsid_protocol::duration_ms;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{Error, Result};
 
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -19,7 +23,7 @@ impl UnixMillis {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        Self(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        Self(duration_ms(elapsed))
     }
 
     pub const fn from_ms(ms: u64) -> Self {
@@ -59,8 +63,7 @@ impl Add<Duration> for UnixMillis {
     type Output = Self;
 
     fn add(self, duration: Duration) -> Self {
-        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        Self(self.0.saturating_add(ms))
+        Self(self.0.saturating_add(duration_ms(duration)))
     }
 }
 
@@ -68,8 +71,7 @@ impl Sub<Duration> for UnixMillis {
     type Output = Self;
 
     fn sub(self, duration: Duration) -> Self {
-        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        Self(self.0.saturating_sub(ms))
+        Self(self.0.saturating_sub(duration_ms(duration)))
     }
 }
 
@@ -109,6 +111,13 @@ impl BootId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    // A kernel boot ID is the UUID in /proc/sys/kernel/random/boot_id.
+    pub fn validate(&self) -> Result<()> {
+        Uuid::parse_str(&self.0)
+            .map(|_| ())
+            .map_err(|_| Error::invalid("invalid kernel boot identity"))
     }
 }
 
@@ -159,19 +168,19 @@ impl BootTime {
         }
     }
 
-    pub fn reached_by(&self, now: &Self) -> bool {
-        self.boot_id == now.boot_id && self.ms <= now.ms
+    pub fn reached_by(&self, boot: &Self) -> bool {
+        self.boot_id == boot.boot_id && self.ms <= boot.ms
     }
 
     // A deadline from another boot has also passed: the clock it counted on is gone.
-    pub fn expired_by(&self, now: &Self) -> bool {
-        self.boot_id != now.boot_id || self.ms <= now.ms
+    pub fn expired_by(&self, boot: &Self) -> bool {
+        self.boot_id != boot.boot_id || self.ms <= boot.ms
     }
 
     // The time left until this deadline, which is none once `expired_by` holds.
-    pub fn remaining_ms(&self, now: &Self) -> u64 {
-        if self.boot_id == now.boot_id {
-            self.ms.saturating_sub(now.ms)
+    pub fn remaining_ms(&self, boot: &Self) -> u64 {
+        if self.boot_id == boot.boot_id {
+            self.ms.saturating_sub(boot.ms)
         } else {
             0
         }
@@ -204,13 +213,13 @@ mod tests {
 
     #[test]
     fn test_boot_relative_deadlines_never_compare_different_host_boots() {
-        let now = BootTime {
+        let boot = BootTime {
             boot_id: "one".into(),
             ms: 1000,
         };
-        let due = now.after(1000);
-        assert!(!due.reached_by(&now));
-        assert!(due.reached_by(&now.after(1000)));
+        let due = boot.after(1000);
+        assert!(!due.reached_by(&boot));
+        assert!(due.reached_by(&boot.after(1000)));
         assert!(!due.reached_by(&BootTime {
             boot_id: "two".into(),
             ms: 9999

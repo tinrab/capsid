@@ -17,18 +17,6 @@ pub enum ControllerRole {
     Shutdown,
 }
 
-impl ControllerRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Leader => "leader",
-            Self::Candidate => "candidate",
-            Self::Follower => "follower",
-            Self::Learner => "learner",
-            Self::Shutdown => "shutdown",
-        }
-    }
-}
-
 impl From<ServerState> for ControllerRole {
     fn from(state: ServerState) -> Self {
         match state {
@@ -43,7 +31,13 @@ impl From<ServerState> for ControllerRole {
 
 impl fmt::Display for ControllerRole {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+        formatter.write_str(match self {
+            Self::Leader => "leader",
+            Self::Candidate => "candidate",
+            Self::Follower => "follower",
+            Self::Learner => "learner",
+            Self::Shutdown => "shutdown",
+        })
     }
 }
 

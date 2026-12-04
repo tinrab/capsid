@@ -1,8 +1,12 @@
 use std::path::Path;
 
-use capsid_cluster_protocol::sessions::Node;
+use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_error::{Error, Result};
-use capsid_model::{NodeId, cluster::Labels};
+use capsid_model::{
+    NodeId,
+    checkpoint::Manifest,
+    cluster::{Labels, Role},
+};
 use capsid_placement::{
     self as placement, Candidate,
     node::{Capability, Report},
@@ -11,24 +15,47 @@ use capsid_store::ControllerStore;
 
 use crate::{Registry, accepted_epoch};
 
-// The capability gate for work aimed at one worker; it may be offline.
+// The one gate for work that targets a worker: the node is an enrolled,
+// unrevoked worker whose last report advertises every required capability.
+// It may be offline.
 pub fn require_worker(
     store: &ControllerStore,
     root: &Path,
     node: NodeId,
     required: &[Capability],
 ) -> Result<Report> {
-    Registry::load(store, root)?.require_worker(node, required)
+    let node = Registry::load(store, root)?
+        .node(node, capsid_host::boot_time()?.ms)?
+        .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
+        .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
+    let report = node
+        .report
+        .ok_or_else(|| Error::denied("target worker has not reported its capabilities"))?;
+    if let Some(missing) = required.iter().find(|capability| !report.has(**capability)) {
+        return Err(Error::unsupported(format!(
+            "target worker does not advertise the {missing:?} capability"
+        )));
+    }
+    Ok(report)
 }
 
-// The capability gate for work that needs the worker online now.
+// Like `require_worker`, for work that needs the worker online now.
 pub fn require_online_worker(
     store: &ControllerStore,
     root: &Path,
     node: NodeId,
     required: &[Capability],
 ) -> Result<Report> {
-    Registry::load(store, root)?.require_online_worker(node, required)
+    let node = Registry::load(store, root)?
+        .node(node, capsid_host::boot_time()?.ms)?
+        .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
+    if !node.serves(required) {
+        return Err(Error::busy(
+            "worker is offline or does not advertise the capabilities this operation needs",
+        ));
+    }
+    node.report
+        .ok_or_else(|| Error::busy("worker has not reported its capabilities"))
 }
 
 pub fn worker_inventory(store: &ControllerStore, root: &Path) -> Result<Option<(u64, Vec<Node>)>> {
@@ -69,7 +96,7 @@ pub fn restore_candidates(
     store: &ControllerStore,
     root: &Path,
     labels: &Labels,
-    manifest: &capsid_model::checkpoint::Manifest,
+    manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
     Ok(placement_candidates(store, root, labels)?
         .into_iter()

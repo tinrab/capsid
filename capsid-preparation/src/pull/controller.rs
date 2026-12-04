@@ -5,12 +5,18 @@ use std::{
     thread,
 };
 
-use capsid_artifact::{ArtifactCache, ObjectSpec, Writer};
+use capsid_artifact::{ArtifactCache, Writer};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::HostKey;
 use capsid_image_catalog::PullJournal;
-use capsid_model::{Instance, PendingReason, PreparationId, ProjectId, RequestId};
+use capsid_model::{
+    Instance, PendingReason, PreparationId, ProjectId, RequestId,
+    image::{
+        Availability, ImportRequest, ObjectSpec, State as PreparationState,
+        pull::{Pinned, PullOperation, PullRequest, State},
+    },
+};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_registry::{Credentials, RegistryClient, RegistryOptions};
@@ -18,10 +24,10 @@ use capsid_store::ControllerStore;
 use tokio::sync::oneshot;
 
 use crate::{
-    Availability, Controller, ImportRequest, State as PreparationState,
+    Controller,
     pull::{
-        ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, Pinned,
-        PullOperation, PullRequest, State, acquire::acquire, find, registry_login,
+        ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED,
+        acquire::acquire, find, registry_login,
     },
 };
 

@@ -13,61 +13,24 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{FileLock, IgnoreNotFound, StateLayout};
 use capsid_image_catalog::PruneJournal;
-use capsid_model::{AttemptId, PreparationId, RequestId, template};
-use capsid_protocol::{ContentDigest, named_enum, read_bounded, reason};
+use capsid_model::{
+    AttemptId, PreparationId, RequestId,
+    image::{
+        PreparedRecord,
+        prune::{PruneOperation, PruneRequest, Stage, State},
+    },
+    template,
+};
+use capsid_protocol::{ContentDigest, read_bounded, reason};
 use capsid_runtime::docker;
 use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Controller, PreparedRecord, acquisition,
+    Controller, acquisition,
     builds::snapshot_images,
     cache::{OWNER_LOCK, READY_RECORD},
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PruneRequest {
-    pub request_id: RequestId,
-
-    #[serde(default)]
-    pub all: bool,
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Stage {
-        Planning = "planning",
-        Deleting = "deleting",
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum State {
-    Running {
-        stage: Stage,
-    },
-
-    Complete {
-        images: usize,
-
-        artifacts: usize,
-
-        reclaimed_bytes: u64,
-    },
-
-    Failed {
-        reason: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PruneOperation {
-    pub request: PruneRequest,
-
-    pub state: State,
-}
 
 #[derive(Serialize, Deserialize)]
 struct Plan {

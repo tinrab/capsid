@@ -60,6 +60,23 @@ impl FromStr for Runtime {
     }
 }
 
+#[cfg(feature = "sql")]
+impl rusqlite::ToSql for Runtime {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::types::FromSql for Runtime {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
+    }
+}
+
 named_enum! {
     #[derive(
         Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -102,15 +119,15 @@ pub const ARCHITECTURE: &str = "x86_64";
 
 pub const OPERATING_SYSTEM: &str = "linux";
 
-pub const MAX_VCPUS: u8 = 32;
+const MAX_VCPUS: u8 = 32;
 
-pub const MIN_MEMORY_MIB: u32 = 128;
+const MIN_MEMORY_MIB: u32 = 128;
 
-pub const MAX_MEMORY_MIB: u32 = 32 * 1024;
+const MAX_MEMORY_MIB: u32 = 32 * 1024;
 
-pub const MIN_WRITABLE_MIB: u32 = 32;
+const MIN_WRITABLE_MIB: u32 = 32;
 
-pub const MAX_WRITABLE_MIB: u32 = 256 * 1024;
+const MAX_WRITABLE_MIB: u32 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -142,9 +159,9 @@ impl Resources {
             || !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib)
             || !(MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB).contains(&self.writable_mib)
         {
-            return Err(Error::invalid(
-                "invalid resources: vcpus 1..32, memory 128..32768 MiB, writable disk 32..262144 MiB",
-            ));
+            return Err(Error::invalid(format!(
+                "invalid resources: vcpus 1..{MAX_VCPUS}, memory {MIN_MEMORY_MIB}..{MAX_MEMORY_MIB} MiB, writable disk {MIN_WRITABLE_MIB}..{MAX_WRITABLE_MIB} MiB"
+            )));
         }
         Ok(())
     }

@@ -3,10 +3,10 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
     BindRequest, Enrollment, Route,
-    relay::{RelayPoll, Snapshot},
+    relay::{RelayAssignment, RelayPoll},
     sessions::Heartbeat,
 };
-use capsid_cluster_registry::{Registry, relay::*};
+use capsid_cluster_registry::{Moment, Registry, relay::*};
 use capsid_error::Error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
@@ -88,15 +88,9 @@ impl Fixture {
         })
     }
 
-    fn send(&self, poll: &RelayPoll) -> Result<Snapshot> {
+    fn send(&self, poll: &RelayPoll) -> Result<RelayAssignment> {
         let mut registry = self.cluster.registry()?;
-        Ok(poll_relay(
-            &mut registry,
-            &self.proxy_peer,
-            self.epoch,
-            poll.clone(),
-            UnixMillis::now(),
-        )?)
+        Ok(registry.poll_relay(&self.proxy_peer, self.epoch, poll.clone(), Moment::now()?)?)
     }
 }
 
@@ -117,7 +111,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     };
     assert!(fixture.send(&poll).is_err());
     let mut registry = fixture.cluster.registry()?;
-    let member = registry.authenticate(&fixture.proxy_peer, UnixMillis::now(), Role::Proxy)?;
+    let member = registry.authorize(&fixture.proxy_peer, UnixMillis::now(), Role::Proxy)?;
     let proof = BindRequest::sign(&peer, &member, RequestId::new())?;
     registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, UnixMillis::now())?;
     fixture.send(&poll)?;
@@ -146,7 +140,9 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     );
     f.send(&poll)?;
     let mut registry = f.cluster.registry()?;
-    let plan = select(&registry, f.worker)?.ok_or("no plan")?;
+    let plan = registry
+        .select_relay(f.worker, Moment::now()?)?
+        .ok_or("no plan")?;
     assert_eq!(plan.proxy, f.proxy);
     assert_eq!(plan.agent, poll.agent);
     let destination = poll.destination;
@@ -162,30 +158,32 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     poll.agent = tag(2)?;
     f.send(&poll)?;
     assert!(f.send(&old).is_err());
-    assert!(check(&registry.connection, &plan).is_err());
-    let plan = select(&registry, f.worker)?.ok_or("no plan")?;
+    assert!(check(&registry.connection, &plan, Moment::now()?).is_err());
+    let plan = registry
+        .select_relay(f.worker, Moment::now()?)?
+        .ok_or("no plan")?;
     f.epoch = registry.next_controller_epoch()?;
-    assert!(select(&registry, f.worker).is_err());
-    assert!(check(&registry.connection, &plan).is_err());
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
+    assert!(check(&registry.connection, &plan, Moment::now()?).is_err());
     assert!(
-        poll_relay(
-            &mut registry,
-            &f.proxy_peer,
-            plan.epoch,
-            poll.clone(),
-            UnixMillis::now()
-        )
-        .is_err()
+        registry
+            .poll_relay(&f.proxy_peer, plan.epoch, poll.clone(), Moment::now()?)
+            .is_err()
     );
     // A retained exact request may reconnect to the newer controller, but its
     // cached worker report must reconnect before another ticket is issued.
     f.send(&poll)?;
-    assert!(select(&registry, f.worker).is_err());
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     assert!(
         registry
-            .with_attachment_execution(&f.worker_peer, f.session, plan.epoch, Some(&plan), |_| Ok(
-                ()
-            ))
+            .with_attachment_execution(
+                &f.worker_peer,
+                f.session,
+                plan.epoch,
+                Some(&plan),
+                Moment::now()?,
+                |_| Ok(())
+            )
             .is_err()
     );
     Ok(())
@@ -196,10 +194,10 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
 -> Result {
     let mut f = Fixture::create()?;
     let mut registry = f.cluster.registry()?;
-    assert!(select(&registry, f.worker)?.is_none());
+    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_none());
     let mut poll = f.poll()?;
     f.send(&poll)?;
-    assert!(select(&registry, f.worker)?.is_some());
+    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.report
         .report
@@ -212,13 +210,13 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         UnixMillis::now(),
         capsid_host::boot_time()?.ms,
     )?;
-    assert!(select(&registry, f.worker).is_err());
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     assert!(f.send(&poll)?.workers.is_empty());
     registry.revoke(f.proxy)?;
     assert!(f.send(&poll).is_err());
-    assert!(select(&registry, f.worker).is_err());
-    assert!(!inspect(&registry)?[0].online);
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
+    assert!(!registry.relays(Moment::now()?)?[0].online);
     Ok(())
 }
 
@@ -229,37 +227,48 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
     let poll = f.poll()?;
     f.send(&poll)?;
     let mut registry = f.cluster.registry()?;
-    let plan = select(&registry, f.worker)?.ok_or("no plan")?;
+    let plan = registry
+        .select_relay(f.worker, Moment::now()?)?
+        .ok_or("no plan")?;
     assert!(
         registry
-            .with_attachment_execution(&f.worker_peer, f.session, f.epoch, Some(&plan), |_| Ok(()))
+            .with_attachment_execution(
+                &f.worker_peer,
+                f.session,
+                f.epoch,
+                Some(&plan),
+                Moment::now()?,
+                |_| Ok(())
+            )
             .is_ok()
     );
     assert!(
-        poll_relay(
-            &mut registry,
-            &f.worker_peer,
-            f.epoch,
-            poll.clone(),
-            UnixMillis::now()
-        )
-        .is_err()
+        registry
+            .poll_relay(&f.worker_peer, f.epoch, poll.clone(), Moment::now()?)
+            .is_err()
     );
     registry.connection.execute_unreplicated(
         "UPDATE proxy_relays SET record=json_set(record,'$.seen_ms',0)",
         [],
     )?;
-    assert!(select(&registry, f.worker).is_err());
-    assert!(check(&registry.connection, &plan).is_err());
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
+    assert!(check(&registry.connection, &plan, Moment::now()?).is_err());
     f.send(&poll)?;
     registry.revoke(f.proxy)?;
     let mut called = false;
     assert!(
         registry
-            .with_attachment_execution(&f.worker_peer, f.session, f.epoch, Some(&plan), |_| {
-                called = true;
-                Ok(())
-            })
+            .with_attachment_execution(
+                &f.worker_peer,
+                f.session,
+                f.epoch,
+                Some(&plan),
+                Moment::now()?,
+                |_| {
+                    called = true;
+                    Ok(())
+                }
+            )
             .is_err()
     );
     assert!(!called);
@@ -275,19 +284,19 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
     poll.last_controller_epoch = 0;
     poll.workers.clear();
     f.send(&poll)?;
-    assert!(!inspect(&registry)?[0].online);
-    assert!(select(&registry, f.worker).is_err());
+    assert!(!registry.relays(Moment::now()?)?[0].online);
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.last_controller_epoch = f.epoch.get();
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.send(&poll)?;
-    assert!(inspect(&registry)?[0].online);
-    assert_eq!(inspect(&registry)?[0].acknowledged_workers, 0);
-    assert!(select(&registry, f.worker).is_err());
+    assert!(registry.relays(Moment::now()?)?[0].online);
+    assert_eq!(registry.relays(Moment::now()?)?[0].acknowledged_workers, 0);
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.workers
         .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     f.send(&poll)?;
-    assert!(select(&registry, f.worker)?.is_some());
+    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
     let changed = "127.0.0.1:45558".parse()?;
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.report.report.ingress = Some(Ingress::Direct {
@@ -301,12 +310,12 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         UnixMillis::now(),
         capsid_host::boot_time()?.ms,
     )?;
-    assert!(select(&registry, f.worker).is_err());
+    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.workers
         .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
     poll.sequence = NonZeroU64::new(4).ok_or("sequence")?;
     f.send(&poll)?;
-    assert!(select(&registry, f.worker)?.is_some());
+    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
     Ok(())
 }
 
@@ -347,7 +356,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         },
         workers: BTreeMap::new(),
     };
-    let snapshot: Snapshot = capsid_cluster_protocol::request(
+    let snapshot: RelayAssignment = capsid_cluster_protocol::request(
         root.path(),
         &info,
         Some(Credentials {

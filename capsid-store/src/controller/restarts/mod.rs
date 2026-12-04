@@ -65,7 +65,7 @@ impl ControllerStore {
         &mut self,
         id: InstanceId,
         plan: &Plan,
-        now: &BootTime,
+        boot: &BootTime,
         candidates: &[Candidate],
     ) -> Result<bool> {
         let tx = self.connection.write()?;
@@ -79,7 +79,7 @@ impl ControllerStore {
         if instance.attempt != plan.attempt
             || instance.desired == DesiredState::Absent
             || !matches!(&instance.restart.phase, Phase::Backoff { plan: current, .. } if current.as_ref() == plan)
-            || !plan.not_before.reached_by(now)
+            || !plan.not_before.reached_by(boot)
         {
             return Ok(false);
         }

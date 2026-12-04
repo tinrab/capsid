@@ -6,6 +6,7 @@ use capsid_model::{
         group::{Group, Inspection, Member, Progress, State},
     },
     restart::Origin,
+    time::UnixMillis,
     workload::{Lifecycle, Replica, State as ReplicaState},
 };
 use rusqlite::Connection;
@@ -157,6 +158,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
+        wall: UnixMillis,
     ) -> Result<Group> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -229,7 +231,7 @@ impl ControllerStore {
                     };
                 }
 
-                workloads::update_workload(&tx, &workload)?;
+                workloads::update_workload(&tx, &workload, wall)?;
                 run.state = JobState::Finished {
                     result: Outcome::Cancelled { attempt: None },
                 };

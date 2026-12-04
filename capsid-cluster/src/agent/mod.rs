@@ -36,14 +36,11 @@ use capsid_workspace_host as workspace;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::{
     attachments::worker::Attachments,
     delivery::{Assignment, Delivery},
-    private_services, secret_environment, workspaces,
-};
-use crate::{
     enrolled::{Authority, Enrolled},
-    ingress_server,
+    ingress_server, private_services, secret_environment, workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -532,14 +529,18 @@ impl Services {
         let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
         drop(kvm.create_vm().map_err(kvm_unavailable)?);
         let worker = Worker::open(WorkerConfig {
-            network: network_options,
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
             private_gateway: connectivity.ingress().then(|| PrivateGateway {
                 kind: GatewayKind::WorkerRelay,
                 socket: root.private_socket(),
             }),
-            ..WorkerConfig::new(root.to_owned(), mode, drivers)
+            ..WorkerConfig::new(Host {
+                root: root.to_owned(),
+                mode,
+                drivers,
+                network: network_options,
+            })
         })?;
 
         let worker = Enrolled::start(

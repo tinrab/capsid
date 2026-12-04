@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Registry, accepted_epoch, authorize, authorize_peer, controller_epoch, controllers,
+    Moment, Registry, accepted_epoch, authorize, authorize_peer, controller_epoch, controllers,
     poll::{self, generation_fits},
     relay,
 };
@@ -145,9 +145,10 @@ impl Registry {
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
+        now: Moment,
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
-        self.with_attachment_execution(peer, session, epoch, None, action)
+        self.with_attachment_execution(peer, session, epoch, None, now, action)
     }
 
     pub fn with_attachment_execution<T>(
@@ -156,14 +157,15 @@ impl Registry {
         session: WorkerSession,
         epoch: NonZeroU64,
         proxy: Option<&Plan>,
+        now: Moment,
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         let tx = self.connection.write()?;
         let (_, stored) =
-            Self::authorize_session(&self.identity, &tx, peer, session, epoch, UnixMillis::now())
+            Self::authorize_session(&self.identity, &tx, peer, session, epoch, now.wall)
                 .map_err(execution_pending)?;
         if let Some(proxy) = proxy {
-            relay::check(&tx, proxy)?;
+            relay::check(&tx, proxy, now)?;
         }
 
         let Phase::Connected { last: Some(last) } = &stored.phase else {
@@ -171,8 +173,8 @@ impl Registry {
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         };
-        let fresh = capsid_host::boot_time()?
-            .ms
+        let fresh = now
+            .boot_ms
             .checked_sub(last.seen_ms)
             .is_some_and(|age| age < LIVE_MS);
         if !fresh {
@@ -215,8 +217,7 @@ impl Registry {
             ));
         }
 
-        uuid::Uuid::parse_str(request.boot_id.as_str())
-            .map_err(|_| Error::invalid("invalid worker kernel boot identity"))?;
+        request.boot_id.validate()?;
         if request.last_controller_epoch > epoch.get() {
             return Err(Error::conflict(
                 "controller incarnation is older than the worker's retained history",
@@ -409,38 +410,6 @@ impl Registry {
             .nodes_at(epoch, current_ms)?
             .into_iter()
             .find(|node| node.id == id))
-    }
-
-    // The one gate for work that targets a worker: the node is an enrolled,
-    // unrevoked worker whose last report advertises every required capability.
-    pub fn require_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
-        let node = self
-            .node(id, capsid_host::boot_time()?.ms)?
-            .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
-            .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
-        let report = node
-            .report
-            .ok_or_else(|| Error::denied("target worker has not reported its capabilities"))?;
-        if let Some(missing) = required.iter().find(|capability| !report.has(**capability)) {
-            return Err(Error::unsupported(format!(
-                "target worker does not advertise the {missing:?} capability"
-            )));
-        }
-        Ok(report)
-    }
-
-    // Like `require_worker`, for work that needs the worker online now.
-    pub fn require_online_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
-        let node = self
-            .node(id, capsid_host::boot_time()?.ms)?
-            .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
-        if !node.serves(required) {
-            return Err(Error::busy(
-                "worker is offline or does not advertise the capabilities this operation needs",
-            ));
-        }
-        node.report
-            .ok_or_else(|| Error::busy("worker has not reported its capabilities"))
     }
 
     fn nodes_at(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {

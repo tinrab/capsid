@@ -2,9 +2,11 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
     checkpoint::{Checkpoint, Export, RestoreSource, State},
-    execution::{self, Completion, Delivery, Observation, Receipt},
+    execution::{
+        self, COLLECTION_BATCH, Completion, Delivery, HISTORY_CAPACITY, Observation, Receipt,
+    },
     logs::RetainedLog,
     template::Template,
     versions,
@@ -14,8 +16,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
 use crate::{
-    COLLECTION_BATCH, HISTORY_CAPACITY, WorkerJournal, agent, forget_removed, get_attempt,
-    management, next, retire_attempt, volumes,
+    WorkerJournal, agent, forget_removed, get_attempt, management, next, retire_attempt, volumes,
 };
 
 const PROJECTION_TABLES: &str = "
@@ -300,8 +301,7 @@ impl WorkerJournal {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut value = find_intent(&tx, id)?;
-        if value.instance.observed == state
-            || !capsid_model::accepts_observation(&value.instance, attempt, &state)
+        if value.instance.observed == state || !value.instance.accepts_observation(attempt, &state)
         {
             return Ok(());
         }

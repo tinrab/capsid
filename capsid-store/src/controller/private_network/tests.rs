@@ -1,6 +1,10 @@
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
+use capsid_model::{
+    InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
+    time::UnixMillis,
+    workload::{AcquisitionState, Spec, State, UpdatePhase},
+};
 
 use crate::{
     NewInstance,
@@ -10,7 +14,6 @@ use crate::{
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
-    use capsid_model::workload::{AcquisitionState, Spec, State, UpdatePhase};
     let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let definition: Spec = serde_json::from_value(serde_json::json!({
@@ -53,7 +56,11 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         )?;
         Ok(store.find_instance(instance.id)?)
     };
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition.clone())?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition.clone())?,
+        UnixMillis::now(),
+    )?;
     let replica = &workload.replicas[0];
     let old = bind(&mut store, workload.revision, replica.run_request)?;
     store.observe_replica(
@@ -61,6 +68,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         replica.id,
         &State::Pending,
         State::Bound { instance: old.id },
+        UnixMillis::now(),
     )?;
     let port: std::num::NonZeroU16 = 5432.try_into()?;
     let request = |instance: &Instance| ConnectRequest {
@@ -75,7 +83,8 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
     );
     let mut next = definition;
     next.template.launch.argv = vec!["replacement".into()];
-    let updated = store.deploy_workload(RequestId::new(), Valid::create(next)?)?;
+    let updated =
+        store.deploy_workload(RequestId::new(), Valid::create(next)?, UnixMillis::now())?;
     let rollout = updated.replicas[0]
         .rollout
         .as_ref()
@@ -98,6 +107,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         rollout,
         UpdatePhase::Switching,
         Some(candidate.id),
+        UnixMillis::now(),
     )?;
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
     assert!(store.private_destination(&request(&old), None).is_err());
@@ -108,7 +118,12 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
             .id,
         candidate.id
     );
-    store.remove_workload("database", RequestId::new())?;
+    store.remove_workload(
+        "database",
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     assert!(
         store
             .private_destination(&request(&candidate), None)
@@ -352,13 +367,17 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
 fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
     let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
-    let mut workload: capsid_model::workload::Spec = serde_json::from_value(serde_json::json!({
+    let mut workload: Spec = serde_json::from_value(serde_json::json!({
         "name":"api", "kind":"service", "image":"hello", "egress":"none",
         "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
     }))?;
     assert!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(workload.clone())?)
+            .deploy_workload(
+                RequestId::new(),
+                Valid::create(workload.clone())?,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(store.list_workloads()?.is_empty());
@@ -369,7 +388,11 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
         .as_mut()
         .ok_or("missing attachment")?
         .network = network.id;
-    let selected = store.deploy_workload(RequestId::new(), Valid::create(workload)?)?;
+    let selected = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(workload)?,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
             .find_workload_revision(selected.revision)?

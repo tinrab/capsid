@@ -2,8 +2,8 @@ pub use capsid_protocol::workspace::{Access, Quota};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, InstanceId, Name, ObservedState, RequestId, StartupStage, VolumeId,
-    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AttemptId, Instance, InstanceId, Name, ObservedState, ProjectId, RequestId, StartupStage,
+    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 
 pub fn client_ready(instance: &Instance) -> bool {
@@ -86,7 +86,7 @@ pub enum State {
 pub struct Workspace {
     pub id: WorkspaceId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub creation_request: RequestId,
 

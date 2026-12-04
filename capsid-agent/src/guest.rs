@@ -13,14 +13,13 @@ use std::{
     thread,
 };
 
+use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     boot::{CONTAINER_PROXY, Platform},
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
 };
 use nix::mount::{MsFlags, mount};
-
-use capsid_guest::{Error, Result, transport::Transport};
 
 use crate::platform;
 

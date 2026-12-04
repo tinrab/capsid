@@ -136,21 +136,14 @@ impl Channel {
         // Firecracker parses this nonblocking socket without retaining a partial
         // command. Formatting directly into the stream can emit separate writes.
         stream.write_all(format!("CONNECT {port}\n").as_bytes())?;
-        let mut acknowledgement = Vec::new();
+        let mut acknowledgement = Acknowledgement::default();
+        let mut byte = [0];
         loop {
-            let mut byte = [0];
             stream.read_exact(&mut byte)?;
-            acknowledgement.push(byte[0]);
-            if byte[0] == b'\n' {
-                break;
-            }
-            if acknowledgement.len() > MAX_ACKNOWLEDGEMENT {
-                return Err(oversized_acknowledgement());
+            if acknowledgement.push(byte[0])? {
+                return Ok(stream);
             }
         }
-
-        accepted(&acknowledgement)?;
-        Ok(stream)
     }
 
     pub(crate) async fn connect_async(&self, port: u32) -> io::Result<tokio::net::UnixStream> {
@@ -164,20 +157,12 @@ impl Channel {
         stream
             .write_all(format!("CONNECT {port}\n").as_bytes())
             .await?;
-        let mut acknowledgement = Vec::new();
+        let mut acknowledgement = Acknowledgement::default();
         loop {
-            let byte = stream.read_u8().await?;
-            acknowledgement.push(byte);
-            if byte == b'\n' {
-                break;
-            }
-            if acknowledgement.len() > MAX_ACKNOWLEDGEMENT {
-                return Err(oversized_acknowledgement());
+            if acknowledgement.push(stream.read_u8().await?)? {
+                return Ok(stream);
             }
         }
-
-        accepted(&acknowledgement)?;
-        Ok(stream)
     }
 
     // Opens the guest's forwarding port for `port` and completes the handshake;
@@ -247,20 +232,31 @@ impl Channel {
     }
 }
 
-fn accepted(acknowledgement: &[u8]) -> io::Result<()> {
-    if acknowledgement.starts_with(b"OK ") {
-        Ok(())
-    } else {
-        // The builder poll retries a refused connection while the guest starts.
-        Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            Error::internal("vsock connection was not accepted"),
-        ))
-    }
-}
+// Firecracker's reply to `CONNECT`, read one byte at a time so that no
+// payload byte after it is consumed.
+#[derive(Default)]
+struct Acknowledgement(Vec<u8>);
 
-fn oversized_acknowledgement() -> io::Error {
-    Error::invalid("oversized vsock acknowledgement").into_io()
+impl Acknowledgement {
+    // Returns true once the line is complete and accepted.
+    fn push(&mut self, byte: u8) -> io::Result<bool> {
+        self.0.push(byte);
+        if byte == b'\n' {
+            if !self.0.starts_with(b"OK ") {
+                // The builder poll retries a refused connection while the guest starts.
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    Error::internal("vsock connection was not accepted"),
+                ));
+            }
+            return Ok(true);
+        }
+
+        if self.0.len() > MAX_ACKNOWLEDGEMENT {
+            return Err(Error::invalid("oversized vsock acknowledgement").into_io());
+        }
+        Ok(false)
+    }
 }
 
 pub struct DeadlineStream {

@@ -22,17 +22,18 @@ impl Request for Move {
     }
 
     fn run(self, context: Context<'_>) -> Result<Relocation> {
-        let Context {
-            store, management, ..
-        } = context;
-        let instance = store.find_instance(&self.target)?;
-        store.pool_access(instance.id, PoolAccess::Lifecycle)?;
-        if management.busy(instance.id) || store.management_busy(instance.id)? {
+        let instance = context.store.find_instance(&self.target)?;
+        context
+            .store
+            .pool_access(instance.id, PoolAccess::Lifecycle)?;
+        if context.management.busy(instance.id) || context.store.management_busy(instance.id)? {
             return Err(Error::conflict(
                 "instance is owned by a file-management operation",
             ));
         }
-        Ok(store.create_relocation(&self.target, &self.request, None)?)
+        Ok(context
+            .store
+            .create_relocation(&self.target, &self.request, None)?)
     }
 }
 
@@ -50,7 +51,7 @@ impl Request for MoveService {
     }
 
     fn run(self, Context { store, .. }: Context<'_>) -> Result<Relocation> {
-        if let Some(record) = store.find_relocation_request(self.request.request_id)? {
+        if let Some(record) = store.get_relocation_request(self.request.request_id)? {
             return Ok(record);
         }
 

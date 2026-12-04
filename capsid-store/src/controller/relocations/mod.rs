@@ -1,9 +1,11 @@
+use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
+    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
+    workload::Workload,
 };
 use rusqlite::{Connection, params};
 
@@ -50,21 +52,15 @@ const ON_WORKER: &str = "
 
 const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
 
-fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
-    records::find(
-        connection,
-        BY_ID,
-        [id.to_string()],
-        Resource::Relocation,
-        id,
-    )
+fn find_by_id(connection: &Connection, id: RelocationId) -> Result<Relocation> {
+    records::find(connection, BY_ID, [id], Resource::Relocation, id)
 }
 
 fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
     records::update(
         connection,
         UPDATE,
-        params![record.id.to_string(), records::encode(record)?],
+        params![record.id, records::encode(record)?],
         Resource::Relocation,
         record.id,
     )
@@ -109,6 +105,52 @@ pub(crate) fn drain_pending(
 
     Ok(movable(connection, instance)?
         && !records::exists(connection, DRAIN_TRIED, params![instance.id, drain])?)
+}
+
+// How a move starts. A sandbox whose worker was lost starts cold elsewhere,
+// its volumes restored from their newest backups. A sandbox that mounts
+// volumes cannot be checkpointed; it stops, its volumes move, and it starts
+// again on the target. Any other sandbox pauses in a checkpoint.
+fn first_step(
+    tx: &Transaction<'_>,
+    instance: &Instance,
+    workload: Option<&Workload>,
+    lost: bool,
+) -> Result<(Option<CheckpointId>, Vec<VolumeMove>, State)> {
+    if instance.spec.mounts.is_empty() && !lost {
+        let checkpoint = checkpoints::insert(
+            tx,
+            &CreateRequest {
+                request_id: RequestId::new(),
+                instance: instance.id.to_string(),
+                name: None,
+            },
+            instance,
+            None,
+        )?;
+        return Ok((Some(checkpoint.id), Vec::new(), State::Checkpointing));
+    }
+
+    if workload.is_none() {
+        if lost {
+            checkpoints::check_standalone_shape(tx, instance)?;
+        } else {
+            checkpoints::check_standalone(tx, instance)?;
+        }
+    }
+
+    let volumes = instance
+        .spec
+        .mounts
+        .iter()
+        .map(|mount| VolumeMove {
+            from: mount.volume,
+            request_id: RequestId::new(),
+            to: None,
+            restored: None,
+        })
+        .collect();
+    Ok((None, volumes, State::Stopping))
 }
 
 impl ControllerStore {
@@ -175,50 +217,13 @@ impl ControllerStore {
             return Err(StoreError::conflict("the sandbox was already replaced"));
         }
 
-        // A sandbox whose worker was lost starts cold elsewhere, its volumes
-        // restored from their newest backups. A sandbox that mounts volumes
-        // cannot be checkpointed; it stops, its volumes move, and it starts
-        // again on the target.
         let lost = failure::lost(&tx, worker)?;
         let workload = workloads::owner(&tx, instance.id)?;
         if let Some(workload) = &workload {
             moves::check_movable(&tx, workload, &instance, lost)?;
         }
 
-        let (checkpoint, volumes, state) = if instance.spec.mounts.is_empty() && !lost {
-            let checkpoint = checkpoints::insert(
-                &tx,
-                &CreateRequest {
-                    request_id: RequestId::new(),
-                    instance: instance.id.to_string(),
-                    name: None,
-                },
-                &instance,
-                None,
-            )?;
-            (Some(checkpoint.id), Vec::new(), State::Checkpointing)
-        } else {
-            if workload.is_none() {
-                if lost {
-                    checkpoints::check_standalone_shape(&tx, &instance)?;
-                } else {
-                    checkpoints::check_standalone(&tx, &instance)?;
-                }
-            }
-
-            let volumes = instance
-                .spec
-                .mounts
-                .iter()
-                .map(|mount| VolumeMove {
-                    from: mount.volume,
-                    request_id: RequestId::new(),
-                    to: None,
-                    restored: None,
-                })
-                .collect();
-            (None, volumes, State::Stopping)
-        };
+        let (checkpoint, volumes, state) = first_step(&tx, &instance, workload.as_ref(), lost)?;
         let record = Relocation {
             id: RelocationId::new(),
             request_id: request.request_id,
@@ -236,15 +241,12 @@ impl ControllerStore {
             state,
             blocked: None,
         };
-        tx.execute(
-            INSERT,
-            params![
-                record.id.to_string(),
-                record.request_id,
-                record.instance,
-                records::encode(&record)?
-            ],
-        )?;
+        tx.prepare_cached(INSERT)?.execute(params![
+            record.id,
+            record.request_id,
+            record.instance,
+            records::encode(&record)?
+        ])?;
         tx.commit()?;
         Ok(record)
     }
@@ -283,18 +285,18 @@ impl ControllerStore {
         records::list(&self.connection, ACTIVE, [])
     }
 
-    pub fn find_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {
+    pub fn get_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {
         records::get(&self.connection, BY_REQUEST, [request])
     }
 
     pub fn find_relocation(&self, id: RelocationId) -> Result<Relocation> {
-        find(&self.connection, id)
+        find_by_id(&self.connection, id)
     }
 
     // Saves the next step of a relocation if nothing else changed it first.
     pub fn advance_relocation(&mut self, expected: &Relocation, next: &Relocation) -> Result<bool> {
         let tx = self.connection.write()?;
-        if find(&tx, expected.id)? != *expected {
+        if find_by_id(&tx, expected.id)? != *expected {
             return Ok(false);
         }
 

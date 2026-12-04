@@ -1,10 +1,13 @@
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, ProcessSettings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, InstanceSpec, PoolId, RequestId, RevisionId, TemplateId, WorkloadId,
+    AttemptId, InstanceId, InstanceSpec, PoolId, ProjectId, RequestId, RevisionId, TemplateId,
+    WorkloadId,
+    access::Principal,
     checkpoint::Artifact,
     error::{Error, Result},
+    is_default,
 };
 
 pub const STORAGE_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
@@ -18,7 +21,7 @@ pub const MAX_REQUESTS: usize = 4096;
 pub struct Defaults {
     pub argv: Vec<String>,
 
-    pub process: capsid_protocol::ProcessSettings,
+    pub process: ProcessSettings,
 }
 
 // The template whose private disk an instance starts from, named with the
@@ -68,11 +71,11 @@ pub enum State {
 pub struct Template {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     pub id: TemplateId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub name: Option<String>,
 
@@ -99,7 +102,7 @@ pub struct Template {
     pub deletion_request: Option<RequestId>,
 
     // Shared from `default` with every project; only a cluster admin sets it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub shared: bool,
 }
 

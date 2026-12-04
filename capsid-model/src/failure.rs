@@ -59,9 +59,3 @@ pub struct LostWorker {
 
     pub volumes: Vec<VolumeId>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ForgetRequest {
-    pub request_id: RequestId,
-}

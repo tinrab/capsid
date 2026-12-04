@@ -76,9 +76,11 @@ impl Request for Append {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Appended> {
-        let ledger = store.find_ledger(&self.target)?.id;
-        Ok(store.append_ledger(ledger, Writer::Operator, &self.request, wall)?)
+    fn run(self, context: Context<'_>) -> Result<Appended> {
+        let ledger = context.store.find_ledger(&self.target)?.id;
+        Ok(context
+            .store
+            .append_ledger(ledger, Writer::Operator, &self.request, context.wall)?)
     }
 }
 
@@ -91,9 +93,9 @@ pub(crate) struct Read {
 impl Request for Read {
     type Reply = Page;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Page> {
-        let ledger = store.find_ledger(&self.target)?.id;
-        Ok(store.read_ledger(ledger, self.query)?)
+    fn run(self, context: Context<'_>) -> Result<Page> {
+        let ledger = context.store.find_ledger(&self.target)?.id;
+        Ok(context.store.read_ledger(ledger, self.query)?)
     }
 }
 
@@ -110,12 +112,11 @@ impl Request for Snapshot {
         Some(self.request.request_id)
     }
 
-    fn run(
-        self,
-        Context { store, wall, .. }: Context<'_>,
-    ) -> Result<capsid_model::ledger::Snapshot> {
-        let ledger = store.find_ledger(&self.target)?.id;
-        Ok(store.snapshot_ledger(ledger, Writer::Operator, &self.request, wall)?)
+    fn run(self, context: Context<'_>) -> Result<capsid_model::ledger::Snapshot> {
+        let ledger = context.store.find_ledger(&self.target)?.id;
+        Ok(context
+            .store
+            .snapshot_ledger(ledger, Writer::Operator, &self.request, context.wall)?)
     }
 }
 
@@ -126,12 +127,7 @@ pub(crate) struct Guest {
 impl Request for Guest {
     type Reply = GuestReply;
 
-    fn run(
-        self,
-        Context {
-            root, store, wall, ..
-        }: Context<'_>,
-    ) -> Result<GuestReply> {
-        guest::execute(root, store, None, &self.call, wall)
+    fn run(self, context: Context<'_>) -> Result<GuestReply> {
+        guest::execute(context.root, context.store, None, &self.call, context.wall)
     }
 }

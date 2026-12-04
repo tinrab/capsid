@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, TokenId, access::Principal, error::Category, time::UnixMillis};
+use crate::{ProjectId, RequestId, TokenId, access::Principal, error::Category, time::UnixMillis};
 
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -34,7 +34,7 @@ pub struct Entry {
     pub path: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<crate::RequestId>,
+    pub request_id: Option<RequestId>,
 
     pub status: u16,
 

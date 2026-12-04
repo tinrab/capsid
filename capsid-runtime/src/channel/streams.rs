@@ -8,8 +8,10 @@ use capsid_protocol::{
 };
 use tokio::net::UnixStream;
 
-use super::Channel;
-use crate::error::{Error, Result};
+use crate::{
+    channel::Channel,
+    error::{Error, Result},
+};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 

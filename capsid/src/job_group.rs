@@ -14,11 +14,11 @@ use capsid_model::{
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::Inspection as WorkloadInspection,
 };
-use capsid_workload::read_definition;
 use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
+    definition::read_definition,
     exit, output,
     project::{self, ProjectNames},
     wait,

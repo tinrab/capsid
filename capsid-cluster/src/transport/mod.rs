@@ -19,11 +19,11 @@ use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::sync::Semaphore;
 
+use crate::egress_authority;
+
 pub use crate::transport::service::Service;
 
 const MAX_OPERATIONS: u32 = 32;
-
-const MAX_EGRESS_OPERATIONS: usize = 8;
 
 #[derive(Clone)]
 struct Operations {
@@ -35,7 +35,7 @@ impl Default for Operations {
     fn default() -> Self {
         Self {
             general: Arc::new(Semaphore::new(MAX_OPERATIONS as usize)),
-            egress: Arc::new(Semaphore::new(MAX_EGRESS_OPERATIONS)),
+            egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         }
     }
 }
@@ -111,11 +111,7 @@ impl Connection {
             let (certificate, transport_peer) = (peer.clone(), transport.id);
             let binding = self
                 .registry(move |registry| {
-                    registry.authorize_transport_peer(
-                        transport_peer,
-                        &certificate,
-                        UnixMillis::now(),
-                    )
+                    registry.authorize_peer(transport_peer, &certificate, UnixMillis::now())
                 })
                 .await
                 .map_err(|_| Error::denied("management peer binding is not authorized"))?;

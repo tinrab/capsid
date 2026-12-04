@@ -17,7 +17,6 @@ use tokio::{
 };
 
 use super::*;
-
 use crate::testing::Result;
 
 async fn dns(answer: Ipv4Addr) -> io::Result<(SocketAddrV4, JoinHandle<io::Result<()>>)> {

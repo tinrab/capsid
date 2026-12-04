@@ -3,6 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::api::RegistryLogin;
+use capsid_protocol::ContentDigest;
 use capsid_registry::RegistryClient;
 use serde_json::json;
 use tokio::{

@@ -35,7 +35,7 @@ fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Controlle
         "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
     }))?;
-    store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let runtime = Controller::new();
     observe(&runtime, root.path(), &mut store, 0)?;
     let authority = register(&mut store, None, 0)?;
@@ -68,7 +68,7 @@ fn register(
 fn observe(runtime: &Controller, root: &Path, store: &mut ControllerStore, millis: u64) -> Result {
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    runtime.scale(store, root, control, &time(millis))?;
+    runtime.scale(store, root, control, UnixMillis::now(), &time(millis))?;
     Ok(())
 }
 
@@ -189,6 +189,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
         State::Bound {
             instance: instance.id,
         },
+        UnixMillis::now(),
     )?;
     let worker = Activity {
         target: PublicationTarget {
@@ -300,7 +301,13 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     let current = store.find_workload("workers")?;
     for replica in current.replicas {
-        store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
+        store.observe_replica(
+            workload.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            UnixMillis::now(),
+        )?;
     }
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     store.reconcile_queue_retirements(&time(5004))?;
@@ -322,7 +329,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
 fn test_manual_zero_requires_resume_and_new_reporter_before_activation() -> Result {
     let (root, mut store, runtime, authority) = setup(0)?;
     submit(&mut store, &report(&authority, 1, 1, &[]), 1)?;
-    store.scale_workload("workers", RequestId::new(), 0)?;
+    store.scale_workload("workers", RequestId::new(), 0, UnixMillis::now())?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Paused);
     assert!(submit(&mut store, &report(&authority, 2, 1, &[]), 2000).is_err());
     observe(&runtime, root.path(), &mut store, 2000)?;
@@ -349,9 +356,15 @@ fn test_manual_zero_requires_resume_and_new_reporter_before_activation() -> Resu
 fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     let (root, mut store, runtime, authority) = setup(1)?;
     let (instance, _) = bind(&mut store)?;
-    let stopped = store.scale_workload("workers", RequestId::new(), 0)?;
+    let stopped = store.scale_workload("workers", RequestId::new(), 0, UnixMillis::now())?;
     for replica in stopped.replicas {
-        store.observe_replica(stopped.id, replica.id, &replica.state, State::Removed)?;
+        store.observe_replica(
+            stopped.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            UnixMillis::now(),
+        )?;
     }
     store.reconcile_workload(stopped.id, UnixMillis::now())?;
     store.put_autoscale(

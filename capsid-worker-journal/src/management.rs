@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
     execution::Command,
     management::{self as protocol, Intent, Observation, State},
     worker::CleanupState,

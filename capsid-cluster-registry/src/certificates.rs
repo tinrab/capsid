@@ -99,7 +99,7 @@ fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Erro
 }
 
 impl Registry {
-    pub fn authenticate(
+    pub fn authorize(
         &self,
         peer: &PeerDigest,
         current: UnixMillis,

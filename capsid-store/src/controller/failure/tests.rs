@@ -84,6 +84,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
             State::Bound {
                 instance: created.id,
             },
+            UnixMillis::now(),
         )?;
         store.observe_instance(
             created.id,
@@ -105,7 +106,8 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     for incident in 0..32 {
         let id = NodeId::new();
         let current = store.find_workload("service")?;
@@ -146,7 +148,8 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let old = bind(&mut store, &workload, id)?;
     let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
@@ -236,7 +239,8 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":name,"kind":kind,"image":"base","egress":"none","failover":if kind == "service" { "replace_unreachable" } else { "retain" },"placement":{"mode":"cluster"},"mounts":mounts}),
         )?;
-        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+        let workload =
+            store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let instances = bind(&mut store, &workload, id)?;
         if name == "stopped" {
             store.request_operation(instances[0].id, RequestId::new(), OperationKind::Stop)?;
@@ -272,7 +276,8 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
         "placement":{"mode":"cluster"}
     }))?;
     assert_eq!(spec.failover, FailoverPolicy::Retain);
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let instances = bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
@@ -345,7 +350,8 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
         "placement":{"mode":"cluster"}
     }))?;
     let request = RequestId::new();
-    let workload = store.deploy_workload(request, Valid::create(original.clone())?)?;
+    let workload =
+        store.deploy_workload(request, Valid::create(original.clone())?, UnixMillis::now())?;
     bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
@@ -355,17 +361,25 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     let mut replacement = original.clone();
     replacement.failover = FailoverPolicy::ReplaceUnreachable;
     assert!(matches!(
-        store.deploy_workload(request, Valid::create(replacement.clone())?),
+        store.deploy_workload(
+            request,
+            Valid::create(replacement.clone())?,
+            UnixMillis::now()
+        ),
         Err(StoreError::Conflict(_))
     ));
-    let changed = store.deploy_workload(RequestId::new(), Valid::create(replacement)?)?;
+    let changed = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(replacement)?,
+        UnixMillis::now(),
+    )?;
     assert_eq!(changed.revision, before.revision);
     assert_eq!(changed.template_generation, before.template_generation);
     assert_eq!(changed.replicas[0].state, before.replicas[0].state);
     assert_eq!(changed.generation, before.generation + 1);
     assert_eq!(
         store
-            .deploy_workload(request, Valid::create(original)?)?
+            .deploy_workload(request, Valid::create(original)?, UnixMillis::now())?
             .failover,
         FailoverPolicy::ReplaceUnreachable
     );
@@ -514,7 +528,8 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
             "update":{"strategy":"stop_before_start"},
             "placement":{"mode":"cluster"},"mounts":mounts
         }))?;
-        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+        let workload =
+            store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let instances = bind(&mut store, &workload, lost)?;
         services.push((workload, instances.into_iter().next().ok_or("no replica")?));
     }
@@ -570,8 +585,8 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     store.advance_volume_moves()?;
     assert_eq!(store.find_volume("data")?.id, restored.id);
 
-    store.remap_service(&record)?;
-    store.remap_service(&record)?;
+    store.remap_service(&record, UnixMillis::now())?;
+    store.remap_service(&record, UnixMillis::now())?;
     let current = store.find_workload(stateful.id)?;
     assert_ne!(current.revision, stateful.revision);
     let revision = store.find_workload_revision(current.revision)?;
@@ -611,7 +626,8 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
         "update":{"strategy":"stop_before_start"},
         "placement":{"mode":"cluster"},"mounts":[{"volume":"data","target":"/data"}]
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let replica = bind(&mut store, &workload, from)?.remove(0);
     // The service's own references do not keep the volume in place, but
     // only a stopped replica lets it move.
@@ -645,7 +661,7 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
     )?;
     store.observe_volume(moved.id, volume::State::Ready)?;
     store.advance_volume_moves()?;
-    store.remap_service(&record)?;
+    store.remap_service(&record, UnixMillis::now())?;
     let current = store.find_workload(workload.id)?;
     let revision = store.find_workload_revision(current.revision)?;
     assert_eq!(revision.mounts[0].volume, moved.id);

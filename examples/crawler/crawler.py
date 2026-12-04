@@ -106,7 +106,7 @@ def crawl(name):
                 )
             except capsid.CapsidError as error:
                 # A restarted worker redoes the tasks it won; the first report stands.
-                if error.code != "conflict":
+                if error.category != "conflict":
                     raise
         start = page["next"]
 

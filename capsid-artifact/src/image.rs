@@ -8,12 +8,12 @@ use std::{
 
 use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateLayout};
-use capsid_model::{ARCHITECTURE, Runtime};
+use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec};
 use capsid_protocol::{ContentDigest, ProcessSettings, read_bounded, validate_process_input};
 use capsid_runtime::{Artifact, ContainerImage, ManagementRuntime, firecracker};
 use serde::{Deserialize, Serialize};
 
-use crate::{ManifestSpec, ObjectSpec, Writer};
+use crate::{ManifestSpec, Writer};
 
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 

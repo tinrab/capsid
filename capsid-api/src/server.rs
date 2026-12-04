@@ -15,7 +15,7 @@ use axum::{
 };
 use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
-use capsid_cluster::Service;
+use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket};
@@ -27,14 +27,12 @@ use capsid_protocol::ErrorReport;
 use tokio::{net::UnixListener, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use super::{
+use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    egress, groups, health, images, instances, ledgers, network, networks, pools, projects,
-    registry_logins, relocations, secrets, templates, volumes, workloads, workspaces,
+    egress, groups, health, images, instances, ledgers, networks, pools, projects, registry_logins,
+    relocations, secrets, templates, tls, volumes, workloads, workspaces,
 };
-
-const MAX_EGRESS_CALLS: usize = 16;
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 
@@ -77,7 +75,7 @@ pub async fn serve(
         uploads: config.uploads,
         sessions: Arc::new(Semaphore::new(capsid_protocol::session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(capsid_protocol::copy::MAX_ACTIVE)),
-        egress_calls: Arc::new(Semaphore::new(MAX_EGRESS_CALLS)),
+        egress_calls: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
         cache: config.cache,
@@ -117,7 +115,7 @@ async fn serve_network(
     stop: CancellationToken,
 ) {
     let identity = tokio::select! {
-        identity = network::identity(&state.root) => identity,
+        identity = tls::identity(&state.root) => identity,
         () = stop.cancelled() => return,
     };
     let address = match flag {
@@ -127,7 +125,7 @@ async fn serve_network(
             () = stop.cancelled() => return,
         },
     };
-    let listener = match network::Listener::bind(address, &identity).await {
+    let listener = match tls::Listener::bind(address, &identity).await {
         Ok(listener) => listener,
         Err(error) => {
             diagnostic::error!("network API on {address}: {}", error.report());

@@ -7,9 +7,7 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
-use capsid_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis, versions,
-};
+use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, versions};
 use capsid_store::ControllerStore;
 use capsid_worker::Worker;
 
@@ -20,10 +18,6 @@ fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Res
         return Err(Error::denied("local gateway owner denied"));
     }
     Ok(())
-}
-
-fn milliseconds(wall: UnixMillis) -> Result<i64> {
-    Ok(i64::try_from(wall.as_ms())?)
 }
 
 pub(crate) struct Put {
@@ -124,9 +118,7 @@ impl Request for InspectGrant {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        Ok(context
-            .store
-            .inspect_egress_grant(self.id, milliseconds(context.wall)?)?)
+        Ok(context.store.inspect_egress_grant(self.id, context.wall)?)
     }
 }
 
@@ -137,10 +129,11 @@ pub(crate) struct Status {
 impl Request for Status {
     type Reply = Inspection;
 
-    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Inspection> {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
         capsid_model::SELECTOR.validate(&self.target)?;
-        let instance = store.find_instance(&self.target)?;
-        let grant = store
+        let instance = context.store.find_instance(&self.target)?;
+        let grant = context
+            .store
             .get_attempt_egress_grant(instance.attempt)?
             .ok_or_else(|| {
                 Error::not_found("no restricted-network grant issued for the current attempt")
@@ -150,7 +143,7 @@ impl Request for Status {
                 "network grant does not match the current execution",
             ));
         }
-        Ok(store.inspect_egress_grant(grant.id, milliseconds(wall)?)?)
+        Ok(context.store.inspect_egress_grant(grant.id, context.wall)?)
     }
 }
 
@@ -179,21 +172,11 @@ pub(crate) struct Local {
 impl Request for Local {
     type Reply = Response;
 
-    fn run(
-        self,
-        Context {
-            worker,
-            store,
-            wall,
-            ..
-        }: Context<'_>,
-    ) -> Result<Response> {
-        local_owner(worker, store, &self.request.handle)?;
-        Ok(store.egress_request(
-            &self.request.handle,
-            self.request.action,
-            milliseconds(wall)?,
-        )?)
+    fn run(self, context: Context<'_>) -> Result<Response> {
+        local_owner(context.worker, context.store, &self.request.handle)?;
+        Ok(context
+            .store
+            .egress_request(&self.request.handle, self.request.action, context.wall)?)
     }
 }
 
@@ -211,11 +194,9 @@ impl Request for Revoke {
     }
 
     fn run(self, context: Context<'_>) -> Result<Grant> {
-        Ok(context.store.revoke_egress_grant(
-            self.request.request_id,
-            self.id,
-            milliseconds(context.wall)?,
-        )?)
+        Ok(context
+            .store
+            .revoke_egress_grant(self.request.request_id, self.id, context.wall)?)
     }
 }
 
@@ -226,31 +207,21 @@ pub(crate) struct Credential {
 impl Request for Credential {
     type Reply = capsid_host::secret::Value;
 
-    fn run(
-        self,
-        Context {
-            worker,
-            store,
-            secret_key,
-            wall,
-            ..
-        }: Context<'_>,
-    ) -> Result<capsid_host::secret::Value> {
+    fn run(self, context: Context<'_>) -> Result<capsid_host::secret::Value> {
         let request = self.request;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(Error::invalid("unsupported broker credential contract"));
         }
 
-        local_owner(worker, store, &request.handle)?;
-        let key =
-            secret_key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-        Ok(
-            store.egress_credential(
-                &request.handle,
-                request.operation,
-                key,
-                milliseconds(wall)?,
-            )?,
-        )
+        local_owner(context.worker, context.store, &request.handle)?;
+        let key = context
+            .secret_key
+            .ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
+        Ok(context.store.egress_credential(
+            &request.handle,
+            request.operation,
+            key,
+            context.wall,
+        )?)
     }
 }

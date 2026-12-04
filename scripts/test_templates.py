@@ -193,7 +193,7 @@ def main():
                 },
                 expected=(200, 503),
             )
-            if value.get("code") == "busy":
+            if value.get("category") == "busy":
                 report["capture_wait"] = value["error"]
                 return None
             return value

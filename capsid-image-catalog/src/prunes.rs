@@ -1,13 +1,13 @@
 use std::path::Path;
 
-use capsid_database::{
-    Result, records,
-    schema::{self, Database},
-};
+use capsid_database::{Result, records, schema};
 use capsid_host::StateLayout;
 use capsid_model::RequestId;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS prunes (request TEXT PRIMARY KEY, record TEXT NOT NULL, plan TEXT);";
 
 const SELECT: &str = "SELECT record FROM prunes WHERE request=?1";
 
@@ -25,7 +25,7 @@ pub struct PruneJournal {
 impl PruneJournal {
     pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
-            connection: schema::open(&root.prunes_db(), Database::Prunes)?,
+            connection: schema::open(&root.prunes_db(), SCHEMA)?,
         })
     }
 

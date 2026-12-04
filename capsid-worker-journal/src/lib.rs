@@ -9,11 +9,7 @@ mod volumes;
 
 use std::{num::NonZeroU64, path::Path};
 
-use capsid_database::{
-    AuthorityEpoch, Result, StoreError, records,
-    schema::{self, Database},
-    sql::Transactions,
-};
+use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema, sql::Transactions};
 use capsid_model::{AttemptId, InstanceId, worker::WorkerRecord};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -22,9 +18,65 @@ pub use binding::check_controller_binding;
 pub use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 pub use volumes::compatible;
 
-pub const HISTORY_CAPACITY: usize = 16;
-
-pub const COLLECTION_BATCH: usize = 8;
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS controller_authority (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        epoch TEXT
+    );
+    INSERT OR IGNORE INTO controller_authority (id, epoch) VALUES (1, NULL);
+    CREATE TABLE IF NOT EXISTS node_identity (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        node TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS node_cluster (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        cluster TEXT,
+        ca TEXT,
+        CHECK((cluster IS NULL AND ca IS NULL) OR (cluster IS NOT NULL AND ca IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO node_cluster (id, cluster, ca) VALUES (1, NULL, NULL);
+    CREATE TABLE IF NOT EXISTS node_role (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        role TEXT NOT NULL CHECK(role IN ('worker', 'proxy'))
+    );
+    INSERT OR IGNORE INTO node_role (id, role) VALUES (1, 'worker');
+    CREATE TABLE IF NOT EXISTS agent_state (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        generation INTEGER NOT NULL CHECK(generation >= 0),
+        agent TEXT,
+        controller_epoch INTEGER NOT NULL CHECK(controller_epoch >= 0),
+        CHECK((generation = 0 AND agent IS NULL) OR (generation > 0 AND agent IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO agent_state (id, generation, agent, controller_epoch) VALUES (1, 0, NULL, 0);
+    CREATE TABLE IF NOT EXISTS execution_head (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        sequence INTEGER NOT NULL CHECK(sequence >= 0),
+        digest TEXT,
+        CHECK((sequence = 0 AND digest IS NULL) OR (sequence > 0 AND digest IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO execution_head (id, sequence, digest) VALUES (1, 0, NULL);
+    CREATE TABLE IF NOT EXISTS execution_intents (instance TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS execution_attempts (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS execution_attempts_instance ON execution_attempts(instance);
+    CREATE TABLE IF NOT EXISTS execution_outbox (instance TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS execution_retired_attempts (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS execution_management (
+        id TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management(instance);
+    CREATE TABLE IF NOT EXISTS volume_head (id INTEGER PRIMARY KEY CHECK(id = 1), record TEXT);
+    INSERT OR IGNORE INTO volume_head (id, record) VALUES (1, NULL);
+    CREATE TABLE IF NOT EXISTS worker_volumes (id TEXT PRIMARY KEY, record TEXT NOT NULL);";
 
 const FORGET_REMOVED: &str = "
     DELETE FROM attempts
@@ -68,14 +120,7 @@ impl WorkerJournal {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let mut connection = schema::connect(path)?;
-        let tx = connection.write()?;
-        if schema::version(&tx)? == 0 {
-            schema::create(&tx, Database::Worker)?;
-            node::create_identity(&tx)?;
-        }
-
-        tx.commit()?;
+        let connection = schema::open_with(path, SCHEMA, node::create_identity)?;
         validate(&connection)?;
         Ok(Self { connection })
     }
@@ -96,7 +141,7 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                tx.execute(BIND_AUTHORITY, [epoch.to_string()])?;
+                tx.execute(BIND_AUTHORITY, [epoch])?;
             }
         }
 
@@ -161,7 +206,7 @@ pub(crate) fn authority(connection: &Connection) -> Result<Option<AuthorityEpoch
         .optional()
         .map_err(|_| missing())?
         .ok_or_else(missing)?
-        .map(|value| AuthorityEpoch::from_record(&value))
+        .map(|value| value.parse())
         .transpose()
 }
 

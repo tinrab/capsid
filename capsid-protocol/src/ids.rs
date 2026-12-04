@@ -91,6 +91,7 @@ identity!(
     TransferId,
     DiskStagingId,
     TemplateId,
+    TicketId,
     PoolId,
     LeaseId,
     ProjectId,

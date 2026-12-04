@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::*;
 
-fn id() -> String {
-    Uuid::new_v4().to_string()
+fn id() -> Uuid {
+    Uuid::new_v4()
 }
 
 fn quota() -> Quota {
@@ -69,7 +69,7 @@ fn test_unknown_revocation_fences_delayed_delivery_across_reopen() -> Result<()>
     journal.revoke(pending.clone())?;
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
-    let mut recovered = Journal::load(directory.path(), &id())?;
+    let mut recovered = Journal::load(directory.path(), id())?;
     recovered.grant(pending.clone(), storage)?;
     assert_eq!(
         recovered.grants[&pending.id].state,
@@ -191,17 +191,20 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
     assert_eq!(
-        Journal::load(directory.path(), &journal.boot)?.grants.len(),
+        Journal::load(directory.path(), journal.boot)?.grants.len(),
         MAX_NEW_GRANTS + 1
     );
     Ok(())
 }
 
 #[test]
-fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result<()> {
-    assert!(canonical_id("../data").is_err());
-    assert!(canonical_id(&Uuid::nil().to_string()).is_err());
-    assert!(canonical_id("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA").is_err());
+fn test_nil_boot_and_corrupt_ledger_fail_closed() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::write(
+        directory.path().join("journal.json"),
+        serde_json::to_vec(&Journal::empty(Uuid::nil()))?,
+    )?;
+    assert!(Journal::load(directory.path(), id()).is_err());
     let (mut journal, workspace, storage) = ready()?;
     let first = grant(workspace, storage);
     journal.grant(first, storage)?;
@@ -218,7 +221,7 @@ fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result<()> {
         directory.path().join("journal.json"),
         serde_json::to_vec(&journal)?,
     )?;
-    assert!(Journal::load(directory.path(), &journal.boot).is_err());
+    assert!(Journal::load(directory.path(), journal.boot).is_err());
     Ok(())
 }
 
@@ -237,7 +240,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
         .state = StorageState::Removed;
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
-    let mut recovered = Journal::load(directory.path(), &journal.boot)?;
+    let mut recovered = Journal::load(directory.path(), journal.boot)?;
     recovered.allocate(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(
         recovered.workspaces[&workspace].state,

@@ -25,7 +25,7 @@ pub enum OperationState {
         reason: String,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<Category>,
+        category: Option<Category>,
     },
 }
 

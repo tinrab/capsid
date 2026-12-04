@@ -3,10 +3,11 @@ use std::num::NonZeroU16;
 use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
-use super::Run;
 use crate::{
-    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, Validate, WorkloadId,
+    AttemptId, InstanceId, JobGroupId, Name, NodeId, ProjectId, RequestId, Validate, WorkloadId,
     error::{Error, Result},
+    job::Run,
+    workload,
 };
 
 pub const MAX_GROUPS: usize = 128;
@@ -55,7 +56,7 @@ pub struct CreateRequest {
 pub struct SubmitRequest {
     pub request_id: RequestId,
 
-    pub spec: crate::workload::Spec,
+    pub spec: workload::Spec,
 }
 
 named_enum! {
@@ -73,7 +74,7 @@ named_enum! {
 pub struct Group {
     pub id: JobGroupId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub spec: Spec,
 

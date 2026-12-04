@@ -84,7 +84,7 @@ def answer(count):
                 )
             except capsid.CapsidError as error:
                 # A restarted answerer redoes its tasks; the first answer stands.
-                if error.code != "conflict":
+                if error.category != "conflict":
                     raise
             with open("/tmp/answered", "a") as answered:
                 answered.write(f"{entry['index']}\n")

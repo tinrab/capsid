@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    ffi::CString,
+    ffi::{CStr, CString},
     io::{self, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -11,7 +11,7 @@ use std::{
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
-    ProcessSettings,
+    ProcessSettings, validate_process_input,
 };
 use nix::unistd::{Pid, chdir, chroot, setgid, setgroups, setuid};
 
@@ -23,15 +23,9 @@ pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
         .map_err(|_| Error::Corrupt("child PID out of range"))
 }
 
-const MAX_ARGUMENTS: usize = 128;
-
-const MAX_ARGUMENT_BYTES: usize = 4096;
-
-const MAX_ENVIRONMENT: usize = 128;
-
-const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
-
 const CAPTURE_BUFFER_BYTES: usize = 4096;
+
+const PATH: &str = "/bin:/usr/bin";
 
 pub(crate) struct LaunchContext {
     pub identity: Identity,
@@ -110,33 +104,50 @@ impl LogBuffer {
     }
 }
 
-pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<()> {
-    if argv.is_empty() || argv.len() > MAX_ARGUMENTS || argv[0].is_empty() {
-        return Err(Error::Invalid(
-            "command requires an executable and at most 128 arguments",
-        ));
-    }
+// A command for `argv` with only `PATH` in its environment.
+pub(crate) fn command(argv: &[String]) -> Command {
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]).env_clear().env("PATH", PATH);
+    command
+}
 
-    if argv
-        .iter()
-        .any(|arg| arg.len() > MAX_ARGUMENT_BYTES || arg.contains('\0'))
-    {
-        return Err(Error::Invalid(
-            "argument contains NUL or exceeds 4096 bytes",
-        ));
-    }
+// What a child needs to enter the application root as the launch identity,
+// prepared before fork so that `enter` neither allocates nor locks.
+pub(crate) struct Confinement {
+    root: &'static CStr,
+    identity: Identity,
+    directory: CString,
+}
 
-    if env.len() > MAX_ENVIRONMENT
-        || env.iter().any(|(key, value)| {
-            key.is_empty()
-                || key.len() > MAX_ENVIRONMENT_NAME_BYTES
-                || key.contains(['\0', '='])
-                || value.len() > MAX_ARGUMENT_BYTES
-                || value.contains('\0')
+impl Confinement {
+    pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
+        Ok(Self {
+            root: platform::application_root_c(),
+            identity: context.identity.clone(),
+            directory: CString::new(context.settings.working_directory.as_str())
+                .map_err(|_| Error::Invalid("working directory contains NUL"))?,
         })
-    {
-        return Err(Error::Invalid("invalid environment name or value"));
     }
+
+    // Runs in the forked child. The working directory is resolved after
+    // dropping privileges, inside the application root.
+    pub(crate) fn enter(&self) -> io::Result<()> {
+        chroot(self.root)?;
+        chdir(c"/")?;
+        setgroups(&self.identity.groups)?;
+        setgid(self.identity.gid)?;
+        setuid(self.identity.uid)?;
+        chdir(self.directory.as_c_str())?;
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<()> {
+    if argv.first().is_none_or(String::is_empty) {
+        return Err(Error::Invalid("command requires an executable"));
+    }
+
+    validate_process_input(argv, env)?;
     Ok(())
 }
 
@@ -149,33 +160,18 @@ pub(crate) fn spawn(
     context: &LaunchContext,
     logs: Option<Arc<Mutex<LogBuffer>>>,
 ) -> Result<Process> {
-    let mut command = Command::new(&argv[0]);
+    let mut command = command(argv);
     command
-        .args(&argv[1..])
-        .env_clear()
-        .env("PATH", "/bin:/usr/bin")
         .envs(&context.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let identity = context.identity.clone();
-    let directory = CString::new(context.settings.working_directory.as_str())
-        .map_err(|_| Error::Invalid("working directory contains NUL"))?;
-    let root = platform::application_root_c();
-    // SAFETY: credentials, supplementary groups, and C strings are prepared before
-    // fork. The closure performs only syscall wrappers without allocation or locks.
-    // Directory access is checked after dropping privileges inside the child root.
+    let confinement = Confinement::create(context)?;
+    // SAFETY: `Confinement` is prepared before fork, and `enter` performs only
+    // syscall wrappers without allocation or locks.
     unsafe {
-        command.pre_exec(move || {
-            chroot(root)?;
-            chdir(c"/")?;
-            setgroups(&identity.groups)?;
-            setgid(identity.gid)?;
-            setuid(identity.uid)?;
-            chdir(directory.as_c_str())?;
-            Ok(())
-        });
+        command.pre_exec(move || confinement.enter());
     }
 
     let mut child = command.spawn()?;

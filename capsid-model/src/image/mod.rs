@@ -1,0 +1,209 @@
+pub mod prune;
+pub mod pull;
+
+use capsid_protocol::{
+    ContentDigest, VERSION as GUEST_PROTOCOL,
+    builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
+    image::{FailureCategory, ImageDefaults},
+    named_enum,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AttemptId, PreparationId, RequestId, Result, Runtime, is_default, worker::CleanupState,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectSpec {
+    pub digest: ContentDigest,
+
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConversionKey(ContentDigest);
+
+impl ConversionKey {
+    pub fn create(manifest: &ContentDigest, assets: &str) -> Result<Self> {
+        let recipe = serde_json::json!({
+            "manifest":manifest,"assets":assets,"platform":"linux/amd64",
+            "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
+            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":3,
+            "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
+        });
+        Ok(Self(ContentDigest::of(&serde_json::to_vec(&recipe)?)))
+    }
+
+    pub fn hex(&self) -> &str {
+        self.0.hex()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRequest {
+    pub request_id: RequestId,
+
+    pub archive: ContentDigest,
+
+    pub name: String,
+
+    pub reference: Option<String>,
+
+    #[serde(default)]
+    pub runtime: Runtime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedRecord {
+    pub id: ContentDigest,
+
+    pub manifest: ContentDigest,
+
+    pub defaults: ImageDefaults,
+
+    pub assets: String,
+
+    pub conversion: Option<ConversionKey>,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Stage {
+        Allocating = "allocating",
+        Starting = "starting",
+        Formatting = "formatting",
+        Validating = "validating",
+        Resolved = "resolved",
+        CacheHit = "cache_hit",
+        Unpacking = "unpacking",
+        Publishing = "publishing",
+        Stopping = "stopping",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum State {
+    Queued,
+
+    Preparing {
+        stage: Stage,
+    },
+
+    Ready {
+        image: Box<PreparedRecord>,
+
+        cache_hit: bool,
+    },
+
+    Failed {
+        reason: String,
+
+        category: FailureCategory,
+    },
+
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedSource {
+    pub manifest: ContentDigest,
+
+    pub conversion: ConversionKey,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preparation {
+    pub id: PreparationId,
+
+    pub attempt: AttemptId,
+
+    pub request: ImportRequest,
+
+    pub state: State,
+
+    pub cleanup: CleanupState,
+
+    pub resolution: Option<ResolvedSource>,
+
+    pub availability: Availability,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    #[default]
+    Available,
+
+    Evicted,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub name: String,
+
+    // Shared from `default` rather than the caller's project's own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+
+    pub preparation: Preparation,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImageInspection {
+    #[serde(flatten)]
+    pub entry: CatalogEntry,
+
+    pub source_reference: Option<String>,
+
+    pub target_platform: String,
+
+    pub platform: Option<String>,
+
+    pub cache: ImageCacheInspection,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImageCacheInspection {
+    pub source_archive: CachedSource,
+
+    pub prepared: CachedPreparation,
+
+    pub footprint: Option<CacheFootprint>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CachedSource {
+    Present { bytes: u64 },
+
+    Missing,
+
+    Unavailable { reason: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CachedPreparation {
+    NoResult,
+
+    Present { footprint: CacheFootprint },
+
+    Missing,
+
+    Unavailable { reason: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CacheFootprint {
+    pub bytes: u64,
+
+    pub charged_bytes: u64,
+
+    pub objects: usize,
+}

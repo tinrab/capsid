@@ -245,10 +245,14 @@ opt-level = 3
 [workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+clone_on_ref_ptr = "warn"
 
 [workspace.metadata.no-slop.rules]
 no-inline-crate-paths = "error"

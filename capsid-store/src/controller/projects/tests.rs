@@ -305,11 +305,15 @@ fn test_deploys_and_scales_count_their_added_replicas() -> Result {
     let mut spec = testing::children::child("crawl")?;
     spec.template.kind = capsid_model::workload::Kind::Service;
     spec.replicas = 3;
-    refused(store.deploy_workload(RequestId::new(), Valid::create(spec.clone())?))?;
+    refused(store.deploy_workload(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        UnixMillis::now(),
+    ))?;
     spec.replicas = 2;
-    store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
-    refused(store.scale_workload("crawl", RequestId::new(), 3))?;
-    store.scale_workload("crawl", RequestId::new(), 1)?;
+    store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    refused(store.scale_workload("crawl", RequestId::new(), 3, UnixMillis::now()))?;
+    store.scale_workload("crawl", RequestId::new(), 1, UnixMillis::now())?;
     Ok(())
 }
 

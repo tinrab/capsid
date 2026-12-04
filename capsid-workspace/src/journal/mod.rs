@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_guest::{
-    Error, Result, canonical_id,
+    Error, Result,
     files::{IgnoreNotFound, write_atomic},
 };
 use capsid_protocol::{
@@ -18,6 +18,7 @@ use capsid_protocol::{
 };
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 const VERSION: u32 = 1;
 
@@ -56,7 +57,7 @@ pub(crate) struct Session {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     version: u32,
-    pub(crate) boot: String,
+    pub(crate) boot: Uuid,
     pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub(crate) grants: BTreeMap<WorkspaceGrantId, GrantStatus>,
     pub(crate) sessions: BTreeMap<WorkspaceGrantId, Session>,
@@ -70,7 +71,7 @@ fn authority(spec: &GrantSpec) -> Result<()> {
 }
 
 impl Journal {
-    pub(crate) fn empty(boot: String) -> Self {
+    pub(crate) fn empty(boot: Uuid) -> Self {
         Self {
             version: VERSION,
             boot,
@@ -80,14 +81,14 @@ impl Journal {
         }
     }
 
-    pub(crate) fn load(directory: &Path, boot: &str) -> Result<Self> {
+    pub(crate) fn load(directory: &Path, boot: Uuid) -> Result<Self> {
         let Some(file) = OpenOptions::new()
             .read(true)
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(directory.join(JOURNAL_FILE))
             .ignore_not_found()?
         else {
-            return Ok(Self::empty(boot.to_owned()));
+            return Ok(Self::empty(boot));
         };
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() > MAX_BYTES {
@@ -100,7 +101,10 @@ impl Journal {
     }
 
     fn validate(&self) -> Result<()> {
-        canonical_id(&self.boot)?;
+        if self.boot.is_nil() {
+            return Err(Error::Corrupt("storage journal names no boot"));
+        }
+
         if self.version != VERSION
             || self.workspaces.len() > MAX_WORKSPACES
             || self.grants.len() > MAX_GRANTS

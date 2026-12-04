@@ -46,7 +46,7 @@ pub fn authorize_peer(
 }
 
 impl Registry {
-    pub fn authorize_transport_peer(
+    pub fn authorize_peer(
         &self,
         peer: PeerId,
         certificate: &PeerDigest,
@@ -73,7 +73,7 @@ impl Registry {
         let binding: Binding = serde_json::from_str(
             &record.ok_or_else(|| Error::denied("peer has no enrolled authority"))?,
         )?;
-        self.authorize_transport_peer(peer, &binding.certificate_sha256, current)
+        self.authorize_peer(peer, &binding.certificate_sha256, current)
     }
 
     pub fn bind_peer(

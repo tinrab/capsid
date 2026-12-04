@@ -1,15 +1,49 @@
-use std::{num::NonZeroU64, path::Path};
+use std::{num::NonZeroU64, path::Path, sync::Arc};
 
 use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
-use capsid_egress_authority::{Action, AuthorityRequest, Channel, Termination};
+use capsid_egress_authority::{Action, AuthorityRequest, AuthorityRoute, Termination};
 use capsid_error::{Error, Result};
-use capsid_host::secret::HostKey;
+use capsid_host::secret::{HostKey, Value};
 use capsid_model::{
-    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, versions, worker::CleanupState,
+    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, time::UnixMillis, versions,
+    worker::CleanupState,
 };
 use capsid_placement::node::Capability;
 use capsid_store::ControllerStore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+// The egress gateway calls served at once, by the Unix API and by the cluster
+// listener alike.
+pub const MAX_CALLS: usize = 16;
+
+// A reply body that erases its bytes and holds its call's permit until the reply is sent.
+pub struct SecretBody {
+    value: Value,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl SecretBody {
+    pub fn new(value: Value, permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            value,
+            _permit: permit,
+        }
+    }
+}
+
+impl AsRef<[u8]> for SecretBody {
+    fn as_ref(&self) -> &[u8] {
+        self.value.expose()
+    }
+}
+
+// Takes one of the `MAX_CALLS` permits, or refuses the call while all are held.
+pub fn admit(calls: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
+    Arc::clone(calls)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("gateway authority capacity exhausted"))
+}
 
 pub fn require(
     store: &ControllerStore,
@@ -36,7 +70,7 @@ pub(crate) fn denied() -> Error {
 
 pub(crate) struct EgressCall {
     pub request: AuthorityRequest,
-    pub channel: Channel,
+    pub channel: AuthorityRoute,
 }
 
 impl EgressCall {
@@ -71,18 +105,18 @@ struct Owner<'a> {
     store: &'a mut ControllerStore,
     cluster: ClusterId,
     node: NodeId,
-    now: i64,
+    now: UnixMillis,
 }
 
 pub(crate) fn execute(
     worker: Worker<'_>,
     request: AuthorityRequest,
-    channel: Channel,
+    channel: AuthorityRoute,
     key: Option<&HostKey>,
 ) -> Result<Reply> {
     let credential_action = matches!(&request.action, Action::Credential { .. });
     if request.version != versions::CLUSTER_PROTOCOL
-        || credential_action != (channel == Channel::Credential)
+        || credential_action != (channel == AuthorityRoute::Credential)
     {
         return Err(denied());
     }
@@ -97,7 +131,7 @@ pub(crate) fn execute(
     } = worker;
     let cluster = registry.identity.info.id;
     let session = request.session;
-    registry.with_execution(peer, session, epoch, |report| {
+    registry.with_execution(peer, session, epoch, now, |report| {
         if !report.has(Capability::RestrictedEgress) {
             return Err(denied());
         }
@@ -106,7 +140,7 @@ pub(crate) fn execute(
             store,
             cluster,
             node: session.node,
-            now: i64::try_from(now.as_ms())?,
+            now: now.wall,
         };
         match request.action {
             Action::Launch {

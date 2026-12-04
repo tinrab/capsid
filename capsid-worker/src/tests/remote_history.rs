@@ -4,7 +4,7 @@ use capsid_database::StoreError;
 use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
-    execution::{Command, Delivery},
+    execution::{Command, Delivery, HISTORY_CAPACITY},
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -12,10 +12,9 @@ use capsid_store::{
     ControllerStore, NewInstance,
     testing::{Result, enrolled_journal, image_id, spec},
 };
-use capsid_worker_journal::{HISTORY_CAPACITY, WorkerJournal};
+use capsid_worker_journal::WorkerJournal;
 
 use super::*;
-use crate::Worker;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -34,9 +33,7 @@ impl Fixture {
         let worker = testing::worker(&root.path().join("worker"))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
-        let mut source = ControllerStore::open(&capsid_authority::Authority::isolated(
-            &root.path().join("source.db"),
-        )?)?;
+        let mut source = open_store(&root.path().join("source.db"))?;
         let spec = InstanceSpec {
             image: image_id('a'),
             argv: vec!["/bin/true".to_owned()],
@@ -174,9 +171,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let old = mem::replace(&mut f.source, capsid_store::testing::store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
-    f.source = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &f.root.path().join("source.db"),
-    )?)?;
+    f.source = open_store(&f.root.path().join("source.db"))?;
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     f.journal

@@ -5,6 +5,7 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
     restart::Phase,
+    time::UnixMillis,
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
         Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
@@ -350,7 +351,11 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
     Ok(())
 }
 
-pub(crate) fn start_rollout(tx: &Transaction<'_>, workload: &mut Workload) -> Result<()> {
+pub(crate) fn start_rollout(
+    tx: &Transaction<'_>,
+    workload: &mut Workload,
+    wall: UnixMillis,
+) -> Result<()> {
     if workload.job.is_some()
         || workload.state != Lifecycle::Active
         || workload.replicas.iter().any(|replica| {
@@ -397,6 +402,7 @@ pub(crate) fn start_rollout(tx: &Transaction<'_>, workload: &mut Workload) -> Re
                 run_request: RequestId::new(),
             },
             workload.update.clone(),
+            wall,
         )?;
     }
     Ok(())

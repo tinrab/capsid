@@ -223,7 +223,7 @@ def main():
 
             metadata = json.loads(
                 subprocess.check_output(
-                    [str(session.capsid), "version", "--json"],
+                    [str(session.capsid), "--json", "version"],
                     env=session.environment,
                     text=True,
                     timeout=10,

@@ -34,7 +34,7 @@ def main():
             page = child.logs(offset=offset, wait=5)
         except capsid.CapsidError as error:
             # The replica may not have started yet.
-            if error.code not in ("not_found", "conflict"):
+            if error.category not in ("not_found", "conflict"):
                 raise
             time.sleep(1)
             continue

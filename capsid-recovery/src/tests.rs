@@ -1,12 +1,18 @@
-use std::fs::OpenOptions;
+use std::{
+    fs::{self, OpenOptions},
+    process,
+};
 
+use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
+    AttemptId, InstanceId, PreparationId,
     management::{Observation, State},
-    worker::WorkerRecord,
+    versions,
+    worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::{
-    NewInstance,
+    ControllerStore, NewInstance,
     testing::{Result, management::Fixture},
 };
 use rusqlite::Connection;
@@ -185,7 +191,7 @@ fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
 #[test]
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
-    fs::write(f.root.path().join("daemon.lock"), b"")?;
+    fs::write(f.root.path().daemon_lock(), b"")?;
     capsid_image_catalog::ImageCatalog::open(f.root.path())?;
     assert!(inspect(f.root.path())?.quiescent);
     let (_, lease) = f.grant()?;

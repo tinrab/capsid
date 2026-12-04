@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, clock::Clock, schema};
+use capsid_database::{AuthorityEpoch, Result, StoreError, schema};
 use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
@@ -18,14 +18,19 @@ use rusqlite::{
 };
 
 use crate::{
-    Authority, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica,
-    commits::Commits, group::Proposal,
+    ControllerStatus,
+    commits::Commits,
+    database::Database,
+    group::Proposal,
+    replica::{Authority, Leadership, Replica},
 };
+
+const HISTORY_TABLE: &str = "controller_history";
 
 pub struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
     pub(crate) replica: Arc<Replica>,
-    database: &'static str,
+    database: Database,
     permit: Arc<AtomicBool>,
 }
 
@@ -38,15 +43,13 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
     if !exists {
         return Ok(None);
     }
-    projection
+    Ok(projection
         .query_row(
             &format!("SELECT epoch FROM {HISTORY_TABLE} WHERE id=1"),
             [],
-            |row| row.get::<_, String>(0),
+            |row| row.get::<_, AuthorityEpoch>(0),
         )
-        .optional()?
-        .map(|value| AuthorityEpoch::from_record(&value))
-        .transpose()
+        .optional()?)
 }
 
 impl ReplicatedConnection {
@@ -71,9 +74,9 @@ impl ReplicatedConnection {
     }
 
     pub fn open_controller(authority: &Authority) -> Result<Self> {
-        let mut connection = Self::open_named(authority, CONTROLLER)?;
+        let mut connection = Self::open_named(authority, Database::Controller)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
-            let epoch = connection.replica.epoch.to_string();
+            let epoch = connection.replica.epoch.clone();
             let tx = connection.write()?;
             tx.execute(
                 &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),
@@ -188,12 +191,12 @@ impl ReplicatedConnection {
     }
 
     pub fn open_registry(authority: &Authority) -> Result<Self> {
-        Self::open_named(authority, REGISTRY)
+        Self::open_named(authority, Database::Registry)
     }
 
-    fn open_named(authority: &Authority, database: &'static str) -> Result<Self> {
+    fn open_named(authority: &Authority, database: Database) -> Result<Self> {
         let replica = Arc::clone(&authority.0);
-        let projection = schema::connect(&replica.paths[database])?;
+        let projection = schema::connect(&replica.paths[&database])?;
         let permit = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);
         let failed = Arc::clone(&replica.poisoned);
@@ -227,7 +230,7 @@ impl ReplicatedConnection {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = capsid_host::lock(&self.replica.writers[self.database]);
+        let writer = capsid_host::lock(&self.replica.writers[&self.database]);
         self.replica.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;
@@ -241,11 +244,6 @@ impl ReplicatedConnection {
             _permit: permit,
             _writer: writer,
         })
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn clock(&self) -> &Clock {
-        &self.replica.clock
     }
 
     pub fn ledger_commits(&self) -> Arc<Commits> {
@@ -310,7 +308,7 @@ pub struct Transaction<'a> {
     transaction: rusqlite::Transaction<'a>,
     session: Session<'a>,
     replica: &'a Replica,
-    database: &'static str,
+    database: Database,
     projection: &'a Sqlite,
     appended: RefCell<BTreeSet<LedgerId>>,
     _permit: MutationPermit,
@@ -319,10 +317,6 @@ pub struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
-    pub fn clock(&self) -> &Clock {
-        &self.replica.clock
-    }
-
     pub fn ledger_appended(&self, ledger: LedgerId) {
         self.appended.borrow_mut().insert(ledger);
     }
@@ -349,7 +343,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
-        let outcome = match replica.group.propose(database, payload) {
+        let outcome = match replica.group.propose(database.name(), payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.

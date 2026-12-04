@@ -5,7 +5,7 @@ pub mod testing;
 mod upload;
 
 pub use cache::{
-    ArtifactCache, CacheLock, ManifestSpec, ObjectSpec, Roots, TransferReceipt, Usage, Writer,
-    WriterKind, charged, dedup_objects,
+    ArtifactCache, CacheLock, ManifestSpec, Roots, TransferReceipt, Usage, Writer, WriterKind,
+    charged, dedup_objects,
 };
 pub use upload::Upload;

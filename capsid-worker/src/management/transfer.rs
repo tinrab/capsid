@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_failure};
 use capsid_protocol::{
     ErrorReport,
@@ -19,9 +20,10 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Sleep,
 };
-use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
-
-use capsid_error::{Error, Result};
+use tokio_util::{
+    io::SyncIoBridge,
+    sync::{CancellationToken, WaitForCancellationFutureOwned},
+};
 
 const SENDER_STACK_BYTES: usize = 256 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -255,7 +257,7 @@ fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> Result<()> {
 struct DeadlineIo<T> {
     inner: T,
     deadline: Pin<Box<Sleep>>,
-    cancel: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
+    cancel: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 
 impl<T> DeadlineIo<T> {

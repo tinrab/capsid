@@ -5,7 +5,7 @@ use std::{
 
 use capsid_attachment::workspace::Source;
 use capsid_client::Attachment;
-use capsid_cluster_protocol::Route;
+use capsid_cluster_protocol::{Route, any_controller, connect_tls};
 use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
 use capsid_membership::load_membership;
@@ -13,7 +13,6 @@ use capsid_model::cluster::{Role, WorkerSession};
 use capsid_placement::node::Capability;
 use capsid_workspace_host::{data, gateway::Connector};
 use serde::{Deserialize, Serialize};
-use tokio_rustls::TlsConnector;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,9 +28,10 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         store,
         peer,
         epoch,
+        now,
         ..
     } = worker;
-    registry.with_execution(peer, request.session, epoch, |report| {
+    registry.with_execution(peer, request.session, epoch, now, |report| {
         if !report.has(Capability::WorkspaceData) {
             return Err(Error::denied(
                 "source worker has no workspace data capability",
@@ -51,22 +51,12 @@ pub fn connector(root: PathBuf) -> Connector {
 
 async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
     let member = load_membership(root, Role::Worker)?;
-    let config = Arc::new(capsid_identity::client(
-        &member.cluster,
-        Some(member.credentials()),
-    )?);
     // Only the leader serves workspace data; try each controller in turn.
-    let info = &member.cluster;
-    capsid_cluster_protocol::any_controller(info, |target| {
-        let config = Arc::clone(&config);
-        async move {
-            let route = Route::WorkspaceData;
-            let stream =
-                capsid_cluster_protocol::connect(root, info, target, route.traffic()).await?;
-            let name = rustls::pki_types::ServerName::IpAddress(target.address().ip().into());
-            let tls = TlsConnector::from(config).connect(name, stream).await?;
-            data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await
-        }
+    let (info, credentials) = (&member.cluster, member.credentials());
+    any_controller(info, |target| async move {
+        let route = Route::WorkspaceData;
+        let tls = connect_tls(root, info, target, route.traffic(), Some(credentials)).await?;
+        data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await
     })
     .await
 }

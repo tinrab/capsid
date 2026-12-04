@@ -8,13 +8,11 @@ use super::*;
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result
 {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
-    )?)?;
+    let mut store = open_store(&root.path().controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
-    worker.admission_mut().auxiliary = None;
+    worker.reserve_auxiliary(None);
     for _ in 0..3 {
         let current = store.find_instance(instance.id)?;
         worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
@@ -45,7 +43,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
         store.find_instance(instance.id)?.observed,
         ObservedState::Removed
     );
-    worker.admission_mut().auxiliary = Some(Reservations::default());
+    worker.reserve_auxiliary(Some(Reservations::default()));
     let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
@@ -59,9 +57,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 #[test]
 fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result {
     let (root, mut worker, spec, path) = admission_fixture()?;
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
-    )?)?;
+    let mut store = open_store(&root.path().controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -74,7 +70,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
             (capsid_protocol::VERSION + 1).into(),
         );
     fs::write(path, serde_json::to_vec(&manifest)?)?;
-    worker.admission_mut().auxiliary = None;
+    worker.reserve_auxiliary(None);
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     assert!(matches!(
         store.find_instance(instance.id)?.observed,
@@ -99,7 +95,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
         },
     );
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let mut store = open_store(&path)?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -111,7 +107,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             reason: Some(PendingReason::AuthorityUnavailable),
         },
     )?;
-    worker.admission_mut().auxiliary = None;
+    worker.reserve_auxiliary(None);
     let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
@@ -122,7 +118,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
         }
     );
     drop(store);
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let mut store = open_store(&path)?;
     let retained = store.find_instance(instance.id)?;
     assert_eq!(retained.attempt, instance.attempt);
     assert_eq!(
@@ -132,7 +128,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             reason: Some(PendingReason::ReservationsUnavailable),
         }
     );
-    worker.admission_mut().auxiliary = Some(Reservations::default());
+    worker.reserve_auxiliary(Some(Reservations::default()));
     worker.reconcile_one(&retained, slice::from_ref(&retained), &mut store)?;
     assert_eq!(
         store.find_instance(instance.id)?.observed,
@@ -156,28 +152,28 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
 fn test_startup_rejection_category_survives_operation_completion_and_controller_reopen() -> Result {
     let (root, _worker, spec, _) = admission_fixture()?;
     let path = root.path().join("classified.db");
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let mut store = open_store(&path)?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     let instance = &creation.instance;
-    let code = Category::PermissionDenied;
+    let category = Category::PermissionDenied;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Failed {
             stage: StartupStage::Preparation,
             reason: "sanitized rejection".into(),
-            code: Some(code),
+            category: Some(category),
         },
     )?;
     drop(store);
-    let store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
+    let store = open_store(&path)?;
     assert!(matches!(store.find_operation(creation.operation.id)?.state,
-        OperationState::Failed { code: Some(retained), .. } if retained == code));
+        OperationState::Failed { category: Some(retained), .. } if retained == category));
     let retained = store.find_instance(instance.id)?;
     assert!(matches!(capsid_model::job::known(&retained),
-        Some(Outcome::Failed { code: Some(retained), .. }) if retained == code));
+        Some(Outcome::Failed { category: Some(retained), .. }) if retained == category));
     assert!(matches!(store.attempts(instance.id)?[0].observed,
-        ObservedState::Failed { code: Some(retained), .. } if retained == code));
+        ObservedState::Failed { category: Some(retained), .. } if retained == category));
     Ok(())
 }
 
@@ -191,9 +187,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
-    )?)?;
+    let mut store = open_store(&root.path().controller_db())?;
     spec.name = valid_name("queued-first");
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
@@ -204,15 +198,15 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
         .instance;
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
-    worker.admission_mut().auxiliary = Some(Reservations {
+    worker.reserve_auxiliary(Some(Reservations {
         memory_mib: host_memory()?.total_mib,
         disk_bytes: 0,
-    });
+    }));
     for instance in &queued {
         worker.reconcile_one(instance, &queued, &mut store)?;
         assert!(worker.journal.get(instance.attempt)?.is_none());
     }
-    worker.admission_mut().auxiliary = Some(Reservations::default());
+    worker.reserve_auxiliary(Some(Reservations::default()));
     worker.reconcile_one(&first, &queued, &mut store)?;
     let retained = store.find_instance(first.id)?;
     assert_eq!(retained.attempt, first.attempt);
@@ -250,9 +244,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
         (capsid_protocol::VERSION + 1).into(),
     );
     fs::write(metadata, serde_json::to_vec(&manifest)?)?;
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &worker.root.controller_db(),
-    )?)?;
+    let mut store = open_store(&worker.root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -291,9 +283,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
 fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Result {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     spec.name = valid_name("cpu-candidate");
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &worker.root.controller_db(),
-    )?)?;
+    let mut store = open_store(&worker.root.controller_db())?;
     let candidate = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -344,7 +334,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
 #[test]
 fn test_worker_capacity_refusals_are_retryable() -> Result {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
-    worker.admission_mut().auxiliary = None;
+    worker.reserve_auxiliary(None);
     let error = worker
         .admit_capacity(0, Reservations::default(), 0)
         .err()
@@ -360,7 +350,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
             .map(|e| e.category()),
         Some(Category::Busy)
     );
-    worker.admission_mut().auxiliary = Some(Reservations::default());
+    worker.reserve_auxiliary(Some(Reservations::default()));
     let full = Reservations {
         memory_mib: host_memory()?.total_mib + 1,
         disk_bytes: 0,
@@ -395,9 +385,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         find::<PendingReason>(&error).copied(),
         Some(PendingReason::DiskCapacity)
     );
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &worker.root.controller_db(),
-    )?)?;
+    let mut store = open_store(&worker.root.controller_db())?;
     spec.name = valid_name("capacity");
     let mut instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -435,9 +423,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
 fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen() -> Result {
     use std::collections::BTreeSet;
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &worker.root.controller_db(),
-    )?)?;
+    let store = open_store(&worker.root.controller_db())?;
     let all = store.list_instances()?;
     let mut full = all.clone();
     let total = host_memory()?.total_mib;
@@ -528,9 +514,7 @@ fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_sp
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
-    )?)?;
+    let mut store = open_store(&root.path().controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -573,9 +557,7 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.path().controller_db(),
-    )?)?;
+    let mut store = open_store(&root.path().controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;

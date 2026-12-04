@@ -4,16 +4,16 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId,
+    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
-pub const TOKEN_PREFIX: &str = "capsid_";
+const TOKEN_PREFIX: &str = "capsid_";
 
 pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 
-pub const MAX_TOKEN_TTL_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+const MAX_TOKEN_TTL_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 
 pub const MAX_TOKENS: u64 = 4096;
 
@@ -185,8 +185,10 @@ pub struct CreateTokenRequest {
     pub ttl_ms: u64,
 }
 
-impl CreateTokenRequest {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for CreateTokenRequest {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         if self.ttl_ms == 0 || self.ttl_ms > MAX_TOKEN_TTL_MS {
             return Err(Error::invalid(

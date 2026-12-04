@@ -8,12 +8,13 @@ use std::{
 
 use capsid_error::Result;
 use capsid_host::net::read_frame;
+use capsid_model::TicketId;
+use capsid_protocol::GuestResult;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
-use uuid::Uuid;
 
-use super::Broker;
+use crate::Broker;
 
 pub struct Channel {
     stream: DuplexStream,
@@ -58,7 +59,7 @@ impl AsyncWrite for Channel {
 }
 
 impl Channel {
-    pub fn new(
+    pub(crate) fn new(
         stream: DuplexStream,
         cancel: &CancellationToken,
         registration: Registration,
@@ -69,12 +70,22 @@ impl Channel {
             _registration: registration,
         }
     }
+
+    pub async fn read_frame<T: DeserializeOwned>(&mut self) -> Result<T> {
+        Ok(read_frame(self).await?)
+    }
+
+    pub async fn result(&mut self) -> Result<GuestResult> {
+        let result: GuestResult = self.read_frame().await?;
+        result.validate()?;
+        Ok(result)
+    }
 }
 
 // Removes the broker's entry when dropped, including when opening fails.
-pub struct Registration {
-    pub broker: Arc<Broker>,
-    pub id: Uuid,
+pub(crate) struct Registration {
+    pub(crate) broker: Arc<Broker>,
+    pub(crate) id: TicketId,
 }
 
 impl Drop for Registration {
@@ -83,14 +94,4 @@ impl Drop for Registration {
             entry.cancel.cancel();
         }
     }
-}
-
-pub async fn read<T: DeserializeOwned>(channel: &mut Channel) -> Result<T> {
-    Ok(read_frame(channel).await?)
-}
-
-pub async fn result(channel: &mut Channel) -> Result<capsid_protocol::GuestResult> {
-    let result: capsid_protocol::GuestResult = read(channel).await?;
-    result.validate()?;
-    Ok(result)
 }

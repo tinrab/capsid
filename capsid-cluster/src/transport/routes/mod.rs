@@ -8,11 +8,12 @@ use capsid_cluster_protocol::{
     Route, Traffic,
     sessions::{Connect, Disconnect, Heartbeat},
 };
-use capsid_cluster_registry::{Registry, relay};
-use capsid_egress_authority::Channel;
+use capsid_cluster_registry::{Moment, Registry};
+use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{self as error, Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
+use capsid_host::secret::Value;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId,
@@ -33,13 +34,12 @@ use hyper::{
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
 
 use crate::{
     controllers::{self, artifacts},
     dispatch::{Artifact, Caller, DirectCall, Upload, WorkerCall, WorkerPoll, WorkerRequest},
-    egress_authority::{self, EgressCall, Reply as EgressReply},
+    egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     private_services::PrivateServiceRequest,
     secret_environment::SecretEnvironmentRequest,
     transport::{Connection, require_peer},
@@ -54,19 +54,6 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const JSON: &str = "application/json";
 
 const BINARY: &str = "application/octet-stream";
-
-const EGRESS_CAPACITY: &str = "network authority capacity exhausted";
-
-struct SecretBytes {
-    bytes: Zeroizing<Vec<u8>>,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl AsRef<[u8]> for SecretBytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
 
 // What a registry route knows about its caller.
 struct Member {
@@ -187,7 +174,7 @@ pub(crate) async fn handle(
                 peer,
                 connection,
                 move |registry, _, member| {
-                    json(&registry.authenticate(&member.peer, member.now, role)?)
+                    json(&registry.authorize(&member.peer, member.now, role)?)
                 },
             )
             .await,
@@ -311,18 +298,15 @@ async fn egress(
     peer: Option<PeerDigest>,
     connection: &Connection,
 ) -> Response<Full<Bytes>> {
-    let Ok(permit) = Arc::clone(&connection.operations.egress).try_acquire_owned() else {
-        return failure(&Error::busy(EGRESS_CAPACITY));
+    let permit = match egress_authority::admit(&connection.operations.egress) {
+        Ok(permit) => permit,
+        Err(error) => return failure(&error),
     };
     let bytes = match grant(request, route, peer, connection).await {
         Ok(bytes) => bytes,
         Err(error) => return failure(&error),
     };
-    // The body erases its bytes and holds the permit until the reply is sent.
-    let body = Bytes::from_owner(SecretBytes {
-        bytes: Zeroizing::new(bytes),
-        _permit: permit,
-    });
+    let body = Bytes::from_owner(SecretBody::new(Value::new(Zeroizing::new(bytes)), permit));
     if route != Route::EgressCredential {
         return respond(StatusCode::OK, body, JSON);
     }
@@ -348,9 +332,9 @@ async fn grant(
     // A malformed request reads like every other refusal.
     let request = serde_json::from_slice(&body).map_err(|_| egress_authority::denied())?;
     let channel = if route == Route::EgressCredential {
-        Channel::Credential
+        AuthorityRoute::Credential
     } else {
-        Channel::Grant
+        AuthorityRoute::Grant
     };
     let call = EgressCall { request, channel };
     let termination = call.termination();
@@ -425,13 +409,11 @@ async fn registry(
 
 fn proxy_relay(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
     let request = parse(body, "invalid proxy relay poll")?;
-    json(&relay::poll_relay(
-        registry,
-        &member.peer,
-        member.epoch,
-        request,
-        member.now,
-    )?)
+    let now = Moment {
+        wall: member.now,
+        boot_ms: capsid_host::boot_time()?.ms,
+    };
+    json(&registry.poll_relay(&member.peer, member.epoch, request, now)?)
 }
 
 fn peer_authority(
@@ -440,7 +422,7 @@ fn peer_authority(
     member: &Member,
     role: Role,
 ) -> Result<Vec<u8>> {
-    registry.authenticate(&member.peer, member.now, role)?;
+    registry.authorize(&member.peer, member.now, role)?;
     let request: Check = parse(body, "invalid peer authority request")?;
     if request.version != versions::STATE_RECORD {
         return Err(Error::invalid("unsupported peer authority request"));

@@ -146,7 +146,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
     let Some(creation) = context.store.get_creation(replica.run_request)? else {
         if let WorkloadState::Failed { reason } = &replica.state {
             let result = Outcome::Failed {
-                code: None,
+                category: None,
                 attempt: None,
                 reason: reason.clone(),
             };

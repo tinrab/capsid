@@ -3,10 +3,15 @@ use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
     RequestId, Valid,
     autoscale::{Action, Demand, queue::Activity},
+    time::UnixMillis,
     workload::{Spec, State as ReplicaState},
 };
 
-use crate::{NewInstance, controller::autoscale_queue::*, testing::Result};
+use crate::{
+    NewInstance,
+    controller::autoscale_queue::*,
+    testing::{self, Result},
+};
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -24,11 +29,18 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
     control.observer = Some(ObserverId::new());
     control.observer_started = Some(time(0));
-    store.observe_autoscale(workload.generation, control, None, &time(0))?;
+    store.observe_autoscale(
+        workload.generation,
+        control,
+        None,
+        UnixMillis::now(),
+        &time(0),
+    )?;
     let registered = store.put_autoscale_queue(
         "workers",
         &Mutation {
@@ -52,7 +64,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(replica.run_request.as_uuid());
-    let spec: InstanceSpec = crate::testing::small_spec(run.name.as_str());
+    let spec: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
             NewInstance::new(replica.run_request, spec).run(NamedCreation {
@@ -76,6 +88,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
         ReplicaState::Bound {
             instance: instance.id,
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(instance.id)?)
 }
@@ -166,7 +179,13 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     ));
     assert!(
         store
-            .observe_autoscale(workload.generation, control.clone(), Some(1), &time(2))
+            .observe_autoscale(
+                workload.generation,
+                control.clone(),
+                Some(1),
+                UnixMillis::now(),
+                &time(2)
+            )
             .is_err()
     );
     store.begin_queue_retirement(&control, &workload, &target(&workload, &idle), &time(2))?;
@@ -215,7 +234,13 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             .id,
         retirement.id
     );
-    store.observe_autoscale(workload.generation, control, Some(1), &time(5))?;
+    store.observe_autoscale(
+        workload.generation,
+        control,
+        Some(1),
+        UnixMillis::now(),
+        &time(5),
+    )?;
     let selected = store.find_workload("workers")?;
     assert_eq!(selected.desired_replicas, 1);
     assert!(matches!(
@@ -352,18 +377,28 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let removed = store.remove_workload("workers", RequestId::new())?;
+    let removed = store.remove_workload(
+        "workers",
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     for replica in &removed.replicas {
         store.observe_replica(
             workload.id,
             replica.id,
             &replica.state,
             ReplicaState::Removed,
+            UnixMillis::now(),
         )?;
     }
-    store.finish_workload_removal(workload.id)?;
+    store.finish_workload_removal(workload.id, UnixMillis::now())?;
     specification.replicas = 1;
-    let next = store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
+    let next = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(specification)?,
+        UnixMillis::now(),
+    )?;
     assert_ne!(next.id, workload.id);
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, &time(2))?,
@@ -397,7 +432,11 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
         replicas: 2,
         autoscale: None,
     };
-    store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
+    store.deploy_workload(
+        RequestId::new(),
+        Valid::create(specification)?,
+        UnixMillis::now(),
+    )?;
     assert!(store.get_autoscale(workload.id)?.is_none());
     store.reconcile_queue_retirements(&time(2))?;
     let retirement = store

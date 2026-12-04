@@ -144,7 +144,7 @@ fn moving_volumes(
     }
 
     if record.workload.is_some() {
-        store.remap_service(record)?;
+        store.remap_service(record, context.wall)?;
     } else {
         let replacement = start(store, context.root, record, source)?;
         record.replacement = Some(replacement.id);

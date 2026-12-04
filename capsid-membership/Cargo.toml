@@ -20,8 +20,8 @@ capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
-capsid-identity = { workspace = true, features = ["sql"] }
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-identity.workspace = true
+capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
@@ -30,7 +30,7 @@ capsid-worker-journal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

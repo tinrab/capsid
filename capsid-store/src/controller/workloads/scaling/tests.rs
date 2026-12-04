@@ -52,6 +52,7 @@ fn bind(
         State::Bound {
             instance: created.id,
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(created.id)?)
 }
@@ -62,9 +63,9 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let deploy = RequestId::new();
-    let first = store.deploy_workload(deploy, Valid::create(spec(1)?)?)?;
+    let first = store.deploy_workload(deploy, Valid::create(spec(1)?)?, UnixMillis::now())?;
     let request = RequestId::new();
-    let three = store.scale_workload("web", request, 3)?;
+    let three = store.scale_workload("web", request, 3, UnixMillis::now())?;
     assert_eq!(three.replicas[0], first.replicas[0]);
     assert_eq!(three.revision, first.revision);
     assert_eq!(three.template_generation, first.template_generation);
@@ -76,7 +77,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
             .all(|replica| replica.rollout.is_none())
     );
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
-    let zero = store.scale_workload("web", RequestId::new(), 0)?;
+    let zero = store.scale_workload("web", RequestId::new(), 0, UnixMillis::now())?;
     assert!(zero.replicas.iter().all(|replica| matches!(
         replica.state,
         State::Retiring {
@@ -92,16 +93,19 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
     }
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(store.scale_workload("web", request, 3)?, zero);
     assert_eq!(
-        store.deploy_workload(deploy, Valid::create(spec(1)?)?)?,
+        store.scale_workload("web", request, 3, UnixMillis::now())?,
+        zero
+    );
+    assert_eq!(
+        store.deploy_workload(deploy, Valid::create(spec(1)?)?, UnixMillis::now())?,
         zero
     );
     assert_eq!(
         store.get_workload_selection(request)?,
         Some(desired(&three))
     );
-    let two = store.scale_workload("web", RequestId::new(), 2)?;
+    let two = store.scale_workload("web", RequestId::new(), 2, UnixMillis::now())?;
     let fresh = two
         .replicas
         .iter()
@@ -121,7 +125,11 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     let mut store = testing::store()?;
     let mut definition = spec(1)?;
     definition.template.launch.restart = capsid_model::restart::Policy::UnlessStopped;
-    let first = store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
+    let first = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition)?,
+        UnixMillis::now(),
+    )?;
     let instance = bind(&mut store, &first, 0)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     store.observe_instance(
@@ -132,7 +140,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
     // Pending startup can own no established application stream, but its old
     // create/start operation must not launch after scale acceptance.
-    let zero = store.scale_workload("web", RequestId::new(), 0)?;
+    let zero = store.scale_workload("web", RequestId::new(), 0, UnixMillis::now())?;
     let current = store.find_instance(instance.id)?;
     assert_eq!(current.desired, DesiredState::Stopped);
     assert_eq!(current.restart.phase, Phase::Suspended);
@@ -147,9 +155,13 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
 #[test]
 fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
     let mut store = testing::store()?;
-    let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
+    let first = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(spec(3)?)?,
+        UnixMillis::now(),
+    )?;
     let good = bind(&mut store, &first, 2)?;
-    let one = store.scale_workload("web", RequestId::new(), 1)?;
+    let one = store.scale_workload("web", RequestId::new(), 1, UnixMillis::now())?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
     store.request_operation(good.id, RequestId::new(), OperationKind::Stop)?;
     store.reconcile_workload(first.id, UnixMillis::now())?;
@@ -166,13 +178,18 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
 #[test]
 fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
     let mut store = testing::store()?;
-    let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
+    let first = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(spec(3)?)?,
+        UnixMillis::now(),
+    )?;
     for index in 0..3 {
         bind(&mut store, &first, index)?;
     }
     let mut changed = spec(3)?;
     changed.template.launch.argv = vec!["replacement".into()];
-    let updated = store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
+    let updated =
+        store.deploy_workload(RequestId::new(), Valid::create(changed)?, UnixMillis::now())?;
     assert_eq!(
         updated
             .replicas
@@ -190,12 +207,13 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
             reason: "readiness".into(),
         },
         None,
+        UnixMillis::now(),
     )?;
     store.reconcile_workload(first.id, UnixMillis::now())?;
     let next = store.find_workload("web")?;
     assert!(next.replicas[1].rollout.is_some());
     assert!(next.replicas[2].rollout.is_none());
-    let scaled = store.scale_workload("web", RequestId::new(), 4)?;
+    let scaled = store.scale_workload("web", RequestId::new(), 4, UnixMillis::now())?;
     assert_eq!(scaled.template_generation, updated.template_generation);
     assert_eq!(
         scaled.replicas[0].rollout.as_ref(),
@@ -215,10 +233,10 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
     let mut store = testing::store()?;
     let mut job = spec(1)?;
     job.template.kind = Kind::Job;
-    let first = store.deploy_workload(RequestId::new(), Valid::create(job)?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(job)?, UnixMillis::now())?;
     let request = RequestId::new();
     assert!(matches!(
-        store.scale_workload("web", request, 2),
+        store.scale_workload("web", request, 2, UnixMillis::now()),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.find_workload("web")?, first);

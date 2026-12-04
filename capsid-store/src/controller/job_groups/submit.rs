@@ -3,6 +3,7 @@ use capsid_model::{
     JobGroupId, ProjectId, RequestId, Valid,
     job::group::{self, Group, State},
     run::RunSource,
+    time::UnixMillis,
     workload::{Kind, Spec, Workload},
 };
 use rusqlite::{Connection, params};
@@ -121,9 +122,10 @@ impl ControllerStore {
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: Valid<Spec>,
+        wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
-        self.submit_group_job_with_source(&target, id, spec, None)
+        self.submit_group_job_with_source(&target, id, spec, None, wall)
     }
 
     pub fn submit_group_job_with_source(
@@ -132,6 +134,7 @@ impl ControllerStore {
         id: RequestId,
         spec: Valid<Spec>,
         source: Option<RunSource>,
+        wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         if spec.template.kind != Kind::Job {
@@ -186,6 +189,7 @@ impl ControllerStore {
             spec.clone(),
             source.as_ref(),
             self.actor.clone(),
+            wall,
         )?;
         let order = next_order(&tx)?;
         tx.execute(

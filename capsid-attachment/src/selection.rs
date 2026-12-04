@@ -2,15 +2,19 @@ use std::path::Path;
 
 use capsid_attempt::SupervisorConfig;
 use capsid_cluster_registry::placement::require_online_worker;
+use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
-use capsid_model::{AttemptId, Instance, ObservedState, logs::LogStream};
+use capsid_model::{
+    AttemptId, Instance, InstanceId, ObservedState, logs::LogStream, time::BootTime,
+};
 use capsid_placement::node::Capability;
+use capsid_protocol::GuestResult;
 use capsid_runtime::Channel;
 use capsid_store::{ControllerStore, PoolAccess};
 use serde::{Deserialize, Serialize};
 
-use crate::{Access, Target, check};
+use crate::{Access, Target, check_execution};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -24,7 +28,7 @@ pub enum Selection {
         target: Target,
     },
     Complete {
-        result: capsid_protocol::GuestResult,
+        result: GuestResult,
     },
 }
 
@@ -49,18 +53,23 @@ pub enum Purpose {
 pub fn select(
     store: &ControllerStore,
     root: &Path,
-    target: &str,
+    target: impl Into<InstanceTarget<InstanceId>>,
     attempt: Option<AttemptId>,
     purpose: Purpose,
+    boot: &BootTime,
 ) -> Result<Selection> {
     let instance = store.find_instance(target)?;
-    store.pool_access(instance.id, PoolAccess::Lease(&capsid_host::boot_time()?))?;
+    store.pool_access(instance.id, PoolAccess::Lease(boot))?;
     match purpose {
         Purpose::Logs { offset, stream } => {
             select_logs(store, root, &instance, attempt, offset, stream)
         }
         Purpose::Command => select_command(store, root, &instance, attempt),
-        Purpose::Result => select_result(store, root, &instance, attempt),
+        Purpose::Result => {
+            let attempt = attempt.unwrap_or(instance.attempt);
+            store.find_attempt(instance.id, attempt)?;
+            remote_or_local(store, root, &instance, attempt)
+        }
     }
 }
 
@@ -93,31 +102,16 @@ fn select_logs(
         });
     }
 
-    if let Some(node) = instance.worker {
-        require_online_worker(store, root, node, &[Capability::Attachments])?;
-        return Ok(Selection::Remote {
-            target: Target {
-                node,
-                instance: instance.id,
-                attempt,
-            },
-        });
-    }
-    Ok(Selection::Local {
-        channel: None,
-        attempt,
-        running: false,
-    })
+    remote_or_local(store, root, instance, attempt)
 }
 
-fn select_result(
+// A remote attempt is read through its worker; a local one from this host's files.
+fn remote_or_local(
     store: &ControllerStore,
     root: &Path,
     instance: &Instance,
-    attempt: Option<AttemptId>,
+    attempt: AttemptId,
 ) -> Result<Selection> {
-    let attempt = attempt.unwrap_or(instance.attempt);
-    store.find_attempt(instance.id, attempt)?;
     if let Some(node) = instance.worker {
         require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
@@ -142,12 +136,7 @@ fn select_command(
     instance: &Instance,
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
-    if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(Error::conflict(
-            "selected VM attempt changed; command was not rerun",
-        ));
-    }
-
+    check_expected(instance, expected)?;
     if let Some(node) = instance.worker {
         if expected.is_none() {
             return Err(Error::conflict(
@@ -160,7 +149,7 @@ fn select_command(
             instance: instance.id,
             attempt: instance.attempt,
         };
-        check(store, &target, Access::Application)?;
+        check_execution(store, &target, Access::Application)?;
         require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }

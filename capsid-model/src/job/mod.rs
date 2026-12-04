@@ -1,7 +1,7 @@
 pub mod group;
 pub mod schedule;
 
-use capsid_protocol::reason;
+use capsid_protocol::{ExitOutcome, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -93,7 +93,7 @@ impl Settings {
         self.retry == RetryPolicy::OnFailure
             && attempts < self.max_attempts
             && result.failed()
-            && !matches!(result, Outcome::Failed {code: Some(code), ..} if code.is_terminal_startup_rejection())
+            && !matches!(result, Outcome::Failed {category: Some(category), ..} if category.is_terminal_startup_rejection())
     }
 
     pub fn delay_ms(&self, attempts: u16) -> u64 {
@@ -111,7 +111,7 @@ pub enum Outcome {
     Exited {
         attempt: AttemptId,
 
-        outcome: capsid_protocol::ExitOutcome,
+        outcome: ExitOutcome,
     },
 
     Failed {
@@ -120,7 +120,7 @@ pub enum Outcome {
         reason: String,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<Category>,
+        category: Option<Category>,
     },
 
     TimedOut {
@@ -139,7 +139,7 @@ impl Outcome {
         !matches!(
             self,
             Self::Exited {
-                outcome: capsid_protocol::ExitOutcome::Code(0),
+                outcome: ExitOutcome::Code(0),
                 ..
             } | Self::Cancelled { .. }
         )
@@ -243,9 +243,9 @@ pub fn known(instance: &Instance) -> Option<Outcome> {
         ObservedState::Failed {
             reason,
             stage,
-            code,
+            category,
         } => Some(Outcome::Failed {
-            code: *code,
+            category: *category,
             attempt: Some(instance.attempt),
             reason: reason::truncate(&format!("{stage:?}: {reason}")),
         }),
@@ -264,7 +264,7 @@ mod tests {
             max_attempts: 3,
             ..Settings::default()
         };
-        for (code, retry) in [
+        for (category, retry) in [
             (Category::PermissionDenied, false),
             (Category::InvalidInput, false),
             (Category::Conflict, false),
@@ -278,9 +278,9 @@ mod tests {
             let result = Outcome::Failed {
                 attempt: Some(AttemptId::new()),
                 reason: "same diagnostic".into(),
-                code: Some(code),
+                category: Some(category),
             };
-            assert_eq!(settings.permits_retry(&result, 1), retry, "{code:?}");
+            assert_eq!(settings.permits_retry(&result, 1), retry, "{category:?}");
         }
     }
 
@@ -292,7 +292,7 @@ mod tests {
             ..Settings::default()
         };
         let failed = Outcome::Failed {
-            code: None,
+            category: None,
             attempt: None,
             reason: "launch failed".into(),
         };
@@ -303,14 +303,14 @@ mod tests {
         assert!(!settings.permits_retry(
             &Outcome::Exited {
                 attempt: AttemptId::new(),
-                outcome: capsid_protocol::ExitOutcome::Code(0)
+                outcome: ExitOutcome::Code(0)
             },
             1
         ));
         assert!(settings.permits_retry(
             &Outcome::Exited {
                 attempt: AttemptId::new(),
-                outcome: capsid_protocol::ExitOutcome::Signal(9)
+                outcome: ExitOutcome::Signal(9)
             },
             1
         ));

@@ -7,6 +7,7 @@ use crate::{
     grants::{CertificateGrant, field},
     inspection::{SubjectName, inspect, member_node, serves_worker_name},
     names::{grant_uri, proxy_name, worker_name},
+    pem::certificates,
     testing,
 };
 

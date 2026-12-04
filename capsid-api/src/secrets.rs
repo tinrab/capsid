@@ -5,7 +5,7 @@ use capsid_model::{
     api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route},
 };
 
-use super::{ApiState, control::secrets as control};
+use crate::{ApiState, control::secrets as control};
 
 pub(crate) async fn put(
     state: ApiState,

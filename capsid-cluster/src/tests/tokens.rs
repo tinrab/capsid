@@ -32,7 +32,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     );
     assert_eq!(
         registry
-            .authenticate(&accepted.member.certificate_sha256, current, Role::Worker)?
+            .authorize(&accepted.member.certificate_sha256, current, Role::Worker)?
             .node,
         request.node
     );
@@ -173,7 +173,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     for certificate in [first, second] {
         assert!(
             registry
-                .authenticate(
+                .authorize(
                     &certificate.member.certificate_sha256,
                     current + Duration::from_secs(2),
                     Role::Worker

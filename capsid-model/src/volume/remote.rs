@@ -1,11 +1,11 @@
 use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
-use super::Volume;
 use crate::{
     ClusterId, NodeId,
     error::{Error, Result},
     versions,
+    volume::Volume,
 };
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;

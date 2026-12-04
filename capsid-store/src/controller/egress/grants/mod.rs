@@ -9,6 +9,7 @@ use capsid_egress::{
 };
 use capsid_model::{
     AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, ProjectId, RequestId,
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,14 @@ const PENDING_OPERATIONS: &str = "
 
 const MAX_PENDING_OPERATIONS: usize = 64;
 
+const GRANT: &str = "SELECT record FROM egress_grants WHERE id = ?1";
+
+const ATTEMPT_GRANT: &str = "SELECT id FROM egress_grants WHERE attempt = ?1";
+
+const OPERATION: &str = "SELECT record FROM egress_operations WHERE id = ?1";
+
+const TERMINATED: &str = "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)";
+
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
@@ -57,55 +66,37 @@ enum Expiry {
 }
 
 fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
-    let grant: Grant = records::find(
-        connection,
-        "SELECT record FROM egress_grants WHERE id = ?1",
-        [id],
-        Resource::EgressGrant,
-        id,
-    )?;
+    let grant: Grant = records::find(connection, GRANT, [id], Resource::EgressGrant, id)?;
     if grant.id != id {
-        return Err(StoreError::conflict("network grant identity mismatch"));
+        return Err(StoreError::corrupt("network grant identity mismatch"));
     }
     Ok(grant)
 }
-
-const ATTEMPT_GRANT: &str = "SELECT id FROM egress_grants WHERE attempt = ?1";
 
 fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<EgressGrantId>> {
     records::value(connection, ATTEMPT_GRANT, [attempt])
 }
 
 fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
-    connection.execute(
-        PUT_GRANT,
-        params![
-            grant.id,
-            grant.scope.instance,
-            grant.scope.attempt,
-            records::encode(grant)?
-        ],
-    )?;
+    connection.prepare_cached(PUT_GRANT)?.execute(params![
+        grant.id,
+        grant.scope.instance,
+        grant.scope.attempt,
+        records::encode(grant)?
+    ])?;
     Ok(())
 }
 
 fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>> {
-    records::get(
-        connection,
-        "SELECT record FROM egress_operations WHERE id = ?1",
-        [id],
-    )
+    records::get(connection, OPERATION, [id])
 }
 
 fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
-    connection.execute(
-        PUT_OPERATION,
-        params![
-            reservation.id,
-            reservation.grant,
-            records::encode(reservation)?
-        ],
-    )?;
+    connection.prepare_cached(PUT_OPERATION)?.execute(params![
+        reservation.id,
+        reservation.grant,
+        records::encode(reservation)?
+    ])?;
     Ok(())
 }
 
@@ -127,11 +118,7 @@ fn previous(
 }
 
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
-    if records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)",
-        [scope.attempt],
-    )? {
+    if records::exists(connection, TERMINATED, [scope.attempt])? {
         return Err(StoreError::conflict(
             "network execution termination was confirmed",
         ));
@@ -157,7 +144,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
 
 fn policy(connection: &Connection, grant: &Grant) -> Result<Policy> {
     let Definition::Policy(policy) = resolve(connection, None, grant.policy)?.definition else {
-        return Err(StoreError::conflict(
+        return Err(StoreError::corrupt(
             "network grant does not reference a policy",
         ));
     };
@@ -171,8 +158,13 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<()> {
     Ok(())
 }
 
+// The grant record keeps signed milliseconds, as the egress wire messages do.
+fn millis(now: UnixMillis) -> Result<i64> {
+    records::signed(now.as_ms())
+}
+
 fn clock(grant: &Grant, now_ms: i64) -> Result<()> {
-    if now_ms < 0 || now_ms < grant.observed_ms {
+    if now_ms < grant.observed_ms {
         return Err(StoreError::conflict(
             "network authority clock moved backwards",
         ));
@@ -202,14 +194,10 @@ fn current(
 }
 
 fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64> {
-    if now_ms < 0 {
-        return Err(StoreError::conflict("invalid network authority time"));
-    }
-
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
         let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
-            return Err(StoreError::conflict("invalid broker revision"));
+            return Err(StoreError::corrupt("invalid broker revision"));
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
@@ -247,7 +235,7 @@ fn target_limits(
         .get(name)
         .ok_or_else(|| StoreError::conflict("broker route denied"))?;
     let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
-        return Err(StoreError::conflict("invalid broker revision"));
+        return Err(StoreError::corrupt("invalid broker revision"));
     };
     let Target::Broker { method, path, .. } = target else {
         return Err(StoreError::conflict("invalid broker target"));
@@ -289,7 +277,7 @@ fn broker_usage<'a>(grant: &'a mut Grant, route: &str) -> Result<&'a mut Usage> 
     grant
         .brokers
         .get_mut(route)
-        .ok_or_else(|| StoreError::conflict("missing broker accounting"))
+        .ok_or_else(|| StoreError::corrupt("missing broker accounting"))
 }
 
 fn release(grant: &mut Grant, target: &Target) -> Result<()> {
@@ -334,21 +322,22 @@ impl ControllerStore {
         &mut self,
         handle: &Handle,
         action: Action,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Response> {
+        let now_ms = millis(now)?;
         let reply = match action {
-            Action::Check => Reply::Grant(self.authorize_egress_grant(handle, now_ms)?),
+            Action::Check => Reply::Grant(self.authorize_egress_grant(handle, now)?),
             Action::Snapshot => {
-                Reply::Snapshot(Box::new(self.authorized_egress_snapshot(handle, now_ms)?))
+                Reply::Snapshot(Box::new(self.authorized_egress_snapshot(handle, now)?))
             }
             Action::Reserve { id, target } => {
-                Reply::Reservation(self.reserve_egress_operation(id, handle, target, now_ms)?)
+                Reply::Reservation(self.reserve_egress_operation(id, handle, target, now)?)
             }
             Action::Credit { id, through_bytes } => Reply::Reservation(
-                self.reserve_available_egress_bytes(id, handle, through_bytes, now_ms)?,
+                self.reserve_available_egress_bytes(id, handle, through_bytes, now)?,
             ),
             Action::Dispatch { id } => {
-                Reply::Reservation(self.dispatch_egress_operation(id, handle, now_ms)?)
+                Reply::Reservation(self.dispatch_egress_operation(id, handle, now)?)
             }
             Action::Close { id, outcome } => {
                 Reply::Reservation(self.close_egress_operation(id, handle, outcome)?)
@@ -356,7 +345,7 @@ impl ControllerStore {
             Action::Cancel { id, target } => {
                 Reply::Reservation(self.cancel_egress_operation(id, handle, target)?)
             }
-            Action::Renew { id } => Reply::Grant(self.renew_egress_grant(id, handle, now_ms)?),
+            Action::Renew { id } => Reply::Grant(self.renew_egress_grant(id, handle, now)?),
         };
         Ok(Response { now_ms, reply })
     }

@@ -11,6 +11,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{FileLock, IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use capsid_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
+    image::ObjectSpec,
     time::{BootId, UnixMillis},
     versions,
 };
@@ -77,13 +78,6 @@ pub struct Roots {
     pub objects: HashSet<ContentDigest>,
 
     pub preparations: Vec<(PreparationId, AttemptId)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObjectSpec {
-    pub digest: ContentDigest,
-
-    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

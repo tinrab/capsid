@@ -21,7 +21,7 @@ use capsid_protocol::{
 use clap::ValueEnum;
 use rustix::event::{PollFd, PollFlags, Timespec};
 
-use super::{CLIENT, SESSIONS};
+use crate::workspaces::{CLIENT, SESSIONS};
 
 const BUFFER_BYTES: usize = 16 * 1024;
 

@@ -98,10 +98,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Storage and errors
 
-- `capsid-database`: what the SQLite databases share: `StoreError` with its `Category`, schema versions and migrations, record encoding, `Target` lookups, and transaction helpers.
+- `capsid-database`: what the SQLite databases share: `StoreError` with its `Category`, opening a database and checking its schema version, record encoding, `Target` lookups, and transaction helpers.
   Its `testing` feature exposes the database fixtures.
 - `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, and the choice of a worker for an instance.
-- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with leadership, joins, snapshots, and commit notifications.
+- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, and commit notifications.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts and the recovery database.

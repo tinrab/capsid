@@ -12,7 +12,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
 
-use crate::{Attachment, Client, Endpoint, Error, Result};
+use crate::{Attachment, Client, Error, Result, client::Endpoint};
 
 pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
@@ -39,8 +39,7 @@ impl Client {
         let builder = Request::builder()
             .method(method)
             .uri(path)
-            .header(HOST, "capsid")
-            .header(api::VERSION_HEADER, api::VERSION);
+            .header(HOST, "capsid");
         let builder = self.identify(builder);
         if self.delegate.is_some() {
             builder.header(api::DELEGATION_HEADER, "1")
@@ -49,8 +48,10 @@ impl Client {
         }
     }
 
-    // Adds the project selection that every request carries.
+    // Adds the API version, credentials, and project selection that every
+    // request carries.
     pub(crate) fn identify(&self, builder: Builder) -> Builder {
+        let builder = builder.header(api::VERSION_HEADER, api::VERSION);
         let builder = match &self.endpoint {
             Endpoint::Https(https) => {
                 builder.header(AUTHORIZATION, format!("Bearer {}", https.token()))

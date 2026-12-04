@@ -1,0 +1,28 @@
+mod creation;
+mod lifecycle;
+
+use capsid_database::StoreError;
+use capsid_host::StateLayout;
+use capsid_model::{
+    AttemptId, DesiredState, InstanceId, Launch, NamedCreation, ObservedState, OperationKind,
+    OperationState, RequestId, RunSpec, Source, StartupStage,
+    logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
+    worker::{CleanupState, WorkerRecord},
+};
+use capsid_worker_journal::WorkerJournal;
+
+use crate::{
+    controller::*,
+    testing::{self, Result, spec, valid_name},
+};
+
+fn named(name: &str) -> Result<NamedCreation> {
+    Ok(NamedCreation {
+        run: RunSpec {
+            name: valid_name(name),
+            auto_remove: false,
+            launch: Launch::new(Source::Image("local-name".to_owned())),
+        },
+        manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,
+    })
+}

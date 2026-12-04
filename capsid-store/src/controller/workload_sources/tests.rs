@@ -1,6 +1,6 @@
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::{NamedCreation, Valid, workload::Spec};
+use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
 use crate::{
     NewInstance,
@@ -29,7 +29,8 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let receipt = RequestId::new();
-    let mut workload = store.deploy_workload(receipt, Valid::create(definition()?)?)?;
+    let mut workload =
+        store.deploy_workload(receipt, Valid::create(definition()?)?, UnixMillis::now())?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     assert_ne!(source.request_id, workload.replicas[0].run_request);
@@ -39,7 +40,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     workload.replicas.clear();
     workload.desired_replicas = 0;
     let tx = store.connection.write()?;
-    workloads::update_workload(&tx, &workload)?;
+    workloads::update_workload(&tx, &workload, UnixMillis::now())?;
     tx.commit()?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -52,13 +53,13 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
             .contains(&testing::image_id('a'))
     );
     assert_eq!(
-        store.deploy_workload(receipt, Valid::create(definition()?)?)?,
+        store.deploy_workload(receipt, Valid::create(definition()?)?, UnixMillis::now())?,
         workload
     );
     store.observe_revision_source(&selected, AcquisitionState::Queued)?;
     assert_eq!(store.find_revision_source(revision.id)?, selected);
-    store.remove_workload("web", RequestId::new())?;
-    store.finish_workload_removal(workload.id)?;
+    store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
+    store.finish_workload_removal(workload.id, UnixMillis::now())?;
     assert!(store.list_workload_images()?.is_empty());
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     Ok(())
@@ -68,10 +69,14 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
 fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction() -> Result
 {
     let mut store = testing::store()?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition()?)?,
+        UnixMillis::now(),
+    )?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
-    store.remove_workload("web", RequestId::new())?;
+    store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
     let pin = ready(&revision)?;
     store.observe_revision_source(&source, pin.clone())?;
     assert_eq!(store.find_revision_source(revision.id)?, source);
@@ -101,7 +106,11 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 #[test]
 fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity() -> Result {
     let mut store = testing::store()?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition()?)?,
+        UnixMillis::now(),
+    )?;
     let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;
     for _ in 1..128 {

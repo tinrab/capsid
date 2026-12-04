@@ -13,7 +13,7 @@ use std::{
 
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    AttemptId, ExitOutcome, WorkspaceGrantId, path,
+    AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -43,8 +43,6 @@ const ROOT_DESCRIPTORS: &str = "/proc/1/fd/";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
-
-const MAX_USER_BYTES: usize = 1024;
 
 const CLEANUP_BUSY: u8 = 16;
 

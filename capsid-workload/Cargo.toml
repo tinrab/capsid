@@ -31,8 +31,6 @@ capsid-publication.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
-serde.workspace = true
-toml = { workspace = true, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }

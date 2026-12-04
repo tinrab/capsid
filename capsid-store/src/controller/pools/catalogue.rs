@@ -2,15 +2,16 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
-    run::{RunSource, RunStage},
+    run::{self, RunSource, RunStage},
 };
+use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
 use crate::{
     controller::{
         ControllerStore,
         instances::{INSTANCE_BY_CREATION, get_intent},
-        pools::{Receipt, budget, claims, find_pool, members, previous, update_pool},
+        pools::{Receipt, budget, claims, find_by_id, members, previous, update_pool},
         projects::policy,
         templates,
     },
@@ -18,13 +19,21 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
+const LIST: &str =
+    "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid";
+
+const POOLS: &str = "SELECT COUNT(*) FROM sandbox_pools";
+
+const NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
+
+const INSERT: &str = "
+    INSERT INTO sandbox_pools (id, name, template, record, project)
+    VALUES (?1, ?2, ?3, ?4, json_extract(?4, '$.project'))";
+
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
-            [self.scope],
-        )
+        records::list(&self.connection, LIST, [self.scope])
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool> {
@@ -45,7 +54,7 @@ impl ControllerStore {
         request: RequestId,
         spec: Valid<pool::Spec>,
         template: TemplateId,
-        manifest: capsid_protocol::ContentDigest,
+        manifest: ContentDigest,
         sandbox: InstanceSpec,
     ) -> Result<Pool> {
         let project = self.project();
@@ -59,10 +68,10 @@ impl ControllerStore {
         budget(&tx)?;
         records::ensure_capacity(
             &tx,
-            "SELECT COUNT(*) FROM sandbox_pools",
+            POOLS,
             [],
             u64::from(pool::MAX_POOLS),
-            StoreError::busy("pool catalogue is full"),
+            StoreError::quota_exceeded("pool catalogue is full"),
         )?;
 
         let source = RunSource::Template {
@@ -72,11 +81,7 @@ impl ControllerStore {
         };
         templates::admit_source(&tx, &source)?;
         policy::check(&tx, project, &sandbox)?;
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)",
-            params![&spec.name, project],
-        )? {
+        if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("pool name is already owned"));
         }
 
@@ -95,16 +100,12 @@ impl ControllerStore {
             retry_at: None,
             blocked: None,
         };
-        tx.execute(
-            "INSERT INTO sandbox_pools (id, name, template, record, project)
-             VALUES (?1, ?2, ?3, ?4, json_extract(?4, '$.project'))",
-            params![
-                record.id,
-                record.spec.name,
-                record.template,
-                records::encode(&record)?
-            ],
-        )?;
+        tx.prepare_cached(INSERT)?.execute(params![
+            record.id,
+            record.spec.name,
+            record.template,
+            records::encode(&record)?
+        ])?;
         let receipt = Receipt {
             pool: record.id,
             input,
@@ -204,10 +205,10 @@ impl ControllerStore {
             counts.uncertain += u32::from(entry.instance.as_ref().is_some_and(|instance| {
                 matches!(instance.observed, ObservedState::Unknown { .. })
             }));
-            counts.capacity_waits += u32::from(entry.run.as_ref().is_some_and(|run| {
+            counts.capacity_waits += u32::from(entry.run.as_ref().is_some_and(|intent| {
                 matches!(
-                    run.state,
-                    capsid_model::run::State::Pending {
+                    intent.state,
+                    run::State::Pending {
                         stage: RunStage::Capacity
                     }
                 )
@@ -232,7 +233,7 @@ impl ControllerStore {
 
     pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::encode(&find_pool(&tx, old.id)?)? != records::encode(old)? {
+        if records::encode(&find_by_id(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::conflict("pool observation was superseded"));
         }
 

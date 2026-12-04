@@ -196,7 +196,7 @@ class Lab:
             response = rejected.getresponse()
             body = response.read()
             assert response.status == 400, (response.status, body)
-            assert json.loads(body)["code"] == "invalid_input", body
+            assert json.loads(body)["category"] == "invalid_input", body
         finally:
             rejected.close()
         assert self.session.json("job-group", "ls") == []

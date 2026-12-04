@@ -6,7 +6,7 @@ use capsid_model::{
     workload::{Placement, Spec},
 };
 use capsid_network as network;
-use capsid_workload::{controller, sources};
+use capsid_workload::{inspect, sources};
 
 pub(crate) struct Create {
     pub request_id: RequestId,
@@ -20,9 +20,9 @@ impl Request for Create {
         Some(self.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
-        let group = store.create_job_group(self.request_id, self.spec)?;
-        Ok(store.inspect_job_group(group.id)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let group = context.store.create_job_group(self.request_id, self.spec)?;
+        Ok(context.store.inspect_job_group(group.id)?)
     }
 }
 
@@ -98,12 +98,16 @@ impl Request for Submit {
             }
 
             let source = sources::select_template(&context, &spec)?;
-            context
-                .store
-                .submit_group_job_with_source(&target, request_id, spec, source)?
+            context.store.submit_group_job_with_source(
+                &target,
+                request_id,
+                spec,
+                source,
+                context.wall,
+            )?
         };
         let (root, store) = (context.root, &*context.store);
-        let mut inspection = controller::inspect(store, root, workload)?;
+        let mut inspection = inspect(store, root, workload)?;
         inspection.job_submission = store
             .get_job_submission(request_id)?
             .map(|id| store.find_job_run(inspection.workload.id, id))
@@ -125,9 +129,12 @@ impl Request for Cancel {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
-        let group = store.cancel_job_group(&self.target, self.request.request_id)?;
-        Ok(store.inspect_job_group(group.id)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let group =
+            context
+                .store
+                .cancel_job_group(&self.target, self.request.request_id, context.wall)?;
+        Ok(context.store.inspect_job_group(group.id)?)
     }
 }
 
@@ -144,8 +151,10 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
-        let group = store.remove_job_group(&self.target, self.request.request_id)?;
-        Ok(store.inspect_job_group(group.id)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let group = context
+            .store
+            .remove_job_group(&self.target, self.request.request_id)?;
+        Ok(context.store.inspect_job_group(group.id)?)
     }
 }

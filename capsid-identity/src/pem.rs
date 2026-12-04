@@ -3,10 +3,17 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 pub fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     Ok(CertificateDer::pem_slice_iter(pem.as_bytes()).collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn leaf(pem: &str) -> Result<CertificateDer<'static>> {
+    certificates(pem)?
+        .into_iter()
+        .next()
+        .ok_or(Error::Invalid("certificate chain is empty"))
 }
 
 pub(crate) fn roots(pem: &str) -> Result<RootCertStore> {

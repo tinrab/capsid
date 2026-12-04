@@ -18,7 +18,7 @@ use nix::{
     unistd::{Gid, Uid, chown},
 };
 
-use super::Service;
+use crate::service::Service;
 
 pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
     match fs::create_dir(path) {

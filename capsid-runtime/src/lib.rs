@@ -14,7 +14,9 @@ use std::{
 };
 
 pub use artifact::{Artifact, ArtifactError, ManagementRuntime};
-use capsid_model::{AttemptId, EgressPolicy, InstanceId, InstanceSpec, RuntimeMode};
+use capsid_model::{
+    AttemptId, EgressPolicy, InstanceId, InstanceSpec, RuntimeMode, time::UnixMillis,
+};
 use capsid_protocol::boot::{self, BootConfig, Network, Platform};
 pub use channel::{Channel, CopyOpening, DeadlineStream, attached, label};
 pub use docker::{ContainerImage, Docker};
@@ -30,7 +32,7 @@ pub enum Purpose {
     Application,
 
     Files {
-        expires_ms: u64,
+        expires_at: UnixMillis,
 
         runtime: Option<ManagementRuntime>,
     },

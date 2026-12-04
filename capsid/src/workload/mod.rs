@@ -16,11 +16,11 @@ use capsid_model::{
         Spec, Workload,
     },
 };
-use capsid_workload::read_definition;
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
+    definition::read_definition,
     egress, instance, output, project,
 };
 

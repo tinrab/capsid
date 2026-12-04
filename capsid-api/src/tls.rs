@@ -22,7 +22,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-use super::PeerSocket;
+use crate::PeerSocket;
 
 const MAX_CONNECTIONS: usize = 256;
 

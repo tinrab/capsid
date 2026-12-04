@@ -7,13 +7,11 @@ use capsid_fault as fault;
 use capsid_model::{
     Category, Name, NamedCreation, RequestId, RevisionId, Source, Valid, VolumeMountRequest,
     api::Creation,
+    image::PreparedRecord,
     run::{RunSource, RunStage},
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
-use capsid_preparation::{
-    PreparedRecord,
-    acquisition::{self, Progress, Selection},
-};
+use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
 use capsid_template::files;
@@ -229,7 +227,7 @@ mod tests {
 
     use capsid_controller::testing;
     use capsid_host::StateLayout;
-    use capsid_model::{Category, RequestId, Valid, workload::Kind};
+    use capsid_model::{Category, RequestId, Valid, time::UnixMillis, workload::Kind};
     use capsid_placement::reservation::Reservations;
     use capsid_store::testing::{
         Result, image_id,
@@ -259,16 +257,17 @@ mod tests {
             RequestId::new(),
             Valid::create(definition)?,
             Some(selection),
+            UnixMillis::now(),
         )?;
         fs::create_dir_all(root.image(&record.image))?;
         fs::write(
             root.image(&record.image).manifest(),
             capsid_artifact::testing::manifest("unopened.ext4", &image_id('0'), 1, "/bin/true")?,
         )?;
-        core.worker.admission_mut().auxiliary = Some(Reservations {
+        core.worker.reserve_auxiliary(Some(Reservations {
             memory_mib: capsid_host::host_memory()?.total_mib,
             disk_bytes: 0,
-        });
+        }));
         let run_request = job.replicas.first().ok_or("missing replica")?.run_request;
         for _ in 0..2 {
             let revision = core.store.find_workload_revision(job.revision)?;

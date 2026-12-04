@@ -140,7 +140,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
             .heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)
             .is_err()
     );
-    let member = registry.authenticate(&fixture.peer, fixture.current, Role::Worker)?;
+    let member = registry.authorize(&fixture.peer, fixture.current, Role::Worker)?;
     let proof = BindRequest::sign(&identity, &member, RequestId::new())?;
     registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
     registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;

@@ -53,32 +53,32 @@ impl Fixture {
         }
     }
 
-    fn work(&self, launch: bool) -> Work {
-        if launch {
-            Work::Launch {
-                instance: self.owner.instance,
-                attempt: self.owner.attempt,
-                command: NonZeroU64::MIN,
-            }
-        } else {
-            Work::Cleanup {
-                owner: self.owner.clone(),
-                proof: Termination {
-                    instance: self.owner.instance,
-                    attempt: self.owner.attempt,
-                    host_boot_id: "fixture".into(),
-                    supervisor: None,
-                    cleanup: CleanupState::TerminationConfirmed,
-                },
-            }
+    fn launch(&self) -> Work {
+        Work::Launch {
+            instance: self.owner.instance,
+            attempt: self.owner.attempt,
+            command: NonZeroU64::MIN,
         }
     }
 
-    fn inject(&self, launch: bool, result: error::Result<Vec<u8>>) -> Result {
+    fn cleanup(&self) -> Work {
+        Work::Cleanup {
+            owner: self.owner.clone(),
+            proof: Termination {
+                instance: self.owner.instance,
+                attempt: self.owner.attempt,
+                host_boot_id: "fixture".into(),
+                supervisor: None,
+                cleanup: CleanupState::TerminationConfirmed,
+            },
+        }
+    }
+
+    fn inject(&self, work: Work, result: error::Result<Vec<u8>>) -> Result {
         let (sender, reply) = oneshot::channel();
         sender.send(result).map_err(|_| "response channel closed")?;
         capsid_host::lock(&self.source.shared).pending.insert(
-            self.work(launch).key(),
+            work.key(),
             Pending {
                 deadline: Instant::now() + PENDING_DEADLINE,
                 reply,
@@ -101,10 +101,10 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
         let fixture = Fixture::new();
         let sent = Error::new(code, "sensitive upstream diagnostic");
         let error = Error::response(sent.status(), &serde_json::to_vec(&sent)?);
-        fixture.inject(true, Err(error))?;
+        fixture.inject(fixture.launch(), Err(error))?;
         let rejected = fixture
             .source
-            .poll(fixture.work(true))
+            .poll(fixture.launch())
             .err()
             .ok_or("rejection was lost")?;
         assert_eq!(retained_category(&rejected), Some(code));
@@ -124,28 +124,28 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
         Category::Internal,
     ] {
         let mut fixture = Fixture::new();
-        fixture.inject(true, Err(Error::new(code, "temporary")))?;
-        let key = fixture.work(true).key();
+        fixture.inject(fixture.launch(), Err(Error::new(code, "temporary")))?;
+        let key = fixture.launch().key();
         let pending = fixture
             .source
-            .poll(fixture.work(true))
+            .poll(fixture.launch())
             .err()
             .ok_or("unexpected admission")?;
         assert_eq!(
             pending_reason(&pending),
             Some(PendingReason::AuthorityUnavailable)
         );
-        assert!(fixture.source.poll(fixture.work(true)).is_err());
+        assert!(fixture.source.poll(fixture.launch()).is_err());
         assert!(fixture.jobs.try_recv().is_err());
         capsid_host::lock(&fixture.source.shared).retry.clear();
-        assert!(fixture.source.poll(fixture.work(true)).is_err());
+        assert!(fixture.source.poll(fixture.launch()).is_err());
         let request = fixture.jobs.try_recv()?;
         assert_eq!(request.work.key(), key);
         request
             .reply
             .send(Ok(b"same grant".to_vec()))
             .map_err(|_| "receiver ended")?;
-        assert_eq!(fixture.source.poll(fixture.work(true))?, b"same grant");
+        assert_eq!(fixture.source.poll(fixture.launch())?, b"same grant");
     }
     Ok(())
 }
@@ -153,27 +153,27 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
 #[test]
 fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
     let mut fixture = Fixture::new();
-    let key = fixture.work(false).key();
+    let key = fixture.cleanup().key();
     fixture.inject(
-        false,
+        fixture.cleanup(),
         Err(Error::new(Category::PermissionDenied, "stale session")),
     )?;
-    assert!(fixture.source.poll(fixture.work(false)).is_err());
+    assert!(fixture.source.poll(fixture.cleanup()).is_err());
     {
         let mut state = capsid_host::lock(&fixture.source.shared);
         assert!(state.cleaned.is_empty());
         assert!(state.retry.contains_key(&key));
         state.retry.clear();
     }
-    assert!(fixture.source.poll(fixture.work(false)).is_err());
+    assert!(fixture.source.poll(fixture.cleanup()).is_err());
     let request = fixture.jobs.try_recv()?;
     assert_eq!(request.work.key(), key);
     request
         .reply
         .send(Ok(b"null".to_vec()))
         .map_err(|_| "receiver ended")?;
-    assert_eq!(fixture.source.poll(fixture.work(false))?, b"null");
-    assert_eq!(fixture.source.poll(fixture.work(false))?, b"null");
+    assert_eq!(fixture.source.poll(fixture.cleanup())?, b"null");
+    assert_eq!(fixture.source.poll(fixture.cleanup())?, b"null");
     assert!(fixture.jobs.try_recv().is_err());
     Ok(())
 }
@@ -187,7 +187,7 @@ fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt
         attempt: current_attempt,
         command: NonZeroU64::MIN,
     };
-    assert!(fixture.source.poll(fixture.work(true)).is_err());
+    assert!(fixture.source.poll(fixture.launch()).is_err());
     let old = fixture.jobs.try_recv()?;
     assert!(fixture.source.poll(newer()).is_err());
     let current = fixture.jobs.try_recv()?;
@@ -214,7 +214,7 @@ fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt
         .map_err(|_| "current launch cancelled")?;
     assert_eq!(fixture.source.poll(newer())?, b"current grant");
     let cleanup = fixture.jobs.try_recv()?;
-    assert_eq!(cleanup.work.key(), fixture.work(false).key());
+    assert_eq!(cleanup.work.key(), fixture.cleanup().key());
     cleanup
         .reply
         .send(Ok(b"null".to_vec()))
@@ -228,12 +228,12 @@ fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt
 fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_session()
 -> Result {
     let fixture = Fixture::new();
-    fixture.inject(true, Ok(b"ready grant".to_vec()))?;
+    fixture.inject(fixture.launch(), Ok(b"ready grant".to_vec()))?;
     {
         let mut state = capsid_host::lock(&fixture.source.shared);
         state.session = None;
         state.retry.insert(
-            fixture.work(true).key(),
+            fixture.launch().key(),
             Instant::now() + Duration::from_secs(1),
         );
     }
@@ -263,12 +263,12 @@ fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without
 fn test_unclassified_transport_errors_and_lost_responses_remain_pending() -> Result {
     let fixture = Fixture::new();
     fixture.inject(
-        true,
+        fixture.launch(),
         Err(io::Error::new(io::ErrorKind::ConnectionReset, "lost response").into()),
     )?;
     let error = fixture
         .source
-        .poll(fixture.work(true))
+        .poll(fixture.launch())
         .err()
         .ok_or("transport failure admitted")?;
     assert_eq!(

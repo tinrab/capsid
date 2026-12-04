@@ -1,10 +1,10 @@
 use capsid_authority::Authority;
 use capsid_egress::{
-    access::Destination,
+    access::{BrokerRoute, Destination},
     grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
 };
-use capsid_host::StateLayout;
-use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
+use capsid_host::{StateLayout, secret::HostKey};
+use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid, time::UnixMillis};
 
 use crate::{
     NewInstance,
@@ -32,11 +32,11 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         ..
     } = fixture(&Authority::isolated(&path)?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(id, &handle, 7, 1100)?;
-    store.dispatch_egress_operation(id, &handle, 1100)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1100))?;
+    store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1100))?;
     let before = store.find_egress_grant(grant.id)?;
-    let inspection = store.inspect_egress_grant(grant.id, 1100)?;
+    let inspection = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(1100))?;
     assert_eq!(inspection.authorization, Authorization::Active);
     assert_eq!(
         inspection.remaining,
@@ -68,21 +68,27 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     assert_eq!(
-        store.inspect_egress_grant(grant.id, 2100)?.authorization,
+        store
+            .inspect_egress_grant(grant.id, UnixMillis::from_ms(2100))?
+            .authorization,
         Authorization::Expired
     );
     assert_eq!(
-        store.inspect_egress_grant(grant.id, 999)?.authorization,
+        store
+            .inspect_egress_grant(grant.id, UnixMillis::from_ms(999))?
+            .authorization,
         Authorization::ClockInvalid
     );
     assert_eq!(store.find_egress_grant(grant.id)?, before);
     store.request_operation(grant.scope.instance, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(
-        store.inspect_egress_grant(grant.id, 1100)?.authorization,
+        store
+            .inspect_egress_grant(grant.id, UnixMillis::from_ms(1100))?
+            .authorization,
         Authorization::ExecutionChanged
     );
-    store.revoke_egress_grant(RequestId::new(), grant.id, 1200)?;
-    let revoked = store.inspect_egress_grant(grant.id, 1200)?;
+    store.revoke_egress_grant(RequestId::new(), grant.id, UnixMillis::from_ms(1200))?;
+    let revoked = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(1200))?;
     assert_eq!(revoked.authorization, Authorization::Revoked);
     assert_eq!(revoked.open_operations.len(), 1);
     assert_eq!(revoked.policy, inspection.policy);
@@ -90,7 +96,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let closed = store.inspect_egress_grant(grant.id, 2200)?;
+    let closed = store.inspect_egress_grant(grant.id, UnixMillis::from_ms(2200))?;
     assert!(closed.open_operations.is_empty());
     assert_eq!(
         closed.remaining,
@@ -120,9 +126,9 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     for index in 0..70 {
         let id = RequestId::new();
         ids.push(id.to_string());
-        store.reserve_egress_operation(id, &handle, target()?, 1000)?;
+        store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
         if index != 69 {
-            store.dispatch_egress_operation(id, &handle, 1000)?;
+            store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1000))?;
             store.close_egress_operation(
                 id,
                 &handle,
@@ -187,14 +193,19 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
                 ..grant.scope
             },
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     let foreign_handle = Handle {
         grant: foreign.id,
         scope: foreign.scope,
     };
     let cursor = RequestId::new();
-    store.reserve_egress_operation(cursor, &foreign_handle, target()?, 1000)?;
+    store.reserve_egress_operation(
+        cursor,
+        &foreign_handle,
+        target()?,
+        UnixMillis::from_ms(1000),
+    )?;
     assert!(
         store
             .egress_operations(grant.id, OperationFilter::All, Some(cursor))
@@ -215,7 +226,9 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .connection
             .prepare(&format!("EXPLAIN QUERY PLAN {}", operation_query(filter)))?;
         let plan = query
-            .query_map(params![grant.id, ""], |row| row.get::<_, String>(3))?
+            .query_map(params![grant.id, None::<RequestId>], |row| {
+                row.get::<_, String>(3)
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?
             .join("\n");
         assert!(
@@ -231,9 +244,6 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
 
 #[test]
 fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
-    use capsid_egress::access::BrokerRoute;
-
-    use capsid_host::secret::HostKey;
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
@@ -292,15 +302,15 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
                 ..grant.scope
             },
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     let handle = Handle {
         grant: issued.id,
         scope: issued.scope,
     };
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(id, &handle, 7, 1000)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1000))?;
     store.put_secret(
         RequestId::new(),
         &key,
@@ -308,7 +318,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         Some(secret.reference),
         b"rotated-provider-token",
     )?;
-    let details = store.inspect_egress_grant(handle.grant, 1000)?;
+    let details = store.inspect_egress_grant(handle.grant, UnixMillis::from_ms(1000))?;
     assert_eq!(
         details.brokers["api"].remaining,
         Allowance {

@@ -6,13 +6,13 @@ use std::{
 
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_model::TransferId;
+use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
 use tokio::io::AsyncWriteExt;
 
-use crate::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
+use crate::{ArtifactCache, TransferReceipt, Writer, WriterKind};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 

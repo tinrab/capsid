@@ -125,7 +125,7 @@ impl Error {
         }
 
         match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::new(body.code, body.error.into_owned()),
+            Ok(body) => Self::new(body.category, body.error.into_owned()),
             Err(_) => Self::new(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
@@ -192,7 +192,7 @@ mod tests {
     fn test_a_response_body_keeps_its_category() -> Result {
         let body = ErrorBody {
             error: "taken".into(),
-            code: Category::Conflict,
+            category: Category::Conflict,
         };
         let error = Error::response(StatusCode::SERVICE_UNAVAILABLE, &serde_json::to_vec(&body)?);
         assert_eq!(error.category(), Category::Conflict);

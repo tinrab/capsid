@@ -13,6 +13,7 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
 capsid-authority.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-error.workspace = true
@@ -26,7 +27,6 @@ capsid-store.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 serde.workspace = true
 serde_json.workspace = true
-uuid = { workspace = true, features = ["v4", "serde"] }
 
 [lints]
 workspace = true

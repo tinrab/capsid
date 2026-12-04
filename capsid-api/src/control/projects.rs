@@ -31,13 +31,13 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub caller: Caller,
 
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {

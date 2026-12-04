@@ -20,13 +20,12 @@ use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::{AttemptId, NodeId, api::DELEGATION_HEADER};
 use capsid_placement::node::NodeAddress;
-pub(crate) use copy::open_copy;
+use capsid_protocol::GuestAction;
 use hyper::upgrade::OnUpgrade;
-pub(crate) use session::attach_session;
 
-use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
+use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
 
-const REMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) use crate::attachments::{copy::open_copy, session::attach_session};
 
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -49,7 +48,7 @@ impl ApiState {
         &self,
         target: Target,
         request_id: String,
-        action: capsid_protocol::GuestAction,
+        action: GuestAction,
         proxy: bool,
     ) -> Result<Response> {
         if let Some(plan) = self.relay_plan(target.node, proxy).await? {
@@ -57,27 +56,19 @@ impl ApiState {
             return self.delegate(plan, target, operation, Held::slot(())).await;
         }
 
-        let mut channel = self
+        let result = self
             .cluster
             .attachments
-            .open(target, Operation::Control { request_id, action })
+            .request(target, Operation::Control { request_id, action })
             .await?;
-        let result: capsid_protocol::GuestResult = capsid_host::with_deadline(
-            REMOTE_RESPONSE_TIMEOUT,
-            "remote command response (its outcome may be uncertain)",
-            attachment::result(&mut channel),
-        )
-        .await??;
         Ok(Json(result).into_response())
     }
-}
 
-impl ApiState {
     pub(crate) async fn guest_control(
         &self,
         selection: Selection,
         request_id: String,
-        action: capsid_protocol::GuestAction,
+        action: GuestAction,
         proxy: bool,
     ) -> Result<Response> {
         match selection {
@@ -89,10 +80,8 @@ impl ApiState {
                 attempt,
                 running: true,
             } => {
-                let result = tokio::task::spawn_blocking(move || {
-                    channel.request(attempt, &request_id, action)
-                })
-                .await??;
+                let result =
+                    attachment::request_local(channel, attempt, request_id, action).await?;
                 Ok(Json(result).into_response())
             }
             Selection::Local { .. } | Selection::Complete { .. } => {
@@ -100,25 +89,7 @@ impl ApiState {
             }
         }
     }
-}
 
-pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
-    headers.get(DELEGATION_HEADER).is_some_and(|v| v == "1")
-}
-
-pub(crate) fn delegated(value: direct::Delegation) -> Response {
-    (
-        StatusCode::ACCEPTED,
-        [
-            (DELEGATION_HEADER, "1"),
-            (header::CACHE_CONTROL.as_str(), "no-store"),
-        ],
-        Json(value),
-    )
-        .into_response()
-}
-
-impl ApiState {
     // A client that can follow a delegation reaches a remote worker through
     // its relay instead of through this controller.
     pub(crate) async fn relay_plan(&self, node: NodeId, proxy: bool) -> Result<Option<Plan>> {
@@ -145,6 +116,24 @@ impl ApiState {
         }
         Ok(delegated(delegation))
     }
+}
+
+pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
+    headers
+        .get(DELEGATION_HEADER)
+        .is_some_and(|value| value == "1")
+}
+
+pub(crate) fn delegated(value: direct::Delegation) -> Response {
+    (
+        StatusCode::ACCEPTED,
+        [
+            (DELEGATION_HEADER, "1"),
+            (header::CACHE_CONTROL.as_str(), "no-store"),
+        ],
+        Json(value),
+    )
+        .into_response()
 }
 
 // The client side of an upgraded attachment.

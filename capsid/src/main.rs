@@ -5,6 +5,7 @@ mod cli;
 mod cluster;
 mod context;
 mod daemon;
+mod definition;
 mod doctor;
 mod egress;
 mod exit;

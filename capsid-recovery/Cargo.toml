@@ -25,7 +25,7 @@ capsid-publication.workspace = true
 capsid-store.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 
 [dev-dependencies]

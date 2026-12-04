@@ -1,12 +1,14 @@
-pub mod clock;
+mod epoch;
 pub mod records;
 pub mod schema;
 pub mod sql;
 pub mod target;
 
-use std::{borrow::Cow, error::Error as StdError, fmt, io, str::FromStr};
+use std::{borrow::Cow, error::Error as StdError, fmt, io};
 
 use capsid_model::{Category, api::NOT_LEADER};
+
+pub use epoch::AuthorityEpoch;
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
@@ -20,6 +22,9 @@ pub enum StoreError {
 
     #[error("controller recovery authority: {0}")]
     Authority(Cow<'static, str>),
+
+    #[error("invalid controller authority epoch")]
+    Epoch(#[source] uuid::Error),
 
     #[error("state database")]
     Sqlite(#[from] rusqlite::Error),
@@ -162,6 +167,7 @@ impl StoreError {
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
             Self::Authority(_)
+            | Self::Epoch(_)
             | Self::Corrupt(_)
             | Self::Sqlite(_)
             | Self::Raft(_)
@@ -270,33 +276,4 @@ fn io_category(error: &io::Error) -> Category {
             }
         })
         .unwrap_or_else(|| Category::from_io_kind(error.kind()))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthorityEpoch(uuid::Uuid);
-
-impl fmt::Display for AuthorityEpoch {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for AuthorityEpoch {
-    type Err = StoreError;
-
-    fn from_str(value: &str) -> Result<Self> {
-        Self::from_record(value)
-    }
-}
-
-impl AuthorityEpoch {
-    pub fn uuid(&self) -> uuid::Uuid {
-        self.0
-    }
-
-    pub fn from_record(value: &str) -> Result<Self> {
-        uuid::Uuid::parse_str(value)
-            .map(Self)
-            .map_err(|_| StoreError::authority("invalid controller authority epoch"))
-    }
 }

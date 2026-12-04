@@ -3,6 +3,7 @@ use std::num::NonZeroU16;
 use capsid_model::{
     Resources, Valid,
     job::group::Spec,
+    time::UnixMillis,
     workload::State,
     workspace::{Access, CreateRequest, Grant},
 };
@@ -10,7 +11,7 @@ use capsid_model::{
 use crate::{
     NewInstance,
     controller::workspaces::tests::{RequestId, StoreError},
-    testing::{Result, spec, valid_name, workspace::Fixture},
+    testing::{self, Result, spec, valid_name, workspace::Fixture},
 };
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {
@@ -130,6 +131,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         group.id.to_string(),
         RequestId::new(),
         Valid::create(definition)?,
+        UnixMillis::now(),
     )?;
     let revision = f.store.find_workload_revision(workload.revision)?;
     assert_eq!(revision.workspaces[0].workspace, f.workspace.id);
@@ -142,14 +144,23 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         f.store.remove_workspace("shared", RequestId::new()),
         Err(StoreError::Busy(_))
     ));
-    let removed = f
-        .store
-        .remove_workload(workload.id.to_string(), RequestId::new())?;
+    let removed = f.store.remove_workload(
+        workload.id.to_string(),
+        RequestId::new(),
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     for replica in removed.replicas {
-        f.store
-            .observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
+        f.store.observe_replica(
+            workload.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            UnixMillis::now(),
+        )?;
     }
-    f.store.finish_workload_removal(workload.id)?;
+    f.store
+        .finish_workload_removal(workload.id, UnixMillis::now())?;
     assert!(f.store.inspect_workspace("shared")?.workloads.is_empty());
     f.store.remove_workspace("shared", RequestId::new())?;
     Ok(())

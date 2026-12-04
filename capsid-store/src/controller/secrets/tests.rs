@@ -1,4 +1,4 @@
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
 use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
@@ -350,7 +350,6 @@ fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> R
 #[test]
 fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_records() -> Result
 {
-    use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
     fs::create_dir(&state)?;
@@ -394,7 +393,6 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
 
 #[test]
 fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Result {
-    use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
@@ -435,7 +433,6 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
 
 #[test]
 fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revisions() -> Result {
-    use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
@@ -493,7 +490,6 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
 
 #[test]
 fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoing_them() -> Result {
-    use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
@@ -528,7 +524,6 @@ fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoin
 
 #[test]
 fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits() -> Result {
-    use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
@@ -589,7 +584,6 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
 
 #[test]
 fn test_launch_environment_rejects_invalid_complete_command_and_process_settings() -> Result {
-    use std::collections::BTreeMap;
     let store = testing::store()?;
     for argv in [vec![], vec![String::new()], vec!["bad\0command".to_owned()]] {
         assert!(
@@ -604,7 +598,7 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
                 .is_err()
         );
     }
-    let settings = capsid_protocol::ProcessSettings {
+    let settings = ProcessSettings {
         working_directory: "relative".into(),
         ..Default::default()
     };

@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
     NodeId, ObservedState, OperationKind, RequestId,
-    execution::{Observation, command_receipt},
+    execution::Observation,
     logs::{COMPLETION_RETENTION, LogStream},
     worker::{CleanupState, WorkerRecord},
 };
@@ -35,7 +35,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
-    let receipt = command_receipt(&command)?;
+    let receipt = command.receipt()?;
     store.worker_command(node, Some(&receipt))?;
     let mut instance = first.clone();
     instance.observed = ObservedState::Stopped {

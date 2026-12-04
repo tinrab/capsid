@@ -3,6 +3,7 @@ use capsid_host::StateLayout;
 use capsid_model::{
     ProcessIdentity, Valid,
     autoscale::{ConnectionDemand, Demand},
+    time::UnixMillis,
     workload::{Spec, State},
 };
 
@@ -40,10 +41,11 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     let stale = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     let manual = RequestId::new();
-    store.scale_workload("web", manual, 1)?;
+    store.scale_workload("web", manual, 1, UnixMillis::now())?;
     assert!(matches!(
         store
             .get_autoscale(original.id)?
@@ -56,7 +58,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
         action: Action::Resume,
     };
     store.put_autoscale("web", &resume)?;
-    store.scale_workload("web", manual, 1)?;
+    store.scale_workload("web", manual, 1, UnixMillis::now())?;
     assert_eq!(
         store
             .get_autoscale(original.id)?
@@ -68,6 +70,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
         original.generation,
         stale,
         Some(2),
+        UnixMillis::now(),
         demand().collected_at()
     )?);
     assert_eq!(store.find_workload("web")?.desired_replicas, 1);
@@ -88,13 +91,15 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
 #[test]
 fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() -> Result {
     let mut store = testing::store()?;
-    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     observed.demand = Some(demand());
     store.observe_autoscale(
         original.generation,
         observed,
         Some(2),
+        UnixMillis::now(),
         demand().collected_at(),
     )?;
     let selected = store.find_workload("web")?;
@@ -114,7 +119,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
     );
     assert_eq!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(spec()?)?)?
+            .deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?
             .desired_replicas,
         2
     );
@@ -125,11 +130,12 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
 #[test]
 fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership() -> Result {
     let mut store = testing::store()?;
-    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
-    store.scale_workload("web", RequestId::new(), 0)?;
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
+    store.scale_workload("web", RequestId::new(), 0, UnixMillis::now())?;
     assert_eq!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(spec()?)?)?
+            .deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?
             .desired_replicas,
         0
     );
@@ -150,7 +156,11 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
         .as_mut()
         .ok_or("missing policy")?
         .max_replicas = 3;
-    let replaced = store.deploy_workload(RequestId::new(), Valid::create(changed.clone())?)?;
+    let replaced = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(changed.clone())?,
+        UnixMillis::now(),
+    )?;
     assert_eq!(replaced.revision, original.revision);
     assert_eq!(replaced.desired_replicas, 1);
     assert!(matches!(
@@ -161,7 +171,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
         Mode::Paused { .. }
     ));
     changed.autoscale = None;
-    store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
+    store.deploy_workload(RequestId::new(), Valid::create(changed)?, UnixMillis::now())?;
     assert!(store.get_autoscale(original.id)?.is_none());
     assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
@@ -170,18 +180,27 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
 #[test]
 fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
     let mut store = testing::store()?;
-    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     let pause = Mutation {
         request_id: RequestId::new(),
         action: Action::Pause,
     };
     store.put_autoscale("web", &pause)?;
-    let deleting = store.remove_workload("web", RequestId::new())?;
+    let deleting =
+        store.remove_workload("web", RequestId::new(), UnixMillis::now(), &testing::boot())?;
     for replica in &deleting.replicas {
-        store.observe_replica(original.id, replica.id, &replica.state, State::Removed)?;
+        store.observe_replica(
+            original.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            UnixMillis::now(),
+        )?;
     }
-    store.finish_workload_removal(original.id)?;
-    let next = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
+    store.finish_workload_removal(original.id, UnixMillis::now())?;
+    let next =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     assert_ne!(next.id, original.id);
     assert_eq!(store.put_autoscale("web", &pause)?.id, original.id);
     assert_eq!(

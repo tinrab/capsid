@@ -9,7 +9,7 @@ use capsid_egress::{
     },
 };
 use capsid_host::secret::{HostKey, Value};
-use capsid_model::{EgressGrantId, RequestId};
+use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -18,8 +18,8 @@ use crate::{
         egress::{
             grants::{
                 Change, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt, attempt_grant,
-                clock, current, deadline, execution, load, owned_operation, policy, previous,
-                put_grant, put_grant_operation, release, target_limits,
+                clock, current, deadline, execution, load, millis, owned_operation, policy,
+                previous, put_grant, put_grant_operation, release, target_limits,
             },
             resolve, validate_selection,
         },
@@ -29,15 +29,27 @@ use crate::{
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 
+const ATTEMPT_HAS_GRANT: &str = "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)";
+
+const TERMINATED_SCOPE: &str = "SELECT record FROM egress_terminated WHERE attempt = ?1";
+
+const INSERT_TERMINATED: &str = "INSERT OR IGNORE INTO egress_terminated VALUES (?1, ?2, ?3)";
+
 impl ControllerStore {
-    pub fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant> {
+    pub fn ensure_egress_grant(&mut self, scope: Scope, now: UnixMillis) -> Result<Grant> {
         if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
             let grant = self.find_egress_grant(id)?;
             let handle = Handle {
                 grant: grant.id,
                 scope,
             };
-            current(&self.connection, &grant, &handle, now_ms, Expiry::Ignored)?;
+            current(
+                &self.connection,
+                &grant,
+                &handle,
+                millis(now)?,
+                Expiry::Ignored,
+            )?;
             Ok(grant)
         } else {
             self.issue_egress_grant(
@@ -45,18 +57,20 @@ impl ControllerStore {
                     request_id: RequestId::new(),
                     scope,
                 },
-                now_ms,
+                now,
             )
         }
     }
 
-    pub fn authorize_egress_grant(&self, handle: &Handle, now_ms: i64) -> Result<Grant> {
+    pub fn authorize_egress_grant(&self, handle: &Handle, now: UnixMillis) -> Result<Grant> {
+        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         Ok(grant)
     }
 
-    pub fn authorized_egress_snapshot(&self, handle: &Handle, now_ms: i64) -> Result<Snapshot> {
+    pub fn authorized_egress_snapshot(&self, handle: &Handle, now: UnixMillis) -> Result<Snapshot> {
+        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let policy = policy(&self.connection, &grant)?;
@@ -64,7 +78,7 @@ impl ControllerStore {
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
             else {
-                return Err(StoreError::conflict("invalid broker revision"));
+                return Err(StoreError::corrupt("invalid broker revision"));
             };
             brokers.insert(name.clone(), route);
         }
@@ -75,7 +89,8 @@ impl ControllerStore {
         })
     }
 
-    pub fn issue_egress_grant(&mut self, request: Issue, now_ms: i64) -> Result<Grant> {
+    pub fn issue_egress_grant(&mut self, request: Issue, now: UnixMillis) -> Result<Grant> {
+        let now_ms = millis(now)?;
         let authority = self.authority_epoch()?.uuid();
         let change = Change::Issue {
             scope: request.scope.clone(),
@@ -92,11 +107,7 @@ impl ControllerStore {
             ));
         };
         validate_selection(&tx, instance.project, instance.spec.egress)?;
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)",
-            [request.scope.attempt],
-        )? {
+        if records::exists(&tx, ATTEMPT_HAS_GRANT, [request.scope.attempt])? {
             return Err(StoreError::conflict(
                 "attempt already owns a network grant; renew or revoke it",
             ));
@@ -141,8 +152,9 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         handle: &Handle,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Grant> {
+        let now_ms = millis(now)?;
         let change = Change::Renew {
             handle: handle.clone(),
         };
@@ -169,8 +181,9 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         id: EgressGrantId,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Grant> {
+        let now_ms = millis(now)?;
         let change = Change::Revoke { grant: id };
         let tx = self.connection.write()?;
         if let Some(grant) = previous(&tx, self.scope, request, &change)? {
@@ -196,8 +209,9 @@ impl ControllerStore {
         handle: &Handle,
         id: RequestId,
         key: &HostKey,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Value> {
+        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let operation = owned_operation(&self.connection, id, handle)?;
@@ -220,7 +234,7 @@ impl ControllerStore {
             .ok_or_else(|| StoreError::conflict("broker route denied"))?;
         let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
         else {
-            return Err(StoreError::conflict("invalid broker revision"));
+            return Err(StoreError::corrupt("invalid broker revision"));
         };
         let value = self.resolve_secret(key, None, route.secret)?;
         if value.expose().is_empty()
@@ -234,14 +248,11 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn confirm_egress_termination(&mut self, owner: &Scope, now_ms: i64) -> Result<()> {
+    pub fn confirm_egress_termination(&mut self, owner: &Scope, now: UnixMillis) -> Result<()> {
+        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let id = attempt_grant(&tx, owner.attempt)?;
-        let old: Option<Scope> = records::get(
-            &tx,
-            "SELECT record FROM egress_terminated WHERE attempt = ?1",
-            [owner.attempt],
-        )?;
+        let old: Option<Scope> = records::get(&tx, TERMINATED_SCOPE, [owner.attempt])?;
         let already_confirmed = old.is_some();
         if old.is_some_and(|old| old != *owner) {
             return Err(StoreError::conflict(
@@ -253,10 +264,11 @@ impl ControllerStore {
             return Ok(());
         }
 
-        tx.execute(
-            "INSERT OR IGNORE INTO egress_terminated VALUES (?1, ?2, ?3)",
-            params![owner.attempt, owner.instance, records::encode(owner)?],
-        )?;
+        tx.prepare_cached(INSERT_TERMINATED)?.execute(params![
+            owner.attempt,
+            owner.instance,
+            records::encode(owner)?
+        ])?;
         if let Some(id) = id {
             revoke_terminated(&tx, id, owner, now_ms)?;
         }
@@ -319,7 +331,7 @@ fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<()> {
             OperationState::Admitted => Outcome::Cancelled,
             OperationState::Dispatched => Outcome::Uncertain,
             OperationState::Closed { .. } => {
-                return Err(StoreError::conflict("invalid pending network handler"));
+                return Err(StoreError::corrupt("invalid pending network handler"));
             }
         };
         release(grant, &operation.target)?;

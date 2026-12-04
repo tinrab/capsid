@@ -1,4 +1,4 @@
-use crate::controller::tests::*;
+use super::*;
 
 #[test]
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {

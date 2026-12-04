@@ -43,7 +43,7 @@ pub struct RelayPoll {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Snapshot {
+pub struct RelayAssignment {
     pub version: u32,
 
     pub node: NodeId,

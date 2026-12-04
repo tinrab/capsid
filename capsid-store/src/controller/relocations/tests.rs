@@ -1,8 +1,10 @@
 use capsid_model::{
-    DesiredState, InstanceSpec, NodeId, OperationKind,
+    DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
     checkpoint::{self, Checkpoint},
     drain::DrainRequest,
     restart::Policy,
+    time::UnixMillis,
+    volume,
 };
 
 use crate::{
@@ -169,7 +171,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
             request_id: drain,
             timeout_ms: 60_000,
         },
-        capsid_model::time::UnixMillis::now(),
+        UnixMillis::now(),
     )?;
     let moves = store.drain_moves()?;
     assert_eq!(moves.len(), 1);
@@ -187,7 +189,7 @@ fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
     assert!(store.drain_moves()?.is_empty());
     let checkpoint = captured(&mut store, &record)?;
     replacement(&mut store, &record, &checkpoint, NodeId::new())?;
-    let inspection = store.node_drain(node, capsid_model::time::UnixMillis::now())?;
+    let inspection = store.node_drain(node, UnixMillis::now())?;
     assert!(matches!(
         inspection.blockers[..],
         [capsid_model::drain::Blocker::Moving { instance }] if instance == source.id
@@ -207,9 +209,9 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
     let (from, to) = (NodeId::new(), NodeId::new());
     let volume = store.create_volume_on(
         RequestId::new(),
-        capsid_model::Valid::create(capsid_model::volume::Spec {
+        capsid_model::Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: testing::valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -217,12 +219,12 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
         })?,
         Some(from),
     )?;
-    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let volume = store.find_volume(volume.id)?;
     let spec = InstanceSpec {
         argv: vec!["/app/session".into()],
         restart: Policy::UnlessStopped,
-        mounts: vec![capsid_model::VolumeMount {
+        mounts: vec![VolumeMount {
             volume: volume.id,
             target: "/data".into(),
             read_only: false,
@@ -276,7 +278,7 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
         node: Some(to),
     };
     let new = store.move_volume("data", &request, to, Some(source.id))?;
-    store.observe_volume(new.id, capsid_model::volume::State::Ready)?;
+    store.observe_volume(new.id, volume::State::Ready)?;
 
     let mut spec = store.find_instance(source.id)?.spec;
     spec.mounts[0].volume = new.id;
@@ -293,8 +295,6 @@ fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
 
 #[test]
 fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move() -> Result {
-    use capsid_model::{VolumeMount, time::UnixMillis, volume};
-
     let mut store = testing::store()?;
     let node = NodeId::new();
     let data = store.create_volume_on(
@@ -360,7 +360,7 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
             },
             policy: None,
         },
-        capsid_model::time::UnixMillis::from_ms(1),
+        UnixMillis::from_ms(1),
     )?;
     store.set_scope(Some(team.id));
     let (from, to) = (NodeId::new(), NodeId::new());

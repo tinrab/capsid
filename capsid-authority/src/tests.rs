@@ -13,7 +13,7 @@ use capsid_model::versions;
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
 use crate::{
-    Authority, ReplicatedConnection, SNAPSHOT_ENTRIES, check_recovery_projection, log_path,
+    Authority, ReplicatedConnection, check_recovery_projection, group::SNAPSHOT_ENTRIES, log_path,
     testing::Result,
 };
 

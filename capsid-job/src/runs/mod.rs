@@ -4,8 +4,8 @@ use capsid_controller::{Context, Destination};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Source, VolumeMount,
-    WorkspaceMount,
+    Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Source, Validate,
+    VolumeMount, WorkspaceMount,
     api::Creation,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };

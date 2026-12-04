@@ -17,9 +17,10 @@ use capsid_runtime::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Client, Held, UPGRADE_TIMEOUT};
 use crate::{
-    ApiState, GuestEndpoint, client_disconnected,
+    ApiState, GuestEndpoint,
+    attachments::{Client, Held, UPGRADE_TIMEOUT},
+    client_disconnected,
     control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
     files, proxy_session,
     sessions::Permit,
@@ -131,7 +132,7 @@ async fn remote(
     let response: copy::Response = capsid_host::with_deadline(
         REMOTE_HANDSHAKE_TIMEOUT,
         "remote copy handshake (retry the original request identity to inspect its outcome)",
-        attachment::read(&mut channel),
+        channel.read_frame(),
     )
     .await??;
     match response {
@@ -324,7 +325,7 @@ async fn open_managed(
     let response: copy::Response = capsid_host::with_deadline(
         copy::DEADLINE,
         "management asset or guest startup",
-        attachment::read(&mut channel),
+        channel.read_frame(),
     )
     .await??;
     match response {

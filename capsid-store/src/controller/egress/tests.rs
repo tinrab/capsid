@@ -1,10 +1,13 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_egress::access::{Destination, Limits, Operation, Permission, Policy};
-use capsid_host::StateLayout;
+use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
+use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{
-    NamedCreation, PreparationId, SecretReference,
+    EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
+    SecretReference,
+    run::RunSource,
+    time::UnixMillis,
     workload::{AcquisitionState, Spec},
 };
 
@@ -164,10 +167,6 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
-    use capsid_egress::access::BrokerRoute;
-
-    use capsid_host::secret::HostKey;
-
     let root = tempfile::tempdir()?;
     let key_path = root.path().join("host.key");
     HostKey::generate(&key_path)?;
@@ -246,8 +245,6 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
 
 #[test]
 fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
-    use capsid_model::{EgressPolicy, InstanceSpec, RunSpec, run::RunSource};
-
     let mut store = testing::store()?;
     let first = store.put_egress(
         RequestId::new(),
@@ -268,7 +265,11 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":selection
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), Valid::create(declaration.clone())?)?;
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(declaration.clone())?,
+        UnixMillis::now(),
+    )?;
     let second = store.put_egress(
         RequestId::new(),
         "agent-policy",
@@ -298,7 +299,11 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
             .egress,
         selection
     );
-    let reapplied = store.deploy_workload(RequestId::new(), Valid::create(declaration.clone())?)?;
+    let reapplied = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(declaration.clone())?,
+        UnixMillis::now(),
+    )?;
     assert_eq!(reapplied.revision, workload.revision);
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
@@ -328,9 +333,15 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     store.observe_revision_source(&acquisition, state)?;
     let mut next = declaration;
     next.template.launch.egress = EgressPolicy::Restricted(second.reference);
-    let updated = store.deploy_workload(RequestId::new(), Valid::create(next)?)?;
+    let updated =
+        store.deploy_workload(RequestId::new(), Valid::create(next)?, UnixMillis::now())?;
     assert_ne!(updated.revision, workload.revision);
-    let rolled = store.rollback_workload("service", RequestId::new(), workload.revision)?;
+    let rolled = store.rollback_workload(
+        "service",
+        RequestId::new(),
+        workload.revision,
+        UnixMillis::now(),
+    )?;
     assert_eq!(rolled.revision, workload.revision);
     assert_eq!(
         store
@@ -345,8 +356,6 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 
 #[test]
 fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
-    use capsid_model::{EgressPolicy, PolicyReference, RunSpec, run::RunSource};
-
     let mut store = testing::store()?;
     let selected = PolicyReference {
         id: Uuid::new_v4(),
@@ -374,7 +383,11 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
     }))?;
     assert!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(declaration)?)
+            .deploy_workload(
+                RequestId::new(),
+                Valid::create(declaration)?,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(store.list_workloads()?.is_empty());

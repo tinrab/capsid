@@ -8,9 +8,10 @@ use capsid_model::{
         self, Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
         NetworkSpec, Service, ServicePort,
     },
-    workload::{Lifecycle, State, Workload},
+    workload::{Lifecycle, State, UpdatePhase, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::ControllerStore,
@@ -40,6 +41,23 @@ const WORKLOAD_DECLARATIONS: &str = "
     WHERE w.name IS NOT NULL
         AND json_extract(r.record, '$.spec.private_network.network') = ?1";
 
+const NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
+
+const LIVE_NETWORKS: &str = "SELECT COUNT(*) FROM private_networks WHERE name IS NOT NULL";
+
+const LIST: &str = "
+    SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    ORDER BY name";
+
+const INSERT: &str = "
+    INSERT INTO private_networks (id, name, record, project)
+    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+
+const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
+
+const ALLOCATE_ADDRESS: &str = "INSERT INTO private_service_addresses (service) VALUES (?1)";
+
 const MAX_NETWORKS: u64 = 128;
 
 impl Named for Network {
@@ -58,7 +76,7 @@ struct PrivateRole {
     may_serve: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
     Create { spec: NetworkSpec, network: Network },
@@ -95,7 +113,7 @@ pub struct Backends {
 
 impl ControllerStore {
     fn private_role(&self, instance: &Instance) -> Result<PrivateRole> {
-        let owner: Option<(String, String)> = self
+        let owner: Option<(String, RequestId)> = self
             .connection
             .query_row(WORKLOAD_OWNER, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
@@ -112,9 +130,6 @@ impl ControllerStore {
             return Ok(PrivateRole::default());
         }
 
-        let request: RequestId = request
-            .parse()
-            .map_err(|_| StoreError::corrupt("private workload launch"))?;
         for replica in &workload.replicas {
             if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
                 return Ok(PrivateRole {
@@ -131,8 +146,7 @@ impl ControllerStore {
                     rollout.selection.run_request == request
                         && matches!(
                             rollout.phase,
-                            capsid_model::workload::UpdatePhase::Preparing { .. }
-                                | capsid_model::workload::UpdatePhase::Starting { .. }
+                            UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. }
                         )
                 });
             if initial || candidate {
@@ -363,12 +377,7 @@ impl ControllerStore {
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
-             ORDER BY name",
-            [self.scope],
-        )
+        records::list(&self.connection, LIST, [self.scope])
     }
 
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
@@ -396,11 +405,7 @@ impl ControllerStore {
             return Ok(network);
         }
 
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)",
-            params![spec.name.as_str(), project],
-        )? {
+        if records::exists(&tx, NAME_TAKEN, params![spec.name.as_str(), project])? {
             return Err(StoreError::conflict(
                 "private network name is already in use",
             ));
@@ -408,54 +413,23 @@ impl ControllerStore {
 
         records::ensure_capacity(
             &tx,
-            "SELECT COUNT(*) FROM private_networks WHERE name IS NOT NULL",
+            LIVE_NETWORKS,
             [],
             MAX_NETWORKS,
-            StoreError::busy("private network catalogue is full"),
+            StoreError::quota_exceeded("private network catalogue is full"),
         )?;
-
-        let mut ports = BTreeMap::<_, Vec<_>>::new();
-        for port in &spec.services {
-            ports
-                .entry(port.service.clone())
-                .or_default()
-                .push(port.port);
-        }
-
-        let mut services = Vec::new();
-        for (name, mut ports) in ports {
-            let id = ServiceId::new();
-            tx.execute(
-                "INSERT INTO private_service_addresses (service) VALUES (?1)",
-                [id],
-            )?;
-            let number = tx.last_insert_rowid();
-            if !(1..=65534).contains(&number) {
-                return Err(StoreError::busy(
-                    "private service address space is exhausted",
-                ));
-            }
-
-            ports.sort();
-            services.push(Service {
-                id,
-                name,
-                ports,
-                address: Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8),
-            });
-        }
 
         let network = Network {
             project,
             id: NetworkId::new(),
             name: spec.name.clone(),
-            services,
+            services: allocate_services(&tx, &spec)?,
         };
-        tx.execute(
-            "INSERT INTO private_networks (id, name, record, project)
-             VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
-            params![network.id, spec.name.as_str(), records::encode(&network)?],
-        )?;
+        tx.prepare_cached(INSERT)?.execute(params![
+            network.id,
+            spec.name.as_str(),
+            records::encode(&network)?
+        ])?;
         let receipt = Receipt::Create {
             spec,
             network: network.clone(),
@@ -504,10 +478,7 @@ impl ControllerStore {
             ));
         }
 
-        tx.execute(
-            "UPDATE private_networks SET name = NULL WHERE id = ?1",
-            [network.id],
-        )?;
+        tx.prepare_cached(RELEASE_NAME)?.execute([network.id])?;
         let receipt = Receipt::Remove {
             target: target.to_string(),
             network: network.clone(),
@@ -522,6 +493,39 @@ impl ControllerStore {
         tx.commit()?;
         Ok(network)
     }
+}
+
+// Gives each declared service its ports and an address in 198.19.0.0/16
+// numbered by the service's row in `private_service_addresses`.
+fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<Service>> {
+    let mut ports = BTreeMap::<_, Vec<_>>::new();
+    for port in &spec.services {
+        ports
+            .entry(port.service.clone())
+            .or_default()
+            .push(port.port);
+    }
+
+    let mut services = Vec::new();
+    for (name, mut ports) in ports {
+        let id = ServiceId::new();
+        connection.prepare_cached(ALLOCATE_ADDRESS)?.execute([id])?;
+        let number = connection.last_insert_rowid();
+        if !(1..=65534).contains(&number) {
+            return Err(StoreError::quota_exceeded(
+                "private service address space is exhausted",
+            ));
+        }
+
+        ports.sort();
+        services.push(Service {
+            id,
+            name,
+            ports,
+            address: Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8),
+        });
+    }
+    Ok(services)
 }
 
 fn broader_backend() -> StoreError {

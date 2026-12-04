@@ -1,13 +1,12 @@
 use std::{
     collections::BTreeMap,
-    io,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use tokio::time::Instant;
 
 use crate::{
-    Error,
+    Error, Result,
     traffic::{IO_CHUNK, QUANTUM},
 };
 
@@ -49,12 +48,12 @@ impl Traffic {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn direction(self: &Arc<Self>) -> io::Result<Ticket> {
+    pub(crate) fn direction(self: &Arc<Self>) -> Result<Ticket> {
         let mut state = self.lock();
         let id = state.next_id;
         state.next_id = id
             .checked_add(1)
-            .ok_or_else(|| io::Error::other(Error::Accounting("relay I/O generation exhausted")))?;
+            .ok_or_else(|| Error::Accounting("relay I/O generation exhausted"))?;
         state.directions.insert(
             id,
             Demand {
@@ -76,7 +75,7 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
-    pub(crate) fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
+    pub(crate) fn take(&self, maximum: usize) -> Result<(usize, Instant)> {
         let mut state = self.traffic.lock();
         let now = Instant::now();
         if now >= state.next {
@@ -91,7 +90,7 @@ impl Ticket {
         let demand = state
             .directions
             .get_mut(&self.id)
-            .ok_or_else(|| io::Error::other(Error::Accounting("relay I/O lease lost")))?;
+            .ok_or_else(|| Error::Accounting("relay I/O lease lost"))?;
         demand.active = true;
         demand.seen = now;
         // A completed write cannot reserve a share forever while its owner waits
@@ -113,14 +112,14 @@ impl Ticket {
                     demand.active && now.duration_since(demand.seen) <= QUANTUM * 4
                 })
                 .position(|(id, _)| *id == self.id)
-                .ok_or_else(|| io::Error::other(Error::Accounting("relay I/O demand lost")))?
+                .ok_or_else(|| Error::Accounting("relay I/O demand lost"))?
                 as u64;
             u64::from((rank + active - state.turn % active) % active < self.traffic.capacity)
         };
         let demand = state
             .directions
             .get(&self.id)
-            .ok_or_else(|| io::Error::other(Error::Accounting("relay I/O lease lost")))?;
+            .ok_or_else(|| Error::Accounting("relay I/O lease lost"))?;
         let count = share
             .saturating_sub(demand.used)
             .min(state.remaining)

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_cluster_registry::{Registry, Worker};
+use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_error as error;
 use capsid_host::{StateLayout, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
@@ -14,7 +14,7 @@ use capsid_placement::node::NodeAddress;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
 use capsid_publication::save_route;
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, testing::boot};
 
 use crate::testing::{Cluster, Result};
 
@@ -40,7 +40,7 @@ impl Fixture {
             "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
         )?;
         let workload = store
-            .deploy_workload(RequestId::new(), Valid::create(spec)?)?
+            .deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?
             .id;
         let route = Route {
             version: versions::STATE_RECORD,
@@ -76,7 +76,7 @@ impl Fixture {
         }
     }
 
-    fn send(&mut self, poll: &RoutePoll) -> error::Result<Snapshot> {
+    fn send(&mut self, poll: &RoutePoll) -> error::Result<RouteAssignment> {
         let mut registry = self.cluster.registry()?;
         let worker = Worker {
             root: self.cluster.path(),
@@ -84,7 +84,7 @@ impl Fixture {
             store: &mut self.store,
             peer: &self.peer,
             epoch: self.epoch,
-            now: UnixMillis::now(),
+            now: Moment::now()?,
         };
         poll_routes(worker, poll.clone())
     }
@@ -119,6 +119,7 @@ impl Fixture {
                 agent: poll.agent,
                 workload: Some(self.workload),
             },
+            UnixMillis::now(),
         )?;
         Ok(())
     }
@@ -227,9 +228,12 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     let mut fixture = Fixture::create()?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
-    fixture
-        .store
-        .remove_workload(fixture.workload.to_string(), RequestId::new())?;
+    fixture.store.remove_workload(
+        fixture.workload,
+        RequestId::new(),
+        UnixMillis::now(),
+        &boot(),
+    )?;
     assert!(!capsid_workload::publishers::stopped(
         &fixture.store,
         fixture.cluster.path(),
@@ -307,15 +311,33 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
         },
         workload: None,
     };
-    assert!(close(&mut registry, &fixture.peer, request.clone()).is_err());
+    assert!(
+        close(
+            &mut registry,
+            &fixture.peer,
+            request.clone(),
+            UnixMillis::now()
+        )
+        .is_err()
+    );
     assert!(!stopped(
         &fixture.store,
         fixture.cluster.path(),
         fixture.workload
     )?);
     request.agent = poll.agent;
-    close(&mut registry, &fixture.peer, request.clone())?;
-    close(&mut registry, &fixture.peer, request.clone())?;
+    close(
+        &mut registry,
+        &fixture.peer,
+        request.clone(),
+        UnixMillis::now(),
+    )?;
+    close(
+        &mut registry,
+        &fixture.peer,
+        request.clone(),
+        UnixMillis::now(),
+    )?;
     assert!(stopped(
         &fixture.store,
         fixture.cluster.path(),
@@ -518,27 +540,16 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };
-    capsid_cluster_registry::relay::poll_relay(
-        &mut registry,
-        &fixture.peer,
-        fixture.epoch,
-        relay.clone(),
-        UnixMillis::now(),
-    )?;
+    registry.poll_relay(&fixture.peer, fixture.epoch, relay.clone(), Moment::now()?)?;
     drop(registry);
     assert!(fixture.send(&fixture.poll()).is_err());
     let mut fixture = Fixture::create()?;
     fixture.send(&fixture.poll())?;
     let mut registry = fixture.cluster.registry()?;
     assert!(
-        capsid_cluster_registry::relay::poll_relay(
-            &mut registry,
-            &fixture.peer,
-            fixture.epoch,
-            relay.clone(),
-            UnixMillis::now(),
-        )
-        .is_err()
+        registry
+            .poll_relay(&fixture.peer, fixture.epoch, relay.clone(), Moment::now()?)
+            .is_err()
     );
     Ok(())
 }

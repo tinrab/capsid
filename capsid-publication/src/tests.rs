@@ -40,7 +40,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     capsid_host::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
     let route = load_route(&root.path().publisher(id).route())?;
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: capsid_host::boot_id()?,
         ms: 1_000,
     };
@@ -48,11 +48,11 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         http: None,
         metrics: Some(ConnectionMetrics {
             version: versions::STATE_RECORD,
-            collected_at: now.clone(),
+            collected_at: boot.clone(),
         }),
         version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: now.boot_id.clone(),
+        host_boot_id: boot.boot_id.clone(),
         process: capsid_host::process_identity(process::id())?,
         generation: route.generation,
         bound: true,
@@ -63,21 +63,21 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let path = root.path().publisher(id).status();
     capsid_host::atomic_json(&path, &snapshot)?;
     assert!(
-        connection_sample(root.path(), id, &now, &now)?
+        connection_sample(root.path(), id, &boot, &boot)?
             .connections
             .is_empty()
     );
-    assert!(connection_sample(root.path(), id, &now, &now.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
+    assert!(connection_sample(root.path(), id, &boot, &boot.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
     snapshot.metrics = None;
     capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(connection_sample(root.path(), id, &now, &now).is_err());
+    assert!(connection_sample(root.path(), id, &boot, &boot).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
         version: versions::STATE_RECORD,
-        collected_at: now.clone(),
+        collected_at: boot.clone(),
     });
     capsid_host::atomic_json(&path, &snapshot)?;
     desired_route(root.path(), id, Vec::new())?;
-    assert!(connection_sample(root.path(), id, &now, &now).is_err());
+    assert!(connection_sample(root.path(), id, &boot, &boot).is_err());
     Ok(())
 }
 

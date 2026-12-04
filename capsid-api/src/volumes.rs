@@ -15,7 +15,7 @@ use capsid_model::{
 };
 use serde::Deserialize;
 
-use super::{ApiState, control::volumes as control};
+use crate::{ApiState, control::volumes as control};
 
 pub(crate) async fn create(
     state: ApiState,

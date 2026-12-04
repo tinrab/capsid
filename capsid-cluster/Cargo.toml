@@ -36,7 +36,7 @@ capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }
 capsid-membership.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true

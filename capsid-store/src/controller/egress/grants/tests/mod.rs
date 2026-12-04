@@ -4,10 +4,10 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_egress::{
-    access::{Destination, Operation},
+    access::{BrokerRoute, Destination, Operation},
     grants::{Issue, OperationState, Outcome},
 };
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use crate::{
@@ -38,12 +38,20 @@ fn test_revoked_grant_accepts_cleanup_without_restoring_allowances() -> Result {
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     let target = target()?;
-    store.reserve_egress_operation(id, &handle, target.clone(), 1000)?;
-    store.reserve_egress_bytes(id, &handle, 7, 1000)?;
-    store.dispatch_egress_operation(id, &handle, 1000)?;
-    store.revoke_egress_grant(RequestId::new(), grant.id, 1000)?;
-    assert!(store.egress_request(&handle, Action::Check, 1000).is_err());
-    let response = store.egress_request(&handle, Action::Cancel { id, target }, 1000)?;
+    store.reserve_egress_operation(id, &handle, target.clone(), UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1000))?;
+    store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1000))?;
+    store.revoke_egress_grant(RequestId::new(), grant.id, UnixMillis::from_ms(1000))?;
+    assert!(
+        store
+            .egress_request(&handle, Action::Check, UnixMillis::from_ms(1000))
+            .is_err()
+    );
+    let response = store.egress_request(
+        &handle,
+        Action::Cancel { id, target },
+        UnixMillis::from_ms(1000),
+    )?;
     assert!(matches!(
         response.reply,
         Reply::Reservation(Reservation {
@@ -70,14 +78,24 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
         mut store, handle, ..
     } = fixture(&Authority::ephemeral()?)?;
     let first = RequestId::new();
-    store.reserve_egress_operation(first, &handle, target()?, 1000)?;
-    store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000)?;
+    store.reserve_egress_operation(first, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_operation(
+        RequestId::new(),
+        &handle,
+        target()?,
+        UnixMillis::from_ms(1000),
+    )?;
     assert!(matches!(
-        store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000),
+        store.reserve_egress_operation(
+            RequestId::new(),
+            &handle,
+            target()?,
+            UnixMillis::from_ms(1000)
+        ),
         Err(StoreError::QuotaExceeded(_))
     ));
     assert!(matches!(
-        store.reserve_egress_bytes(first, &handle, 21, 1000),
+        store.reserve_egress_bytes(first, &handle, 21, UnixMillis::from_ms(1000)),
         Err(StoreError::QuotaExceeded(_))
     ));
     assert_eq!(
@@ -111,11 +129,15 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
         attempt: instance.attempt,
         ..grant.scope
     };
-    store.confirm_egress_termination(&owner, 1000)?;
+    store.confirm_egress_termination(&owner, UnixMillis::from_ms(1000))?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    store.confirm_egress_termination(&owner, 1100)?;
-    assert!(store.ensure_egress_grant(owner.clone(), 1100).is_err());
+    store.confirm_egress_termination(&owner, UnixMillis::from_ms(1100))?;
+    assert!(
+        store
+            .ensure_egress_grant(owner.clone(), UnixMillis::from_ms(1100))
+            .is_err()
+    );
     assert!(
         store
             .issue_egress_grant(
@@ -123,7 +145,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
                     request_id: RequestId::new(),
                     scope: owner.clone()
                 },
-                1100
+                UnixMillis::from_ms(1100)
             )
             .is_err()
     );
@@ -140,16 +162,20 @@ fn test_recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner()
         ..
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(id, &handle, 7, 1100)?;
-    let recovered = store.ensure_egress_grant(handle.scope.clone(), 2100)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1100))?;
+    let recovered = store.ensure_egress_grant(handle.scope.clone(), UnixMillis::from_ms(2100))?;
     assert_eq!(recovered.id, grant.id);
     assert_eq!(recovered.usage.bytes, 7);
     assert_eq!(recovered.usage.active, 1);
     assert_eq!(recovered.deadline_ms, grant.deadline_ms);
     let mut forged = handle.scope.clone();
     forged.node = NodeId::new();
-    assert!(store.ensure_egress_grant(forged, 2100).is_err());
+    assert!(
+        store
+            .ensure_egress_grant(forged, UnixMillis::from_ms(2100))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -160,15 +186,19 @@ fn test_termination_proof_fences_late_work_and_preserves_uncertain_dispatch() ->
     } = fixture(&Authority::ephemeral()?)?;
     let admitted = RequestId::new();
     let dispatched = RequestId::new();
-    store.reserve_egress_operation(admitted, &handle, target()?, 1000)?;
-    store.reserve_egress_operation(dispatched, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(dispatched, &handle, 7, 1100)?;
-    store.dispatch_egress_operation(dispatched, &handle, 1100)?;
+    store.reserve_egress_operation(admitted, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_operation(dispatched, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(dispatched, &handle, 7, UnixMillis::from_ms(1100))?;
+    store.dispatch_egress_operation(dispatched, &handle, UnixMillis::from_ms(1100))?;
     let mut forged = handle.scope.clone();
     forged.node = NodeId::new();
-    assert!(store.confirm_egress_termination(&forged, 2500).is_err());
-    store.confirm_egress_termination(&handle.scope, 2500)?;
-    store.confirm_egress_termination(&handle.scope, 2600)?;
+    assert!(
+        store
+            .confirm_egress_termination(&forged, UnixMillis::from_ms(2500))
+            .is_err()
+    );
+    store.confirm_egress_termination(&handle.scope, UnixMillis::from_ms(2500))?;
+    store.confirm_egress_termination(&handle.scope, UnixMillis::from_ms(2600))?;
     let grant = store.find_egress_grant(handle.grant)?;
     assert!(matches!(grant.state, State::Revoked { .. }));
     assert_eq!(
@@ -202,12 +232,17 @@ fn test_termination_proof_fences_late_work_and_preserves_uncertain_dispatch() ->
     );
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 2600)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(2600)
+            )
             .is_err()
     );
     assert!(
         store
-            .renew_egress_grant(RequestId::new(), &handle, 2600)
+            .renew_egress_grant(RequestId::new(), &handle, UnixMillis::from_ms(2600))
             .is_err()
     );
     Ok(())
@@ -223,10 +258,10 @@ fn test_issuance_and_renewal_replays_return_present_authority_without_replenishi
         issue,
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(id, &handle, 7, 1100)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1100))?;
     let renew = RequestId::new();
-    let renewed = store.renew_egress_grant(renew, &handle, 1500)?;
+    let renewed = store.renew_egress_grant(renew, &handle, UnixMillis::from_ms(1500))?;
     assert_eq!(renewed.deadline_ms, 2500);
     assert_eq!(
         renewed.usage,
@@ -236,20 +271,41 @@ fn test_issuance_and_renewal_replays_return_present_authority_without_replenishi
             active: 1
         }
     );
-    assert_eq!(store.renew_egress_grant(renew, &handle, 1700)?, renewed);
-    assert_eq!(store.issue_egress_grant(issue.clone(), 1700)?, renewed);
+    assert_eq!(
+        store.renew_egress_grant(renew, &handle, UnixMillis::from_ms(1700))?,
+        renewed
+    );
+    assert_eq!(
+        store.issue_egress_grant(issue.clone(), UnixMillis::from_ms(1700))?,
+        renewed
+    );
     // Renewal authorizes future operations, not an unbounded lifetime for this one.
-    assert!(store.reserve_egress_bytes(id, &handle, 8, 2000).is_err());
-    let revoked = store.revoke_egress_grant(RequestId::new(), grant.id, 1800)?;
-    assert_eq!(revoked.usage.active, 1);
-    assert_eq!(store.issue_egress_grant(issue, 1900)?, revoked);
-    assert_eq!(store.renew_egress_grant(renew, &handle, 1900)?, revoked);
     assert!(
         store
-            .renew_egress_grant(RequestId::new(), &handle, 1900)
+            .reserve_egress_bytes(id, &handle, 8, UnixMillis::from_ms(2000))
             .is_err()
     );
-    assert!(store.reserve_egress_bytes(id, &handle, 8, 1900).is_err());
+    let revoked =
+        store.revoke_egress_grant(RequestId::new(), grant.id, UnixMillis::from_ms(1800))?;
+    assert_eq!(revoked.usage.active, 1);
+    assert_eq!(
+        store.issue_egress_grant(issue, UnixMillis::from_ms(1900))?,
+        revoked
+    );
+    assert_eq!(
+        store.renew_egress_grant(renew, &handle, UnixMillis::from_ms(1900))?,
+        revoked
+    );
+    assert!(
+        store
+            .renew_egress_grant(RequestId::new(), &handle, UnixMillis::from_ms(1900))
+            .is_err()
+    );
+    assert!(
+        store
+            .reserve_egress_bytes(id, &handle, 8, UnixMillis::from_ms(1900))
+            .is_err()
+    );
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
     assert_eq!(
         store.find_egress_grant(grant.id)?.usage,
@@ -273,16 +329,23 @@ fn test_request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurre
     let a = RequestId::new();
     let b = RequestId::new();
     let c = RequestId::new();
-    store.reserve_egress_operation(a, &handle, target()?, 1000)?;
-    store.reserve_egress_operation(b, &handle, target()?, 1000)?;
+    store.reserve_egress_operation(a, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_operation(b, &handle, target()?, UnixMillis::from_ms(1000))?;
     assert!(
         store
-            .reserve_egress_operation(c, &handle, target()?, 1000)
+            .reserve_egress_operation(c, &handle, target()?, UnixMillis::from_ms(1000))
             .is_err()
     );
-    let charged = store.reserve_egress_bytes(a, &handle, 15, 1100)?;
-    assert_eq!(store.reserve_egress_bytes(a, &handle, 15, 1100)?, charged);
-    assert!(store.reserve_egress_bytes(b, &handle, 6, 1100).is_err());
+    let charged = store.reserve_egress_bytes(a, &handle, 15, UnixMillis::from_ms(1100))?;
+    assert_eq!(
+        store.reserve_egress_bytes(a, &handle, 15, UnixMillis::from_ms(1100))?,
+        charged
+    );
+    assert!(
+        store
+            .reserve_egress_bytes(b, &handle, 6, UnixMillis::from_ms(1100))
+            .is_err()
+    );
     assert_eq!(
         store.find_egress_grant(grant.id)?.usage,
         Usage {
@@ -292,11 +355,16 @@ fn test_request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurre
         }
     );
     store.close_egress_operation(a, &handle, Outcome::Cancelled)?;
-    store.reserve_egress_operation(c, &handle, target()?, 1200)?;
+    store.reserve_egress_operation(c, &handle, target()?, UnixMillis::from_ms(1200))?;
     store.close_egress_operation(b, &handle, Outcome::Cancelled)?;
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 1200)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(1200)
+            )
             .is_err()
     );
     assert_eq!(
@@ -320,19 +388,25 @@ fn test_partial_credit_replays_preserve_the_last_available_bytes_without_resetti
         ..
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    let partial = store.reserve_available_egress_bytes(id, &handle, 4096, 1100)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    let partial =
+        store.reserve_available_egress_bytes(id, &handle, 4096, UnixMillis::from_ms(1100))?;
     assert_eq!(partial.bytes, 20);
     assert_eq!(
         store
-            .reserve_available_egress_bytes(id, &handle, 4096, 1200)?
+            .reserve_available_egress_bytes(id, &handle, 4096, UnixMillis::from_ms(1200))?
             .bytes,
         20
     );
     assert_eq!(store.find_egress_grant(grant.id)?.usage.bytes, 20);
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 1200)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(1200)
+            )
             .is_err()
     );
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
@@ -352,7 +426,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
     let id = RequestId::new();
     let cancelled = store.cancel_egress_operation(id, &handle, target()?)?;
     assert_eq!(
-        store.reserve_egress_operation(id, &handle, target()?, 1000)?,
+        store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?,
         cancelled
     );
     assert_eq!(
@@ -375,7 +449,12 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
     assert_eq!(count, 3);
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 1000)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(1000)
+            )
             .is_err()
     );
     Ok(())
@@ -387,8 +466,8 @@ fn test_cancellation_after_dispatch_retains_uncertainty_instead_of_claiming_no_e
         mut store, handle, ..
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.dispatch_egress_operation(id, &handle, 1000)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1000))?;
     let closed = store.cancel_egress_operation(id, &handle, target()?)?;
     assert_eq!(
         closed.state,
@@ -414,13 +493,14 @@ fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_owne
         ..
     } = fixture(&Authority::isolated(&path)?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
-    store.reserve_egress_bytes(id, &handle, 15, 1100)?;
-    store.dispatch_egress_operation(id, &handle, 1200)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
+    store.reserve_egress_bytes(id, &handle, 15, UnixMillis::from_ms(1100))?;
+    store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1200))?;
     drop(store);
     fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let recovered = store.reserve_egress_operation(id, &handle, target()?, 1300)?;
+    let recovered =
+        store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1300))?;
     assert_eq!(recovered.state, OperationState::Dispatched);
     assert_eq!(recovered.bytes, 15);
     assert!(
@@ -430,7 +510,7 @@ fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_owne
     );
     let closed = store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
     assert_eq!(
-        store.reserve_egress_operation(id, &handle, target()?, 1400)?,
+        store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1400))?,
         closed
     );
     assert_eq!(
@@ -457,10 +537,14 @@ fn test_foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
         ..
     } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
-    store.reserve_egress_operation(id, &handle, target()?, 1000)?;
+    store.reserve_egress_operation(id, &handle, target()?, UnixMillis::from_ms(1000))?;
     let mut foreign = handle.clone();
     foreign.scope.node = NodeId::new();
-    assert!(store.reserve_egress_bytes(id, &foreign, 1, 1000).is_err());
+    assert!(
+        store
+            .reserve_egress_bytes(id, &foreign, 1, UnixMillis::from_ms(1000))
+            .is_err()
+    );
     assert!(
         store
             .close_egress_operation(id, &foreign, Outcome::Cancelled)
@@ -487,25 +571,35 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
     };
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, denied, 1000)
+            .reserve_egress_operation(RequestId::new(), &handle, denied, UnixMillis::from_ms(1000))
             .is_err()
     );
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 999)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(999)
+            )
             .is_err()
     );
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 2000)
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                target()?,
+                UnixMillis::from_ms(2000)
+            )
             .is_err()
     );
     assert_eq!(store.find_egress_grant(grant.id)?.usage, Usage::default());
-    let renewed = store.renew_egress_grant(RequestId::new(), &handle, 2000)?;
+    let renewed = store.renew_egress_grant(RequestId::new(), &handle, UnixMillis::from_ms(2000))?;
     assert_eq!(renewed.deadline_ms, 3000);
     assert!(
         store
-            .renew_egress_grant(RequestId::new(), &handle, 1999)
+            .renew_egress_grant(RequestId::new(), &handle, UnixMillis::from_ms(1999))
             .is_err()
     );
     Ok(())
@@ -513,10 +607,6 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
 
 #[test]
 fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() -> Result {
-    use capsid_egress::access::BrokerRoute;
-
-    use capsid_host::secret::HostKey;
-
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
@@ -575,7 +665,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
                 ..grant.scope
             },
         },
-        1000,
+        UnixMillis::from_ms(1000),
     )?;
     let handle = Handle {
         grant: issued.id,
@@ -589,7 +679,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     };
     assert!(
         store
-            .reserve_egress_operation(id, &handle, denied, 1000)
+            .reserve_egress_operation(id, &handle, denied, UnixMillis::from_ms(1000))
             .is_err()
     );
     let allowed = Target::Broker {
@@ -597,7 +687,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         method: "POST".into(),
         path: "/v1/messages".into(),
     };
-    store.reserve_egress_operation(id, &handle, allowed.clone(), 1000)?;
+    store.reserve_egress_operation(id, &handle, allowed.clone(), UnixMillis::from_ms(1000))?;
     // Credential authority is the admitted operation and pinned revision. Editing
     // the mutable secret name cannot change this capability's credential.
     store.put_secret(
@@ -608,28 +698,55 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         b"rotated-fixture-key",
     )?;
     assert_eq!(
-        store.egress_credential(&handle, id, &key, 1000)?.expose(),
+        store
+            .egress_credential(&handle, id, &key, UnixMillis::from_ms(1000))?
+            .expose(),
         b"fixture-key"
     );
     assert!(
         store
-            .egress_credential(&handle, RequestId::new(), &key, 1000)
+            .egress_credential(&handle, RequestId::new(), &key, UnixMillis::from_ms(1000))
             .is_err()
     );
-    assert!(store.egress_credential(&handle, id, &key, 2000).is_err());
-    let mut foreign = handle.clone();
-    foreign.scope.node = NodeId::new();
-    assert!(store.egress_credential(&foreign, id, &key, 1000).is_err());
-    assert!(store.reserve_egress_bytes(id, &handle, 6, 1000).is_err());
-    assert_eq!(store.find_egress_grant(handle.grant)?.usage.bytes, 0);
-    store.reserve_egress_bytes(id, &handle, 5, 1000)?;
-    store.dispatch_egress_operation(id, &handle, 1000)?;
-    assert!(store.egress_credential(&handle, id, &key, 1000).is_err());
-    store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
-    assert!(store.egress_credential(&handle, id, &key, 1000).is_err());
     assert!(
         store
-            .reserve_egress_operation(RequestId::new(), &handle, allowed, 1000)
+            .egress_credential(&handle, id, &key, UnixMillis::from_ms(2000))
+            .is_err()
+    );
+    let mut foreign = handle.clone();
+    foreign.scope.node = NodeId::new();
+    assert!(
+        store
+            .egress_credential(&foreign, id, &key, UnixMillis::from_ms(1000))
+            .is_err()
+    );
+    assert!(
+        store
+            .reserve_egress_bytes(id, &handle, 6, UnixMillis::from_ms(1000))
+            .is_err()
+    );
+    assert_eq!(store.find_egress_grant(handle.grant)?.usage.bytes, 0);
+    store.reserve_egress_bytes(id, &handle, 5, UnixMillis::from_ms(1000))?;
+    store.dispatch_egress_operation(id, &handle, UnixMillis::from_ms(1000))?;
+    assert!(
+        store
+            .egress_credential(&handle, id, &key, UnixMillis::from_ms(1000))
+            .is_err()
+    );
+    store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
+    assert!(
+        store
+            .egress_credential(&handle, id, &key, UnixMillis::from_ms(1000))
+            .is_err()
+    );
+    assert!(
+        store
+            .reserve_egress_operation(
+                RequestId::new(),
+                &handle,
+                allowed,
+                UnixMillis::from_ms(1000)
+            )
             .is_err()
     );
     let usage = store.find_egress_grant(handle.grant)?;

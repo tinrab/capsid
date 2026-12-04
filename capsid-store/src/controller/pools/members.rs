@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, pools::find_pool};
+use crate::controller::{ControllerStore, pools::find_by_id};
 
 const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
@@ -20,33 +20,30 @@ const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request =
 const COMPARE_MEMBER: &str =
     "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3";
 
+const HISTORY: &str = "SELECT COUNT(*) FROM pool_members";
+
+const INSERT_MEMBER: &str = "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)";
+
 pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
     records::list(connection, MEMBERS, [pool])
 }
 
 pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<()> {
-    let changed = connection.execute(
+    records::update(
+        connection,
         UPDATE_MEMBER,
         params![member.run_request, records::encode(member)?],
-    )?;
-    if changed != 1 {
-        return Err(StoreError::not_found(
-            Resource::Pool,
-            member.run_request.to_string(),
-        ));
-    }
-    Ok(())
+        Resource::Pool,
+        member.run_request,
+    )
 }
 
 fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Result<()> {
-    let changed = connection.execute(
-        COMPARE_MEMBER,
-        params![
-            old.run_request,
-            records::encode(next)?,
-            records::encode(old)?
-        ],
-    )?;
+    let changed = connection.prepare_cached(COMPARE_MEMBER)?.execute(params![
+        old.run_request,
+        records::encode(next)?,
+        records::encode(old)?
+    ])?;
     if changed != 1 {
         return Err(StoreError::conflict(
             "pool member observation was superseded",
@@ -71,7 +68,7 @@ pub(crate) fn launch_source(
     let Some(owner) = records::value::<PoolId>(connection, MEMBER_POOL, [request])? else {
         return Ok(None);
     };
-    let record = find_pool(connection, owner)?;
+    let record = find_by_id(connection, owner)?;
     let mut run = record.spec.run();
     run.launch.source = Source::Template(record.template.to_string());
     run.name = Name::create(format!("pool-{request}"))?;
@@ -92,15 +89,19 @@ impl ControllerStore {
         members(&self.connection, pool)
     }
 
-    pub fn allocate_pool_member(&mut self, pool: PoolId, now: &BootTime) -> Result<Option<Member>> {
+    pub fn allocate_pool_member(
+        &mut self,
+        pool: PoolId,
+        boot: &BootTime,
+    ) -> Result<Option<Member>> {
         let tx = self.connection.write()?;
-        let record = find_pool(&tx, pool)?;
+        let record = find_by_id(&tx, pool)?;
         if record.state != State::Active
             || record.failures >= pool::MAX_REPLENISH_FAILURES
             || record
                 .retry_at
                 .as_ref()
-                .is_some_and(|at| at.boot_id == now.boot_id && !at.reached_by(now))
+                .is_some_and(|at| at.boot_id == boot.boot_id && !at.reached_by(boot))
         {
             return Ok(None);
         }
@@ -122,10 +123,10 @@ impl ControllerStore {
 
         records::ensure_capacity(
             &tx,
-            "SELECT COUNT(*) FROM pool_members",
+            HISTORY,
             [],
             u64::from(pool::MAX_HISTORY),
-            StoreError::busy("pool member history is full"),
+            StoreError::quota_exceeded("pool member history is full"),
         )?;
 
         let member = Member {
@@ -136,10 +137,11 @@ impl ControllerStore {
             state: MemberState::Starting,
             ready_deadline: None,
         };
-        tx.execute(
-            "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)",
-            params![member.run_request, pool, records::encode(&member)?],
-        )?;
+        tx.prepare_cached(INSERT_MEMBER)?.execute(params![
+            member.run_request,
+            pool,
+            records::encode(&member)?
+        ])?;
         tx.commit()?;
         Ok(Some(member))
     }

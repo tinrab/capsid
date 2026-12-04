@@ -132,8 +132,8 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
             ObservedState::Failed {
                 stage,
                 reason,
-                code,
-            } => return Err(startup_error(stage, &reason, code)),
+                category,
+            } => return Err(startup_error(stage, &reason, category)),
             ObservedState::Unknown { reason } => {
                 return Err(Error::internal(format!(
                     "execution outcome unknown: {reason}"

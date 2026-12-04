@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
@@ -9,20 +9,14 @@ use axum::{
 };
 use capsid_attachment::workspace::Source;
 use capsid_error::{Error, Result};
-use capsid_host::net;
 use capsid_model::{
     IdempotentRequest, WorkspaceAttachmentId,
     api::route,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 use capsid_workspace_host::data;
-use hyper_util::rt::TokioIo;
 
-use super::{ApiState, control::workspaces as control, switching_protocols};
-
-const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
-
-const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+use crate::{ApiState, control::workspaces as control, switching_protocols};
 
 const MAX_SOURCE_BYTES: usize = 4096;
 
@@ -94,28 +88,11 @@ pub(crate) async fn data(state: ApiState, mut request: Request) -> Result<Respon
         .map_err(|error| Error::invalid("invalid workspace data source").with_source(error))?;
     let permit = state.cluster.attachments.data_permit(source.grant)?;
     let plan = state.call(control::DataPlan { source }).await?;
-    let mut backend = data::backend(plan, Arc::clone(&state.cluster.attachments)).await?;
     let broker = Arc::clone(&state.cluster.attachments);
-    broker.tasks.spawn(async move {
-        let _permit = permit;
-        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
-            return;
-        };
-        let mut wire = TokioIo::new(upgraded);
-        let monitor = async {
-            loop {
-                if let Err(error) = state.call(control::DataCheck { source }).await {
-                    break Err::<(), Error>(error);
-                }
-
-                tokio::time::sleep(DATA_CHECK_INTERVAL).await;
-            }
-        };
-        tokio::select! {
-            _ = state.cluster.attachments.stopped() => {},
-            _ = monitor => {},
-            _ = net::relay_until_eof(&mut wire, &mut backend) => {},
-        }
+    let backend = data::backend(plan, Arc::clone(&broker)).await?;
+    data::relay(&broker, upgrade, backend, permit, move || {
+        let state = state.clone();
+        async move { state.call(control::DataCheck { source }).await }
     });
     Ok(switching_protocols(data::PROTOCOL))
 }

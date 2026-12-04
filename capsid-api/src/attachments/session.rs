@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use axum::response::Response;
-use capsid_attachment::{self as attachment, Operation, selection::Selection};
+use capsid_attachment::{Operation, selection::Selection};
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
 use capsid_model::{RequestId, api::EXEC_PROTOCOL};
 
-use super::{Client, Held};
-use crate::{ApiState, sessions::Permit};
+use crate::{
+    ApiState,
+    attachments::{Client, Held},
+    sessions::Permit,
+};
 
 const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -33,7 +36,7 @@ pub(crate) async fn attach_session(
             let event = capsid_host::with_deadline(
                 REMOTE_HANDSHAKE_TIMEOUT,
                 "remote exec attachment",
-                attachment::read(&mut channel),
+                channel.read_frame(),
             )
             .await??;
             capsid_runtime::attached(event)?;

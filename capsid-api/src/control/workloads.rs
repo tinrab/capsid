@@ -15,7 +15,7 @@ use capsid_model::{
 };
 use capsid_network as network;
 use capsid_store::ControllerStore;
-use capsid_workload::{controller, sources};
+use capsid_workload::{inspect, sources};
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(
@@ -24,7 +24,7 @@ fn submission(
     workload: Workload,
     request: RequestId,
 ) -> Result<Inspection> {
-    let mut inspection = controller::inspect(store, root, workload)?;
+    let mut inspection = inspect(store, root, workload)?;
     inspection.submission = store.get_workload_selection(request)?;
     inspection.job_submission = job_submission(store, &inspection, request)?;
     Ok(inspection)
@@ -90,8 +90,9 @@ impl Request for Deploy {
                     resource: Resource::Workload,
                     ..
                 }) => {
-                    context.worker.admission_mut().publication_memory_mib =
-                        context.store.publication_memory_mib()?;
+                    context
+                        .worker
+                        .reserve_publications(context.store.publication_memory_mib()?);
                     context.worker.admit_publication(
                         &context.store.list_instances()?,
                         template.http.as_ref().map_or(0, Http::memory_mib),
@@ -102,10 +103,12 @@ impl Request for Deploy {
         }
 
         let source = sources::select_template(&context, &spec)?;
-        let workload =
-            context
-                .store
-                .deploy_workload_with_source(request.request_id, spec, source)?;
+        let workload = context.store.deploy_workload_with_source(
+            request.request_id,
+            spec,
+            source,
+            context.wall,
+        )?;
         submission(context.root, context.store, workload, request.request_id)
     }
 }
@@ -127,8 +130,12 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
-        controller::inspect(store, root, store.find_workload(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        inspect(
+            context.store,
+            context.root,
+            context.store.find_workload(&self.target)?,
+        )
     }
 }
 
@@ -139,13 +146,14 @@ pub(crate) struct Revisions {
 impl Request for Revisions {
     type Reply = Vec<RevisionInspection>;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<RevisionInspection>> {
-        Ok(store
+    fn run(self, context: Context<'_>) -> Result<Vec<RevisionInspection>> {
+        Ok(context
+            .store
             .list_workload_revisions(&self.target)?
             .into_iter()
             .map(|revision| {
                 Ok(RevisionInspection {
-                    source: store.find_revision_source(revision.id)?,
+                    source: context.store.find_revision_source(revision.id)?,
                     revision,
                 })
             })
@@ -192,15 +200,14 @@ impl Request for JobRetry {
         Some(self.request.request_id)
     }
 
-    fn run(
-        self,
-        Context {
-            root, store, boot, ..
-        }: Context<'_>,
-    ) -> Result<Inspection> {
-        let workload = store.retry_job(&self.target, &self.request, &boot)?;
-        let mut inspection = controller::inspect(store, root, workload)?;
-        inspection.job_submission = job_submission(store, &inspection, self.request.request_id)?;
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let workload =
+            context
+                .store
+                .retry_job(&self.target, &self.request, context.wall, &context.boot)?;
+        let mut inspection = inspect(context.store, context.root, workload)?;
+        inspection.job_submission =
+            job_submission(context.store, &inspection, self.request.request_id)?;
         Ok(inspection)
     }
 }
@@ -220,12 +227,16 @@ impl Request for Rollback {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
         let request = self.request;
-        let workload =
-            store.rollback_workload(&self.target, request.request_id, request.revision)?;
-        let mut inspection = controller::inspect(store, root, workload)?;
-        inspection.submission = store.get_workload_selection(request.request_id)?;
+        let workload = context.store.rollback_workload(
+            &self.target,
+            request.request_id,
+            request.revision,
+            context.wall,
+        )?;
+        let mut inspection = inspect(context.store, context.root, workload)?;
+        inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
 }
@@ -245,15 +256,23 @@ impl Request for Scale {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
         let (target, request) = (self.target, self.request);
-        let workload =
-            match store.replay_scale_workload(&target, request.request_id, request.replicas)? {
-                Some(workload) => workload,
-                None => store.scale_workload(&target, request.request_id, request.replicas)?,
-            };
-        let mut inspection = controller::inspect(store, root, workload)?;
-        inspection.submission = store.get_workload_selection(request.request_id)?;
+        let workload = match context.store.replay_scale_workload(
+            &target,
+            request.request_id,
+            request.replicas,
+        )? {
+            Some(workload) => workload,
+            None => context.store.scale_workload(
+                &target,
+                request.request_id,
+                request.replicas,
+                context.wall,
+            )?,
+        };
+        let mut inspection = inspect(context.store, context.root, workload)?;
+        inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
     }
 }
@@ -271,9 +290,9 @@ impl Request for Autoscale {
         Some(self.mutation.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
-        let workload = store.put_autoscale(&self.target, &self.mutation)?;
-        controller::inspect(store, root, workload)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let workload = context.store.put_autoscale(&self.target, &self.mutation)?;
+        inspect(context.store, context.root, workload)
     }
 }
 
@@ -284,9 +303,9 @@ pub(crate) struct Queue {
 impl Request for Queue {
     type Reply = queue::State;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<queue::State> {
-        let workload = store.find_workload(&self.target)?;
-        Ok(store.autoscale_queue(workload.id)?)
+    fn run(self, context: Context<'_>) -> Result<queue::State> {
+        let workload = context.store.find_workload(&self.target)?;
+        Ok(context.store.autoscale_queue(workload.id)?)
     }
 }
 
@@ -339,8 +358,13 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
-        let workload = store.remove_workload(&self.target, self.request.request_id)?;
-        controller::inspect(store, root, workload)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let workload = context.store.remove_workload(
+            &self.target,
+            self.request.request_id,
+            context.wall,
+            &context.boot,
+        )?;
+        inspect(context.store, context.root, workload)
     }
 }

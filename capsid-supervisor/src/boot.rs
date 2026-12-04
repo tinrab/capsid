@@ -254,7 +254,7 @@ impl Status {
 
     fn fail(&mut self, stage: StartupStage, error: &(impl StdError + ?Sized)) -> Result<()> {
         self.finish(ObservedState::Failed {
-            code: None,
+            category: None,
             stage,
             reason: reason::of(error),
         })
@@ -575,7 +575,7 @@ impl Attempt<'_> {
         }
 
         self.status.finish(ObservedState::Failed {
-            code: None,
+            category: None,
             stage: StartupStage::Boot,
             reason: reason::truncate(&format!("runtime launch: {}", error.report())),
         })
@@ -608,7 +608,7 @@ impl Attempt<'_> {
                     },
                 )?;
                 self.status.observe(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Boot,
                     reason,
                 });
@@ -623,8 +623,8 @@ impl Attempt<'_> {
         launched
             .publications
             .start(Channel::of(self.state, &self.config.launch()), self.id())?;
-        if let Purpose::Files { expires_ms, .. } = self.config.purpose {
-            return management::supervise(self, &mut launched.process, expires_ms);
+        if let Purpose::Files { expires_at, .. } = self.config.purpose {
+            return management::supervise(self, &mut launched.process, expires_at);
         }
 
         Monitor::new(

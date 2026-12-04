@@ -7,9 +7,6 @@ use capsid_model::{
     PoolId, ProjectId, RequestId, TemplateId,
     pool::{self, Pool, State},
 };
-pub use claims::PoolAccess;
-pub(crate) use claims::access;
-pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +15,20 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
+pub use self::claims::PoolAccess;
+pub(crate) use self::{claims::access, members::launch_source};
+
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";
 
+const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
+
+const CLAIMS: &str = "SELECT COUNT(*) FROM pool_claims";
+
+const CLAIM_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)";
+
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Receipt {
     pool: PoolId,
     input: String,
@@ -39,11 +46,9 @@ impl Named for Pool {
         "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-fn find_pool(connection: &Connection, id: PoolId) -> Result<Pool> {
+fn find_by_id(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
-
-const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
 fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
     records::update(
@@ -59,12 +64,15 @@ fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
     )
 }
 
+// Pool receipts and claims share one request budget.
 fn budget(connection: &Connection) -> Result<()> {
-    let claims = records::count(connection, "SELECT COUNT(*) FROM pool_claims", [])?;
-    if receipts::count(connection, RequestKind::Pool)? + claims >= u64::from(pool::MAX_REQUESTS) {
-        return Err(StoreError::busy("pool receipt catalogue is full"));
-    }
-    Ok(())
+    let claims = records::count(connection, CLAIMS, [])?;
+    receipts::ensure_capacity(
+        connection,
+        RequestKind::Pool,
+        claims,
+        u64::from(pool::MAX_REQUESTS),
+    )
 }
 
 fn previous(
@@ -81,14 +89,10 @@ fn previous(
         |old: Receipt| (old.input == input).then_some(old.pool),
     )?;
     if let Some(pool) = replayed {
-        return find_pool(connection, pool).map(Some);
+        return find_by_id(connection, pool).map(Some);
     }
 
-    if records::exists(
-        connection,
-        "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)",
-        [request],
-    )? {
+    if records::exists(connection, CLAIM_EXISTS, [request])? {
         return Err(StoreError::conflict(
             "request ID already belongs to a pool claim",
         ));

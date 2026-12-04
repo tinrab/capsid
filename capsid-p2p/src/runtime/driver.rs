@@ -16,14 +16,14 @@ use libp2p::{
 use tokio::{sync::oneshot, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    Command, Connection, Driver, Event, GossipMessage, Incoming, PendingOpen, RetryStatus,
-    UnverifiedStream, Validation,
-};
 use crate::{
     Error, FailureKind, Result, Stream,
     behaviour::{BehaviourEvent, streams},
     config::StreamClass,
+    runtime::{
+        Command, Connection, Driver, Event, GossipMessage, Incoming, PendingOpen, RetryStatus,
+        UnverifiedStream, Validation,
+    },
     traffic::Traffic,
 };
 

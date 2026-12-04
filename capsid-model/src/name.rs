@@ -5,13 +5,13 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 
-pub const MAX_NAME_LEN: usize = 63;
+const MAX_NAME_LEN: usize = 63;
 
-pub const MAX_SELECTOR_LEN: usize = 128;
+const MAX_SELECTOR_LEN: usize = 128;
 
-pub const MAX_SECRET_NAME_LEN: usize = 128;
+const MAX_SECRET_NAME_LEN: usize = 128;
 
-pub const MAX_IMAGE_ALIAS_LEN: usize = 128;
+const MAX_IMAGE_ALIAS_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NameRule {
@@ -27,7 +27,7 @@ pub struct NameRule {
 }
 
 impl NameRule {
-    pub const fn dns_label(message: &'static str) -> Self {
+    pub(crate) const fn dns_label(message: &'static str) -> Self {
         Self {
             max_len: MAX_NAME_LEN,
             punctuation: b"-",

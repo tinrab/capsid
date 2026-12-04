@@ -39,10 +39,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request};
 use crate::{
     access::BrokerRoute,
     error::{Error, Result, retained_category},
+    gateway::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request},
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
 };
@@ -76,8 +76,10 @@ pub struct Listeners {
     pub proxy: String,
 }
 
-impl Listeners {
-    async fn accept(&self) -> io::Result<Attachment> {
+impl net::Accept for Listeners {
+    type Stream = Attachment;
+
+    async fn accept(&mut self) -> io::Result<Attachment> {
         let unix = async {
             match &self.unix {
                 Some(listener) => listener.accept().await.map(|(stream, _)| stream),
@@ -88,14 +90,6 @@ impl Listeners {
             accepted = self.tcp.accept() => Ok(Box::new(accepted?.0)),
             accepted = unix => Ok(Box::new(accepted?)),
         }
-    }
-}
-
-impl net::Accept for Listeners {
-    type Stream = Attachment;
-
-    async fn accept(&mut self) -> io::Result<Attachment> {
-        Listeners::accept(self).await
     }
 }
 
@@ -180,7 +174,7 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> Result<()> {
 }
 
 pub async fn serve<A: Authority>(
-    listeners: Listeners,
+    mut listeners: Listeners,
     resolver: Resolver,
     authority: Arc<A>,
     stop: CancellationToken,
@@ -227,7 +221,7 @@ pub async fn serve<A: Authority>(
                     break Err(error);
                 }
             }
-            accepted = listeners.accept() => {
+            accepted = net::Accept::accept(&mut listeners) => {
                 let stream = match accepted {
                     Ok(stream) => stream,
                     Err(error) => break Err(error.into()),

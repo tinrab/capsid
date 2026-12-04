@@ -5,12 +5,12 @@ use capsid_model::{
     ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
     StartupStage,
     api::Creation,
+    execution::HISTORY_CAPACITY,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{Origin, Phase, Policy},
     run::RunIntent,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
-use capsid_worker_journal::HISTORY_CAPACITY;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
@@ -461,7 +461,7 @@ impl ControllerStore {
         observed: ObservedState,
     ) -> Result<bool> {
         let mut instance = self.find_instance(id)?;
-        if !capsid_model::accepts_observation(&instance, attempt, &observed) {
+        if !instance.accepts_observation(attempt, &observed) {
             return Ok(false);
         }
 
@@ -538,16 +538,18 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
     match (action, observation) {
         (
             OperationKind::Create | OperationKind::Start,
-            ObservedState::Failed { reason, code, .. },
+            ObservedState::Failed {
+                reason, category, ..
+            },
         ) => Some(OperationState::Failed {
-            code: *code,
+            category: *category,
             reason: reason.clone(),
         }),
         (
             OperationKind::Create | OperationKind::Start,
             ObservedState::Stopped { outcome: None },
         ) => Some(OperationState::Failed {
-            code: None,
+            category: None,
             reason: "execution stopped before application launch could be confirmed".to_owned(),
         }),
         (
@@ -948,3 +950,6 @@ pub(crate) fn bind_copy_in(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

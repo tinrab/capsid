@@ -350,7 +350,7 @@ impl Error {
         }
 
         match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::new(body.code, body.error.into_owned()),
+            Ok(body) => Self::new(body.category, body.error.into_owned()),
             Err(_) => Self::new(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
@@ -441,7 +441,7 @@ impl Serialize for Error {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         ErrorBody {
             error: self.report().to_string().into(),
-            code: self.category(),
+            category: self.category(),
         }
         .serialize(serializer)
     }

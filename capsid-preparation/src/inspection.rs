@@ -3,66 +3,16 @@ use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 use capsid_artifact::{charged, image};
 use capsid_error::{Error, Result};
 use capsid_host::StateLayout;
+use capsid_model::{
+    RegistryReference,
+    image::{
+        CacheFootprint, CachedPreparation, CachedSource, CatalogEntry, ImageCacheInspection,
+        ImageInspection, State,
+    },
+};
 use capsid_protocol::{ContentDigest, reason};
-use serde::{Deserialize, Serialize};
-
-use crate::{CatalogEntry, State};
 
 const PLATFORM: &str = "linux/amd64";
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ImageInspection {
-    #[serde(flatten)]
-    pub entry: CatalogEntry,
-
-    pub source_reference: Option<String>,
-
-    pub target_platform: String,
-
-    pub platform: Option<String>,
-
-    pub cache: ImageCacheInspection,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ImageCacheInspection {
-    pub source_archive: CachedSource,
-
-    pub prepared: CachedPreparation,
-
-    pub footprint: Option<CacheFootprint>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CachedSource {
-    Present { bytes: u64 },
-
-    Missing,
-
-    Unavailable { reason: String },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CachedPreparation {
-    NoResult,
-
-    Present { footprint: CacheFootprint },
-
-    Missing,
-
-    Unavailable { reason: String },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CacheFootprint {
-    pub bytes: u64,
-
-    pub charged_bytes: u64,
-
-    pub objects: usize,
-}
 
 #[derive(Default)]
 struct Files(HashMap<(u64, u64), u64>);
@@ -98,7 +48,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     let job = &entry.preparation;
     let source_reference = [&entry.name, &job.request.name]
         .into_iter()
-        .filter_map(|name| name.parse::<capsid_model::RegistryReference>().ok())
+        .filter_map(|name| name.parse::<RegistryReference>().ok())
         .find(|reference| {
             reference.to_string() == entry.name || reference.to_string() == job.request.name
         })

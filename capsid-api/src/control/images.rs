@@ -1,11 +1,13 @@
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_model::{PreparationId, ProjectId, RequestId, TransferId};
-use capsid_preparation::{
-    CatalogEntry, ImageInspection, ImportRequest, Preparation,
-    pruning::{PruneOperation, PruneRequest},
-    pull::{PullOperation, PullRequest},
+use capsid_model::{
+    PreparationId, ProjectId, RequestId, TransferId,
+    image::{
+        CatalogEntry, ImageInspection, ImportRequest, Preparation,
+        prune::{PruneOperation, PruneRequest},
+        pull::{PullOperation, PullRequest},
+    },
 };
 use capsid_protocol::ContentDigest;
 
@@ -20,8 +22,8 @@ impl Request for Pull {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { images, pulls, .. }: Context<'_>) -> Result<PullOperation> {
-        pulls.start(self.request, images)
+    fn run(self, context: Context<'_>) -> Result<PullOperation> {
+        context.pulls.start(self.request, context.images)
     }
 }
 
@@ -49,13 +51,9 @@ impl Request for Prune {
     }
 
     fn run(self, context: Context<'_>) -> Result<PruneOperation> {
-        let Context {
-            store,
-            images,
-            pruner,
-            ..
-        } = context;
-        pruner.start(self.request, store, images)
+        context
+            .pruner
+            .start(self.request, context.store, context.images)
     }
 }
 
@@ -84,17 +82,11 @@ impl Request for Import {
         Some(self.request.request_id)
     }
 
-    fn run(
-        self,
-        Context {
-            root,
-            images,
-            store,
-            ..
-        }: Context<'_>,
-    ) -> Result<Preparation> {
-        let mut guard = ArtifactCache::open(root).try_lock()?;
-        let job = images.import(store.project(), self.request)?;
+    fn run(self, context: Context<'_>) -> Result<Preparation> {
+        let mut guard = ArtifactCache::open(context.root).try_lock()?;
+        let job = context
+            .images
+            .import(context.store.project(), self.request)?;
         if let Some(transfer) = self.transfer {
             guard.consume(transfer)?;
         }

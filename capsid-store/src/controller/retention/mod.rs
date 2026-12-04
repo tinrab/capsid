@@ -1,6 +1,8 @@
 use capsid_database::{Result, StoreError, records};
-use capsid_model::{Attempt, AttemptId, Instance, InstanceId, Operation};
-use capsid_worker_journal::{COLLECTION_BATCH, HISTORY_CAPACITY};
+use capsid_model::{
+    Attempt, AttemptId, Instance, InstanceId, Operation,
+    execution::{COLLECTION_BATCH, HISTORY_CAPACITY},
+};
 use rusqlite::params;
 
 use crate::controller::{

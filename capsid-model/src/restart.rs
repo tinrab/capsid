@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use capsid_protocol::named_enum;
+use capsid_protocol::{ExitOutcome, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -136,7 +136,6 @@ pub fn delay_ms(consecutive: u32) -> u64 {
 }
 
 pub fn decision(policy: Policy, observed: &ObservedState) -> Decision {
-    use capsid_protocol::ExitOutcome;
     if policy == Policy::Never {
         return Decision::Keep;
     }
@@ -227,7 +226,7 @@ mod tests {
             decision(
                 Policy::OnFailure,
                 &ObservedState::Stopped {
-                    outcome: Some(capsid_protocol::ExitOutcome::Code(0))
+                    outcome: Some(ExitOutcome::Code(0))
                 }
             ),
             Decision::Finish

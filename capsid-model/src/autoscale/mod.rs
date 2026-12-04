@@ -365,7 +365,7 @@ impl Inspection {
     pub fn new(
         control: Control,
         queue: Option<queue::State>,
-        now: &BootTime,
+        boot: &BootTime,
         queue_lifecycle: Option<ExecutionLifecycle>,
     ) -> Self {
         let sample_age_ms = control
@@ -378,8 +378,8 @@ impl Inspection {
                     .and_then(|state| state.observation.as_ref())
                     .map(|sample| &sample.received_at)
             })
-            .filter(|collected_at| collected_at.reached_by(now))
-            .map(|collected_at| now.ms - collected_at.ms);
+            .filter(|collected_at| collected_at.reached_by(boot))
+            .map(|collected_at| boot.ms - collected_at.ms);
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
             Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,

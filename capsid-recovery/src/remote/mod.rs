@@ -8,7 +8,7 @@ use capsid_model::{
 use capsid_store::OfflineDatabase;
 use serde::Serialize;
 
-use super::Blocker;
+use crate::Blocker;
 
 #[derive(Debug, Serialize)]
 pub struct RemoteInstance {

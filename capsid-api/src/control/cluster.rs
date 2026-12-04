@@ -31,9 +31,9 @@ pub(crate) struct RemoveController {
 impl Request for RemoveController {
     type Reply = ControllerStatus;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<ControllerStatus> {
-        controllers::remove(root, store, self.member)?;
-        Ok(store.controllers())
+    fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
+        controllers::remove(context.root, context.store, self.member)?;
+        Ok(context.store.controllers())
     }
 }
 
@@ -47,8 +47,8 @@ pub(crate) struct RecordApi {
 impl Request for RecordApi {
     type Reply = ();
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<()> {
-        Registry::load(store, root)?.record_api(self.node, self.api)
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Registry::load(context.store, context.root)?.record_api(self.node, self.api)
     }
 }
 
@@ -59,12 +59,12 @@ pub(crate) struct ApiEndpoints;
 impl Request for ApiEndpoints {
     type Reply = Vec<ApiEndpoint>;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Vec<ApiEndpoint>> {
-        if Identity::load_if_present(root)?.is_none() {
+    fn run(self, context: Context<'_>) -> Result<Vec<ApiEndpoint>> {
+        if Identity::load_if_present(context.root)?.is_none() {
             return Ok(Vec::new());
         }
 
-        let connection = ReplicatedConnection::open_registry(&store.authority())?;
+        let connection = ReplicatedConnection::open_registry(&context.store.authority())?;
         registry::api_endpoints(&connection)
     }
 }
@@ -77,19 +77,19 @@ pub(crate) struct MemberNode {
 impl Request for MemberNode {
     type Reply = Option<NodeId>;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Option<NodeId>> {
-        if Identity::load_if_present(root)?.is_none() {
+    fn run(self, context: Context<'_>) -> Result<Option<NodeId>> {
+        if Identity::load_if_present(context.root)?.is_none() {
             return Ok(None);
         }
 
-        let connection = ReplicatedConnection::open_registry(&store.authority())?;
+        let connection = ReplicatedConnection::open_registry(&context.store.authority())?;
         registry::controller_node(&connection, self.member)
     }
 }
 
-pub(crate) struct Get;
+pub(crate) struct NodeReport;
 
-impl Request for Get {
+impl Request for NodeReport {
     type Reply = Report;
 
     fn run(self, context: Context<'_>) -> Result<Report> {
@@ -120,8 +120,10 @@ impl Request for Forget {
         Some(self.request_id)
     }
 
-    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<LostWorker> {
-        Ok(store.forget_worker(self.node, self.request_id, wall)?)
+    fn run(self, context: Context<'_>) -> Result<LostWorker> {
+        Ok(context
+            .store
+            .forget_worker(self.node, self.request_id, context.wall)?)
     }
 }
 
@@ -130,8 +132,8 @@ pub(crate) struct LostWorkers;
 impl Request for LostWorkers {
     type Reply = Vec<LostWorker>;
 
-    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<LostWorker>> {
-        Ok(store.list_lost_workers()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<LostWorker>> {
+        Ok(context.store.list_lost_workers()?)
     }
 }
 

@@ -175,7 +175,7 @@ impl ControllerStore {
                 } else {
                     ObservedState::Failed {
                         stage: StartupStage::Application,
-                        code: None,
+                        category: None,
                         reason: WORKER_LOST.into(),
                     }
                 };
@@ -219,7 +219,7 @@ impl ControllerStore {
     pub fn observe_worker_availability(
         &mut self,
         epoch: u64,
-        now: &BootTime,
+        boot: &BootTime,
         workers: &[WorkerPresence],
     ) -> Result<()> {
         let tx = self.connection.write()?;
@@ -243,7 +243,7 @@ impl ControllerStore {
                 Some(value)
                     if value.phase == Phase::Unavailable
                         || value.controller_epoch == epoch
-                            && value.deadline.boot_id == now.boot_id =>
+                            && value.deadline.boot_id == boot.boot_id =>
                 {
                     value.clone()
                 }
@@ -251,11 +251,11 @@ impl ControllerStore {
                     node: worker.node,
                     incident: RequestId::new(),
                     controller_epoch: epoch,
-                    deadline: now.after(failure::GRACE_MS),
+                    deadline: boot.after(failure::GRACE_MS),
                     phase: Phase::Suspected,
                 },
             };
-            if next.phase == Phase::Suspected && next.deadline.reached_by(now) {
+            if next.phase == Phase::Suspected && next.deadline.reached_by(boot) {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {

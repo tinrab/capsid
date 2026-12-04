@@ -2,6 +2,7 @@ pub mod route;
 
 use std::borrow::Cow;
 
+use capsid_protocol::{ExecOverrides, copy, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -47,12 +48,12 @@ pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
 
 pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorBody<'a> {
     pub error: Cow<'a, str>,
 
-    pub code: Category,
+    pub category: Category,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -77,7 +78,7 @@ pub struct RunRequest {
     pub run: RunSpec,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Creation {
     pub instance: Instance,
 
@@ -104,7 +105,7 @@ pub struct ExecRequest {
     pub argv: Vec<String>,
 
     #[serde(default)]
-    pub overrides: capsid_protocol::ExecOverrides,
+    pub overrides: ExecOverrides,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<bundle::Mount>,
@@ -121,12 +122,12 @@ pub struct ExecSessionRequest {
     pub argv: Vec<String>,
 
     #[serde(default)]
-    pub overrides: capsid_protocol::ExecOverrides,
+    pub overrides: ExecOverrides,
 
-    pub options: capsid_protocol::session::Options,
+    pub options: session::Options,
 
     #[serde(default)]
-    pub initial_size: Option<capsid_protocol::session::Size>,
+    pub initial_size: Option<session::Size>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +138,7 @@ pub struct CopyRequest {
 
     pub request_id: RequestId,
 
-    pub action: capsid_protocol::copy::Action,
+    pub action: copy::Action,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use capsid_attachment::{
-    self as attachment, Operation as AttachmentOperation, Target,
+    Operation as AttachmentOperation, Target,
     direct::Held,
     selection::{Purpose, Selection},
 };
@@ -31,18 +31,16 @@ use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES};
 use capsid_runtime::label;
 use serde::Deserialize;
 
-use super::{
-    ApiState, PeerSocket, attachments,
+use crate::{
+    ApiState, PeerSocket,
+    attachments::{self, Client},
     control::instances::{self as control, StartReply},
     tcp,
 };
-use crate::attachments::Client;
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
-const REMOTE_LOG_TIMEOUT: Duration = Duration::from_secs(3);
 
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -391,66 +389,31 @@ pub(crate) async fn logs(
     headers: HeaderMap,
     Query(query): Query<LogQuery>,
 ) -> Result<Response> {
+    let (offset, stream) = (query.offset, LogStream::selected(query.serial));
     match state
-        .attachment_target(
-            target.clone(),
-            query.attempt,
-            Purpose::Logs {
-                offset: query.offset,
-                stream: LogStream::selected(query.serial),
-            },
-        )
+        .attachment_target(target, query.attempt, Purpose::Logs { offset, stream })
         .await?
     {
         Selection::Complete { result } => Ok(Json(result).into_response()),
         Selection::Remote { target } => {
+            let operation = AttachmentOperation::Logs { offset, stream };
             if let Some(plan) = state
                 .relay_plan(target.node, attachments::accepts_proxy(&headers))
                 .await?
             {
                 return state
-                    .delegate(
-                        plan,
-                        target,
-                        AttachmentOperation::Logs {
-                            offset: query.offset,
-                            stream: LogStream::selected(query.serial),
-                        },
-                        Held::slot(()),
-                    )
+                    .delegate(plan, target, operation, Held::slot(()))
                     .await;
             }
 
-            let mut channel = state
-                .cluster
-                .attachments
-                .open(
-                    target,
-                    AttachmentOperation::Logs {
-                        offset: query.offset,
-                        stream: LogStream::selected(query.serial),
-                    },
-                )
-                .await?;
-            let result: GuestResult = capsid_host::with_deadline(
-                REMOTE_LOG_TIMEOUT,
-                "remote log response",
-                attachment::result(&mut channel),
-            )
-            .await??;
+            let result = state.cluster.attachments.request(target, operation).await?;
             Ok(Json(result).into_response())
         }
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&state.root);
-            let result = tokio::task::spawn_blocking(move || {
-                logs::local(
-                    &root,
-                    attempt,
-                    query.offset,
-                    LogStream::selected(query.serial),
-                )
-            })
-            .await??;
+            let result =
+                tokio::task::spawn_blocking(move || logs::local(&root, attempt, offset, stream))
+                    .await??;
             Ok(Json(result).into_response())
         }
     }
@@ -498,23 +461,16 @@ pub(crate) async fn result(
 async fn remote_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     loop {
-        let mut channel = state
+        let chunk = state
             .cluster
             .attachments
-            .open(
+            .request(
                 target.clone(),
                 AttachmentOperation::Result {
                     offset: bytes.len() as u64,
                 },
             )
             .await?;
-        let chunk: GuestResult = capsid_host::with_deadline(
-            REMOTE_LOG_TIMEOUT,
-            "remote result response",
-            attachment::result(&mut channel),
-        )
-        .await??;
-        chunk.validate()?;
         match chunk {
             GuestResult::NoResult => {
                 return Err(Error::not_found(format!(

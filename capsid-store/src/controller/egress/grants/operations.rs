@@ -3,15 +3,18 @@ use capsid_egress::{
     access::Policy,
     grants::{Handle, OperationState, Outcome, Reservation, Target},
 };
-use capsid_model::RequestId;
+use capsid_model::{RequestId, time::UnixMillis};
 use rusqlite::Connection;
 
-use crate::controller::{
-    ControllerStore,
-    egress::grants::{
-        Expiry, admit, broker, broker_usage, charge, current, load, operation, owned_operation,
-        policy, put_grant, put_grant_operation, release, scope, target_limits,
+use crate::{
+    controller::{
+        ControllerStore,
+        egress::grants::{
+            Expiry, admit, broker, broker_usage, charge, current, load, millis, operation,
+            owned_operation, policy, put_grant, put_grant_operation, release, scope, target_limits,
+        },
     },
+    receipts::RequestKind,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,16 +29,15 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         target: Target,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Reservation> {
+        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
         if let Some(old) = operation(&tx, id)? {
             if old.grant != handle.grant || old.target != target {
-                return Err(StoreError::conflict(
-                    "network operation ID was used with different input",
-                ));
+                return Err(RequestKind::EgressGrant.reused());
             }
 
             if now_ms >= old.deadline_ms {
@@ -80,9 +82,9 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         through_bytes: u64,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Reservation> {
-        self.reserve_bytes(id, handle, through_bytes, now_ms, Credit::Exact)
+        self.reserve_bytes(id, handle, through_bytes, now, Credit::Exact)
     }
 
     pub fn reserve_available_egress_bytes(
@@ -90,9 +92,9 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         through_bytes: u64,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Reservation> {
-        self.reserve_bytes(id, handle, through_bytes, now_ms, Credit::Available)
+        self.reserve_bytes(id, handle, through_bytes, now, Credit::Available)
     }
 
     fn reserve_bytes(
@@ -100,9 +102,10 @@ impl ControllerStore {
         id: RequestId,
         handle: &Handle,
         through_bytes: u64,
-        now_ms: i64,
+        now: UnixMillis,
         credit: Credit,
     ) -> Result<Reservation> {
+        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
@@ -143,8 +146,9 @@ impl ControllerStore {
         &mut self,
         id: RequestId,
         handle: &Handle,
-        now_ms: i64,
+        now: UnixMillis,
     ) -> Result<Reservation> {
+        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;

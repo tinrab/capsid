@@ -1,27 +1,33 @@
+mod inspection;
+mod rollout;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Instance, InstanceId, InstanceSpec, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId,
-    RevisionId, RunSpec, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount, autoscale,
+    InstanceId, JobRunId, Launch, Name, ProjectId, ReplicaId, RequestId, RevisionId, RunSpec,
+    Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    access::Principal,
+    autoscale,
     cluster::Labels,
     error::{Error, Result},
     failure::Retirement,
     is_default,
-    job::{Run, Settings},
+    job::{Settings, schedule},
     one,
-    publication::{Http, Publication},
-    run::{RunSource, RunStage},
+    publication::Http,
     time::BootTime,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Migration {
-    pub node: NodeId,
-
-    pub request_id: RequestId,
-}
+pub use self::{
+    inspection::{
+        Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
+    },
+    rollout::{
+        Migration, RollbackRequest, Rollout, Selection, UpdatePhase, UpdateSettings, UpdateStrategy,
+    },
+};
 
 pub const MAX_WORKLOADS: usize = 128;
 
@@ -51,106 +57,6 @@ pub struct ScaleRequest {
     pub request_id: RequestId,
 
     pub replicas: u16,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateStrategy {
-    #[default]
-    Rolling,
-
-    StopBeforeStart,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct UpdateSettings {
-    pub strategy: UpdateStrategy,
-
-    pub ready_timeout_ms: u64,
-
-    pub drain_timeout_ms: u64,
-}
-
-impl Default for UpdateSettings {
-    fn default() -> Self {
-        Self {
-            strategy: UpdateStrategy::Rolling,
-            ready_timeout_ms: 60_000,
-            drain_timeout_ms: 5_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Selection {
-    pub revision: RevisionId,
-
-    pub run_request: RequestId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum UpdatePhase {
-    Preparing { blocked: Option<String> },
-
-    Starting { deadline: BootTime },
-
-    Switching,
-
-    Draining { deadline: BootTime },
-
-    Retiring,
-
-    Aborting { reason: String },
-
-    Succeeded,
-
-    Failed { reason: String },
-}
-
-impl UpdatePhase {
-    pub fn terminal(&self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed { .. })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rollout {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migration: Option<Migration>,
-
-    #[serde(default = "one")]
-    pub generation: u64,
-
-    #[serde(default)]
-    pub previous_generation: u64,
-
-    pub selection: Selection,
-
-    pub previous: Selection,
-
-    pub previous_instance: InstanceId,
-
-    pub settings: UpdateSettings,
-
-    pub phase: UpdatePhase,
-
-    pub stop: RequestId,
-
-    pub remove: RequestId,
-
-    pub cancel_stop: RequestId,
-
-    pub cancel_remove: RequestId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RollbackRequest {
-    pub request_id: RequestId,
-
-    pub revision: RevisionId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +191,23 @@ impl Template {
         settings
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub fn run(&self, revision: RevisionId) -> RunSpec {
+        self.run_for_name(Name::workload_run(revision.as_uuid()))
+    }
+
+    fn run_for_name(&self, name: Name) -> RunSpec {
+        RunSpec {
+            name,
+            auto_remove: false,
+            launch: self.launch.clone(),
+        }
+    }
+}
+
+impl Validate for Template {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         let launch = &self.launch;
         if let Some(http) = &self.http {
             http.validate()?;
@@ -333,18 +255,6 @@ impl Template {
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
     }
-
-    pub fn run(&self, revision: RevisionId) -> RunSpec {
-        self.run_for_name(Name::workload_run(revision.as_uuid()))
-    }
-
-    fn run_for_name(&self, name: Name) -> RunSpec {
-        RunSpec {
-            name,
-            auto_remove: false,
-            launch: self.launch.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +270,7 @@ pub enum Placement {
 }
 
 impl Placement {
-    pub fn is_local(&self) -> bool {
+    fn is_local(&self) -> bool {
         matches!(self, Self::Local)
     }
 }
@@ -417,7 +327,7 @@ pub enum RetirementPhase {
 pub struct Workload {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
@@ -435,7 +345,7 @@ pub struct Workload {
     pub job: Option<JobRunId>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<crate::job::schedule::State>,
+    pub schedule: Option<schedule::State>,
 
     pub replicas: Vec<Replica>,
 
@@ -443,7 +353,7 @@ pub struct Workload {
 
     pub id: WorkloadId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub name: String,
 
@@ -553,96 +463,6 @@ pub struct Revision {
 }
 
 pub const MAX_OWNED_REPLICAS: usize = 64;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RevisionInspection {
-    #[serde(flatten)]
-    pub revision: Revision,
-
-    pub source: Acquisition,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Acquisition {
-    pub revision: RevisionId,
-
-    pub request_id: RequestId,
-
-    pub state: AcquisitionState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AcquisitionState {
-    Deferred,
-
-    Queued,
-
-    Acquiring {
-        source: RunSource,
-
-        stage: RunStage,
-    },
-
-    Ready {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        template: Option<TemplateId>,
-
-        manifest: capsid_protocol::ContentDigest,
-
-        resolved: Box<InstanceSpec>,
-    },
-
-    Failed {
-        reason: String,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Inspection {
-    #[serde(default)]
-    pub autoscale: Option<autoscale::Inspection>,
-
-    pub source: Acquisition,
-
-    pub replicas: Vec<ReplicaInspection>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<Run>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job_submission: Option<Run>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub submission: Option<DesiredSelection>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<Instance>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication: Option<Publication>,
-
-    pub workload: Workload,
-
-    pub revision: Revision,
-
-    pub acquisition: Option<Acquisition>,
-
-    pub instance: Option<Instance>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct ReplicaInspection {
-    pub replica: Replica,
-
-    pub source: Acquisition,
-
-    pub instance: Option<Instance>,
-
-    pub candidate: Option<Instance>,
-
-    pub acquisition: Option<Acquisition>,
-}
 
 #[cfg(test)]
 mod tests {

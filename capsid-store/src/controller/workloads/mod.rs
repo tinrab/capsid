@@ -13,11 +13,10 @@ use capsid_model::{
     autoscale::Action,
     publication::Http,
     restart::Origin,
+    time::UnixMillis,
     workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
-pub(crate) use deploy::deploy_with_source;
-pub(crate) use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +28,11 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+};
+
+pub(crate) use self::{
+    deploy::deploy_with_source,
+    rollout::{retire_selected, scale_in_transaction},
 };
 
 const OWNER: &str = "
@@ -170,11 +174,15 @@ fn insert(connection: &Connection, workload: &Workload) -> Result<()> {
     write(connection, INSERT, workload)
 }
 
-pub(crate) fn update_workload(tx: &Transaction<'_>, workload: &Workload) -> Result<()> {
+pub(crate) fn update_workload(
+    tx: &Transaction<'_>,
+    workload: &Workload,
+    wall: UnixMillis,
+) -> Result<()> {
     let old: Option<Workload> = named::get_id(tx, &workload.id)?;
     write(tx, UPDATE, workload)?;
     if let Some(old) = old {
-        events::record_changes(tx, &old, workload)?;
+        events::record_changes(tx, &old, workload, wall)?;
     }
     Ok(())
 }
@@ -338,7 +346,7 @@ impl ControllerStore {
         self.list_workloads()?
             .into_iter()
             .map(|workload| {
-                let revisions = self.list_workload_revisions(workload.id.to_string())?;
+                let revisions = self.list_workload_revisions(workload.id)?;
                 Ok(revisions
                     .iter()
                     .any(|revision| revision.mounts.iter().any(|mount| mount.volume == volume))

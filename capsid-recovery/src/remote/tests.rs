@@ -5,7 +5,7 @@ use capsid_disk::{Disk, DiskClaims};
 use capsid_host::StateLayout;
 use capsid_model::{
     ObservedState, OperationKind, RequestId, Valid,
-    execution::{Observation, command_receipt},
+    execution::Observation,
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
@@ -35,7 +35,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(!crate::inspect(root.path())?.quiescent);
     let command = store.worker_command(node, None)?.ok_or("no command")?;
-    store.worker_command(node, Some(&command_receipt(&command)?))?;
+    store.worker_command(node, Some(&command.receipt()?))?;
     let mut stopped = command.instance.clone();
     stopped.observed = ObservedState::Stopped { outcome: None };
     store.worker_observation(

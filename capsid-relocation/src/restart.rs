@@ -154,8 +154,7 @@ fn watch(
 }
 
 fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Result<()> {
-    let root = context.root;
-    if fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
+    if fault::run_blocked(context.root, "restart_scheduled", plan.start_request)? {
         return Ok(());
     }
 
@@ -212,7 +211,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         }
     }
 
-    if fault::run_blocked(root, "restart_ready", plan.start_request)? {
+    if fault::run_blocked(context.root, "restart_ready", plan.start_request)? {
         return Ok(());
     }
 
@@ -231,7 +230,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     if started && instance.worker.is_none() {
         let restarted = context.store.find_instance(instance.id)?;
         context.worker.reserve_attempt(&restarted)?;
-        fault::point(root, "restart_committed", plan.start_request)?;
+        fault::point(context.root, "restart_committed", plan.start_request)?;
     }
     Ok(())
 }

@@ -7,22 +7,22 @@ use axum::{
     http::{HeaderMap, header},
     routing::{get, post, put},
 };
-use capsid_artifact::{ObjectSpec, Upload, WriterKind, image};
+use capsid_artifact::{Upload, WriterKind, image};
 use capsid_error::{Error, Result};
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,
     api::{ShareRequest, route},
-};
-use capsid_preparation::{
-    CatalogEntry, ImageInspection, ImportRequest, Preparation,
-    pruning::{PruneOperation, PruneRequest},
-    pull::{PullOperation, PullRequest},
+    image::{
+        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
+        prune::{PruneOperation, PruneRequest},
+        pull::{PullOperation, PullRequest},
+    },
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 
-use super::{
+use crate::{
     ApiState,
     control::{images as control, instances::ReserveUpload},
     sessions::Permit,

@@ -6,10 +6,18 @@ use capsid_error::{Error, Result};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_model::{InstanceId, api::CopyRequest};
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::{
+    GuestResult,
+    copy::{Ack, Response},
+    session::{Event, Rejection},
+};
 use tokio::io::AsyncReadExt as _;
+use tokio_rustls::client::TlsStream;
 
-use super::Delegation;
-use crate::Operation;
+use crate::{
+    Operation,
+    direct::{self, Delegation},
+};
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -62,14 +70,12 @@ async fn control(client: &Client, bytes: &[u8]) -> Result<Vec<u8>> {
     }
 
     let mut stream = connect(client, &delegation).await?;
-    let result: capsid_protocol::GuestResult = read_frame(&mut stream).await?;
+    let result: GuestResult = read_frame(&mut stream).await?;
     result.validate()?;
     Ok(serde_json::to_vec(&result)?)
 }
 
 async fn attach(client: &Client, bytes: &[u8]) -> Result<Attachment> {
-    use capsid_protocol::session::{Event, Rejection};
-
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(delegation.ticket.operation, Operation::Attach { .. }) {
         return Err(incompatible("terminal"));
@@ -112,8 +118,6 @@ async fn tcp(
 }
 
 async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<DelegatedCopy> {
-    use capsid_protocol::copy::{Ack, Response};
-
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     let (request_id, action) = match &delegation.ticket.operation {
         Operation::Copy { request_id, action } | Operation::ManagedCopy { request_id, action } => {
@@ -166,14 +170,11 @@ async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<D
     }
 }
 
-async fn connect(
-    client: &Client,
-    delegation: &Delegation,
-) -> Result<tokio_rustls::client::TlsStream<Attachment>> {
+async fn connect(client: &Client, delegation: &Delegation) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
     let socket = match delegation.destination {
         NodeAddress::Libp2p { peer } => client.peer_data(delegation.proxy, peer).await?,
         destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
-    super::connect(delegation, socket).await
+    direct::connect(delegation, socket).await
 }

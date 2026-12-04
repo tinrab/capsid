@@ -198,7 +198,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
 
     use capsid_model::{
         NodeId,
-        execution::{Observation, command_receipt},
+        execution::Observation,
         worker::{CleanupState, WorkerRecord},
     };
 
@@ -212,7 +212,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
-    store.worker_command(node, Some(&command_receipt(&command)?))?;
+    store.worker_command(node, Some(&command.receipt()?))?;
     let failed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(1)),
     };

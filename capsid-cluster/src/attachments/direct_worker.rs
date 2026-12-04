@@ -6,13 +6,13 @@ use std::{
 
 use capsid_attachment::{
     Operation, Ticket,
-    direct::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply},
+    direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
 };
 use capsid_client::Stream;
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use capsid_host::net::{self, read_frame};
-use capsid_identity::PeerDigest;
+use capsid_identity::{PeerDigest, grant_live};
 use capsid_membership::load_membership;
 use capsid_model::{
     cluster::{Role, WorkerSession},
@@ -78,12 +78,10 @@ async fn admit<T: Stream>(
         .ok_or_else(|| Error::denied("attachment client certificate required"))?;
     let (grant, expires) = DirectGrant::read_from(origin, certificate.as_ref())?;
     let fingerprint = PeerDigest::of(certificate.as_ref());
-    let current = UnixMillis::now();
     if grant.cluster != member.cluster.id
         || grant.node != member.certificate.member.node
         || grant.node != session.node
-        || expires <= current
-        || expires > current + GRANT_TTL + CLOCK_SKEW
+        || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
     {
         return Err(Error::denied(
             "attachment certificate differs from this worker or its admission lifetime",

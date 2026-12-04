@@ -9,7 +9,7 @@ use std::{
 
 use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
-use capsid_identity::{Identity, Info, ScopedGrant, private_read};
+use capsid_identity::{GRANT_CLOCK_SKEW, Identity, Info, ScopedGrant, private_read};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
@@ -18,9 +18,6 @@ use capsid_placement::node::Ingress;
 use serde::{Deserialize, Serialize};
 
 pub const GRANT_TTL: Duration = Duration::from_secs(300);
-
-// How far a grant certificate's validity may lead or trail another host's clock.
-pub const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
 // A prepared route is reissued once less than this is left of its grant.
 const REISSUE_BEFORE: Duration = Duration::from_secs(60);
@@ -112,11 +109,7 @@ impl Configuration {
         }
 
         for (port, credential) in &self.ports {
-            let der = capsid_identity::certificates(&credential.certificate)?;
-            let leaf = der
-                .first()
-                .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
-            let (grant, expires) = IngressGrant::read(leaf.as_ref())?;
+            let (grant, expires) = IngressGrant::read_leaf(&credential.certificate)?;
             if grant
                 != (IngressGrant {
                     cluster: self.cluster.id,
@@ -181,9 +174,7 @@ pub fn retain(root: &Path, workload: WorkloadId, targets: &[PublicationTarget]) 
         let abandoned = file
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix('.'))
-            .and_then(|name| name.strip_suffix(".tmp"))
-            .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok());
+            .is_some_and(capsid_host::is_atomic_temporary);
         if abandoned && entry.file_type()?.is_file() {
             // This directory has one writer. A completed prepare has no live atomic-json temp.
             fs::remove_file(file)?;
@@ -245,7 +236,12 @@ pub fn prepare(
         };
         credentials.insert(
             port,
-            capsid_identity::issue_grant(&identity, grant.uri(), current - CLOCK_SKEW, expires)?,
+            capsid_identity::issue_grant(
+                &identity,
+                grant.uri(),
+                current - GRANT_CLOCK_SKEW,
+                expires,
+            )?,
         );
     }
 

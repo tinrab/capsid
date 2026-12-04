@@ -151,3 +151,20 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
 pub(crate) fn count(connection: &Connection, kind: RequestKind) -> Result<u64> {
     records::count(connection, COUNT, [kind])
 }
+
+// Refuses a new request once the receipts of `kind`, with the `reserved`
+// records that share their budget, reach `maximum`.
+pub(crate) fn ensure_capacity(
+    connection: &Connection,
+    kind: RequestKind,
+    reserved: u64,
+    maximum: u64,
+) -> Result<()> {
+    if count(connection, kind)? + reserved >= maximum {
+        return Err(StoreError::quota_exceeded(format!(
+            "{} request history is full",
+            kind.noun()
+        )));
+    }
+    Ok(())
+}

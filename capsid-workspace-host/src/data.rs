@@ -1,13 +1,13 @@
-use std::{os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
+use std::{future::Future, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use capsid_attachment::{
     Broker, Operation, Target,
-    workspace::{Source, authorize, check_destination, denied},
+    workspace::{Phase, Source, authorize, check_destination, denied},
 };
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
-use capsid_host::net::hop;
+use capsid_host::net::{hop, relay_until_eof};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -21,6 +21,7 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::Bytes,
     http::{Request, StatusCode},
+    upgrade::OnUpgrade,
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,12 @@ use tokio::{
 use crate::{controller::grants::spec, storage};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+// How long a client has to take over the connection after the upgrade answer.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
+
+// How often an open data stream checks that its grant still holds.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 // The largest source request this side sends and the largest refusal body it reads.
 const MAX_MESSAGE_BYTES: usize = 4096;
@@ -58,7 +65,7 @@ pub fn select(
     source: Source,
     node: Option<NodeId>,
 ) -> Result<Plan> {
-    let (attachment, storage) = authorize(store, source, node, true)?;
+    let (attachment, storage) = authorize(store, source, node, Phase::Opening)?;
     let destination = if let Some(node) = storage.worker {
         require_online_worker(
             store,
@@ -126,6 +133,40 @@ pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
                 .await?,
         )),
     }
+}
+
+// Relays an upgraded client connection to its storage backend until either side
+// ends, the broker stops, or `check` refuses the grant. Losing the source's
+// heartbeat does not end an authorized stream; desired state, the grant, and
+// storage fencing do.
+pub fn relay<C, F>(
+    broker: &Arc<Broker>,
+    upgrade: OnUpgrade,
+    mut backend: Attachment,
+    permit: impl Send + 'static,
+    mut check: C,
+) where
+    C: FnMut() -> F + Send + 'static,
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    let stopping = Arc::clone(broker);
+    broker.tasks.spawn(async move {
+        let _permit = permit;
+        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
+            return;
+        };
+        let mut wire = TokioIo::new(upgraded);
+        let monitor = async {
+            while check().await.is_ok() {
+                tokio::time::sleep(CHECK_INTERVAL).await;
+            }
+        };
+        tokio::select! {
+            () = stopping.stopped() => {},
+            () = monitor => {},
+            _ = relay_until_eof(&mut wire, &mut backend) => {},
+        }
+    });
 }
 
 struct Handshake(task::JoinHandle<()>);
@@ -200,7 +241,7 @@ mod tests {
     use capsid_model::{AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId};
     use capsid_store::testing::{Result, workspace::Fixture};
 
-    use super::{self as data, Source};
+    use super::{self as data, Phase, Source};
 
     #[test]
     fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
@@ -222,8 +263,8 @@ mod tests {
             attachment: mount.id,
             grant: mount.execution.id,
         };
-        assert!(data::authorize(&f.store, source, None, true).is_ok());
-        assert!(data::authorize(&f.store, source, Some(NodeId::new()), true).is_err());
+        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_ok());
+        assert!(data::authorize(&f.store, source, Some(NodeId::new()), Phase::Opening).is_err());
         for forged in [
             Source {
                 grant: WorkspaceGrantId::new(),
@@ -238,11 +279,11 @@ mod tests {
                 ..source
             },
         ] {
-            assert!(data::authorize(&f.store, forged, None, true).is_err());
+            assert!(data::authorize(&f.store, forged, None, Phase::Opening).is_err());
         }
         f.store
             .begin_workspace_revocation(mount.id, mount.execution.id)?;
-        assert!(data::authorize(&f.store, source, None, true).is_err());
+        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_err());
         Ok(())
     }
 
@@ -273,14 +314,14 @@ mod tests {
                 reason: "control partition".into(),
             },
         )?;
-        assert!(data::authorize(&f.store, source, None, false).is_ok());
-        assert!(data::authorize(&f.store, source, None, true).is_err());
+        assert!(data::authorize(&f.store, source, None, Phase::Serving).is_ok());
+        assert!(data::authorize(&f.store, source, None, Phase::Opening).is_err());
         f.store.request_operation(
             f.client.id,
             RequestId::new(),
             capsid_model::OperationKind::Stop,
         )?;
-        assert!(data::authorize(&f.store, source, None, false).is_err());
+        assert!(data::authorize(&f.store, source, None, Phase::Serving).is_err());
         Ok(())
     }
 }

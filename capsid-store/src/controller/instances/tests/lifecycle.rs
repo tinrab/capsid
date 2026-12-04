@@ -1,4 +1,4 @@
-use crate::controller::tests::*;
+use super::*;
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {
@@ -38,7 +38,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
         .create_instance(NewInstance::new(RequestId::new(), spec("known-failure")))?
         .instance;
     let known = ObservedState::Failed {
-        code: None,
+        category: None,
         stage: StartupStage::Application,
         reason: "executable missing".into(),
     };

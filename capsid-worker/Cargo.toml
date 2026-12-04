@@ -27,7 +27,7 @@ capsid-fault.workspace = true
 capsid-file.workspace = true
 capsid-host.workspace = true
 capsid-membership.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
@@ -39,36 +39,25 @@ capsid-task.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
-serde_json.workspace = true
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "fs",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "process",
-    "io-std",
-] }
-tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
-uuid = { workspace = true, features = ["v4", "serde"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tokio-util = { workspace = true, features = ["io", "io-util"] }
 
 [dev-dependencies]
-# Path only, so that packaging drops this dev-dependency: capsid-recovery
-# depends on this crate.
-capsid-recovery = { path = "../capsid-recovery" }
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
-capsid-store = { workspace = true, features = ["testing"] }
+# Path only, so that packaging drops this dev-dependency: capsid-recovery
+# depends on this crate.
+capsid-recovery = { path = "../capsid-recovery" }
 capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+serde_json.workspace = true
 tempfile.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true

@@ -5,16 +5,22 @@ use std::{
     sync::mpsc::{self, SyncSender},
 };
 
-use capsid_artifact::{ArtifactCache, ObjectSpec, Writer, WriterKind, dedup_objects};
+use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
-use capsid_model::{MIB, TransferId};
+use capsid_model::{
+    MIB, TransferId,
+    image::{
+        ObjectSpec,
+        pull::{Pinned, PullOperation},
+    },
+};
 use capsid_protocol::ContentDigest;
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
-use crate::pull::{PLAN_LIMIT, Pinned, PullOperation, SOURCE_LIMIT, controller::Event};
+use crate::pull::{PLAN_LIMIT, SOURCE_LIMIT, controller::Event};
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {

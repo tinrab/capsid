@@ -12,7 +12,7 @@ use capsid_model::{
 };
 use capsid_runtime::Drivers;
 use capsid_store::NewInstance;
-use capsid_worker::WorkerConfig;
+use capsid_worker::{Host, WorkerConfig};
 
 use super::*;
 use crate::{enrolled::Enrolled, testing::Result};
@@ -22,11 +22,11 @@ fn drivers() -> Drivers {
 }
 
 fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
-    let mut worker = Worker::open(WorkerConfig::new(
+    let mut worker = Worker::open(WorkerConfig::new(Host::new(
         root.into(),
         RuntimeMode::DiagnosticUnjailed,
         drivers,
-    ))?;
+    )))?;
     let (mut journal, session) = capsid_store::testing::enrolled_journal(&root.worker_db())?;
     let node = session.node;
     let mut source = capsid_store::testing::store()?;
@@ -55,7 +55,7 @@ fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Deli
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     // The runtime owns another connection to this exact journal.
-    worker.admission_mut().auxiliary = Some(Default::default());
+    worker.reserve_auxiliary(Some(Default::default()));
     Ok((worker, journal, delivery))
 }
 

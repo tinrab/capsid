@@ -13,9 +13,9 @@ use tokio::{
     time::Instant,
 };
 
-use super::{Authority, Authorized};
 use crate::{
     error::{Error, Result},
+    gateway::{Authority, Authorized},
     grants::{Action, OperationState, Reply, Reservation},
 };
 

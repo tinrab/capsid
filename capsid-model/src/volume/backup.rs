@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use super::Spec;
 use crate::{
-    BackupId, NodeId, RequestId, Validate, VolumeId,
+    BackupId, NodeId, ProjectId, RequestId, Validate, VolumeId,
+    access::Principal,
     error::{Error, Result},
     job::schedule::Schedule,
     time::UnixMillis,
+    volume::Spec,
 };
 
 // Manual and scheduled backups of one volume together.
@@ -31,11 +32,11 @@ pub enum State {
 pub struct Backup {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<crate::access::Principal>,
+    pub created_by: Option<Principal>,
 
     pub id: BackupId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub request_id: RequestId,
 

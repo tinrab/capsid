@@ -10,7 +10,7 @@ use capsid_authority::Authority;
 use capsid_model::{
     ClusterId, InstanceSpec, Name, NodeId, Resources, Runtime,
     cluster::{Role, WorkerSession},
-    time::{BootTime, UnixMillis},
+    time::BootTime,
 };
 use capsid_placement::node::{Capability, Capacity, Report};
 use capsid_protocol::ContentDigest;
@@ -72,9 +72,9 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
     }
 }
 
-// Fixes the boot and wall times the store stamps on job runs and workload events.
-pub fn fix_clock(store: &ControllerStore, boot: BootTime, wall: UnixMillis) {
-    store.connection.clock().fix(boot, wall);
+// The host's boot time now, for store methods that stamp the current boot.
+pub fn boot() -> BootTime {
+    capsid_host::boot_time().unwrap_or_else(|error| panic!("cannot read the boot time: {error}"))
 }
 
 // A controller store in its own temporary directory, for tests that never reopen it.

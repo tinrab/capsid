@@ -123,7 +123,7 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 mod tests {
     use capsid_authority::Authority;
     use capsid_host::StateLayout;
-    use capsid_model::{RequestId, Valid, WorkloadId, versions, workload::Spec};
+    use capsid_model::{RequestId, Valid, WorkloadId, time::UnixMillis, versions, workload::Spec};
     use capsid_store::testing::Result;
 
     use super::*;
@@ -140,7 +140,8 @@ mod tests {
             "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
                 "source":{"kind":"http","concurrency_per_replica":1}}}),
         )?;
-        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
+        let workload =
+            store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
         let boot = capsid_host::boot_time()?;
@@ -155,7 +156,13 @@ mod tests {
             "metrics":{"version":versions::STATE_RECORD,"collected_at":boot},
             "http":{"limits":capsid_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
-        runtime.scale(&mut store, root.path(), policy.clone(), &boot)?;
+        runtime.scale(
+            &mut store,
+            root.path(),
+            policy.clone(),
+            UnixMillis::now(),
+            &boot,
+        )?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
         for elapsed in [1, 1001] {
@@ -164,13 +171,25 @@ mod tests {
             }
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            runtime.scale(&mut store, root.path(), current, &boot.after(elapsed))?;
+            runtime.scale(
+                &mut store,
+                root.path(),
+                current,
+                UnixMillis::now(),
+                &boot.after(elapsed),
+            )?;
             assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(1002))?;
         capsid_host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
-        runtime.scale(&mut store, root.path(), current, &boot.after(1002))?;
+        runtime.scale(
+            &mut store,
+            root.path(),
+            current,
+            UnixMillis::now(),
+            &boot.after(1002),
+        )?;
         let accepted = store.find_workload("api")?;
         assert_eq!(accepted.desired_replicas, 1);
         let launch = accepted.replicas[0].run_request;
@@ -185,7 +204,13 @@ mod tests {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(boot.after(elapsed))?;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            restarted.scale(&mut store, root.path(), current, &boot.after(elapsed))?;
+            restarted.scale(
+                &mut store,
+                root.path(),
+                current,
+                UnixMillis::now(),
+                &boot.after(elapsed),
+            )?;
             let pending = store.find_workload("api")?;
             assert_eq!(pending.desired_replicas, 1);
             assert_eq!(pending.replicas[0].run_request, launch);

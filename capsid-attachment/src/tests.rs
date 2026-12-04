@@ -1,6 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
+use capsid_error as error;
 use capsid_model::{
     Category,
     management::{Observation, State},
@@ -10,8 +11,6 @@ use capsid_store::{
     NewInstance,
     testing::{management::Fixture, reporting, small_spec, store},
 };
-
-use capsid_error as error;
 
 use super::*;
 use crate::testing::Result;
@@ -36,10 +35,7 @@ fn session(node: NodeId) -> WorkerSession {
     }
 }
 
-async fn queued(
-    broker: &Arc<Broker>,
-    target: Target,
-) -> tokio::task::JoinHandle<error::Result<Channel>> {
+async fn queued(broker: &Arc<Broker>, target: Target) -> task::JoinHandle<error::Result<Channel>> {
     let owner = Arc::clone(broker);
     let task = tokio::spawn(async move {
         owner
@@ -52,7 +48,7 @@ async fn queued(
             )
             .await
     });
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     task
 }
 
@@ -89,7 +85,7 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
         ticket: tickets[0].id,
     })?;
     tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     assert!(!claimed.is_finished());
     tokio::time::advance(PREPARE_TTL).await;
     let error = claimed.await?.err().ok_or("expected uncertain failure")?;
@@ -125,7 +121,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
         tasks.push(tokio::spawn(async move {
             let attachment = WorkspaceAttachmentId::new();
             let id = WorkspaceGrantId::new();
-            let grant = capsid_protocol::workspace::GrantSpec {
+            let grant = GrantSpec {
                 workspace: capsid_model::WorkspaceId::new(),
                 attachment,
                 id,
@@ -147,12 +143,12 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
                 .await
         }));
     }
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, destination.clone()).await);
     }
-    assert_eq!(broker.usage()?.workspace_data, MAX_DATA_STREAMS_PER_NODE);
-    assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
+    assert_eq!(broker.usage().workspace_data, MAX_DATA_STREAMS_PER_NODE);
+    assert_eq!(broker.usage().pending, MAX_STREAMS_PER_NODE);
     let control = broker.poll(
         selected,
         &reporting(&[
@@ -185,7 +181,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
         task.abort();
         let _ = task.await;
     }
-    assert_eq!(broker.usage()?.workspace_data, 0);
+    assert_eq!(broker.usage().workspace_data, 0);
     broker.shutdown().await;
     Ok(())
 }
@@ -203,7 +199,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
             .open(
                 destination.clone(),
                 Operation::WorkspaceStorage {
-                    request: capsid_protocol::workspace::StorageRequest {
+                    request: StorageRequest {
                         version: capsid_protocol::VERSION,
                         storage_attempt: destination.attempt,
                         action: capsid_protocol::workspace::StorageAction::Hello,
@@ -368,7 +364,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
         ticket: tickets[0].id,
     })?;
     let _ = claimed.response.send(Err(Error::conflict("blocked")));
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     assert!(tasks.iter().any(|task| task.is_finished()));
     for task in tasks {
         task.abort();
@@ -416,7 +412,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         instance: instance.id,
         attempt: instance.attempt,
     };
-    check(&store, &target, Access::Application)?;
+    check(&store, &target, Access::Application, UnixMillis::now())?;
     assert!(
         check(
             &store,
@@ -424,7 +420,8 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
                 node: NodeId::new(),
                 ..target.clone()
             },
-            Access::Application
+            Access::Application,
+            UnixMillis::now(),
         )
         .is_err()
     );
@@ -435,13 +432,14 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
                 attempt: AttemptId::new(),
                 ..target.clone()
             },
-            Access::Logs
+            Access::Logs,
+            UnixMillis::now(),
         )
         .is_err()
     );
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(check(&store, &target, Access::Application).is_err());
-    check(&store, &target, Access::Logs)?;
+    assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());
+    check(&store, &target, Access::Logs, UnixMillis::now())?;
     Ok(())
 }
 
@@ -467,7 +465,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
         instance: instance.id,
         attempt: instance.attempt,
     };
-    assert!(check(&store, &target, Access::WorkspaceClient).is_err());
+    assert!(check(&store, &target, Access::WorkspaceClient, UnixMillis::now()).is_err());
     store.observe_instance(
         instance.id,
         instance.attempt,
@@ -476,8 +474,8 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
             reason: None,
         },
     )?;
-    check(&store, &target, Access::WorkspaceClient)?;
-    assert!(check(&store, &target, Access::Application).is_err());
+    check(&store, &target, Access::WorkspaceClient, UnixMillis::now())?;
+    assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());
     Ok(())
 }
 
@@ -508,8 +506,8 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .open(
             target(),
             Operation::Control {
-                request_id: Uuid::new_v4().to_string(),
-                action: capsid_protocol::GuestAction::Exec {
+                request_id: RequestId::new().to_string(),
+                action: GuestAction::Exec {
                     argv: vec!["x".repeat(MAX_TICKET_BYTES)],
                     overrides: Default::default(),
                 },
@@ -538,7 +536,7 @@ async fn test_copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> 
                 destination,
                 Operation::Copy {
                     request_id: RequestId::new(),
-                    action: capsid_protocol::copy::Action::Download {
+                    action: copy::Action::Download {
                         path: b"/tmp/test".to_vec(),
                     },
                 },
@@ -583,14 +581,14 @@ async fn test_managed_copy_requires_its_own_capability_before_a_ticket_is_offere
                 target,
                 Operation::ManagedCopy {
                     request_id: RequestId::new(),
-                    action: capsid_protocol::copy::Action::Download {
+                    action: copy::Action::Download {
                         path: b"/tmp/test".to_vec(),
                     },
                 },
             )
             .await
     });
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     assert!(
         broker
             .poll(
@@ -643,7 +641,7 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
         tokio::spawn(
             async move { tokio::io::copy_bidirectional(&mut channel, &mut frontend).await },
         );
-    tokio::task::yield_now().await;
+    task::yield_now().await;
     claimed.cancel.cancel();
     assert!(
         tokio::time::timeout(Duration::from_secs(1), relay)
@@ -659,18 +657,19 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
 fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
     let mut f = Fixture::create()?;
     let mut request = f.request();
-    request.now = UnixMillis::now();
+    let now = UnixMillis::now();
+    request.now = now;
     let lease = f.source.begin_management(&request, &f.report)?;
     let target = Target {
         node: lease.node,
         instance: lease.intent.instance,
         attempt: lease.intent.id,
     };
-    assert!(check(&f.source, &target, Access::Management).is_err());
+    assert!(check(&f.source, &target, Access::Management, now).is_err());
     f.deliver()?;
-    check(&f.source, &target, Access::Management)?;
-    assert!(check(&f.source, &target, Access::Application).is_err());
-    assert!(check(&f.source, &target, Access::Logs).is_err());
+    check(&f.source, &target, Access::Management, now)?;
+    assert!(check(&f.source, &target, Access::Application, now).is_err());
+    assert!(check(&f.source, &target, Access::Logs, now).is_err());
     assert!(
         check(
             &f.source,
@@ -678,7 +677,8 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
                 node: NodeId::new(),
                 ..target.clone()
             },
-            Access::Management
+            Access::Management,
+            now,
         )
         .is_err()
     );
@@ -691,8 +691,8 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
     })?;
     f.send_observation()?;
     // An immutable download may keep streaming after the application disk is free.
-    check(&f.source, &target, Access::Management)?;
+    check(&f.source, &target, Access::Management, now)?;
     f.source.close_management(lease.intent.id)?;
-    assert!(check(&f.source, &target, Access::Management).is_err());
+    assert!(check(&f.source, &target, Access::Management, now).is_err());
     Ok(())
 }

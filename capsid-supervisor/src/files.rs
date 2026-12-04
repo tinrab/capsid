@@ -20,7 +20,7 @@ const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_secs(300);
 pub(crate) fn supervise(
     attempt: &mut Attempt<'_>,
     child: &mut Process,
-    expires_ms: u64,
+    expires_at: UnixMillis,
 ) -> Result<()> {
     attempt.status.snapshot.runtime = ProcessState::Running {
         process: capsid_host::process_identity(child.id())?,
@@ -28,7 +28,7 @@ pub(crate) fn supervise(
     attempt.status.write()?;
     let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
     let expiry = Instant::now()
-        + UnixMillis::from_ms(expires_ms)
+        + expires_at
             .duration_since(UnixMillis::now())
             .min(MAX_MANAGEMENT_LIFETIME);
     let config = attempt.config;
@@ -42,7 +42,7 @@ pub(crate) fn supervise(
                 ObservedState::Stopped { .. }
             ) {
                 attempt.status.observe(ObservedState::Failed {
-                    code: None,
+                    category: None,
                     stage: StartupStage::Boot,
                     reason: reason::truncate(&format!("file-management guest exited: {exit}")),
                 });

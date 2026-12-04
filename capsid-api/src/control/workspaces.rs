@@ -1,4 +1,4 @@
-use capsid_attachment::workspace::Source;
+use capsid_attachment::workspace::{Phase, Source, authorize};
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::Result;
 use capsid_model::{
@@ -14,8 +14,8 @@ pub(crate) struct DataPlan {
 impl Request for DataPlan {
     type Reply = Plan;
 
-    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Plan> {
-        data::select(store, root, self.source, None)
+    fn run(self, context: Context<'_>) -> Result<Plan> {
+        data::select(context.store, context.root, self.source, None)
     }
 }
 
@@ -27,7 +27,7 @@ impl Request for DataCheck {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        capsid_attachment::workspace::authorize(context.store, self.source, None, false)?;
+        authorize(context.store, self.source, None, Phase::Serving)?;
         Ok(())
     }
 }

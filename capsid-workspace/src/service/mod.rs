@@ -80,9 +80,9 @@ impl Service {
         lock.try_lock()
             .map_err(|_| Error::Conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
-        let boot = capsid_guest::boot::boot_id()?.hyphenated().to_string();
-        let mut journal = Journal::load(&metadata, &boot)?;
-        sessions::recover(&journal, &boot)?;
+        let boot = capsid_guest::boot::boot_id()?;
+        let mut journal = Journal::load(&metadata, boot)?;
+        sessions::recover(&journal, boot)?;
         journal.boot = boot;
         journal.sessions.clear();
         for grant in journal.grants.values_mut() {
@@ -162,7 +162,7 @@ impl Service {
         }
         match request.action {
             StorageAction::Hello => Ok(StorageResult::Hello {
-                boot: self.journal.boot.clone(),
+                boot: self.journal.boot,
                 capacity_bytes: self.capacity,
             }),
             StorageAction::Create {

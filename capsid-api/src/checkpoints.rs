@@ -10,7 +10,7 @@ use capsid_model::{
     checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply},
 };
 
-use super::{ApiState, control::checkpoints as control};
+use crate::{ApiState, control::checkpoints as control};
 
 pub(crate) async fn create(
     state: ApiState,

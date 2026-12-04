@@ -3,10 +3,11 @@ mod reconcile;
 mod remote_history;
 mod retention;
 
-use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
+use std::{num::NonZeroU64, path::Path, process::Command, slice, thread, time::Duration};
 
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
+use capsid_authority::Authority;
 use capsid_host::{StateLayout, host_memory};
 use capsid_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
@@ -23,7 +24,11 @@ use capsid_store::{
     testing::{Result, valid_name},
 };
 
-use super::{admission::reserved_memory_mib, *};
+use super::*;
+
+pub(crate) fn open_store(path: &Path) -> capsid_database::Result<ControllerStore> {
+    ControllerStore::open(&Authority::isolated(path)?)
+}
 
 struct TestProcess(Child);
 
@@ -40,9 +45,7 @@ fn uncreated_attempt(
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let worker = testing::worker(&root)?;
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &root.controller_db(),
-    )?)?;
+    let mut store = open_store(&root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

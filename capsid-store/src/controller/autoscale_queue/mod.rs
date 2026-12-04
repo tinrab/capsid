@@ -146,7 +146,7 @@ fn apply(
     workload: &Workload,
     state: &mut State,
     operation: &Operation,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<()> {
     match operation {
         Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
@@ -197,7 +197,7 @@ fn apply(
             *retirement,
             authority,
             target,
-            now,
+            boot,
         )?,
         Operation::Cancel { retirement } => cancel(state, *retirement)?,
         Operation::AcknowledgeCancellation {
@@ -227,7 +227,7 @@ fn acknowledge_idle(
     retirement: RequestId,
     authority: &Authority,
     target: &PublicationTarget,
-    now: &BootTime,
+    boot: &BootTime,
 ) -> Result<()> {
     let control = queue_control(connection, workload)?;
     if control.mode != Mode::Active
@@ -251,7 +251,7 @@ fn acknowledge_idle(
 
     match &operation.phase {
         Phase::Quiescing { deadline }
-            if deadline.boot_id == now.boot_id && !deadline.reached_by(now) =>
+            if deadline.boot_id == boot.boot_id && !deadline.reached_by(boot) =>
         {
             operation.phase = Phase::Idle;
         }
@@ -288,12 +288,12 @@ fn cancel(state: &mut State, retirement: RequestId) -> Result<()> {
 }
 
 impl ControllerStore {
-    pub fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<()> {
+    pub fn reconcile_queue_retirements(&mut self, boot: &BootTime) -> Result<()> {
         let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
         for id in pending {
             let workload = self.find_workload(id)?;
             let control = self.get_autoscale(workload.id)?;
-            self.reconcile_queue_retirement(&workload, control.as_ref(), now)?;
+            self.reconcile_queue_retirement(&workload, control.as_ref(), boot)?;
         }
         Ok(())
     }
@@ -313,7 +313,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         mutation: &Mutation,
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -323,7 +323,7 @@ impl ControllerStore {
 
         let workload = workloads::find(&tx, self.scope, &target)?;
         let mut state = state(&tx, workload.id)?;
-        apply(&tx, &workload, &mut state, &mutation.operation, now)?;
+        apply(&tx, &workload, &mut state, &mutation.operation, boot)?;
         put(&tx, workload.id, &state)?;
         receipts::insert(
             &tx,
@@ -345,7 +345,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         report: &Report,
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -397,7 +397,7 @@ impl ControllerStore {
         })?;
         state.observation = Some(Observation {
             report: report.clone(),
-            received_at: now.clone(),
+            received_at: boot.clone(),
             observer,
         });
         put(&tx, workload.id, &state)?;
@@ -410,7 +410,7 @@ impl ControllerStore {
         control: &Control,
         workload: &Workload,
         target: &PublicationTarget,
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let current = workloads::find_by_id(&tx, workload.id)?;
@@ -446,7 +446,7 @@ impl ControllerStore {
             workload_generation: current.generation,
             authority,
             phase: Phase::Quiescing {
-                deadline: now.after(idle_timeout_ms),
+                deadline: boot.after(idle_timeout_ms),
             },
         });
         put(&tx, current.id, &state)?;
@@ -458,7 +458,7 @@ impl ControllerStore {
         &mut self,
         workload: &Workload,
         control: Option<&Control>,
-        now: &BootTime,
+        boot: &BootTime,
     ) -> Result<State> {
         let tx = self.connection.write()?;
         let mut state = state(&tx, workload.id)?;
@@ -466,7 +466,7 @@ impl ControllerStore {
         if let Some(operation) = &mut state.retirement {
             match &operation.phase {
                 Phase::Quiescing { deadline }
-                    if deadline.boot_id != now.boot_id || deadline.reached_by(now) =>
+                    if deadline.boot_id != boot.boot_id || deadline.reached_by(boot) =>
                 {
                     operation.phase = Phase::Cancelling {
                         reason: "idle acknowledgement deadline expired; worker preserved".into(),

@@ -15,8 +15,10 @@ use rustix::{
     mount::{MoveMountFlags, OpenTreeFlags},
 };
 
-use super::{RUNTIME, SESSIONS, TREE};
-use crate::platform;
+use crate::{
+    platform,
+    workspaces::{RUNTIME, SESSIONS, TREE},
+};
 
 const OPEN_DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)

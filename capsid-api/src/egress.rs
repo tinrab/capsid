@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, time::Duration};
 
 use axum::{
     Json, Router,
@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use capsid_cluster::egress_authority::{self, SecretBody};
 use capsid_egress::{
     access::{Entry, PutRequest, RemoveRequest},
     grants::{
@@ -16,7 +17,6 @@ use capsid_egress::{
     },
 };
 use capsid_error::{Error, Result};
-use capsid_host::secret::Value;
 use capsid_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
@@ -24,7 +24,7 @@ use capsid_model::{
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::{ApiState, control::egress as control};
+use crate::{ApiState, control::egress as control};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -34,9 +34,7 @@ async fn input<T: DeserializeOwned + Send>(
     state: &ApiState,
     request: HttpRequest,
 ) -> Result<(OwnedSemaphorePermit, T)> {
-    let slot = Arc::clone(&state.egress_calls)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("gateway authority capacity exhausted"))?;
+    let slot = egress_authority::admit(&state.egress_calls)?;
     let Json(value) = tokio::time::timeout(
         REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),
@@ -45,17 +43,6 @@ async fn input<T: DeserializeOwned + Send>(
     .map_err(|_| Error::timed_out("gateway authority frame timed out"))?
     .map_err(|_| Error::invalid("invalid gateway authority frame"))?;
     Ok((slot, value))
-}
-
-struct CredentialBody {
-    value: Value,
-    _slot: OwnedSemaphorePermit,
-}
-
-impl AsRef<[u8]> for CredentialBody {
-    fn as_ref(&self) -> &[u8] {
-        self.value.expose()
-    }
 }
 
 pub(crate) async fn credential(state: ApiState, request: HttpRequest) -> Result<Response> {
@@ -67,7 +54,7 @@ pub(crate) async fn credential(state: ApiState, request: HttpRequest) -> Result<
             (CACHE_CONTROL.as_str(), "no-store"),
             (CREDENTIAL_VERSION_HEADER, CREDENTIAL_VERSION),
         ],
-        Bytes::from_owner(CredentialBody { value, _slot: slot }),
+        Bytes::from_owner(SecretBody::new(value, slot)),
     )
         .into_response())
 }

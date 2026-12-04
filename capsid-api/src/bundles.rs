@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 
-use super::{ApiState, control::bundles as control};
+use crate::{ApiState, control::bundles as control};
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 

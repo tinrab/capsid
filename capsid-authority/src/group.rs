@@ -17,7 +17,20 @@ use capsid_host::FileLock;
 use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
 use tokio::sync::watch;
 
-use crate::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, lock_path};
+use crate::log::lock_path;
+
+const STARTUP: Duration = Duration::from_secs(30);
+
+const CONFIRM: Duration = Duration::from_secs(10);
+
+const PROPOSE: Duration = Duration::from_secs(30);
+
+#[cfg(not(any(test, feature = "testing")))]
+const SNAPSHOT_ENTRIES: u64 = 1024;
+
+// Small enough that a test reaches a snapshot within a few hundred writes.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) const SNAPSHOT_ENTRIES: u64 = 128;
 
 // A loaded host, such as one booting several VMs, can delay a heartbeat by
 // hundreds of milliseconds; a shorter election timeout moves leadership

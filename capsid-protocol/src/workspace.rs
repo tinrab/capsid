@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     AttemptId, Error, InstanceId, Result, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
@@ -188,7 +189,7 @@ pub struct GrantStatus {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StorageResult {
     Hello {
-        boot: String,
+        boot: Uuid,
 
         capacity_bytes: u64,
     },

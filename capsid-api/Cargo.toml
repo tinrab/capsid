@@ -37,11 +37,10 @@ capsid-identity = { workspace = true, features = ["sql"] }
 capsid-image.workspace = true
 capsid-job.workspace = true
 capsid-membership.workspace = true
-capsid-model = { workspace = true, features = ["sql"] }
+capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
-capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-relocation.workspace = true
@@ -51,7 +50,6 @@ capsid-supervisor.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
-capsid-worker-journal.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
@@ -74,6 +72,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker-journal.workspace = true
 tempfile.workspace = true
 
 [lints]

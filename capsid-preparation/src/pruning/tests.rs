@@ -4,17 +4,20 @@ use std::{
 };
 
 use capsid_artifact::{
-    ObjectSpec, WriterKind,
+    WriterKind,
     testing::{configure, publish_image},
 };
 use capsid_authority::Authority;
-use capsid_model::{Category, InstanceSpec, MIB, ObservedState, Runtime, RuntimeMode, TransferId};
+use capsid_model::{
+    Category, InstanceSpec, MIB, ObservedState, Runtime, RuntimeMode, TransferId,
+    image::{ConversionKey, ObjectSpec},
+};
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::{NewInstance, testing::valid_name};
 
 use super::*;
-use crate::{BuilderConcurrency, ConversionKey, testing::Result};
+use crate::{BuilderConcurrency, testing::Result};
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;

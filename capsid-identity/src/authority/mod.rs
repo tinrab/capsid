@@ -15,7 +15,7 @@ use crate::{
     digest::PeerDigest,
     error::{Error, Result},
     names::{member_uri, server_name},
-    pem::certificates,
+    pem::leaf,
     tls::Credentials,
 };
 
@@ -128,11 +128,7 @@ pub struct Issued {
 
 impl Issued {
     pub fn fingerprint(&self) -> Result<PeerDigest> {
-        let certificates = certificates(&self.certificate)?;
-        let leaf = certificates
-            .first()
-            .ok_or(Error::Invalid("certificate chain is empty"))?;
-        Ok(PeerDigest::of(leaf.as_ref()))
+        Ok(PeerDigest::of(leaf(&self.certificate)?.as_ref()))
     }
 
     pub fn credentials(&self) -> Credentials<'_> {
@@ -174,7 +170,7 @@ pub(crate) fn certificate_time(at: UnixMillis) -> Result<time::OffsetDateTime> {
     Ok(time::OffsetDateTime::from_unix_timestamp(seconds)?)
 }
 
-fn unix_millis(at: time::OffsetDateTime) -> UnixMillis {
+pub(crate) fn unix_millis(at: time::OffsetDateTime) -> UnixMillis {
     UnixMillis::from_secs(u64::try_from(at.unix_timestamp()).unwrap_or(0))
 }
 

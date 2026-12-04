@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use capsid_host::StateLayout;
-use capsid_model::TransferId;
+use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
 use capsid_runtime::Artifact;
 
-use crate::{ArtifactCache, ObjectSpec, WriterKind, image};
+use crate::{ArtifactCache, WriterKind, image};
 
 pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

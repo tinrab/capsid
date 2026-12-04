@@ -39,10 +39,10 @@ def _milliseconds(seconds):
 class CapsidError(Exception):
     """A categorized rejection, such as `conflict` or `permission_denied`."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
+    def __init__(self, status: int, category: str, message: str) -> None:
+        super().__init__(f"{category}: {message}")
         self.status = status
-        self.code = code
+        self.category = category
         self.message = message
 
 
@@ -103,7 +103,7 @@ class Client:
             reply = reply if isinstance(reply, dict) else {}
             raise CapsidError(
                 response.status,
-                reply.get("code", "internal"),
+                reply.get("category", "internal"),
                 reply.get("error", "Capsid request failed"),
             )
         return reply

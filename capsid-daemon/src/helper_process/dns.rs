@@ -2,12 +2,10 @@ use std::{os::unix::process::CommandExt, path::Path, process::Command};
 
 use capsid_error::Result;
 use capsid_host::limit_resources;
-use capsid_model::AttemptId;
+use capsid_model::{AttemptId, mib};
 use capsid_network::{Budget, owned_lease};
 use capsid_protocol::network;
 use rustix::process::Resource;
-
-const MIB: u64 = 1024 * 1024;
 
 pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
     let lease = owned_lease(root, attempt)?;
@@ -15,7 +13,7 @@ pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
     // PID 1 death kills every TCP worker; --kill-child ties it to our owner.
     let budget = Budget::load()?;
     limit_resources(&[
-        (Resource::As, u64::from(budget.dns_address_space_mib) * MIB),
+        (Resource::As, mib(u64::from(budget.dns_address_space_mib))),
         (Resource::Nofile, u64::from(budget.dns_descriptors)),
         (Resource::Core, 0),
     ])?;

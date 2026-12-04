@@ -38,12 +38,9 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let mut store = testing::store()?;
         let node = capsid_model::NodeId::new();
         let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
-        let now = capsid_host::boot_time()?;
+        let boot = capsid_host::boot_time()?;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
-        store.worker_command(
-            node,
-            Some(&capsid_model::execution::command_receipt(&command)?),
-        )?;
+        store.worker_command(node, Some(&command.receipt()?))?;
         store.worker_observation(
             node,
             &capsid_model::execution::Observation {
@@ -76,7 +73,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
                 instance: Some(store.find_instance(instance.id)?),
                 terminated: true,
             }],
-            &now,
+            &boot,
         )?;
         assert_eq!(store.inspect_job_group("group")?.occupied, 0);
         let mut spec = instance.spec.clone();
@@ -84,7 +81,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let peer = store
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
-        let retry = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+        let retry = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
         let current = store.find_job_run("batch", retry.job.ok_or("missing retry")?)?;
         let mut run = current.clone();
         run.attempts = prior_attempts;
@@ -100,7 +97,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
                 instance: Some(store.find_instance(instance.id)?),
                 terminated: true,
             }],
-            &now,
+            &boot,
         )?;
         assert_eq!(store.inspect_job_group("group")?.occupied, 1);
         assert!(job_groups::dormant(
@@ -131,7 +128,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             return Err("missing retry plan".into());
         };
         assert!(matches!(
-            store.start_job(&run, instance.id, plan, &now, &candidates),
+            store.start_job(&run, instance.id, plan, &boot, &candidates),
             Err(StoreError::Busy(_))
         ));
         assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
@@ -143,7 +140,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         )?;
         store.request_operation(peer.id, RequestId::new(), OperationKind::Remove)?;
         store.observe_instance(peer.id, peer.attempt, ObservedState::Removed)?;
-        assert!(store.start_job(&run, instance.id, plan, &now, &candidates)?);
+        assert!(store.start_job(&run, instance.id, plan, &boot, &candidates)?);
         assert_eq!(
             store.find_job_run("batch", run.id)?.attempts,
             prior_attempts
@@ -188,7 +185,8 @@ fn setup_spec(
                 concurrency: 1.try_into()?,
             })?,
         )?;
-        let workload = store.submit_group_job("group", request, Valid::create(spec)?)?;
+        let workload =
+            store.submit_group_job("group", request, Valid::create(spec)?, UnixMillis::now())?;
         let member = store
             .list_group_memberships()?
             .pop()
@@ -205,7 +203,7 @@ fn setup_spec(
         )?;
         workload
     } else {
-        store.deploy_workload(request, Valid::create(spec)?)?
+        store.deploy_workload(request, Valid::create(spec)?, UnixMillis::now())?
     };
     let revision = store.find_workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);
@@ -228,6 +226,7 @@ fn setup_spec(
         WorkloadState::Bound {
             instance: instance.id,
         },
+        UnixMillis::now(),
     )?;
     let workload = store.find_workload(workload.id)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
@@ -260,8 +259,8 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
             .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
             .is_err()
     );
-    let now = capsid_host::boot_time()?;
-    let pending = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let boot = capsid_host::boot_time()?;
+    let pending = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let pending_run = store.find_job_run("batch", pending.job.ok_or("missing pending run")?)?;
     let first = RequestId::new();
     let stopped = store.request_operation(instance.id, first, OperationKind::Stop)?;
@@ -283,7 +282,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
         },
     };
     assert!(store.observe_job(&pending_run, &finished)?);
-    let retried = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let retried = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let run = store.find_job_run("batch", retried.job.ok_or("missing run")?)?;
     let later = RequestId::new();
     let cancelled = store.request_operation(instance.id, later, OperationKind::Stop)?;
@@ -296,7 +295,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
     let remove = RequestId::new();
     let removed = store.request_operation(instance.id, remove, OperationKind::Remove)?;
     assert_eq!(
@@ -319,14 +318,14 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
 -> Result {
     let mut store = testing::store()?;
     let (_, initial, instance) = setup_job(&mut store, true)?;
-    let now = capsid_host::boot_time()?;
-    let selected = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let boot = capsid_host::boot_time()?;
+    let selected = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    store.cancel_job_group("group", RequestId::new())?;
-    assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
+    store.cancel_job_group("group", RequestId::new(), UnixMillis::now())?;
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     assert_eq!(store.list_job_runs("batch")?.len(), 2);
@@ -343,7 +342,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
     ));
     assert!(
         store
-            .retry_job("batch", &retry(RequestId::new()), &now)
+            .retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)
             .is_err()
     );
     Ok(())
@@ -354,8 +353,8 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     let mut store = testing::store()?;
     let node = capsid_model::NodeId::new();
     let (_, _, instance) = setup_on(&mut store, true, Some(node))?;
-    let now = capsid_host::boot_time()?;
-    let workload = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let boot = capsid_host::boot_time()?;
+    let workload = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing run")?)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
@@ -369,14 +368,14 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
         UnixMillis::from_ms(0),
     )?;
     assert!(matches!(
-        store.start_job(&run, instance.id, plan, &now, &capacity(node, 1, 4096)?),
+        store.start_job(&run, instance.id, plan, &boot, &capacity(node, 1, 4096)?),
         Err(StoreError::Busy(_))
     ));
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?, run);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     store.resume_node(node, RequestId::new(), UnixMillis::from_ms(1))?;
-    assert!(store.start_job(&run, instance.id, plan, &now, &capacity(node, 1, 4096)?)?);
+    assert!(store.start_job(&run, instance.id, plan, &boot, &capacity(node, 1, 4096)?)?);
     assert_ne!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
@@ -385,12 +384,12 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
 fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> Result {
     let mut store = testing::store()?;
     let (deploy, initial, instance) = setup_job(&mut store, true)?;
-    let now = capsid_host::boot_time()?;
+    let boot = capsid_host::boot_time()?;
     let mut selected = initial;
     let mut last_request = deploy;
     for _ in 1..capsid_model::job::group::MAX_RETAINED_RUNS {
         last_request = RequestId::new();
-        selected = store.retry_job("batch", &retry(last_request), &now)?;
+        selected = store.retry_job("batch", &retry(last_request), UnixMillis::now(), &boot)?;
         let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
         let mut finished = run.clone();
         finished.state = State::Finished {
@@ -403,7 +402,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     }
     let rejected = RequestId::new();
     assert!(matches!(
-        store.retry_job("batch", &retry(rejected), &now),
+        store.retry_job("batch", &retry(rejected), UnixMillis::now(), &boot),
         Err(StoreError::QuotaExceeded(_))
     ));
     assert_eq!(store.find_workload("batch")?, selected);
@@ -421,7 +420,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
         .is_none()
     );
     assert_eq!(
-        store.retry_job("batch", &retry(last_request), &now)?,
+        store.retry_job("batch", &retry(last_request), UnixMillis::now(), &boot)?,
         selected
     );
     assert_eq!(store.get_job_submission(last_request)?, selected.job);
@@ -442,23 +441,26 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
             .is_err()
     );
     let request = RequestId::new();
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: "boot".into(),
         ms: 1000,
     };
-    let retried = store.retry_job("batch", &retry(request), &now)?;
+    let retried = store.retry_job("batch", &retry(request), UnixMillis::now(), &boot)?;
     assert_ne!(retried.job, workload.job);
     assert_eq!(store.get_job_submission(deploy)?, workload.job);
     assert_eq!(store.get_job_submission(request)?, retried.job);
-    assert_eq!(store.retry_job("batch", &retry(request), &now)?, retried);
+    assert_eq!(
+        store.retry_job("batch", &retry(request), UnixMillis::now(), &boot)?,
+        retried
+    );
     let run = store.find_job_run("batch", retried.job.ok_or("missing retry")?)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(store.start_job(&run, instance.id, plan, &now, &[])?);
+    assert!(store.start_job(&run, instance.id, plan, &boot, &[])?);
     let started = store.find_instance(instance.id)?;
     assert_ne!(started.attempt, instance.attempt);
-    assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, started.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?.attempts, 0);
     assert_eq!(
@@ -475,17 +477,17 @@ fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -
     let mut store = testing::store()?;
     let (_, _, instance) = setup(&mut store)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: "boot".into(),
         ms: 1000,
     };
-    let workload = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let workload = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry".into());
     };
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
+    assert!(!store.start_job(&run, instance.id, plan, &boot, &[])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
@@ -496,20 +498,20 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
     let (_, workload, instance) = setup(&mut store)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
     let mut unknown = run.clone();
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: "boot".into(),
         ms: 1000,
     };
     unknown.state = State::Unknown {
         attempt: instance.attempt,
         reason: "lost VM".into(),
-        started: now.clone(),
+        started: boot.clone(),
     };
     store.observe_job(&run, &unknown)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(
         store
-            .retry_job("batch", &retry(RequestId::new()), &now)
+            .retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)
             .is_err()
     );
     let next = store.retry_job(
@@ -518,14 +520,15 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
             request_id: RequestId::new(),
             allow_unknown: true,
         },
-        &now,
+        UnixMillis::now(),
+        &boot,
     )?;
     let next = store.find_job_run("batch", next.job.ok_or("missing retry")?)?;
     let State::Retrying { plan, .. } = &next.state else {
         return Err("missing retry".into());
     };
     assert!(matches!(plan.previous, ObservedState::Unknown { .. }));
-    assert!(store.start_job(&next, instance.id, plan, &now, &[])?);
+    assert!(store.start_job(&next, instance.id, plan, &boot, &[])?);
     assert_eq!(
         store.find_job_run("batch", unknown.id)?.state,
         unknown.state
@@ -540,16 +543,16 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
     let id = workload.job.ok_or("missing job")?;
     let original = store.find_job_run("batch", id)?;
     let tx = store.connection.write()?;
-    deleting(&tx, &workload)?;
+    deleting(&tx, &workload, &testing::boot())?;
     tx.commit()?;
     assert_eq!(store.find_job_run("batch", id)?, original);
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: "boot".into(),
         ms: 1000,
     };
-    let retried = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let retried = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let tx = store.connection.write()?;
-    deleting(&tx, &retried)?;
+    deleting(&tx, &retried, &testing::boot())?;
     tx.commit()?;
     assert!(matches!(
         store
@@ -574,17 +577,17 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
 fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     let mut store = testing::store()?;
     let (_, _, instance) = setup(&mut store)?;
-    let now = BootTime {
+    let boot = BootTime {
         boot_id: "boot".into(),
         ms: 1000,
     };
-    let workload = store.retry_job("batch", &retry(RequestId::new()), &now)?;
+    let workload = store.retry_job("batch", &retry(RequestId::new()), UnixMillis::now(), &boot)?;
     let id = workload.job.ok_or("missing job")?;
     let run = store.find_job_run("batch", id)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry".into());
     };
-    store.start_job(&run, instance.id, plan, &now, &[])?;
+    store.start_job(&run, instance.id, plan, &boot, &[])?;
     let instance = store.find_instance(instance.id)?;
     store.observe_instance(
         instance.id,
@@ -597,9 +600,8 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
         boot_id: "boot".into(),
         ms: 7_000,
     };
-    testing::fix_clock(&store, deleted.clone(), UnixMillis::from_ms(7_000));
     let tx = store.connection.write()?;
-    deleting(&tx, &workload)?;
+    deleting(&tx, &workload, &deleted)?;
     tx.commit()?;
     let tx = store.connection.write()?;
     removed(&tx, &workload)?;

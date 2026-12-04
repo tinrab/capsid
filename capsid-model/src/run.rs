@@ -1,8 +1,9 @@
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, InstanceSpec, NodeId, PreparationId, RegistryReference, RequestId, RunSpec,
-    TemplateId, VolumeMount, WorkspaceMount, api::Creation,
+    InstanceId, InstanceSpec, NodeId, PreparationId, ProjectId, RegistryReference, RequestId,
+    RunSpec, TemplateId, VolumeMount, WorkspaceMount, api::Creation,
 };
 
 // Larger outputs belong in a volume or a ledger.
@@ -14,7 +15,7 @@ pub enum RunSource {
     Template {
         template: TemplateId,
 
-        manifest: capsid_protocol::ContentDigest,
+        manifest: ContentDigest,
 
         spec: Box<InstanceSpec>,
     },
@@ -73,7 +74,7 @@ pub struct RunIntent {
 
     pub request_id: RequestId,
 
-    pub project: crate::ProjectId,
+    pub project: ProjectId,
 
     pub run: RunSpec,
 
@@ -82,7 +83,7 @@ pub struct RunIntent {
     pub state: State,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RunResponse {
     Created(Box<Creation>),

@@ -12,141 +12,21 @@ use capsid_host::StateLayout;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
-    AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
-    RuntimeMode, time::BootId, versions, worker::CleanupState,
+    AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
+    image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
+    time::BootId,
+    versions,
+    worker::CleanupState,
 };
 use capsid_protocol::{
     ContentDigest,
-    image::{FailureCategory, ImageDefaults, ImageFailure},
-    named_enum,
+    image::{FailureCategory, ImageFailure},
 };
 use capsid_runtime::{Drivers, ManagementRuntime};
-use serde::{Deserialize, Serialize};
 
-use crate::{
-    assets::Assets,
-    builds::BuilderConcurrency,
-    cache::ConversionKey,
-    executor::Config,
-    inspection::{self, ImageInspection},
-    pull,
-};
+use crate::{assets::Assets, builds::BuilderConcurrency, executor::Config, inspection, pull};
 
 const MAX_REFERENCE_BYTES: usize = 128;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportRequest {
-    pub request_id: RequestId,
-
-    pub archive: ContentDigest,
-
-    pub name: String,
-
-    pub reference: Option<String>,
-
-    #[serde(default)]
-    pub runtime: Runtime,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreparedRecord {
-    pub id: ContentDigest,
-
-    pub manifest: ContentDigest,
-
-    pub defaults: ImageDefaults,
-
-    pub assets: String,
-
-    pub conversion: Option<ConversionKey>,
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Stage {
-        Allocating = "allocating",
-        Starting = "starting",
-        Formatting = "formatting",
-        Validating = "validating",
-        Resolved = "resolved",
-        CacheHit = "cache_hit",
-        Unpacking = "unpacking",
-        Publishing = "publishing",
-        Stopping = "stopping",
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum State {
-    Queued,
-
-    Preparing {
-        stage: Stage,
-    },
-
-    Ready {
-        image: Box<PreparedRecord>,
-
-        cache_hit: bool,
-    },
-
-    Failed {
-        reason: String,
-
-        category: FailureCategory,
-    },
-
-    Unknown {
-        reason: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResolvedSource {
-    pub manifest: ContentDigest,
-
-    pub conversion: ConversionKey,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Preparation {
-    pub id: PreparationId,
-
-    pub attempt: AttemptId,
-
-    pub request: ImportRequest,
-
-    pub state: State,
-
-    pub cleanup: CleanupState,
-
-    pub resolution: Option<ResolvedSource>,
-
-    pub availability: Availability,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Availability {
-    #[default]
-    Available,
-
-    Evicted,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CatalogEntry {
-    pub name: String,
-
-    // Shared from `default` rather than the caller's project's own.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared: bool,
-
-    pub preparation: Preparation,
-}
 
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
@@ -503,7 +383,8 @@ fn validate_local(request: &ImportRequest) -> Result<()> {
     Ok(())
 }
 
-fn check_source(source: &Path) -> Result<()> {
+// The size of a source archive, checked against the image source limit.
+pub(crate) fn check_source(source: &Path) -> Result<u64> {
     let metadata = source.metadata().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Error::from(ImageFailure::new(
@@ -527,7 +408,7 @@ fn check_source(source: &Path) -> Result<()> {
             format!("source archive exceeds {} MiB", MAX_SOURCE_BYTES / MIB),
         )));
     }
-    Ok(())
+    Ok(metadata.len())
 }
 
 fn check_name_owner(

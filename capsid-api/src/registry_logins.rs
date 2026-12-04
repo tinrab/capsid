@@ -8,7 +8,7 @@ use capsid_model::{
     api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
 };
 
-use super::{ApiState, control::registry_logins as control};
+use crate::{ApiState, control::registry_logins as control};
 
 fn normalize(registry: &str) -> Result<String> {
     let invalid = || Error::invalid("invalid registry host");

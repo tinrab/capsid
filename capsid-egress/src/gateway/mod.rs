@@ -5,13 +5,15 @@ mod server;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
+use capsid_client::Error as ClientError;
 use capsid_host::secret::Value;
 use capsid_model::{EgressPolicy, RequestId, Runtime};
 use capsid_protocol::{boot::CONTAINER_PROXY, network::PROXY_ADDRESS};
-pub(crate) use credit::Metered;
 use serde::{Deserialize, Serialize};
-pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
+
+pub(crate) use credit::Metered;
+pub use server::{Listeners, serve, serve_public};
 
 use crate::{
     error::{Error, Result},
@@ -54,7 +56,7 @@ pub fn proxied(runtime: Runtime, egress: EgressPolicy) -> Proxied {
 
 // A lost connection to the authority is a busy authority, not a denial.
 pub fn authority_error(error: Error) -> Error {
-    let unreachable = matches!(&error, Error::Io(error) | Error::Client(capsid_client::Error::Io(error)) if matches!(
+    let unreachable = matches!(&error, Error::Io(error) | Error::Client(ClientError::Io(error)) if matches!(
         error.kind(),
         io::ErrorKind::NotFound
             | io::ErrorKind::NotConnected

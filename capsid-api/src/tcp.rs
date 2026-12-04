@@ -10,7 +10,7 @@ use capsid_host::net::{self, hop};
 use capsid_model::api::TCP_PROTOCOL;
 use hyper_util::rt::TokioIo;
 
-use super::{
+use crate::{
     ApiState, attachments,
     control::instances::{TcpAttach, TcpTarget},
     switching_protocols,

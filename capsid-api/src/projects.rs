@@ -11,11 +11,10 @@ use capsid_model::{
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
-use super::{
+use crate::{
     ApiState,
-    control::{cluster, projects as control},
+    control::{cluster, projects as control, tokens},
 };
-use crate::tokens::{CreateToken, InspectToken, ListTokens, RevokeToken};
 
 async fn list(state: ApiState) -> Result<Json<Vec<Project>>> {
     let caller = state.caller()?.clone();
@@ -28,7 +27,7 @@ async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<J
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
     let caller = state.caller()?.clone();
-    let mut inspection = state.call(control::Inspect { caller, target }).await?;
+    let mut inspection = state.call(control::Get { caller, target }).await?;
     // Sessions live in this daemon, not in the store.
     inspection.usage.sessions = state.open_sessions.open(inspection.project.id);
     Ok(Json(inspection))
@@ -61,7 +60,7 @@ async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
 
 async fn list_tokens(state: ApiState) -> Result<Json<Vec<Token>>> {
     let caller = state.caller()?.clone();
-    state.call(ListTokens { caller }).await.map(Json)
+    state.call(tokens::List { caller }).await.map(Json)
 }
 
 async fn create_token(
@@ -69,17 +68,23 @@ async fn create_token(
     Json(request): Json<CreateTokenRequest>,
 ) -> Result<Json<Created>> {
     let caller = state.caller()?.clone();
-    state.call(CreateToken { caller, request }).await.map(Json)
+    state
+        .call(tokens::Create { caller, request })
+        .await
+        .map(Json)
 }
 
 async fn inspect_token(state: ApiState, Path(target): Path<String>) -> Result<Json<Token>> {
     let caller = state.caller()?.clone();
-    state.call(InspectToken { caller, target }).await.map(Json)
+    state.call(tokens::Get { caller, target }).await.map(Json)
 }
 
 async fn revoke_token(state: ApiState, Path(target): Path<String>) -> Result<Json<Token>> {
     let caller = state.caller()?.clone();
-    state.call(RevokeToken { caller, target }).await.map(Json)
+    state
+        .call(tokens::Revoke { caller, target })
+        .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

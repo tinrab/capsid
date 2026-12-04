@@ -479,11 +479,11 @@ pub(crate) async fn wait_operation_for(
                     }
                     Ok(Some(operation))
                 }
-                OperationState::Failed { reason, code } if launching => {
-                    Err(launch_failure(client, &operation, reason, *code).await)
+                OperationState::Failed { reason, category } if launching => {
+                    Err(launch_failure(client, &operation, reason, *category).await)
                 }
-                OperationState::Failed { reason, code } => Err(Error::new(
-                    code.unwrap_or(Category::Internal),
+                OperationState::Failed { reason, category } => Err(Error::new(
+                    category.unwrap_or(Category::Internal),
                     reason.clone(),
                 )),
                 OperationState::Pending => Ok(None),
@@ -500,7 +500,7 @@ async fn launch_failure(
     client: &Client,
     operation: &Operation,
     reason: &str,
-    code: Option<Category>,
+    category: Option<Category>,
 ) -> Error {
     if let Some(attempt) = operation.attempt {
         let path = route::instance_attempt(operation.instance, attempt);
@@ -508,14 +508,14 @@ async fn launch_failure(
             && let ObservedState::Failed {
                 stage,
                 reason,
-                code: observed,
+                category: observed,
             } = record.observed
         {
-            return startup_error(stage, &reason, observed.or(code));
+            return startup_error(stage, &reason, observed.or(category));
         }
     }
     Error::new(
-        code.unwrap_or(Category::Internal),
+        category.unwrap_or(Category::Internal),
         format!("instance launch failed: {reason}"),
     )
 }
@@ -541,9 +541,9 @@ fn startup_failure(stage: StartupStage, reason: &str) -> String {
     }
 }
 
-fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> Error {
+fn startup_error(stage: StartupStage, reason: &str, category: Option<Category>) -> Error {
     Error::new(
-        code.unwrap_or(Category::Internal),
+        category.unwrap_or(Category::Internal),
         startup_failure(stage, reason),
     )
 }

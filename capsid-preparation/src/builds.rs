@@ -10,13 +10,18 @@ use std::{
 use capsid_attempt::ProcessState;
 use capsid_error::{Error, Result};
 use capsid_host::{HostMemory, PreparationDir, StateLayout, systemd};
-use capsid_model::{AttemptId, PreparationId, RuntimeMode, mib, worker::CleanupState};
+use capsid_model::{
+    AttemptId, PreparationId, RuntimeMode,
+    image::{Preparation, Stage, State},
+    mib,
+    worker::CleanupState,
+};
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory};
 use capsid_task::{Invocation, Task};
 
 use crate::{
-    Controller, Preparation, Stage, State,
+    Controller,
     executor::{self, Config, ExecutionState, FormatterState, Snapshot},
     guard::{self, Observation, Outcome},
 };

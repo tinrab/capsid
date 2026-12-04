@@ -134,7 +134,7 @@ fn inspect_autoscale(
     Ok(inspection)
 }
 
-pub fn queue_lifecycle(
+pub(crate) fn queue_lifecycle(
     control: &Control,
     queue: &queue::State,
     workload: &Workload,
@@ -272,7 +272,9 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     if !publishes(&current, &revision)
         || publishers::stopped(context.store, context.root, current.id)?
     {
-        context.store.finish_workload_removal(current.id)?;
+        context
+            .store
+            .finish_workload_removal(current.id, context.wall)?;
     }
     Ok(())
 }
@@ -316,6 +318,7 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
                     replica.id,
                     &replica.state,
                     State::Removed,
+                    context.wall,
                 )?;
             }
             Ok(())
@@ -366,7 +369,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
     if let Some(reason) = launch_blocker(context, workload, replica, &revision)? {
         context
             .store
-            .block_replica(workload.id, replica.id, Some(reason.into()))?;
+            .block_replica(workload.id, replica.id, Some(reason.into()), context.wall)?;
         return Ok(());
     }
 
@@ -386,15 +389,20 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
             }
         }
         Ok(None) => {
-            context.store.block_replica(workload.id, replica.id, None)?;
+            context
+                .store
+                .block_replica(workload.id, replica.id, None, context.wall)?;
             return Ok(());
         }
         Err(error) if error.is_infrastructure() => return Err(error),
         // Autoscaling and job groups hold here at the project's quota.
         Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
-            context
-                .store
-                .block_replica(workload.id, replica.id, Some(reason::of(&error)))?;
+            context.store.block_replica(
+                workload.id,
+                replica.id,
+                Some(reason::of(&error)),
+                context.wall,
+            )?;
             return Ok(());
         }
         Err(error) => State::Failed {
@@ -403,7 +411,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
     };
     context
         .store
-        .observe_replica(workload.id, replica.id, &replica.state, state)?;
+        .observe_replica(workload.id, replica.id, &replica.state, state, context.wall)?;
     Ok(())
 }
 
@@ -460,9 +468,13 @@ fn retire(
             drain_timeout_ms: retirement.drain_timeout_ms,
             phase: RetirementPhase::Draining { deadline },
         };
-        context
-            .store
-            .observe_replica(workload.id, replica.id, &replica.state, draining)?;
+        context.store.observe_replica(
+            workload.id,
+            replica.id,
+            &replica.state,
+            draining,
+            context.wall,
+        )?;
         return Ok(());
     };
     if fault::run_blocked(context.root, "scale_draining", replica.run_request)? {
@@ -484,9 +496,13 @@ fn retire(
     if remove_launches(context, replica)?
         && !fault::run_blocked(context.root, "scale_removed", replica.run_request)?
     {
-        context
-            .store
-            .observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
+        context.store.observe_replica(
+            workload.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            context.wall,
+        )?;
     }
     Ok(())
 }

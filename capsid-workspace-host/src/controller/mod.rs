@@ -18,6 +18,7 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
     AttemptId, Instance, WorkspaceId,
+    time::UnixMillis,
     workspace::{State, Workspace},
 };
 use capsid_placement::node::Capability;
@@ -134,7 +135,13 @@ impl Controller {
 
     fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
         let instance = context.store.find_instance(workspace.storage)?;
-        let route = match select_route(context.store, context.root, &instance, Side::Storage) {
+        let route = match select_route(
+            context.store,
+            context.root,
+            &instance,
+            Side::Storage,
+            context.wall,
+        ) {
             Ok(route) => route,
             Err(error) => {
                 context.store.block_workspace(
@@ -183,6 +190,7 @@ fn select_route(
     root: &Path,
     instance: &Instance,
     side: Side,
+    now: UnixMillis,
 ) -> Result<Route> {
     let (access, capability) = match side {
         Side::Storage => {
@@ -200,7 +208,7 @@ fn select_route(
         instance: instance.id,
         attempt: instance.attempt,
     };
-    attachment::check(store, &target, access)?;
+    attachment::check(store, &target, access, now)?;
     require_online_worker(store, root, node, &[Capability::Attachments, capability])?;
     Ok(Route::Remote(target))
 }
@@ -256,7 +264,7 @@ async fn exchange(
                     },
                 )
                 .await?;
-            attachment::read(&mut channel).await?
+            channel.read_frame().await?
         }
     };
     storage::validate_response(&request, &response)?;

@@ -9,19 +9,30 @@ pub mod workspace;
 
 use std::{num::NonZeroU16, time::Duration};
 
-pub use broker::{Broker, Claimed};
-pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
-    time::UnixMillis,
+    AttemptId, Category, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId,
+    TicketId, WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
+    management::Desired, time::UnixMillis, workspace::client_ready,
 };
 use capsid_placement::node::Capability;
+use capsid_protocol::{
+    GuestAction, GuestResult, copy,
+    workspace::{GrantSpec, StorageRequest},
+};
+use capsid_runtime::Channel as RuntimeChannel;
 use capsid_store::ControllerStore;
-pub use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use tokio::task;
+
+pub use crate::{
+    broker::{Broker, Claimed},
+    channel::Channel,
+};
+pub(crate) use crate::{
+    broker::{ClaimState, Delegated, Entry, at_capacity},
+    channel::Registration,
+};
 
 pub const MAX_STREAMS: usize = 32;
 
@@ -47,7 +58,7 @@ pub const MAX_TICKET_BYTES: usize = 32 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
-    pub id: Uuid,
+    pub id: TicketId,
     pub target: Target,
     pub operation: Operation,
 }
@@ -65,30 +76,30 @@ pub struct Target {
 pub enum Operation {
     WorkspaceClient {
         request_id: String,
-        action: capsid_protocol::GuestAction,
+        action: GuestAction,
     },
     WorkspaceStorage {
-        request: capsid_protocol::workspace::StorageRequest,
+        request: StorageRequest,
     },
     WorkspaceData {
         attachment: WorkspaceAttachmentId,
         id: WorkspaceGrantId,
-        grant: capsid_protocol::workspace::GrantSpec,
+        grant: GrantSpec,
     },
     Tcp {
         port: NonZeroU16,
     },
     ManagedCopy {
         request_id: RequestId,
-        action: capsid_protocol::copy::Action,
+        action: copy::Action,
     },
     Copy {
         request_id: RequestId,
-        action: capsid_protocol::copy::Action,
+        action: copy::Action,
     },
     Control {
         request_id: String,
-        action: capsid_protocol::GuestAction,
+        action: GuestAction,
     },
     Logs {
         offset: u64,
@@ -150,24 +161,42 @@ pub enum Access {
     Management,
 }
 
-pub fn ready(store: &ControllerStore, target: &Target, access: Access) -> Result<bool> {
+pub fn ready(
+    store: &ControllerStore,
+    target: &Target,
+    access: Access,
+    now: UnixMillis,
+) -> Result<bool> {
     if access == Access::Management {
-        check_management_open(store, target)?;
-        return store
-            .management_accepted(target.attempt)
-            .map_err(Error::from);
+        check_management_open(store, target, now)?;
+        return Ok(store.management_accepted(target.attempt)?);
     }
 
-    check(store, target, access)?;
+    check_execution(store, target, access)?;
     Ok(true)
 }
 
-fn check_management_open(store: &ControllerStore, target: &Target) -> Result<()> {
+pub fn check(
+    store: &ControllerStore,
+    target: &Target,
+    access: Access,
+    now: UnixMillis,
+) -> Result<()> {
+    // Only a management attachment can be open but not yet accepted.
+    if !ready(store, target, access, now)? {
+        return Err(Error::denied(
+            "management attachment no longer belongs to an accepted grant",
+        ));
+    }
+    Ok(())
+}
+
+fn check_management_open(store: &ControllerStore, target: &Target, now: UnixMillis) -> Result<()> {
     let lease = store.find_management_lease(target.attempt)?;
     if lease.node != target.node
         || lease.intent.instance != target.instance
         || lease.intent.desired != Desired::Open
-        || UnixMillis::now() >= lease.intent.expires_at
+        || now >= lease.intent.expires_at
         || lease.state.released()
     {
         return Err(Error::denied(
@@ -177,17 +206,11 @@ fn check_management_open(store: &ControllerStore, target: &Target) -> Result<()>
     Ok(())
 }
 
-pub fn check(store: &ControllerStore, target: &Target, access: Access) -> Result<()> {
-    if access == Access::Management {
-        check_management_open(store, target)?;
-        if !store.management_accepted(target.attempt)? {
-            return Err(Error::denied(
-                "management attachment no longer belongs to an accepted grant",
-            ));
-        }
-        return Ok(());
-    }
-
+pub(crate) fn check_execution(
+    store: &ControllerStore,
+    target: &Target,
+    access: Access,
+) -> Result<()> {
     let instance = store.find_instance(target.instance)?;
     if let Access::WorkspaceData { attachment, grant } = access {
         workspace::check_destination(store, target, attachment, grant)?;
@@ -201,36 +224,57 @@ pub fn check(store: &ControllerStore, target: &Target, access: Access) -> Result
     }
 
     if let Access::Tcp(port) = access
-        && (!instance
-            .spec
-            .published_ports
-            .iter()
-            .any(|declared| declared.guest_port == port)
-            || !matches!(instance.observed, ObservedState::Running { application_ready, .. }
-                if application_ready || instance.spec.process.readiness.is_none()))
+        && (!declares_port(&instance, port) || !instance.observed_ready())
     {
         return Err(Error::denied(
             "TCP attachment requires a declared port and ready application",
         ));
     }
 
+    // Logs stay readable after the attempt stops or is replaced.
     if instance.worker != Some(target.node)
-        || (access != Access::Logs
-            && (instance.attempt != target.attempt
-                || instance.desired != DesiredState::Running
-                || !(matches!(instance.observed, ObservedState::Running { .. })
-                    || (access == Access::WorkspaceClient
-                        && capsid_model::workspace::client_ready(&instance)))))
-        || !store
-            .list_execution_attempts(instance.id)?
-            .iter()
-            .any(|a| a.id == target.attempt)
+        || (access != Access::Logs && !runs_attempt(&instance, target.attempt, access))
+        || !ran_attempt(store, instance.id, target.attempt)?
     {
         return Err(Error::denied(
             "attachment no longer belongs to the authorized instance and attempt",
         ));
     }
     Ok(())
+}
+
+fn declares_port(instance: &Instance, port: NonZeroU16) -> bool {
+    instance
+        .spec
+        .published_ports
+        .iter()
+        .any(|declared| declared.guest_port == port)
+}
+
+// Whether the instance should be running this attempt now; a workspace client
+// may attach while its guest still mounts workspaces.
+fn runs_attempt(instance: &Instance, attempt: AttemptId, access: Access) -> bool {
+    instance.attempt == attempt
+        && instance.desired == DesiredState::Running
+        && (matches!(instance.observed, ObservedState::Running { .. })
+            || (access == Access::WorkspaceClient && client_ready(instance)))
+}
+
+fn ran_attempt(store: &ControllerStore, instance: InstanceId, attempt: AttemptId) -> Result<bool> {
+    Ok(store
+        .list_execution_attempts(instance)?
+        .iter()
+        .any(|ran| ran.id == attempt))
+}
+
+// Runs a guest request against a VM on this host, off the async runtime.
+pub async fn request_local(
+    channel: RuntimeChannel,
+    attempt: AttemptId,
+    request_id: String,
+    action: GuestAction,
+) -> Result<GuestResult> {
+    Ok(task::spawn_blocking(move || channel.request(attempt, &request_id, action)).await??)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -242,17 +286,13 @@ pub struct AttachmentPoll {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
-    pub busy: bool,
+    pub category: Category,
     pub message: String,
 }
 
 impl Failure {
     pub fn error(self) -> Error {
-        if self.busy {
-            Error::conflict(self.message)
-        } else {
-            Error::internal(self.message)
-        }
+        Error::new(self.category, self.message)
     }
 }
 

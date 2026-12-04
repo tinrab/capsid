@@ -19,8 +19,7 @@ use capsid_model::{
 };
 use capsid_protocol::ErrorReport;
 
-use super::{ApiState, access, control::activity as control};
-use crate::tokens::Caller;
+use crate::{ApiState, access, control::activity as control, tokens::Caller};
 
 tokio::task_local! {
     // The ID of the control request a handler sent, which the entry for its

@@ -41,6 +41,7 @@ pub(crate) fn begin_rollout(
     replica_id: ReplicaId,
     selected: Selection,
     settings: UpdateSettings,
+    wall: UnixMillis,
 ) -> Result<()> {
     let replica = workload
         .replicas
@@ -69,7 +70,7 @@ pub(crate) fn begin_rollout(
         cancel_stop: RequestId::new(),
         cancel_remove: RequestId::new(),
     });
-    update_workload(tx, workload)
+    update_workload(tx, workload, wall)
 }
 
 fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool> {
@@ -103,7 +104,7 @@ struct MigrationTarget {
 fn migration_target(
     connection: &Connection,
     workload: &Workload,
-    now: UnixMillis,
+    wall: UnixMillis,
 ) -> Result<Option<MigrationTarget>> {
     for replica in &workload.replicas {
         if replica.revision != workload.revision
@@ -125,7 +126,7 @@ fn migration_target(
         let Some(policy) = drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode, Mode::Draining { deadline } if now >= deadline)
+        if matches!(policy.mode, Mode::Draining { deadline } if wall >= deadline)
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
@@ -151,13 +152,13 @@ fn migration_target(
 fn start_node_migration(
     tx: &Transaction<'_>,
     workload: &mut Workload,
-    now: UnixMillis,
+    wall: UnixMillis,
 ) -> Result<()> {
     if migration_blocked(tx, workload)? {
         return Ok(());
     }
 
-    let Some(MigrationTarget { replica, cause }) = migration_target(tx, workload, now)? else {
+    let Some(MigrationTarget { replica, cause }) = migration_target(tx, workload, wall)? else {
         return Ok(());
     };
     begin_rollout(
@@ -169,6 +170,7 @@ fn start_node_migration(
             run_request: RequestId::new(),
         },
         workload.update.clone(),
+        wall,
     )?;
     if let Some(rollout) = workload
         .replicas
@@ -179,7 +181,7 @@ fn start_node_migration(
         rollout.migration = Some(cause);
     }
 
-    update_workload(tx, workload)
+    update_workload(tx, workload, wall)
 }
 
 pub(crate) fn retire_selected(
@@ -211,6 +213,7 @@ pub(crate) fn scale_in_transaction(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     replicas: u16,
+    wall: UnixMillis,
 ) -> Result<()> {
     if workload.state != Lifecycle::Active || workload.job.is_some() {
         return Err(StoreError::conflict(
@@ -226,13 +229,13 @@ pub(crate) fn scale_in_transaction(
 
     workload.desired_replicas = replicas;
     reconcile_slots(tx, workload)?;
-    start_rollout(tx, workload)?;
-    update_workload(tx, workload)?;
+    start_rollout(tx, workload, wall)?;
+    update_workload(tx, workload, wall)?;
     Ok(())
 }
 
 impl ControllerStore {
-    pub fn reconcile_workload(&mut self, id: WorkloadId, now: UnixMillis) -> Result<()> {
+    pub fn reconcile_workload(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
@@ -241,9 +244,9 @@ impl ControllerStore {
 
         scaling::retire_unavailable(&tx, &mut workload)?;
         reconcile_slots(&tx, &mut workload)?;
-        start_rollout(&tx, &mut workload)?;
-        start_node_migration(&tx, &mut workload, now)?;
-        update_workload(&tx, &workload)?;
+        start_rollout(&tx, &mut workload, wall)?;
+        start_node_migration(&tx, &mut workload, wall)?;
+        update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
     }
@@ -255,6 +258,7 @@ impl ControllerStore {
         expected: &Rollout,
         phase: UpdatePhase,
         promote: Option<InstanceId>,
+        wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
@@ -309,7 +313,7 @@ impl ControllerStore {
             phase,
             ..expected.clone()
         });
-        update_workload(&tx, &workload)?;
+        update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
     }
@@ -320,6 +324,7 @@ impl ControllerStore {
         replica_id: ReplicaId,
         expected: &State,
         state: State,
+        wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
@@ -336,7 +341,7 @@ impl ControllerStore {
         {
             replica.state = state;
             replica.blocked = None;
-            update_workload(&tx, &workload)?;
+            update_workload(&tx, &workload, wall)?;
         }
 
         tx.commit()?;
@@ -348,6 +353,7 @@ impl ControllerStore {
         id: WorkloadId,
         replica_id: ReplicaId,
         reason: Option<String>,
+        wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
@@ -361,7 +367,7 @@ impl ControllerStore {
             let reason = reason.map(|reason| reason::truncate(&reason));
             if replica.blocked != reason {
                 replica.blocked = reason;
-                update_workload(&tx, &workload)?;
+                update_workload(&tx, &workload, wall)?;
             }
         }
 

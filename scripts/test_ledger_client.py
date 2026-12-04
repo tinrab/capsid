@@ -35,8 +35,8 @@ class FakeLedgers:
         self.receipts = {}
         self.children = {}
 
-    def error(self, status, code, message):
-        return status, {"error": message, "code": code}
+    def error(self, status, category, message):
+        return status, {"error": message, "category": category}
 
     def held(self, ledger):
         lease = ledger["lease"]
@@ -224,7 +224,7 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(tasks.append({"b": 2}, expect_next=2), 2)
         with self.assertRaises(capsid.CapsidError) as error:
             tasks.append({"c": 3}, expect_next=2)
-        self.assertEqual(error.exception.code, "conflict")
+        self.assertEqual(error.exception.category, "conflict")
         with self.assertRaises(capsid.CapsidError) as error:
             self.ledger("unbound").read()
         self.assertEqual(error.exception.status, 404)
@@ -311,7 +311,7 @@ class LedgerClientTest(unittest.TestCase):
         )
         with self.assertRaises(capsid.CapsidError) as error:
             capsid.broker("missing", client)
-        self.assertEqual(error.exception.code, "not_found")
+        self.assertEqual(error.exception.category, "not_found")
         request = uuid.uuid4()
         child = capsid.spawn(
             "crawler",

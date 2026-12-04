@@ -18,7 +18,7 @@ use capsid_model::{
 use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
-use crate::initialize;
+use crate::bootstrap::initialize;
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 

@@ -110,6 +110,10 @@ pub trait StateLayout {
 
     fn management_garbage(&self) -> PathBuf;
 
+    fn management_job(&self, id: AttemptId) -> PathBuf;
+
+    fn gvisor_probes(&self) -> PathBuf;
+
     fn private_networks(&self) -> PathBuf;
 
     fn network_protection(&self) -> PathBuf;
@@ -367,6 +371,14 @@ impl StateLayout for Path {
 
     fn management_garbage(&self) -> PathBuf {
         self.join("management-gc")
+    }
+
+    fn management_job(&self, id: AttemptId) -> PathBuf {
+        self.management_attempt(id).join("job.json")
+    }
+
+    fn gvisor_probes(&self) -> PathBuf {
+        self.join("gvisor-probe")
     }
 
     fn private_networks(&self) -> PathBuf {

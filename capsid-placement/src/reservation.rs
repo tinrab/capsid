@@ -1,6 +1,8 @@
 use std::ops::{Add, AddAssign};
 
-use capsid_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, volume};
+use capsid_model::{
+    EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, mib, volume,
+};
 
 const HEADROOM_MIB: u64 = 512;
 
@@ -21,7 +23,7 @@ impl Reservations {
     pub fn fits_disk(self, available_bytes: u64, needed_bytes: u64) -> bool {
         self.disk_bytes
             .checked_add(needed_bytes)
-            .and_then(|total| total.checked_add(HEADROOM_MIB * 1024 * 1024))
+            .and_then(|total| total.checked_add(mib(HEADROOM_MIB)))
             .is_some_and(|total| total <= available_bytes)
     }
 }
@@ -130,18 +132,18 @@ mod tests {
     fn test_application_and_builder_promises_share_the_inclusive_headroom_boundary() {
         let applications = Reservations {
             memory_mib: 256,
-            disk_bytes: 64 * 1024 * 1024,
+            disk_bytes: mib(64),
         };
         let builders = Reservations {
             memory_mib: 384,
-            disk_bytes: 2048 * 1024 * 1024,
+            disk_bytes: mib(2048),
         };
         let reserved = applications + builders;
         assert!(!reserved.fits_memory(1407, 256));
         assert!(reserved.fits_memory(1408, 256));
-        let disk = (64 + 2048 + 128 + HEADROOM_MIB) * 1024 * 1024;
-        assert!(!reserved.fits_disk(disk - 1, 128 * 1024 * 1024));
-        assert!(reserved.fits_disk(disk, 128 * 1024 * 1024));
+        let disk = mib(64 + 2048 + 128 + HEADROOM_MIB);
+        assert!(!reserved.fits_disk(disk - 1, mib(128)));
+        assert!(reserved.fits_disk(disk, mib(128)));
     }
 
     #[test]
