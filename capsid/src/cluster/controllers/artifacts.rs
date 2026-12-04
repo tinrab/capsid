@@ -20,7 +20,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::ControllerConnections;
-use crate::{bundle, cluster::{dispatch::CHUNK_BYTES, transport::Route}, template::transfer, transfer::{Part, checkpoint as checkpoints, volume as volumes}};
+use capsid_bundle as bundle;
+use crate::cluster::{dispatch::CHUNK_BYTES, transport::Route};
+use capsid_template::transfer;
+use capsid_volume::transfer as volumes;
+use capsid_transfer::{Part, checkpoint as checkpoints};
 use capsid_artifact::{image::{file_digest, import_manifest, transfer_objects}, ArtifactCache, ManifestSpec, WriterKind};
 use capsid_error::{Error, Result};
 

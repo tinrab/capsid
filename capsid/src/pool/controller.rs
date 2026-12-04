@@ -12,9 +12,8 @@ use capsid_store::ControllerStore;
 use crate::{controller::Context, workload::updates};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_fault as fault;
+use capsid_attempt::DEADLINE_FILE;
 use capsid_error::{Error, Result};
-
-pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
 
 const REPLENISH_BACKOFF: Backoff = Backoff {
     initial_ms: 1_000,

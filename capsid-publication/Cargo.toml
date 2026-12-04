@@ -1,0 +1,46 @@
+[package]
+name = "capsid-publication"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's published ports: the host listeners and the HTTP and TCP forwarders that carry connections into guests."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-attempt.workspace = true
+capsid-client.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-vmm.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+
+[dev-dependencies]
+capsid-relay.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

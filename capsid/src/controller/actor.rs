@@ -9,7 +9,9 @@ use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
-use crate::{checkpoint, guest::children, job, management, pool, pruning, pull, relocation, restart, runs, template, volume, workload, workspace};
+use crate::{checkpoint, guest::children, job, management, pool, pruning, pull, relocation, restart, runs, workload, workspace};
+use capsid_template as template;
+use capsid_volume as volume;
 use capsid_error::{Error, Result};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
@@ -20,7 +22,7 @@ pub(crate) struct Actor {
     pub volumes: volume::Controller,
     pub workspaces: workspace::Controller,
     pub autoscale: workload::autoscale::Controller,
-    pub templates: template::Controller,
+    pub templates: crate::relocation::template::Controller,
     pub key_checked: bool,
     pub leading: bool,
 }
@@ -166,7 +168,7 @@ fn reconcile_controllers(
     context: &mut Context<'_>,
     volumes: &mut volume::Controller,
     workspaces: &mut workspace::Controller,
-    templates: &mut template::Controller,
+    templates: &mut crate::relocation::template::Controller,
 ) {
     report("run acquisition", runs::poll(context));
     report("job-group reconciliation", job::group::poll(context));
@@ -180,7 +182,7 @@ fn reconcile_controllers(
         context.store.expire_management(context.wall),
     );
     report("file management", management::poll(context));
-    report("volume provisioning", volumes.poll(context));
+    report("volume provisioning", volumes.poll_admitted(context.store, |_, _| Ok(true)));
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));
     report("checkpoint reconciliation", checkpoint::poll(context));

@@ -15,7 +15,9 @@ use capsid_store::{Authority, ControllerStore};
 use capsid_vmm::Drivers;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
-use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, controller::{Actor, Channel, Core}, guest, management::{self, Disposal}, pool, preparation::{self, BuilderConcurrency}, pruning, pull, recovery, template, volume, worker::{PrivateGateway, Worker, WorkerConfig}, workload, workspace};
+use crate::{api, cluster::{self, Service, controllers::{ControllerConnections, RaftPeers}}, controller::{Actor, Channel, Core}, guest, management::{self, Disposal}, pool, preparation::{self, BuilderConcurrency}, pruning, pull, recovery, worker::{PrivateGateway, Worker, WorkerConfig}, workload, workspace};
+use capsid_template as template;
+use capsid_volume as volume;
 use capsid_artifact::ArtifactCache;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_error::{Error, Result};
@@ -272,7 +274,7 @@ impl Controllers {
             volumes: self.volumes,
             workspaces,
             autoscale: workload::autoscale::Controller::new(),
-            templates: template::Controller::new(),
+            templates: crate::relocation::template::Controller::new(),
             key_checked,
             leading: false,
         }

@@ -15,7 +15,9 @@ use capsid_store::{ControllerStore, PruneJournal};
 use capsid_vmm::docker;
 use serde::{Deserialize, Serialize};
 
-use crate::{acquisition, bundle, controller::Context, preparation::{self, PreparedRecord}, supervisor::snapshot};
+use crate::{acquisition, controller::Context, preparation::{self, PreparedRecord}};
+use capsid_supervisor::snapshot;
+use capsid_bundle as bundle;
 use capsid_artifact::{image, ArtifactCache, CacheLock, Roots};
 use capsid_attempt::SupervisorConfig;
 use capsid_fault as fault;

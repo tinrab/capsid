@@ -7,6 +7,7 @@ members = [
     "capsid-artifact",
     "capsid-attempt",
     "capsid-builder",
+    "capsid-bundle",
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
@@ -24,12 +25,17 @@ members = [
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-protocol",
+    "capsid-publication",
     "capsid-raft",
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
+    "capsid-supervisor",
     "capsid-task",
+    "capsid-template",
+    "capsid-transfer",
     "capsid-vmm",
+    "capsid-volume",
     "capsid-workspace",
     "xtask",
 ]
@@ -40,6 +46,7 @@ default-members = [
     "capsid-artifact",
     "capsid-attempt",
     "capsid-builder",
+    "capsid-bundle",
     "capsid-checkpoint",
     "capsid-cli",
     "capsid-client",
@@ -57,12 +64,17 @@ default-members = [
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-protocol",
+    "capsid-publication",
     "capsid-raft",
     "capsid-registry",
     "capsid-relay",
     "capsid-store",
+    "capsid-supervisor",
     "capsid-task",
+    "capsid-template",
+    "capsid-transfer",
     "capsid-vmm",
+    "capsid-volume",
     "capsid-workspace",
 ]
 
@@ -74,6 +86,12 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-supervisor = { path = "capsid-supervisor" }
+capsid-template = { path = "capsid-template" }
+capsid-volume = { path = "capsid-volume" }
+capsid-transfer = { path = "capsid-transfer" }
+capsid-bundle = { path = "capsid-bundle" }
+capsid-publication = { path = "capsid-publication" }
 capsid-network = { path = "capsid-network" }
 capsid-checkpoint = { path = "capsid-checkpoint" }
 capsid-artifact = { path = "capsid-artifact" }

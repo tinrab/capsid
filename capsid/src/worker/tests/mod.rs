@@ -21,7 +21,8 @@ use super::{
     admission::{host_memory, reserved_memory_mib},
     *,
 };
-use crate::{cluster, recovery, supervisor, testing::Result};
+use crate::{cluster, recovery, testing::Result};
+use capsid_supervisor as supervisor;
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 

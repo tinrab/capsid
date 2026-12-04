@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::NetworkOptions;
 
+// The file in an attempt directory that holds a pool lease's deadline: the
+// pool controller writes it, and the attempt's supervisor reads it.
+pub const DEADLINE_FILE: &str = "pool-lease.json";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskClaimState {

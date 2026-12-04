@@ -10,7 +10,8 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
-use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, preparation::{self, PreparedRecord}, pull, template::files, worker::Worker};
+use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, preparation::{self, PreparedRecord}, pull, worker::Worker};
+use capsid_template::files;
 use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};

@@ -30,7 +30,11 @@ use super::{
     polling::{SessionPoller, SessionWork},
     transport::{self, Route},
 };
-use crate::{bundle, supervisor::snapshot, template::{files, transfer}, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, volume::{backup as volume_backup, directory as volume_directory}};
+use capsid_bundle as bundle;
+use capsid_supervisor::snapshot;
+use capsid_template::{files, transfer};
+use capsid_volume::{transfer as volumes, backup as volume_backup, directory as volume_directory};
+use capsid_transfer::{Part, Step, checkpoint as checkpoints};
 use capsid_artifact::{image, ArtifactCache, ManifestSpec, WriterKind};
 use capsid_error::{Error, Result};
 

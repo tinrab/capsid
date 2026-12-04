@@ -43,7 +43,11 @@ use super::{
     registry::{self, Registry},
     secret_environment, workspaces,
 };
-use crate::{attachment::{self, Access, Broker, Target}, bundle, controller::{Context, Request}, guest::{self, GuestReply}, template::transfer, transfer::{Part, Step, checkpoint as checkpoints, volume as volumes}, workspace::data::{self, Source}};
+use crate::{attachment::{self, Access, Broker, Target}, controller::{Context, Request}, guest::{self, GuestReply}, workspace::data::{self, Source}};
+use capsid_template::transfer;
+use capsid_volume::transfer as volumes;
+use capsid_transfer::{Part, Step, checkpoint as checkpoints};
+use capsid_bundle as bundle;
 use capsid_artifact::image;
 use capsid_error::{Error, Result};
 

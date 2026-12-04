@@ -20,7 +20,10 @@ use capsid_model::{
 use capsid_vmm::{Channel, Purpose};
 
 use super::Worker;
-use crate::{bundle, supervisor, volume, worker::IntentStore};
+use capsid_bundle as bundle;
+use capsid_supervisor as supervisor;
+use crate::worker::IntentStore;
+use capsid_volume as volume;
 use capsid_network as netns;
 use capsid_artifact::image;
 use capsid_attempt::{private_network::{self, GatewayKind}, SupervisorConfig};

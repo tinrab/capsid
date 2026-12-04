@@ -14,7 +14,8 @@ use capsid_model::{
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 
-use crate::{cluster::{self, proxy::routes}, controller::Context, publication};
+use crate::{cluster::{self, proxy::routes}, controller::Context};
+use capsid_publication as publication;
 use capsid_task::{Invocation, Task};
 use capsid_error::Result;
 
@@ -251,10 +252,8 @@ mod tests {
     use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
 
     use super::*;
-    use crate::{
-        publication::wire::{Snapshot, load_route},
-        testing::Result,
-    };
+    use capsid_publication::wire::{Snapshot, load_route};
+    use crate::testing::Result;
 
     fn target() -> PublicationTarget {
         PublicationTarget {

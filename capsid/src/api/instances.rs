@@ -28,7 +28,8 @@ use super::{
     control::instances::{self as control, StartReply},
     tcp,
 };
-use crate::{api::attachments::{Client, Purpose, Selection}, attachment::{self, Operation as AttachmentOperation, Target}, bundle, cluster::attachments::direct::Held, logs};
+use crate::{api::attachments::{Client, Purpose, Selection}, attachment::{self, Operation as AttachmentOperation, Target}, cluster::attachments::direct::Held, logs};
+use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);

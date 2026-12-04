@@ -26,7 +26,9 @@ use capsid_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use crate::{cluster::proxy::routes, management, preparation::{self, Preparation}, publication, volume};
+use crate::{cluster::proxy::routes, management, preparation::{self, Preparation}};
+use capsid_volume as volume;
+use capsid_publication as publication;
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
 

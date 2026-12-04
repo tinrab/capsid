@@ -11,6 +11,12 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-supervisor.workspace = true
+capsid-template.workspace = true
+capsid-volume.workspace = true
+capsid-transfer.workspace = true
+capsid-bundle.workspace = true
+capsid-publication.workspace = true
 capsid-network.workspace = true
 capsid-checkpoint.workspace = true
 capsid-artifact.workspace = true

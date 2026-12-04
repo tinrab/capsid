@@ -1,0 +1,42 @@
+[package]
+name = "capsid-template"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's instance templates: capturing an instance's disks as a template, copying them, and moving them between hosts."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid.workspace = true
+capsid-artifact.workspace = true
+capsid-checkpoint.workspace = true
+capsid-disk.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-transfer.workspace = true
+capsid-vmm.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

@@ -16,7 +16,8 @@ use capsid_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{cluster::{digest, dispatch::Worker, ingress::{self, Configuration}, registry::{self, Registry, controllers}}, publication::wire::load_route};
+use crate::cluster::{digest, dispatch::Worker, ingress::{self, Configuration}, registry::{self, Registry, controllers}};
+use capsid_publication::wire::load_route;
 use capsid_error::{Error, Result};
 
 const MAX_SERVICE_BYTES: usize = 128;
