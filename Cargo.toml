@@ -39,6 +39,7 @@ members = [
     "capsid-recovery",
     "capsid-registry",
     "capsid-relay",
+    "capsid-relocation",
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
@@ -90,6 +91,7 @@ default-members = [
     "capsid-recovery",
     "capsid-registry",
     "capsid-relay",
+    "capsid-relocation",
     "capsid-store",
     "capsid-supervisor",
     "capsid-task",
@@ -110,6 +112,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-relocation = { path = "capsid-relocation" }
 capsid-job = { path = "capsid-job" }
 capsid-workspace-host = { path = "capsid-workspace-host" }
 capsid-recovery = { path = "capsid-recovery" }

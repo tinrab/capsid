@@ -279,7 +279,7 @@ impl Controllers {
             volumes: self.volumes,
             workspaces,
             autoscale: workload::autoscale::Controller::new(),
-            templates: crate::relocation::template::Controller::new(),
+            templates: capsid_relocation::template::Controller::new(),
             key_checked,
             leading: false,
         }

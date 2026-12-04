@@ -1,4 +1,7 @@
-pub(crate) mod template;
+pub mod checkpoint;
+pub mod restart;
+
+pub mod template;
 
 use std::path::Path;
 
@@ -20,7 +23,7 @@ use capsid_volume::{transfer as volumes, backup as volume_backup};
 use capsid_error::{Error, Result};
 
 // Starts the moves that drains ask for and advances every move by a step.
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     context.store.settle_lost_workers()?;
     poll_volumes(context)?;
     for (drain, instance) in context.store.drain_moves()? {
@@ -563,7 +566,7 @@ fn poll_volumes(context: &mut Context<'_>) -> Result<()> {
 
 // An online worker other than the volume's, not draining, that stores
 // volumes and has room for this one.
-pub(crate) fn volume_target(
+pub fn volume_target(
     store: &ControllerStore,
     root: &Path,
     volume: &Volume,

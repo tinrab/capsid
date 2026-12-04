@@ -20,20 +20,20 @@ struct Work {
     handle: JoinHandle<Result<Manifest>>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     active: Option<Work>,
     last_start: Option<Instant>,
 }
 
 impl Controller {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             active: None,
             last_start: None,
         }
     }
 
-    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         if self
             .active
             .as_ref()

@@ -15,7 +15,7 @@ use capsid_worker::{management, Worker};
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let Context {
         root,
         store,

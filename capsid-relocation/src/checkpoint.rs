@@ -14,7 +14,7 @@ use capsid_checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifes
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let Context {
         root,
         store,
@@ -86,7 +86,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 // A worker's share of `poll` for the checkpoints of instances it runs.
-pub(crate) fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
+pub fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
     for mut record in journal.list_checkpoint_work()? {
         let old_state = record.state.clone();
         let old_error = record.last_error.clone();
