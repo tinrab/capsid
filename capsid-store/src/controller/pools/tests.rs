@@ -11,10 +11,8 @@ use capsid_model::{
 };
 
 use crate::controller::pools::*;
-use crate::{
-    Authority, ControllerStore, NewInstance,
-    testing::{Result, image_id},
-};
+use capsid_authority::Authority;
+use crate::{ControllerStore, NewInstance, testing::{Result, image_id}};
 
 struct Fixture {
     _directory: tempfile::TempDir,

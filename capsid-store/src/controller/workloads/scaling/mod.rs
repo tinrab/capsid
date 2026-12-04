@@ -14,10 +14,8 @@ use crate::controller::workloads::{
     StoreError, created, manual_stop, revision,
     rollout::{begin_rollout, insert_launch},
 };
-use crate::{
-    authority::Transaction,
-    controller::{failure, find_instance, find_intent, put_instance, save_intent},
-};
+use capsid_authority::Transaction;
+use crate::controller::{failure, find_instance, find_intent, put_instance, save_intent};
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
     DesiredSelection {

@@ -26,7 +26,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(
         root.path().to_owned(),
-        capsid_store::Authority::isolated(&root.path().controller_db())?,
+        capsid_authority::Authority::isolated(&root.path().controller_db())?,
     );
     let info = service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)

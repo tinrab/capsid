@@ -18,7 +18,7 @@ fn time(millis: u64) -> BootTime {
 fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> {
     let root = tempfile::tempdir()?;
     let mut store =
-        ControllerStore::open(&crate::Authority::isolated(&root.path().controller_db())?)?;
+        ControllerStore::open(&capsid_authority::Authority::isolated(&root.path().controller_db())?)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
@@ -129,7 +129,7 @@ fn test_report_retry_does_not_refresh_and_replacement_fences_old_epoch() -> Resu
     );
     drop(store);
     let mut store =
-        ControllerStore::open(&crate::Authority::isolated(&root.path().controller_db())?)?;
+        ControllerStore::open(&capsid_authority::Authority::isolated(&root.path().controller_db())?)?;
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, &time(6004))?,
         replaced
@@ -203,7 +203,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     );
     drop(store);
     let mut store =
-        ControllerStore::open(&crate::Authority::isolated(&root.path().controller_db())?)?;
+        ControllerStore::open(&capsid_authority::Authority::isolated(&root.path().controller_db())?)?;
     assert_eq!(
         store
             .autoscale_queue(workload.id)?

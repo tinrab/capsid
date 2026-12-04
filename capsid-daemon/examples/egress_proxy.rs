@@ -179,7 +179,7 @@ fn print(grant: &Grant, event: &str) -> io::Result<()> {
 async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
     std::fs::create_dir_all(&config.root)?;
-    let replica = capsid_store::Authority::isolated(&config.root.controller_db())
+    let replica = capsid_authority::Authority::isolated(&config.root.controller_db())
         .map_err(io::Error::other)?;
     let mut store = ControllerStore::open(&replica).map_err(io::Error::other)?;
     let mut permissions = Vec::new();

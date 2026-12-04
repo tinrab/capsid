@@ -6,10 +6,8 @@ use capsid_model::{
 };
 
 use crate::controller::workloads::scaling::*;
-use crate::{
-    Authority, ControllerStore, NewInstance,
-    testing::{self, Result},
-};
+use capsid_authority::Authority;
+use crate::{ControllerStore, NewInstance, testing::{self, Result}};
 
 fn spec(count: u16) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({

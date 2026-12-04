@@ -27,6 +27,7 @@ capsid-template.workspace = true
 capsid-worker.workspace = true
 
 [dev-dependencies]
+capsid-authority.workspace = true
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }

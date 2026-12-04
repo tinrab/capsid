@@ -4,10 +4,8 @@ use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use capsid_model::SecretReference;
 
 use crate::controller::secrets::*;
-use crate::{
-    Authority,
-    testing::{self, Result},
-};
+use capsid_authority::Authority;
+use crate::testing::{self, Result};
 
 fn key(root: &Path, byte: u8) -> Result<HostKey> {
     let path = root.join(format!("key-{byte}"));

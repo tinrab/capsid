@@ -5,7 +5,8 @@ use capsid_egress::{
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid};
 
 use crate::testing::{Result, spec};
-use crate::{Authority, ControllerStore, NewInstance};
+use capsid_authority::Authority;
+use crate::{ControllerStore, NewInstance};
 
 pub struct Fixture {
     pub store: ControllerStore,

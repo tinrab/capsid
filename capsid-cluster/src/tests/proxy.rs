@@ -11,7 +11,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::encoding;
-use capsid_store::Authority;
+use capsid_authority::Authority;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{Service, transport};

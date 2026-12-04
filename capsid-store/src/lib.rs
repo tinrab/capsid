@@ -1,5 +1,3 @@
-mod authority;
-mod commits;
 pub mod controller;
 mod receipts;
 mod recovery;
@@ -10,13 +8,8 @@ mod tests;
 
 use std::{borrow::Cow, error::Error as StdError, fmt, io, path::Path, str::FromStr};
 
-pub use authority::{
-    Authority, ControllerRole, ControllerStatus, FIRST_MEMBER, Leadership, ReplicatedConnection,
-    check_recovery_projection, prepare_join, registry_path,
-};
 use capsid_host::{FileKind, StateLayout, file_kind};
 use capsid_model::{Category, api::NOT_LEADER, versions};
-pub use commits::{Commits, MAX_READ_WAIT};
 pub use controller::{
     Backend, Backends, ChildDefinition, ControllerStore, GrantReport, ManagementLease, NewInstance,
     Placement, PoolAccess, has_local_instances, recovery_ownership, referenced_images,

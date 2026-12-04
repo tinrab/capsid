@@ -15,10 +15,8 @@ use crate::controller::workloads::{
     ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision, save,
     scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
 };
-use crate::{
-    authority::Transaction,
-    controller::{drain, find_instance, find_intent, save_intent},
-};
+use capsid_authority::Transaction;
+use crate::controller::{drain, find_instance, find_intent, save_intent};
 
 pub(crate) fn insert_launch(
     connection: &Connection,

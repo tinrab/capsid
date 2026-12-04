@@ -6,10 +6,8 @@ use capsid_model::{
 };
 
 use crate::controller::autoscale::*;
-use crate::{
-    Authority,
-    testing::{self, Result},
-};
+use capsid_authority::Authority;
+use crate::testing::{self, Result};
 
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

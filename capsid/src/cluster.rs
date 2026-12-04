@@ -20,7 +20,7 @@ use capsid_model::{
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::{ForgetRequest, LostWorker},
 };
-use capsid_store::ControllerStatus;
+use capsid_authority::ControllerStatus;
 use clap::Subcommand;
 
 use crate::{

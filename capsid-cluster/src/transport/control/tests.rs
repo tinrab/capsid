@@ -6,7 +6,7 @@ use std::{
 use capsid_host::StateLayout;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
 use capsid_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
-use capsid_store::Authority;
+use capsid_authority::Authority;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,

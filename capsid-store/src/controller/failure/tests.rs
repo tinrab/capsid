@@ -8,10 +8,8 @@ use capsid_model::{
 };
 
 use crate::controller::failure::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result, valid_name},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, valid_name}};
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
     WorkerPresence {

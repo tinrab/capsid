@@ -21,7 +21,7 @@ use capsid_model::{
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
 };
 use capsid_protocol::ErrorReport;
-use capsid_store::{Commits, Leadership};
+use capsid_authority::{commits::Commits, Leadership};
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};

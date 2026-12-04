@@ -2,10 +2,8 @@ use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
 
 use crate::controller::private_network::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result, valid_name},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, valid_name}};
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {

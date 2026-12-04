@@ -9,7 +9,8 @@ use capsid_model::{
 };
 
 use crate::controller::dispatch::*;
-use crate::{Authority, Database, NewInstance, testing::{self, Result, small_spec, valid_name}};
+use capsid_authority::Authority;
+use crate::{Database, NewInstance, testing::{self, Result, small_spec, valid_name}};
 use capsid_database::schema;
 
 #[test]

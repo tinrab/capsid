@@ -1,13 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{AttemptId, Category, RequestId, Valid, time::UnixMillis};
-use capsid_store::{
-    Authority, ChildDefinition, ControllerStore,
-    testing::{
-        Result,
-        children::{bind, budget, child, parent},
-        valid_name,
-    },
-};
+use capsid_authority::Authority;
+use capsid_store::{ChildDefinition, ControllerStore, testing::{Result, children::{bind, budget, child, parent}, valid_name}};
 
 use super::*;
 

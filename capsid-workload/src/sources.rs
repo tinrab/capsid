@@ -326,7 +326,7 @@ mod tests {
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
             }
             drop(core.store);
-            core.store = ControllerStore::open(&capsid_store::Authority::isolated(&path)?)?;
+            core.store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
         }
         let store = &core.store;
         assert!(store.get_creation(run_request)?.is_none());

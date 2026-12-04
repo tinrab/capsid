@@ -11,7 +11,8 @@ use capsid_model::{
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     time::UnixMillis,
 };
-use capsid_store::{Authority, ControllerStore, NewInstance, testing::valid_name};
+use capsid_authority::Authority;
+use capsid_store::{ControllerStore, NewInstance, testing::valid_name};
 use capsid_database::StoreError;
 use serde_json::json;
 

@@ -17,7 +17,7 @@ use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use capsid_p2p::Incoming;
 use capsid_protocol::reason;
-use capsid_store::{Authority, Leadership, ReplicatedConnection};
+use capsid_authority::{Authority, Leadership, ReplicatedConnection};
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{

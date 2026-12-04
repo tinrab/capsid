@@ -7,10 +7,8 @@ use capsid_model::{
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{
-    Authority, ControllerStore, NewInstance,
-    testing::{small_spec, valid_name},
-};
+use capsid_authority::Authority;
+use capsid_store::{ControllerStore, NewInstance, testing::{small_spec, valid_name}};
 
 use super::*;
 use capsid_disk::{Disk, DiskClaims};

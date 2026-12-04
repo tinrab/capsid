@@ -1,3 +1,5 @@
+pub mod commits;
+
 mod connection;
 mod group;
 mod status;
@@ -21,7 +23,7 @@ pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
 use capsid_database::{AuthorityEpoch, clock::Clock, StoreError, sql::Transactions, schema::{self, Database}};
-use crate::Commits;
+use crate::commits::Commits;
 
 pub const FIRST_MEMBER: NodeId = 1;
 
@@ -45,7 +47,7 @@ const SNAPSHOT_ENTRIES: u64 = 1024;
 #[cfg(any(test, feature = "testing"))]
 const SNAPSHOT_ENTRIES: u64 = 128;
 
-pub(crate) fn log_path(path: &Path) -> PathBuf {
+pub fn log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".raft");
     PathBuf::from(name)
@@ -74,7 +76,7 @@ fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
     AuthorityEpoch::from_record(&value)
 }
 
-pub(crate) fn check_bound_epoch(
+pub fn check_bound_epoch(
     controller: &Path,
     expected: &AuthorityEpoch,
 ) -> Result<(), StoreError> {
@@ -129,9 +131,9 @@ pub fn prepare_join(
     Ok(())
 }
 
-pub(crate) const CONTROLLER: &str = "controller";
+pub const CONTROLLER: &str = "controller";
 
-pub(crate) const REGISTRY: &str = "registry";
+pub const REGISTRY: &str = "registry";
 
 pub fn registry_path(controller: &Path) -> PathBuf {
     let mut name = controller.as_os_str().to_os_string();
@@ -345,5 +347,3 @@ fn start(
     })
 }
 
-#[cfg(test)]
-mod tests;

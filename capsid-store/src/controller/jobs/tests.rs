@@ -631,7 +631,7 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
 -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
-    let mut store = ControllerStore::open(&crate::Authority::isolated(&path)?)?;
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
     let workload = scheduled(&mut store, "skip")?;
     let boot = capsid_host::boot_time()?;
     store.schedule_job(workload.id, minute(0), &boot)?;
@@ -650,7 +650,7 @@ fn test_a_schedule_starts_one_run_for_missed_slots_and_a_new_controller_does_not
 
     // A controller that takes over at the same moment sees the slot handled.
     drop(store);
-    let mut store = ControllerStore::open(&crate::Authority::isolated(&path)?)?;
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(&path)?)?;
     store.schedule_job(workload.id, minute(5), &boot)?;
     assert_eq!(runs(&store)?, 2);
 

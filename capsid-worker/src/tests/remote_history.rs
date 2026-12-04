@@ -31,7 +31,7 @@ impl Fixture {
         let worker = crate::testing::worker(&root.path().join("worker"))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
-        let mut source = ControllerStore::open(&capsid_store::Authority::isolated(
+        let mut source = ControllerStore::open(&capsid_authority::Authority::isolated(
             &root.path().join("source.db"),
         )?)?;
         let spec = InstanceSpec {
@@ -171,7 +171,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let old = mem::replace(&mut f.source, capsid_store::testing::store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
-    f.source = ControllerStore::open(&capsid_store::Authority::isolated(
+    f.source = ControllerStore::open(&capsid_authority::Authority::isolated(
         &f.root.path().join("source.db"),
     )?)?;
     f.source.worker_observation(f.node, &proof)?;

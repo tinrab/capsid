@@ -15,7 +15,7 @@ use crate::controller::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::authority::Transaction;
+use capsid_authority::Transaction;
 
 const PUT: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)

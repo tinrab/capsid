@@ -8,7 +8,8 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::{Authority, ControllerStore};
+use capsid_authority::Authority;
+use capsid_store::ControllerStore;
 use capsid_placement::node::{Capability, Capacity, Report};
 
 use capsid_cluster_protocol::{Enrollment, Grant, sessions::{Connect, Heartbeat}};

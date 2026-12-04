@@ -8,10 +8,8 @@ use capsid_model::{
 };
 
 use crate::controller::egress::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result}};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {

@@ -8,7 +8,8 @@ use capsid_model::{
 };
 
 use crate::testing::{Result, spec, valid_name};
-use crate::{Authority, ControllerStore, GrantReport, NewInstance};
+use capsid_authority::Authority;
+use crate::{ControllerStore, GrantReport, NewInstance};
 
 pub struct Fixture {
     pub root: tempfile::TempDir,

@@ -6,10 +6,8 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::controller::workloads::StoreError;
-use crate::{
-    authority::Transaction,
-    controller::ledgers::{events_name, record_event},
-};
+use capsid_authority::Transaction;
+use crate::controller::ledgers::{events_name, record_event};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";

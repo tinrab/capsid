@@ -4,7 +4,8 @@ use capsid_artifact::ArtifactCache;
 use capsid_host::StateLayout;
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
-use capsid_store::{Authority, ControllerStore};
+use capsid_authority::Authority;
+use capsid_store::ControllerStore;
 use capsid_vmm::testing::drivers;
 use capsid_worker::{management::{self, Disposal}, testing::worker};
 

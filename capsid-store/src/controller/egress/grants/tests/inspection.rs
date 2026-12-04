@@ -9,9 +9,8 @@ use crate::controller::egress::grants::tests::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };
-use crate::{
-    Authority, NewInstance, controller::egress::grants::inspection::operation_query, testing,
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, controller::egress::grants::inspection::operation_query, testing};
 
 #[test]
 fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {

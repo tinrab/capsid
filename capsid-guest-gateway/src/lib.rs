@@ -16,7 +16,8 @@ use capsid_model::{
     time::UnixMillis,
     workload::Spec,
 };
-use capsid_store::{Commits, ControllerStore};
+use capsid_authority::commits::Commits;
+use capsid_store::ControllerStore;
 use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;

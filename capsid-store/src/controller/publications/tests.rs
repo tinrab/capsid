@@ -2,7 +2,8 @@ use capsid_host::StateLayout;
 use capsid_model::{AttemptId, InstanceId, RevisionId};
 
 use crate::controller::publications::*;
-use crate::{Authority, testing::Result};
+use capsid_authority::Authority;
+use crate::testing::Result;
 
 fn target() -> PublicationTarget {
     PublicationTarget {

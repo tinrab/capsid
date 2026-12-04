@@ -2,10 +2,8 @@ use capsid_host::StateLayout;
 use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy};
 
 use crate::controller::checkpoints::*;
-use crate::{
-    Authority, NewInstance, Placement,
-    testing::{self, Result, spec},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, Placement, testing::{self, Result, spec}};
 
 fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
     let spec = InstanceSpec {

@@ -17,7 +17,7 @@ use std::{
 use capsid_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, Transport};
 use tokio::sync::watch;
 
-use crate::authority::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
+use crate::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
 // A loaded host, such as one booting several VMs, can delay a heartbeat by
 // hundreds of milliseconds; a shorter election timeout moves leadership
@@ -29,7 +29,7 @@ const TIMING: Timing = Timing {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
+pub enum Mode {
     Fresh,
 
     Existing,
@@ -39,7 +39,7 @@ pub(crate) enum Mode {
 
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
-pub(crate) struct Group {
+pub struct Group {
     runtime: Option<tokio::runtime::Runtime>,
     pub raft: Raft,
 
@@ -53,7 +53,7 @@ pub(crate) struct Group {
     _lock: fs::File,
 }
 
-pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
+pub fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("capsid-raft")
@@ -61,7 +61,7 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
         .build()?)
 }
 
-pub(crate) fn wait<T: Send + 'static>(
+pub fn wait<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, StoreError> {
@@ -75,7 +75,7 @@ pub(crate) fn wait<T: Send + 'static>(
 }
 
 impl Group {
-    pub(crate) fn start(
+    pub fn start(
         databases: &[(&'static str, PathBuf)],
         log: &Path,
         mode: Mode,
@@ -151,11 +151,11 @@ impl Group {
         })
     }
 
-    pub(crate) fn leading(&self) -> watch::Receiver<bool> {
+    pub fn leading(&self) -> watch::Receiver<bool> {
         self.leading.clone()
     }
 
-    pub(crate) fn run<T: Send + 'static>(
+    pub fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, StoreError> {
@@ -166,7 +166,7 @@ impl Group {
         wait(runtime, future)
     }
 
-    pub(crate) fn propose(
+    pub fn propose(
         &self,
         database: &str,
         changeset: Vec<u8>,
@@ -192,7 +192,7 @@ impl Group {
 
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
-    pub(crate) async fn read_index(&self) -> Result<(), StoreError> {
+    pub async fn read_index(&self) -> Result<(), StoreError> {
         let runtime = self
             .runtime
             .as_ref()
@@ -209,14 +209,14 @@ impl Group {
         }
     }
 
-    pub(crate) fn claimed_term(&self, member: NodeId) -> Option<u64> {
+    pub fn claimed_term(&self, member: NodeId) -> Option<u64> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
         (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
             .then_some(metrics.current_term)
     }
 
-    pub(crate) fn confirm(&self, term: u64) -> bool {
+    pub fn confirm(&self, term: u64) -> bool {
         if self.confirmed.load(Ordering::Acquire) == term {
             return true;
         }
@@ -232,7 +232,7 @@ impl Group {
     }
 }
 
-pub(crate) enum Proposal {
+pub enum Proposal {
     Applied,
 
     NotLeader,

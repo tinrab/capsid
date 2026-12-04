@@ -50,9 +50,10 @@ pub use private_network::{Backend, Backends};
 pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
-use crate::{Authority, ControllerStatus, authority, receipts};
+use capsid_authority::{self as authority, Authority, ControllerStatus};
+use crate::receipts;
 use capsid_database::{AuthorityEpoch, Resource, StoreError, target::Target, records};
-use crate::Commits;
+use capsid_authority::commits::Commits;
 
 pub struct ControllerStore {
     pub(crate) connection: authority::ReplicatedConnection,

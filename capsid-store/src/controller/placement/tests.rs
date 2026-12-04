@@ -14,7 +14,8 @@ use capsid_model::{
 };
 
 use crate::controller::placement::*;
-use crate::{Authority, ControllerStore, NewInstance, testing::{self, Result, valid_name}};
+use capsid_authority::Authority;
+use crate::{ControllerStore, NewInstance, testing::{self, Result, valid_name}};
 use capsid_database::Resource;
 use capsid_placement::{node::{Capability, Capacity, Ingress, Report, Scheduling}, labels_match, reservation::Reservations};
 

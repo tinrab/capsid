@@ -7,7 +7,7 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Policy},
     failure::{Loss, LostWorker},
 };
-use capsid_store::{ControllerStatus, ReplicatedConnection};
+use capsid_authority::{ControllerStatus, ReplicatedConnection};
 use capsid_placement::node::Report;
 
 use capsid_cluster::controllers;

@@ -8,10 +8,8 @@ use capsid_model::workspace::{
 };
 
 use crate::controller::workspaces::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{Result, spec, valid_name, workspace::Fixture},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{Result, spec, valid_name, workspace::Fixture}};
 
 #[test]
 fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {

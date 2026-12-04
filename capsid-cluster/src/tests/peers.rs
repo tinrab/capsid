@@ -3,7 +3,7 @@ use std::time::Duration;
 use capsid_host::StateLayout;
 use capsid_identity::SigningRequest;
 use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
-use capsid_store::Authority;
+use capsid_authority::Authority;
 
 use capsid_membership::peers::BindRequest;
 use capsid_p2p::Identity as PeerIdentity;

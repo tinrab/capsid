@@ -13,7 +13,7 @@ use capsid_model::{
         SnapshotRequest,
     },
 };
-use capsid_store::MAX_READ_WAIT;
+use capsid_authority::commits::MAX_READ_WAIT;
 use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};

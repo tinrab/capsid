@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak, mpsc};
 
 use capsid_model::{ProjectId, access::Principal};
-use capsid_store::Commits;
+use capsid_authority::commits::Commits;
 use tokio::sync::oneshot;
 
 use super::{

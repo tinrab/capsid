@@ -14,17 +14,8 @@ use crate::controller::workloads::{
     revision, save, scale_in_transaction,
     scaling::{desired, increment, reconcile_slots, start_rollout, validate_template_change},
 };
-use crate::{
-    authority::Transaction,
-    controller::{
-        autoscale, autoscale_queue, bundles, egress, find_volume, job_groups, jobs, ledgers,
-        private_network,
-        projects::{policy, quota},
-        resolve_mounts, validate_placed_mounts, workload_sources,
-        workspaces::declarations,
-    },
-    receipts::RequestKind,
-};
+use capsid_authority::Transaction;
+use crate::{controller::{autoscale, autoscale_queue, bundles, egress, find_volume, job_groups, jobs, ledgers, private_network, projects::{policy, quota}, resolve_mounts, validate_placed_mounts, workload_sources, workspaces::declarations}, receipts::RequestKind};
 
 const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL";
 

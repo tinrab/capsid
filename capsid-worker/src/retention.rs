@@ -159,7 +159,7 @@ mod tests {
         capsid_host::private_directory(&state)?;
         let root = state.as_path();
         let mut store =
-            ControllerStore::open(&capsid_store::Authority::isolated(&root.controller_db())?)?;
+            ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
         let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,

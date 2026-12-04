@@ -10,11 +10,8 @@ use capsid_model::{
 use serde_json::{Value, json};
 
 use crate::controller::workloads::{rollout::insert_launch, scaling::desired, *};
-use crate::{
-    Authority, NewInstance,
-    controller::ledgers::record_event,
-    testing::{self, Result, valid_name},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, controller::ledgers::record_event, testing::{self, Result, valid_name}};
 
 #[test]
 fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() -> Result {

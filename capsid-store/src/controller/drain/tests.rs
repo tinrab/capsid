@@ -11,10 +11,8 @@ use capsid_model::{
 };
 
 use crate::controller::drain::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result, small_spec, valid_name},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, small_spec, valid_name}};
 
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {

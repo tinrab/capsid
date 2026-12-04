@@ -1,7 +1,8 @@
 use std::fs;
 
 use capsid_worker_journal::node::*;
-use crate::{Authority, ControllerStore, check_controller_binding, testing::Result};
+use capsid_authority::Authority;
+use crate::{ControllerStore, check_controller_binding, testing::Result};
 use capsid_worker_journal::agent::{self, AgentState};
 
 #[test]

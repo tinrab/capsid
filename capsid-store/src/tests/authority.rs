@@ -11,7 +11,7 @@ use capsid_host::StateLayout;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::backup::Backup;
 
-use crate::authority::*;
+use capsid_authority::*;
 use crate::{ControllerStore, NewInstance, check_controller_binding, testing::{Result, spec}};
 use capsid_worker_journal::WorkerJournal;
 use capsid_database::schema;

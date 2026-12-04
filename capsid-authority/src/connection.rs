@@ -17,12 +17,9 @@ use rusqlite::{
     session::Session,
 };
 
-use crate::authority::{
-    Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
-    Replica, StoreError,
-};
+use crate::{Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica, StoreError};
 use capsid_database::{clock::Clock, schema};
-use crate::{Commits, authority::group::Proposal};
+use crate::{commits::Commits, group::Proposal};
 
 pub struct ReplicatedConnection {
     pub projection: Sqlite,
@@ -31,7 +28,7 @@ pub struct ReplicatedConnection {
     permit: Arc<AtomicBool>,
 }
 
-pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
+pub fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
     let exists: bool = projection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
         [HISTORY_TABLE],

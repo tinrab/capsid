@@ -5,7 +5,8 @@ use std::{
 
 use capsid_host::StateLayout;
 use capsid_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
-use capsid_store::{Authority, NewInstance, testing::valid_name};
+use capsid_authority::Authority;
+use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;

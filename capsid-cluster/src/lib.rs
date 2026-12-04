@@ -26,7 +26,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::Authority;
+use capsid_authority::Authority;
 pub use controllers::join_controller;
 pub use capsid_membership::credential_recovery::{PendingRequest, recover, recovery_request};
 pub use dispatch::ConfigurePeer;

@@ -11,6 +11,7 @@ license-file.workspace = true
 testing = ["capsid-vmm/testing"]
 
 [dependencies]
+capsid-authority.workspace = true
 capsid-worker-journal.workspace = true
 capsid-placement.workspace = true
 capsid-artifact.workspace = true

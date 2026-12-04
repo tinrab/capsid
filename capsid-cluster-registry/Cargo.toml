@@ -8,6 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+capsid-authority.workspace = true
 capsid-placement.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-error.workspace = true

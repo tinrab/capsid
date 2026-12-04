@@ -23,7 +23,7 @@ use capsid_protocol::{
     ContentDigest, ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
 };
-use capsid_store::MAX_READ_WAIT;
+use capsid_authority::commits::MAX_READ_WAIT;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 

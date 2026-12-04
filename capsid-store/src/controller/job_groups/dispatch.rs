@@ -13,7 +13,8 @@ use crate::controller::job_groups::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
     save, workloads,
 };
-use crate::{authority::Transaction, controller::jobs};
+use capsid_authority::Transaction;
+use crate::controller::jobs;
 
 pub struct Observation {
     pub member: Membership,

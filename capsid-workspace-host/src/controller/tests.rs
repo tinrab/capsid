@@ -6,7 +6,8 @@ use capsid_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_store::{Authority, NewInstance, testing::valid_name};
+use capsid_authority::Authority;
+use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::Channel;
 
 use super::*;

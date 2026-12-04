@@ -7,10 +7,8 @@ use capsid_model::{
 };
 
 use crate::controller::restarts::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result, image_id, spec},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, image_id, spec}};
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
     let spec = InstanceSpec {

@@ -14,7 +14,8 @@ use capsid_model::{
 };
 
 use crate::controller::volumes::*;
-use crate::{Authority, testing::{Result, enrolled_journal, valid_name}};
+use capsid_authority::Authority;
+use crate::testing::{Result, enrolled_journal, valid_name};
 use capsid_worker_journal::WorkerJournal;
 
 struct Fixture {

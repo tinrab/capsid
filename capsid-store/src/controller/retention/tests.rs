@@ -2,11 +2,8 @@ use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use crate::controller::retention::*;
-use crate::{
-    Authority, NewInstance,
-    controller::request_in_transaction,
-    testing::{self, Result},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, controller::request_in_transaction, testing::{self, Result}};
 
 #[test]
 fn test_collection_batches_rotate_between_owners_with_large_histories() -> Result {

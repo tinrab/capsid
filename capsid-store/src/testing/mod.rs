@@ -13,7 +13,8 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Authority, ControllerStore};
+use capsid_authority::Authority;
+use crate::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use capsid_database::StoreError;
 

@@ -8,6 +8,7 @@ members = [
     "capsid-artifact",
     "capsid-attachment",
     "capsid-attempt",
+    "capsid-authority",
     "capsid-builder",
     "capsid-bundle",
     "capsid-checkpoint",
@@ -68,6 +69,7 @@ default-members = [
     "capsid-artifact",
     "capsid-attachment",
     "capsid-attempt",
+    "capsid-authority",
     "capsid-builder",
     "capsid-bundle",
     "capsid-checkpoint",
@@ -128,6 +130,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-authority = { path = "capsid-authority" }
 capsid-worker-journal = { path = "capsid-worker-journal" }
 capsid-image-catalog = { path = "capsid-image-catalog" }
 capsid-database = { path = "capsid-database" }

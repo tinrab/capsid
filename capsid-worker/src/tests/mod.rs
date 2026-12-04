@@ -39,7 +39,7 @@ fn uncreated_attempt(
     let root = temporary.path().join("owned");
     let worker = crate::testing::worker(&root)?;
     let mut store =
-        ControllerStore::open(&capsid_store::Authority::isolated(&root.controller_db())?)?;
+        ControllerStore::open(&capsid_authority::Authority::isolated(&root.controller_db())?)?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

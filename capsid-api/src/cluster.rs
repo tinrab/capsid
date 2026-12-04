@@ -14,7 +14,7 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Mode},
     failure::{ForgetRequest, LostWorker},
 };
-use capsid_store::ControllerStatus;
+use capsid_authority::ControllerStatus;
 use capsid_placement::node::{self, NodeAddress};
 use serde::Serialize;
 

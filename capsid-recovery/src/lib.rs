@@ -22,7 +22,8 @@ use capsid_model::{
     worker::CleanupState,
 };
 use capsid_protocol::{ErrorReport, read_bounded};
-use capsid_store::{Authority, ControllerStore, OfflineDatabase};
+use capsid_authority::Authority;
+use capsid_store::{ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 

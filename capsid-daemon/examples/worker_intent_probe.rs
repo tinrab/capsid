@@ -8,7 +8,8 @@ use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId,
     execution::Delivery,
 };
-use capsid_store::{Authority, ControllerStore, NewInstance};
+use capsid_authority::Authority;
+use capsid_store::{ControllerStore, NewInstance};
 use capsid_worker_journal::WorkerJournal;
 use capsid_vmm::Channel;
 use serde::Deserialize;

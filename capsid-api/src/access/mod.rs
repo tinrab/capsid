@@ -10,7 +10,7 @@ use capsid_model::{
     access::{Bearer, Permission},
     api::{PROJECT_HEADER, route},
 };
-use capsid_store::Leadership;
+use capsid_authority::Leadership;
 
 use super::ApiState;
 use crate::tokens::{Authenticate, Caller};

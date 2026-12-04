@@ -6,10 +6,8 @@ use capsid_model::{
 };
 
 use capsid_worker_journal::execution::*;
-use crate::{
-    Authority, ControllerStore, NewInstance, check_controller_binding,
-    testing::{Result, enrolled_journal, small_spec},
-};
+use capsid_authority::Authority;
+use crate::{ControllerStore, NewInstance, check_controller_binding, testing::{Result, enrolled_journal, small_spec}};
 
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {

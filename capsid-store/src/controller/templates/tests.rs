@@ -2,14 +2,8 @@ use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, Name, OperationKind, RunSpec, Valid};
 
 use crate::controller::templates::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{
-        self, Result,
-        templates::{capture, job_source, ready, stopped},
-        valid_name,
-    },
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, templates::{capture, job_source, ready, stopped}, valid_name}};
 
 #[test]
 fn test_capture_receipt_survives_restart_and_blocks_source_mutations() -> Result {

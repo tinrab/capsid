@@ -1,0 +1,25 @@
+[package]
+name = "capsid-authority"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The controller's replicated SQLite authority: the database every controller shares through Raft, its leadership, joins, and commit notifications."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-database.workspace = true
+capsid-host.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-protocol.workspace = true
+capsid-raft.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+serde.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

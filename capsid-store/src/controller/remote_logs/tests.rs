@@ -9,10 +9,8 @@ use capsid_model::{
 };
 
 use crate::controller::remote_logs::*;
-use crate::{
-    Authority, NewInstance,
-    testing::{self, Result, small_spec},
-};
+use capsid_authority::Authority;
+use crate::{NewInstance, testing::{self, Result, small_spec}};
 
 fn completion(text: &str) -> Result<Completion> {
     let mut application = RetainedLog::default();

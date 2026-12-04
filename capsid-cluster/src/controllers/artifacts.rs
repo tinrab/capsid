@@ -15,7 +15,8 @@ use capsid_model::{
     volume::backup,
 };
 use capsid_protocol::{ContentDigest, ErrorReport};
-use capsid_store::{Authority, ControllerStore, ReplicatedConnection, referenced_images};
+use capsid_authority::{Authority, ReplicatedConnection};
+use capsid_store::{ControllerStore, referenced_images};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

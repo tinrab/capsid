@@ -17,7 +17,7 @@ use crate::controller::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::authority::Transaction;
+use capsid_authority::Transaction;
 use capsid_placement::Candidate;
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {

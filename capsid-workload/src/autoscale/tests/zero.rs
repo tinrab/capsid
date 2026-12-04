@@ -28,7 +28,7 @@ fn time(millis: u64) -> BootTime {
 
 fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Controller, Authority)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&capsid_store::Authority::isolated(
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
         &root.path().controller_db(),
     )?)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
@@ -133,7 +133,7 @@ fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() 
         accepted.revision
     );
     drop(store);
-    let mut store = ControllerStore::open(&capsid_store::Authority::isolated(
+    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
         &root.path().controller_db(),
     )?)?;
     let restarted = Controller::new();

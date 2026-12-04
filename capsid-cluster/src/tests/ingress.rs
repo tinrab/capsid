@@ -9,7 +9,7 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_store::Authority;
+use capsid_authority::Authority;
 use capsid_placement::node::Ingress;
 
 use capsid_proxy::ingress::{credentials::{IngressGrant, path}, *};

@@ -4,14 +4,8 @@ use capsid_egress::{
 };
 use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
-use capsid_store::{
-    Authority, NewInstance,
-    testing::{
-        Result,
-        egress::{Fixture, fixture},
-        spec,
-    },
-};
+use capsid_authority::Authority;
+use capsid_store::{NewInstance, testing::{Result, egress::{Fixture, fixture}, spec}};
 
 use super::*;
 

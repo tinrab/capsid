@@ -47,7 +47,7 @@ use axum::{
 use capsid_client::Stream;
 use capsid_host::net;
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
-use capsid_store::Commits;
+use capsid_authority::commits::Commits;
 use serde::{Deserialize, Serialize};
 pub use server::{Config, bind, serve};
 use tokio::sync::Semaphore;

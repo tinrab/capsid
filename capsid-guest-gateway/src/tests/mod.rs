@@ -11,7 +11,7 @@ use std::{
 };
 
 use capsid_model::ledger::{Page, Query};
-use capsid_store::Commits;
+use capsid_authority::commits::Commits;
 
 use super::*;
 
