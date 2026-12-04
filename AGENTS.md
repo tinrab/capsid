@@ -226,7 +226,7 @@ Keep these out of commits:
 
 ## Constraints
 
-- **Style guide:** [docs/RUST_STYLE_GUIDE.md](docs/RUST_STYLE_GUIDE.md) is the source of truth for Rust engineering and style; read the relevant section before changing a crate.
+- **Style guide:** [assets/RUST_STYLE_GUIDE.md](assets/RUST_STYLE_GUIDE.md) is the source of truth for Rust engineering and style; read the relevant section before changing a crate.
 - **No documentation comments:** don't write `///` or `//!` comments.
   The code changes too often for written API documentation to stay true, and names and types carry the contract.
   When you change an item that has a documentation comment, delete the comment instead of updating it.
