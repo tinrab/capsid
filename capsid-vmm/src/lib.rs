@@ -4,8 +4,8 @@ pub mod docker;
 mod drivers;
 mod error;
 pub mod firecracker;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::{
     fmt,

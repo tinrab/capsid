@@ -10,7 +10,8 @@ use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 use capsid_artifact::{ObjectSpec, WriterKind};
-use crate::testing::Result;
+
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
@@ -49,7 +50,7 @@ fn catalog(root: &Path) -> Result<preparation::Controller> {
     Ok(preparation::Controller::open(
         root,
         RuntimeMode::DiagnosticUnjailed,
-        crate::testing::drivers(),
+        capsid_vmm::testing::drivers(),
         None,
         preparation::BuilderConcurrency::default(),
     )?)

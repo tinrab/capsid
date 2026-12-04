@@ -185,7 +185,7 @@ pub(crate) fn install_prepared(
 }
 
 fn require_memory(memory: capsid_p2p::MemoryReservation) -> Result<()> {
-    let available = admission::host_memory()?.available_mib;
+    let available = capsid_host::host_memory()?.available_mib;
     if !Reservations::default().fits_memory(available, memory.memory_mib) {
         return Err(Error::busy("insufficient host memory for peer networking"));
     }
@@ -410,7 +410,7 @@ impl Network {
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams = resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
         let memory = config.memory_reservation()?;
-        let available = admission::host_memory()?.available_mib;
+        let available = capsid_host::host_memory()?.available_mib;
         if !Reservations::default().fits_memory(available, memory.memory_mib) {
             return Err(Error::busy("insufficient host memory for peer networking"));
         }

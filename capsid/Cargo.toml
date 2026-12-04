@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-preparation.workspace = true
 capsid-supervisor.workspace = true
 capsid-template.workspace = true
 capsid-volume.workspace = true
@@ -82,6 +83,7 @@ rustls-native-certs.workspace = true
 [dev-dependencies]
 capsid-relay.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
+capsid-vmm = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

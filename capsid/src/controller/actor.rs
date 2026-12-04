@@ -9,7 +9,8 @@ use capsid_protocol::ErrorReport;
 use capsid_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
-use crate::{checkpoint, guest::children, job, management, pool, pruning, pull, relocation, restart, runs, workload, workspace};
+use crate::{checkpoint, guest::children, job, management, pool, relocation, restart, runs, workload, workspace};
+use capsid_preparation::{pruning, pull};
 use capsid_template as template;
 use capsid_volume as volume;
 use capsid_error::{Error, Result};
@@ -122,9 +123,12 @@ impl Actor {
         };
         report("service publications", publishers.poll(&mut context));
         report("guest children", children::reap(context.store));
-        report("cache pruning", pruning::poll(&mut context));
+        report(
+            "cache pruning",
+            pruning::poll(context.pruner, context.images, context.root, context.store),
+        );
         let helpers = context.refresh_admission();
-        report("registry acquisition", pull::poll(&mut context));
+        report("registry acquisition", poll_pulls(&mut context));
         context.worker.admission_mut().acquisitions = context.pulls.reservations();
         if let Err(error) = &helpers {
             diagnostic::error!("shared resource reservations: {}", error.report());
@@ -205,4 +209,19 @@ fn reconcile_pools(context: &mut Context<'_>) {
             );
         }
     }
+}
+
+fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
+    let instances = context.store.list_instances();
+    if let Err(error) = &instances {
+        diagnostic::error!("registry admission: {}", error.report());
+    }
+
+    let launch = pull::Launch {
+        store: context.store,
+        worker: context.worker,
+        instances: instances.as_deref().ok(),
+        key: context.secret_key,
+    };
+    context.pulls.poll(context.images, launch)
 }

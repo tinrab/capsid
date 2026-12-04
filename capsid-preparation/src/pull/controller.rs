@@ -18,40 +18,28 @@ use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
     PullRequest, Selection, State, acquire::acquire, get, registry_login,
 };
-use crate::{controller::Context, preparation::{self, Availability, ImportRequest}, worker::Worker};
+use crate::{Availability, ImportRequest};
 use capsid_artifact::{ArtifactCache, CacheLock, ObjectSpec, Writer};
 use capsid_fault as fault;
 use capsid_error::{self as error, Error, Result};
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    let instances = context.store.list_instances();
-    if let Err(error) = &instances {
-        diagnostic::error!("registry admission: {}", error.report());
-    }
+// The worker's admission as an acquisition sees it: it records what running
+// acquisitions reserve and decides whether another may start.
+pub trait AcquisitionAdmission {
+    fn reserve_acquisitions(&mut self, reservations: Reservations);
 
-    let Context {
-        store,
-        worker,
-        images,
-        pulls,
-        secret_key,
-        ..
-    } = context;
-    let launch = Launch {
-        store,
-        worker,
-        instances: instances.as_deref().ok(),
-        key: *secret_key,
-    };
-    pulls.poll(images, launch)
+    fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>>;
 }
 
 // What launching an acquisition needs from the controller context besides the image catalog.
-struct Launch<'a> {
-    store: &'a mut ControllerStore,
-    worker: &'a mut Worker,
-    instances: Option<&'a [Instance]>,
-    key: Option<&'a HostKey>,
+pub struct Launch<'a> {
+    pub store: &'a mut ControllerStore,
+
+    pub worker: &'a mut dyn AcquisitionAdmission,
+
+    pub instances: Option<&'a [Instance]>,
+
+    pub key: Option<&'a HostKey>,
 }
 
 impl Launch<'_> {
@@ -65,7 +53,7 @@ impl Launch<'_> {
     }
 }
 
-pub(crate) enum Event {
+pub enum Event {
     Resolved(Selection, SyncSender<()>),
     Acquired(ObjectSpec, Vec<Writer>),
     Failed(ImageFailure),
@@ -78,7 +66,7 @@ struct Work {
     pending: Option<Event>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     root: PathBuf,
     journal: PullJournal,
     client: RegistryClient,
@@ -86,7 +74,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
+    pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PullJournal::open(root)?,
@@ -95,7 +83,7 @@ impl Controller {
         })
     }
 
-    pub(crate) fn reservations(&self) -> Reservations {
+    pub fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,
             disk_bytes: ACQUISITION_RESERVATION.disk_bytes * self.work.len() as u64,
@@ -120,7 +108,7 @@ impl Controller {
             .map_err(|error| acquisition_failure(&error))
     }
 
-    pub(crate) fn get(&self, id: RequestId) -> Result<PullOperation> {
+    pub fn get(&self, id: RequestId) -> Result<PullOperation> {
         get(&self.journal, id)
     }
 
@@ -128,10 +116,10 @@ impl Controller {
         Ok(self.journal.put(operation.request.request_id, operation)?)
     }
 
-    pub(crate) fn start(
+    pub fn start(
         &mut self,
         request: PullRequest,
-        images: &preparation::Controller,
+        images: &crate::Controller,
     ) -> Result<PullOperation> {
         match self.get(request.request_id) {
             Ok(old) if old.request == request => return Ok(old),
@@ -173,7 +161,7 @@ impl Controller {
         Ok(operation)
     }
 
-    fn poll(&mut self, images: &mut preparation::Controller, mut launch: Launch<'_>) -> Result<()> {
+    pub fn poll(&mut self, images: &mut crate::Controller, mut launch: Launch<'_>) -> Result<()> {
         for job in self.journal.pending::<PullOperation>()? {
             if !job.pending() {
                 continue;
@@ -211,13 +199,13 @@ impl Controller {
 
     fn observe_preparation(
         &self,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
         mut job: PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
         let prepared = images.get(preparation)?;
         match prepared.state {
-            preparation::State::Ready { image, .. } => {
+            crate::State::Ready { image, .. } => {
                 let Some(_guard) = self.try_lock_cache()? else {
                     return Ok(());
                 };
@@ -245,10 +233,10 @@ impl Controller {
                 job.state = State::Ready;
                 Ok(self.save(&job)?)
             }
-            preparation::State::Failed { reason, category } => {
+            crate::State::Failed { reason, category } => {
                 self.fail(job, ImageFailure { category, reason })
             }
-            preparation::State::Unknown { reason } => self.fail(
+            crate::State::Unknown { reason } => self.fail(
                 job,
                 ImageFailure {
                     category: FailureCategory::UnknownOutcome,
@@ -261,7 +249,7 @@ impl Controller {
 
     fn publish(
         &self,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
         job: &PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
@@ -314,7 +302,7 @@ impl Controller {
 
     fn receive(
         &mut self,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
         mut job: PullOperation,
     ) -> Result<()> {
         let id = job.request.request_id;
@@ -378,7 +366,7 @@ impl Controller {
     // A lost handoff retries the same immutable import request.
     fn import(
         &self,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
         mut job: PullOperation,
         archive: &ObjectSpec,
     ) -> Result<()> {
@@ -398,7 +386,7 @@ impl Controller {
             instances,
             key,
         } = launch;
-        worker.admission_mut().acquisitions = self.reservations();
+        worker.reserve_acquisitions(self.reservations());
         let waiting = match instances {
             Some(all) => worker.acquisition_wait(all)?,
             None => Some(PendingReason::ReservationsUnavailable),
@@ -532,7 +520,8 @@ mod tests {
     use capsid_protocol::ContentDigest;
 
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {

@@ -10,7 +10,8 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
-use crate::{acquisition::{self, Progress, Selection}, cluster, controller::Context, preparation::{self, PreparedRecord}, pull, worker::Worker};
+use capsid_preparation::{self as preparation, acquisition::{self, Progress, Selection}, PreparedRecord, pull};
+use crate::{cluster, controller::Context, worker::Worker};
 use capsid_template::files;
 use capsid_artifact::{image, ArtifactCache};
 use capsid_fault as fault;
@@ -305,7 +306,7 @@ mod tests {
             capsid_artifact::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
         )?;
         core.worker.admission_mut().auxiliary = Some(capsid_store::reservation::Reservations {
-            memory_mib: crate::worker::admission::host_memory()?.total_mib,
+            memory_mib: capsid_host::host_memory()?.total_mib,
             disk_bytes: 0,
         });
         let run_request = job.replicas.first().ok_or("missing replica")?.run_request;

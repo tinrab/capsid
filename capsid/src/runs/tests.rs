@@ -59,7 +59,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         rusqlite::params![capsid_model::ProjectId::DEFAULT, id.to_string()],
     )?;
     core.worker.admission_mut().auxiliary = Some(Reservations {
-        memory_mib: admission::host_memory()?.total_mib,
+        memory_mib: capsid_host::host_memory()?.total_mib,
         disk_bytes: 0,
     });
     let request = RequestId::new();
@@ -248,7 +248,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
     core.worker.admission_mut().auxiliary = Some(Reservations {
-        memory_mib: admission::host_memory()?.total_mib,
+        memory_mib: capsid_host::host_memory()?.total_mib,
         disk_bytes: 0,
     });
     poll(&mut core.context()?)?;

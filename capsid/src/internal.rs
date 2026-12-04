@@ -4,7 +4,8 @@ use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
 
 use capsid_disk as disk;
-use crate::{helper_process, preparation};
+use crate::helper_process;
+use capsid_preparation as preparation;
 use capsid_volume as volume;
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {

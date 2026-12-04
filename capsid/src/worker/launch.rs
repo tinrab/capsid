@@ -21,7 +21,6 @@ use capsid_vmm::{Channel, Purpose};
 
 use super::Worker;
 use capsid_bundle as bundle;
-use capsid_supervisor as supervisor;
 use crate::worker::IntentStore;
 use capsid_volume as volume;
 use capsid_network as netns;

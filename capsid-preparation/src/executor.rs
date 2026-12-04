@@ -54,7 +54,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum FormatterState {
+pub enum FormatterState {
     NotStarted,
 
     Starting,
@@ -65,13 +65,13 @@ pub(crate) enum FormatterState {
 }
 
 impl FormatterState {
-    pub(crate) fn termination_confirmed(&self) -> bool {
+    pub fn termination_confirmed(&self) -> bool {
         matches!(self, Self::NotStarted | Self::Exited { .. })
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Config {
+pub struct Config {
     pub id: PreparationId,
     pub attempt: AttemptId,
     pub request: ImportRequest,
@@ -84,7 +84,7 @@ pub(crate) struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub id: PreparationId,
     pub attempt: AttemptId,
     pub host_boot_id: BootId,
@@ -98,7 +98,7 @@ pub(crate) struct Snapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum ExecutionState {
+pub enum ExecutionState {
     Preparing {
         stage: String,
     },
@@ -128,7 +128,7 @@ struct Selection {
     cached: Option<PreparedRecord>,
 }
 
-pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
+pub fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root
@@ -138,7 +138,7 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
+pub fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
     let config: Config = capsid_host::read_json(&directory.config())?;

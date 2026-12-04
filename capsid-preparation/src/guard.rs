@@ -20,7 +20,6 @@ use super::{
 };
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
-use crate::recovery;
 use capsid_attempt::ProcessState;
 
 const PIPELINE_SECONDS: u64 = 300;
@@ -28,13 +27,13 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Outcome {
+pub enum Outcome {
     WorkerFinished { code: Option<i32> },
     Failed { failure: ImageFailure },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Record {
+pub struct Record {
     schema_version: u32,
     id: PreparationId,
     attempt: AttemptId,
@@ -45,7 +44,7 @@ pub(crate) struct Record {
     pub outcome: Option<Outcome>,
 }
 
-pub(crate) enum Observation {
+pub enum Observation {
     Active {
         snapshot: Option<Snapshot>,
     },
@@ -117,7 +116,7 @@ fn failure(category: FailureCategory, reason: &str) -> Outcome {
     }
 }
 
-pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
+pub fn run(root: &Path, id: PreparationId) -> Result<()> {
     let deadline_uptime_ms = uptime_ms()?
         .checked_add(PIPELINE_SECONDS * 1000)
         .ok_or_else(|| Error::internal("preparation deadline overflow"))?;
@@ -237,7 +236,7 @@ fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
     }
 }
 
-pub(crate) fn authorize_worker(
+pub fn authorize_worker(
     root: &Path,
     id: PreparationId,
     owner: &ProcessIdentity,
@@ -269,7 +268,7 @@ pub(crate) fn authorize_worker(
     Ok(record.attempt)
 }
 
-pub(crate) fn observe(
+pub fn observe(
     root: &Path,
     id: PreparationId,
     attempt: AttemptId,
@@ -403,7 +402,7 @@ impl Receipts {
     }
 }
 
-pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
+pub fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = capsid_host::boot_id()?;
     for directory in capsid_host::sorted_entries(&root.preparations())? {

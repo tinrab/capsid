@@ -2,7 +2,6 @@
 compile_error!("Capsid builds for Linux only");
 
 mod access;
-mod acquisition;
 pub mod api;
 mod attachment;
 pub mod checkpoint;
@@ -17,9 +16,6 @@ pub mod job;
 pub mod logs;
 pub(crate) mod management;
 pub mod pool;
-pub mod preparation;
-pub mod pruning;
-pub mod pull;
 pub mod recovery;
 mod relocation;
 mod restart;

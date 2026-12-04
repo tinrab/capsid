@@ -15,12 +15,12 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use capsid_registry::{Credentials, RegistryOptions};
 use capsid_store::{ControllerStore, PullJournal, reservation::Reservations};
-pub(crate) use controller::{Controller, poll};
+pub use controller::{AcquisitionAdmission, Controller, Launch};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use capsid_error::{Error, Result};
-use crate::preparation;
+
 use capsid_artifact::{ObjectSpec, Roots};
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
@@ -31,7 +31,7 @@ const MAX_PENDING_EVENTS: usize = 2;
 const MAX_ROOT_CERTIFICATES: usize = 16;
 const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * 1024;
 
-pub(crate) const ACQUISITION_RESERVATION: Reservations = Reservations {
+pub const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
     disk_bytes: 4 * SOURCE_LIMIT,
 };
@@ -93,7 +93,7 @@ pub fn registry_options(
     })
 }
 
-pub(crate) fn registry_login(
+pub fn registry_login(
     store: &ControllerStore,
     key: Option<&HostKey>,
     project: ProjectId,
@@ -137,20 +137,20 @@ pub struct PullOperation {
 }
 
 impl PullOperation {
-    pub(crate) fn pending(&self) -> bool {
+    pub fn pending(&self) -> bool {
         !matches!(self.state, State::Ready | State::Failed { .. })
     }
 }
 
-pub(crate) fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
+pub fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
     journal
         .get(id)?
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
-pub(crate) fn cache_roots(
+pub fn cache_roots(
     root: &Path,
-    images: &preparation::Controller,
+    images: &crate::Controller,
     roots: &mut Roots,
 ) -> Result<()> {
     let Some(journal) = PullJournal::open_existing(root)? else {
@@ -172,7 +172,7 @@ pub(crate) fn cache_roots(
             roots.objects.insert(archive.digest);
         }
         if let Some(preparation) = job.preparation
-            && let preparation::State::Ready { image, .. } = images.get(preparation)?.state
+            && let crate::State::Ready { image, .. } = images.get(preparation)?.state
         {
             roots.images.insert(image.id);
         }

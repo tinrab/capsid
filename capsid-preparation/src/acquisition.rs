@@ -10,17 +10,17 @@ use capsid_protocol::image::FailureCategory;
 use capsid_store::{ControllerStore, PullJournal};
 
 use capsid_error::{Error, Result};
-use crate::{preparation::{self, Availability, Preparation, PreparedRecord}, pull::{self, PullOperation, PullRequest}};
+use crate::{Availability, Preparation, PreparedRecord, pull::{self, PullOperation, PullRequest}};
 use capsid_artifact::Roots;
 
 // Where a run or a workload revision stands in getting its prepared image.
-pub(crate) enum Progress<T> {
+pub enum Progress<T> {
     Ready(T),
 
     Waiting(RunStage),
 }
 
-pub(crate) enum Selection {
+pub enum Selection {
     Ready {
         preparation: PreparationId,
         image: Box<PreparedRecord>,
@@ -31,8 +31,8 @@ pub(crate) enum Selection {
 
 // Picks where a named image comes from: the local cache, a running
 // preparation, or a registry pull under `pull_request`.
-pub(crate) fn select(
-    images: &preparation::Controller,
+pub fn select(
+    images: &crate::Controller,
     project: ProjectId,
     image: &str,
     runtime: Runtime,
@@ -64,8 +64,8 @@ pub(crate) fn select(
 }
 
 // Returns the preparation a source resolves to, starting its pull if needed.
-pub(crate) fn preparation(
-    images: &preparation::Controller,
+pub fn preparation(
+    images: &crate::Controller,
     pulls: &mut pull::Controller,
     project: ProjectId,
     source: &RunSource,
@@ -111,23 +111,23 @@ fn pulled(pull: &PullOperation) -> Result<Progress<PreparationId>> {
 }
 
 // Returns the prepared image once its preparation is ready and still cached.
-pub(crate) fn prepared(preparation: Preparation) -> Result<Progress<Box<PreparedRecord>>> {
+pub fn prepared(preparation: Preparation) -> Result<Progress<Box<PreparedRecord>>> {
     match preparation.state {
-        preparation::State::Ready { image, .. }
+        crate::State::Ready { image, .. }
             if preparation.availability == Availability::Available =>
         {
             Ok(Progress::Ready(image))
         }
-        preparation::State::Queued | preparation::State::Preparing { .. } => {
+        crate::State::Queued | crate::State::Preparing { .. } => {
             Ok(Progress::Waiting(RunStage::Preparing))
         }
-        preparation::State::Failed { reason, category } => {
+        crate::State::Failed { reason, category } => {
             Err(failed(category, "image preparation", &reason))
         }
-        preparation::State::Unknown { reason } => Err(Error::internal(format!(
+        crate::State::Unknown { reason } => Err(Error::internal(format!(
             "image preparation is unavailable: {reason}"
         ))),
-        preparation::State::Ready { .. } => Err(Error::conflict(
+        crate::State::Ready { .. } => Err(Error::conflict(
             "image preparation was evicted from the cache; use a fresh pull or import request",
         )),
     }
@@ -142,10 +142,10 @@ fn failed(category: FailureCategory, stage: &str, reason: &str) -> Error {
 
 // Keeps the preparations and images that pending runs and acquiring workload
 // revisions wait for out of pruning.
-pub(crate) fn cache_roots(
+pub fn cache_roots(
     root: &Path,
     store: &ControllerStore,
-    images: &preparation::Controller,
+    images: &crate::Controller,
     roots: &mut Roots,
 ) -> Result<()> {
     let journal = PullJournal::open_existing(root)?;
@@ -163,7 +163,7 @@ pub(crate) fn cache_roots(
 
 fn protect(
     journal: Option<&PullJournal>,
-    images: &preparation::Controller,
+    images: &crate::Controller,
     source: &RunSource,
     roots: &mut Roots,
 ) -> Result<()> {
@@ -183,7 +183,7 @@ fn protect(
     if let Some(id) = preparation {
         let prepared = images.get(id)?;
         roots.preparations.push((prepared.id, prepared.attempt));
-        if let preparation::State::Ready { image, .. } = prepared.state {
+        if let crate::State::Ready { image, .. } = prepared.state {
             roots.images.insert(image.id);
         }
     }

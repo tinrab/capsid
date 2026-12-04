@@ -9,10 +9,21 @@ use capsid_model::{
 use capsid_store::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use rustix::fs::MetadataExt;
 
-use crate::{cluster, pull::ACQUISITION_RESERVATION, worker::{self, Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}}};
+use crate::{cluster, worker::{self, Worker, admission::{self, Admission, UploadAllocation, reserved_memory_mib}}};
+use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
 use capsid_network::protection;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
+
+impl AcquisitionAdmission for Worker {
+    fn reserve_acquisitions(&mut self, reservations: Reservations) {
+        self.admission.acquisitions = reservations;
+    }
+
+    fn acquisition_wait(&self, instances: &[Instance]) -> Result<Option<PendingReason>> {
+        Worker::acquisition_wait(self, instances)
+    }
+}
 
 impl Worker {
     pub(crate) fn admission_mut(&mut self) -> &mut Admission {
@@ -43,10 +54,10 @@ impl Worker {
         reservation: Option<capsid_p2p::MemoryReservation>,
     ) -> Result<()> {
         if let Some(reservation) = reservation {
-            let admission::HostMemory {
+            let capsid_host::HostMemory {
                 total_mib: total,
                 available_mib: available,
-            } = admission::host_memory()?;
+            } = capsid_host::host_memory()?;
             if !reservation.fits(total) {
                 return Err(Error::invalid("invalid peer networking memory reservation"));
             }
@@ -103,10 +114,10 @@ impl Worker {
                 disk_bytes: 0,
             };
         let needed = ACQUISITION_RESERVATION;
-        let admission::HostMemory {
+        let capsid_host::HostMemory {
             total_mib: total,
             available_mib: available,
-        } = admission::host_memory()?;
+        } = capsid_host::host_memory()?;
         let disk = rustix::fs::statvfs(&self.root)?;
         Ok(
             if !shared.fits_memory(total, needed.memory_mib)
@@ -452,10 +463,10 @@ impl Worker {
         let auxiliary = self
             .auxiliary()
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
-        let admission::HostMemory {
+        let capsid_host::HostMemory {
             total_mib: total_memory,
             available_mib: available_memory,
-        } = admission::host_memory()?;
+        } = capsid_host::host_memory()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
             memory_mib: self.admission.publication_memory_mib,

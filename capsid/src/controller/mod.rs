@@ -19,7 +19,8 @@ pub(crate) use request::execute;
 pub(crate) use request::{InstanceUse, Job, Reply, Request};
 
 use capsid_error::Result;
-use crate::{management, pool, preparation, pruning, pull, worker::Worker};
+use crate::{management, pool, worker::Worker};
+use capsid_preparation::{self as preparation, pruning, pull};
 use capsid_template::files;
 use capsid_volume as volume;
 

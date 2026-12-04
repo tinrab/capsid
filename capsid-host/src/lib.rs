@@ -3,6 +3,7 @@ pub mod diagnostic;
 mod error;
 mod files;
 mod layout;
+mod memory;
 pub mod net;
 pub mod output;
 mod process;
@@ -21,6 +22,7 @@ pub use files::{
     rename_durable, require_regular_file, sorted_entries, sync_directory, sync_parent,
     try_lock_file,
 };
+pub use memory::{HostMemory, host_memory};
 pub use layout::{AttemptDir, IMAGE_MANIFEST, ImageDir, PreparationDir, PublisherDir, StateLayout};
 pub use process::{
     boot_id, boot_time, detach_supervisor_session, inspect_process, process_identity,

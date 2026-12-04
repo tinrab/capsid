@@ -15,7 +15,7 @@ use capsid_store::{ControllerStore, PruneJournal};
 use capsid_vmm::docker;
 use serde::{Deserialize, Serialize};
 
-use crate::{acquisition, controller::Context, preparation::{self, PreparedRecord}};
+use crate::{acquisition, PreparedRecord};
 use capsid_supervisor::snapshot;
 use capsid_bundle as bundle;
 use capsid_artifact::{image, ArtifactCache, CacheLock, Roots};
@@ -23,16 +23,22 @@ use capsid_attempt::SupervisorConfig;
 use capsid_fault as fault;
 use capsid_error::{Error, Result};
 
-pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    context.pruner.poll(context.images)?;
-    if context
-        .pruner
+// Runs pending prunes and, at most every SWEEP_INTERVAL, sweeps unused bundles
+// and boot snapshots.
+pub fn poll(
+    pruner: &mut Controller,
+    images: &mut crate::Controller,
+    root: &Path,
+    store: &ControllerStore,
+) -> Result<()> {
+    pruner.poll(images)?;
+    if pruner
         .bundles_swept
         .is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL)
     {
-        context.pruner.bundles_swept = Some(Instant::now());
-        bundle::sweep(context.root, &bundle::controller_references(context.store)?)?;
-        snapshot::sweep(context.root)?;
+        pruner.bundles_swept = Some(Instant::now());
+        bundle::sweep(root, &bundle::controller_references(store)?)?;
+        snapshot::sweep(root)?;
     }
     Ok(())
 }
@@ -103,7 +109,7 @@ struct Work {
     receiver: Receiver<Result<Outcome>>,
 }
 
-pub(crate) struct Controller {
+pub struct Controller {
     root: PathBuf,
     journal: PruneJournal,
     work: Option<Work>,
@@ -111,7 +117,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PruneJournal::open(root)?,
@@ -120,7 +126,7 @@ impl Controller {
         })
     }
 
-    pub(crate) fn get(&self, id: RequestId) -> Result<PruneOperation> {
+    pub fn get(&self, id: RequestId) -> Result<PruneOperation> {
         self.journal
             .get(id)?
             .ok_or_else(|| Error::not_found("cache prune operation not found"))
@@ -132,11 +138,11 @@ impl Controller {
             .put(operation.request.request_id, operation, plan)?)
     }
 
-    pub(crate) fn start(
+    pub fn start(
         &mut self,
         request: PruneRequest,
         store: &ControllerStore,
-        images: &preparation::Controller,
+        images: &crate::Controller,
     ) -> Result<PruneOperation> {
         match self.get(request.request_id) {
             Ok(operation) if operation.request == request => return Ok(operation),
@@ -172,7 +178,7 @@ impl Controller {
         Ok(operation)
     }
 
-    pub(crate) fn poll(&mut self, images: &mut preparation::Controller) -> Result<()> {
+    pub fn poll(&mut self, images: &mut crate::Controller) -> Result<()> {
         let Some(work) = self.work.take() else {
             return Ok(());
         };
@@ -202,7 +208,7 @@ impl Controller {
 
     fn advance(
         &mut self,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
         request: &PruneRequest,
         outcome: Outcome,
     ) -> Result<()> {
@@ -242,10 +248,10 @@ impl Controller {
         Ok(())
     }
 
-    pub(crate) fn recover(
+    pub fn recover(
         &mut self,
         store: &ControllerStore,
-        images: &mut preparation::Controller,
+        images: &mut crate::Controller,
     ) -> Result<()> {
         let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.running()?;
         for (operation, previous) in pending {
@@ -305,7 +311,7 @@ impl Controller {
 fn roots(
     root: &Path,
     store: &ControllerStore,
-    images: &preparation::Controller,
+    images: &crate::Controller,
     all: bool,
 ) -> Result<Roots> {
     let mut roots = images.cache_roots(all)?;
@@ -356,7 +362,7 @@ fn prepare(
     // after claiming those locks, so that handoff cannot lose the last reference.
     roots
         .images
-        .extend(preparation::snapshot_images(root, &roots.preparations)?);
+        .extend(crate::snapshot_images(root, &roots.preparations)?);
     let required = roots.images.clone();
     guard.protect(&mut roots)?;
     protect_manifest_objects(root, &mut roots, &required)?;

@@ -17,12 +17,9 @@ use capsid_model::{
 };
 use capsid_store::{NewInstance, reservation::Reservations, testing::valid_name};
 
-use super::{
-    admission::{host_memory, reserved_memory_mib},
-    *,
-};
+use capsid_host::host_memory;
+use super::{admission::reserved_memory_mib, *};
 use crate::{cluster, recovery, testing::Result};
-use capsid_supervisor as supervisor;
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 

@@ -7,6 +7,9 @@ description = "Instance runtimes for Capsid: Firecracker command building and sn
 repository.workspace = true
 license-file.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 bollard.workspace = true
 capsid-host.workspace = true

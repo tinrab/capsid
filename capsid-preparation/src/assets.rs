@@ -10,7 +10,7 @@ use capsid_artifact::image;
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Assets {
+pub struct Assets {
     pub kernel: Artifact,
     pub builder: Artifact,
     pub runtime: Artifact,
@@ -31,7 +31,7 @@ struct Manifest {
 }
 
 impl Assets {
-    pub(crate) fn load(path: &Path) -> Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
         let root = path
             .parent()
@@ -72,7 +72,7 @@ impl Assets {
         })
     }
 
-    pub(crate) fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
                 "{}:{}:{}:builder-v1:guest-v{}",

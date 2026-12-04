@@ -15,6 +15,7 @@ name = "capsid"
 path = "src/main.rs"
 
 [dependencies]
+capsid-preparation.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-task.workspace = true

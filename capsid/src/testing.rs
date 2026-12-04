@@ -3,24 +3,13 @@ use std::{mem, path::Path};
 use capsid_host::StateLayout;
 use capsid_model::RuntimeMode;
 use capsid_store::{Authority, ControllerStore};
-use capsid_vmm::{Drivers, Firecracker};
+use capsid_vmm::testing::drivers;
 
-use crate::{controller::Core, management::{self, Disposal}, preparation::{self, BuilderConcurrency}, pruning, pull, worker::{Worker, WorkerConfig}};
+use crate::{controller::Core, management::{self, Disposal}, worker::{Worker, WorkerConfig}};
+use capsid_preparation::{self as preparation, BuilderConcurrency, pruning, pull};
 use capsid_artifact::ArtifactCache;
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-// Drivers that are never executed.
-pub(crate) fn drivers() -> Drivers {
-    Drivers {
-        executable: "/unused/capsid".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    }
-}
 
 pub(crate) fn worker(state: &Path) -> capsid_error::Result<Worker> {
     Worker::open(WorkerConfig::new(

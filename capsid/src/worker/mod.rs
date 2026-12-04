@@ -190,7 +190,7 @@ impl Worker {
     }
 
     pub(crate) fn inspect_node(&self) -> Result<Report> {
-        let memory = admission::host_memory()?;
+        let memory = capsid_host::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Report {
             restore: self.restore_compatibility(),

@@ -19,7 +19,7 @@ use capsid_artifact::image::{self, PreparedImage};
 pub struct ConversionKey(ContentDigest);
 
 impl ConversionKey {
-    pub(crate) fn create(manifest: &ContentDigest, assets: &str) -> Result<Self> {
+    pub fn create(manifest: &ContentDigest, assets: &str) -> Result<Self> {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
@@ -36,13 +36,13 @@ impl ConversionKey {
     }
 }
 
-pub(crate) struct Conversion {
+pub struct Conversion {
     directory: PathBuf,
     _lock: File,
 }
 
 impl Conversion {
-    pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
+    pub fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key.hex());
         capsid_host::private_directory(&directory)?;
         let lock = capsid_host::try_lock_file(&directory.join("owner.lock"))?
@@ -53,7 +53,7 @@ impl Conversion {
         })
     }
 
-    pub(crate) fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
+    pub fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
             capsid_host::read_json_optional(&self.directory.join("ready.json"))?
         else {
@@ -76,7 +76,7 @@ impl Conversion {
         Ok(Some(record))
     }
 
-    pub(crate) fn publish(&self, record: &PreparedRecord) -> Result<()> {
+    pub fn publish(&self, record: &PreparedRecord) -> Result<()> {
         Ok(capsid_host::atomic_json(
             &self.directory.join("ready.json"),
             record,
@@ -87,7 +87,8 @@ impl Conversion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result {

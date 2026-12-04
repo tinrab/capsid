@@ -24,6 +24,7 @@ members = [
     "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
+    "capsid-preparation",
     "capsid-protocol",
     "capsid-publication",
     "capsid-raft",
@@ -63,6 +64,7 @@ default-members = [
     "capsid-network",
     "capsid-oci-spec",
     "capsid-p2p",
+    "capsid-preparation",
     "capsid-protocol",
     "capsid-publication",
     "capsid-raft",
@@ -86,6 +88,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-preparation = { path = "capsid-preparation" }
 capsid-supervisor = { path = "capsid-supervisor" }
 capsid-template = { path = "capsid-template" }
 capsid-volume = { path = "capsid-volume" }

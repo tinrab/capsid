@@ -19,7 +19,7 @@ use crate::{
 };
 
 fn drivers() -> Drivers {
-    testing::drivers()
+    capsid_vmm::testing::drivers()
 }
 
 fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {

@@ -1,4 +1,8 @@
-pub(crate) mod assets;
+pub mod acquisition;
+pub mod pruning;
+pub mod pull;
+
+pub mod assets;
 mod cache;
 mod executor;
 mod guard;
@@ -28,9 +32,9 @@ use capsid_protocol::{
 };
 use capsid_store::{ImageCatalog, ImageTransaction, reservation::Reservations};
 use capsid_vmm::{Drivers, ManagementRuntime};
-pub(crate) use executor::run as run_executor;
+pub use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
-pub(crate) use guard::{recovery_blockers, run as run_guard};
+pub use guard::{recovery_blockers, run as run_guard};
 pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
 };
@@ -38,8 +42,8 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
-use crate::{pull, worker::admission::{self, HostMemory}};
-use capsid_supervisor as supervisor;
+use crate::pull;
+use capsid_host::HostMemory;
 use capsid_artifact::Roots;
 use capsid_attempt::ProcessState;
 
@@ -197,7 +201,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn management_runtime(&self) -> Option<ManagementRuntime> {
+    pub fn management_runtime(&self) -> Option<ManagementRuntime> {
         self.assets.as_ref().map(|assets| ManagementRuntime {
             kernel: assets.kernel.clone(),
             runtime: assets.runtime.clone(),
@@ -227,7 +231,7 @@ impl Controller {
         })
     }
 
-    pub(crate) fn require_assets(&self) -> Result<()> {
+    pub fn require_assets(&self) -> Result<()> {
         if self.assets.is_none() {
             return Err(Error::internal(
                 "image acquisition needs a guest asset bundle; configure the daemon with --guest-assets",
@@ -240,7 +244,7 @@ impl Controller {
         self.import_inner(request, Some(project))
     }
 
-    pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
+    pub fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
         let reference = request.name.parse::<capsid_model::RegistryReference>()?;
         if reference.to_string() != request.name {
             return Err(Error::internal(
@@ -344,7 +348,7 @@ impl Controller {
         Ok(self.catalog.reusable(cache_key)?)
     }
 
-    pub(crate) fn publish_registry_name(
+    pub fn publish_registry_name(
         &self,
         project: ProjectId,
         name: &str,
@@ -355,7 +359,7 @@ impl Controller {
     }
 
     // Shares a name of `default` with every project, or stops sharing it.
-    pub(crate) fn share(&self, name: &str, shared: bool) -> Result<()> {
+    pub fn share(&self, name: &str, shared: bool) -> Result<()> {
         if self.catalog.share(name, shared)? {
             Ok(())
         } else {
@@ -365,12 +369,12 @@ impl Controller {
         }
     }
 
-    pub(crate) fn holds(&self, project: ProjectId, id: PreparationId) -> Result<bool> {
+    pub fn holds(&self, project: ProjectId, id: PreparationId) -> Result<bool> {
         Ok(self.catalog.holds(project, id)?)
     }
 
     // Whether a name the project sees resolves to this prepared image.
-    pub(crate) fn names_image(&self, project: ProjectId, image: &ContentDigest) -> Result<bool> {
+    pub fn names_image(&self, project: ProjectId, image: &ContentDigest) -> Result<bool> {
         Ok(self.list(Some(project))?.into_iter().any(|entry| {
             matches!(entry.preparation.state, State::Ready { image: ref ready, .. } if ready.id == *image)
         }))
@@ -413,7 +417,7 @@ impl Controller {
         })
     }
 
-    pub(crate) fn lookup(
+    pub fn lookup(
         &self,
         project: ProjectId,
         name: &str,
@@ -429,7 +433,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn inspection(&self, project: ProjectId, name: &str) -> Result<ImageInspection> {
+    pub fn inspection(&self, project: ProjectId, name: &str) -> Result<ImageInspection> {
         let entry = match self.lookup(project, name, None) {
             Ok(entry) => entry,
             Err(error) if error.is_not_found() => {
@@ -451,7 +455,7 @@ impl Controller {
         Ok(inspection::inspect(&self.root, entry))
     }
 
-    pub(crate) fn reservations(&self) -> Result<Reservations> {
+    pub fn reservations(&self) -> Result<Reservations> {
         self.jobs()?
             .iter()
             .filter(|job| matches!(job.state, State::Preparing { .. } | State::Unknown { .. }))
@@ -466,7 +470,7 @@ impl Controller {
             })
     }
 
-    pub(crate) fn cache_roots(&self, all: bool) -> Result<Roots> {
+    pub fn cache_roots(&self, all: bool) -> Result<Roots> {
         let mut roots = Roots::default();
         if !all {
             for entry in self.list(None)? {
@@ -493,7 +497,7 @@ impl Controller {
         Ok(roots)
     }
 
-    pub(crate) fn eviction_candidates(
+    pub fn eviction_candidates(
         &self,
         images: &[ContentDigest],
     ) -> Result<Vec<PreparationId>> {
@@ -507,7 +511,7 @@ impl Controller {
             .collect())
     }
 
-    pub(crate) fn newer_cache_roots(
+    pub fn newer_cache_roots(
         &self,
         evicted: &[PreparationId],
     ) -> Result<Vec<ContentDigest>> {
@@ -526,7 +530,7 @@ impl Controller {
             .collect())
     }
 
-    pub(crate) fn evict(&mut self, ids: &[PreparationId]) -> Result<()> {
+    pub fn evict(&mut self, ids: &[PreparationId]) -> Result<()> {
         let mut jobs = self.jobs()?;
         let transaction = self.catalog.transaction()?;
         for job in &mut jobs {
@@ -539,7 +543,7 @@ impl Controller {
         Ok(transaction.commit()?)
     }
 
-    pub(crate) fn reconcile(&mut self, shared: Reservations) -> Result<()> {
+    pub fn reconcile(&mut self, shared: Reservations) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let jobs = self.jobs()?;
@@ -795,7 +799,7 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> State {
     }
 }
 
-pub(crate) fn snapshot_images(
+pub fn snapshot_images(
     root: &Path,
     jobs: &[(PreparationId, AttemptId)],
 ) -> Result<Vec<ContentDigest>> {
@@ -824,7 +828,7 @@ fn admitted(
     let HostMemory {
         total_mib: total_memory,
         available_mib: available_memory,
-    } = admission::host_memory()?;
+    } = capsid_host::host_memory()?;
     let disk = rustix::fs::statvfs(root)?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)
@@ -957,7 +961,8 @@ fn check_name_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+
+    type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
     #[test]
     fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
@@ -982,7 +987,7 @@ mod tests {
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;
         fs::write(root.artifact(&archive), b"opaque archive")?;
-        let drivers = crate::testing::drivers;
+        let drivers = capsid_vmm::testing::drivers;
         let mut store = Controller::open(
             &root,
             RuntimeMode::DiagnosticUnjailed,
