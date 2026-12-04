@@ -8,7 +8,7 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, Resource, StoreError, records};
+use crate::controller::{ControllerStore, Resource, StoreError, records};
 use crate::{
     node::{Capability, Report},
     reservation::Reservations,

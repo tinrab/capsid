@@ -13,7 +13,7 @@ use capsid_model::{
     },
 };
 
-use super::*;
+use crate::controller::volumes::*;
 use crate::{
     Authority, WorkerJournal,
     testing::{Result, enrolled_journal, valid_name},

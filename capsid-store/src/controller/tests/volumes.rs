@@ -1,6 +1,6 @@
 use capsid_model::Valid;
 
-use super::*;
+use crate::controller::tests::*;
 
 #[test]
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result {

@@ -10,7 +10,7 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{
+use crate::controller::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, bundles, checkpoints, drain, egress, failure, find_creation, find_instance,
     find_intent, insert_instance, insert_operation, job_groups, ledgers, placement, pools,

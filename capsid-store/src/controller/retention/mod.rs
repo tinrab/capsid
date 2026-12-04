@@ -1,7 +1,7 @@
 use capsid_model::{Attempt, AttemptId, Instance, InstanceId, Operation};
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError, put_instance, records};
+use crate::controller::{ControllerStore, StoreError, put_instance, records};
 use crate::worker::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const REMOTE_CANDIDATES: &str = "

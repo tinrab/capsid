@@ -8,7 +8,7 @@ use capsid_model::{
     worker::WorkerRecord,
 };
 
-use super::*;
+use crate::controller::dispatch::*;
 use crate::{
     Authority, Database, NewInstance, schema,
     testing::{self, Result, small_spec, valid_name},

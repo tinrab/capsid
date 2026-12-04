@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{
+use crate::controller::{
     ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target,
     authority::Transaction,
     find_instance,

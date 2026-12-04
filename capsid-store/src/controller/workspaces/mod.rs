@@ -16,7 +16,7 @@ pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError, Target, find_instance, find_volume,
     receipts::{self, RequestKind},
     records::{self, Named},

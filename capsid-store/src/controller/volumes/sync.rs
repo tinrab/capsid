@@ -8,7 +8,7 @@ use capsid_model::{
     },
 };
 
-use super::{ControllerStore, StoreError, management_reservations, records, reservations};
+use crate::controller::volumes::{ControllerStore, StoreError, management_reservations, records, reservations};
 use crate::{
     node::Report,
     reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},

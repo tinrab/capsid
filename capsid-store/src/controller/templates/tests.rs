@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, Name, OperationKind, RunSpec, Valid};
 
-use super::*;
+use crate::controller::templates::*;
 use crate::{
     Authority, NewInstance,
     testing::{

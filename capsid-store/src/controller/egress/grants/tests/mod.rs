@@ -9,7 +9,7 @@ use capsid_egress::{
 use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
-use super::*;
+use crate::controller::egress::grants::*;
 use crate::{
     Authority, NewInstance,
     testing::{

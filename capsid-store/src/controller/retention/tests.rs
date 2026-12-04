@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
-use super::*;
+use crate::controller::retention::*;
 use crate::{
     Authority, NewInstance,
     controller::request_in_transaction,

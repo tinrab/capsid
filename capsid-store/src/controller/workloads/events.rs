@@ -5,7 +5,7 @@ use capsid_model::{
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use super::StoreError;
+use crate::controller::workloads::StoreError;
 use crate::{
     authority::Transaction,
     controller::ledgers::{events_name, record_event},

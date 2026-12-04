@@ -4,7 +4,7 @@ use capsid_model::{
     volume::{Export, Moving, Source, State, Volume, remote::CAPACITY},
 };
 
-use super::{
+use crate::controller::volumes::{
     ControllerStore, StoreError,
     backups::reassign_backups,
     catalog::{RETAINED_ON_WORKER, Receipt},

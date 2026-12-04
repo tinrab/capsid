@@ -8,7 +8,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError,
     receipts::{self, RequestKind},
     records,

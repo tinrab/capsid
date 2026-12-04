@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{
+use crate::controller::job_groups::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
     save, workloads,
 };

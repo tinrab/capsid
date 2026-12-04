@@ -8,7 +8,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use super::*;
+use crate::controller::remote_logs::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result, small_spec},

@@ -7,7 +7,7 @@ use capsid_model::workspace::{
     Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
 };
 
-use super::*;
+use crate::controller::workspaces::*;
 use crate::{
     Authority, NewInstance,
     testing::{Result, spec, valid_name, workspace::Fixture},

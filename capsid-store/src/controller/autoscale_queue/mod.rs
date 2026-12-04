@@ -10,7 +10,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::{
     ControllerStore, StoreError, autoscale, find_instance,
     receipts::{self, RequestKind},
     records, workloads,

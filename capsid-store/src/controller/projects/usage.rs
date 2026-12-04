@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{
+use crate::controller::projects::{
     ControllerStore,
     quota::{self, MIB},
 };

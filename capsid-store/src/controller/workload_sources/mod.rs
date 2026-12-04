@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, Resource, StoreError, records, workloads};
+use crate::controller::{ControllerStore, Resource, StoreError, records, workloads};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 

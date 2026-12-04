@@ -10,7 +10,7 @@ use capsid_model::{
     versions,
 };
 
-use super::*;
+use crate::controller::pools::*;
 use crate::{
     Authority, ControllerStore, NewInstance,
     testing::{Result, image_id},

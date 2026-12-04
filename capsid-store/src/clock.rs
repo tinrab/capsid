@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use capsid_model::time::{BootTime, UnixMillis};
 
-use super::StoreError;
+use crate::StoreError;
 
 #[derive(Default)]
 pub struct Clock {

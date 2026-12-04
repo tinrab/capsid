@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{
+use crate::controller::workspaces::{
     ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment, attachments,
     find, insert_attachment, insert_receipt, receipts, records, save_attachment,
 };

@@ -12,7 +12,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{StoreError, Transactions, WorkerJournal, agent, records};
+use crate::worker::{StoreError, Transactions, WorkerJournal, agent, records};
 use crate::worker::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const PROJECTION_TABLES: &str = "

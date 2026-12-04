@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use super::{
+use crate::controller::pools::{
     ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };

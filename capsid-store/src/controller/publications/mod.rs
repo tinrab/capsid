@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError, records};
+use crate::controller::{ControllerStore, StoreError, records};
 
 const PUT_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)

@@ -7,7 +7,7 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use super::*;
+use crate::controller::egress::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result},

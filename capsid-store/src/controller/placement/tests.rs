@@ -13,7 +13,7 @@ use capsid_model::{
     workload::Placement,
 };
 
-use super::*;
+use crate::controller::placement::*;
 use crate::{
     Authority, ControllerStore, NewInstance, Resource,
     node::{Capability, Capacity, Ingress, Report, Scheduling},

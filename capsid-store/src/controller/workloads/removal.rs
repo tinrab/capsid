@@ -3,7 +3,7 @@ use capsid_model::{
     workload::{Lifecycle, State, Workload},
 };
 
-use super::{
+use crate::controller::workloads::{
     ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id, receipts,
     save,
 };

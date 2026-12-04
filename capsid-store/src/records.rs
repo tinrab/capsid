@@ -4,7 +4,7 @@ use capsid_model::ProjectId;
 use rusqlite::{Connection, OptionalExtension, Params, ToSql, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{Resource, StoreError, Target};
+use crate::{Resource, StoreError, Target};
 
 pub(crate) trait Named: DeserializeOwned {
     type Id: FromStr + ToSql + Display;

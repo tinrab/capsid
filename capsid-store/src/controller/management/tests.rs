@@ -8,7 +8,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use super::*;
+use crate::controller::management::*;
 use crate::{
     Authority, WorkerJournal,
     controller::placement,

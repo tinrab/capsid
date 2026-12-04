@@ -50,7 +50,7 @@ pub use private_network::{Backend, Backends};
 pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
-use super::{
+use crate::{
     Authority, AuthorityEpoch, ControllerStatus, Resource, StoreError, Target, authority, receipts,
     records,
 };

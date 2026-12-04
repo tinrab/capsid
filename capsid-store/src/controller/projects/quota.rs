@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{find, usage::usage_except};
+use crate::controller::projects::{find, usage::usage_except};
 use crate::{StoreError, controller::ControllerStore, records};
 
 const CHILD: &str = "

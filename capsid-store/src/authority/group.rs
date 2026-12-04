@@ -17,7 +17,7 @@ use std::{
 use capsid_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, Transport};
 use tokio::sync::watch;
 
-use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
+use crate::authority::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
 // A loaded host, such as one booting several VMs, can delay a heartbeat by
 // hundreds of milliseconds; a shorter election timeout moves leadership

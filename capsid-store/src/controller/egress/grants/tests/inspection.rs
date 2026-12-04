@@ -5,7 +5,7 @@ use capsid_egress::{
 use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
 
-use super::{
+use crate::controller::egress::grants::tests::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };

@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{
+use crate::controller::workloads::{
     ControllerStore, StoreError, created,
     deploy::insert_revision,
     find_by_id, records, revision, save,

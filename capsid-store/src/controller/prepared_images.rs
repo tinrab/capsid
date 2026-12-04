@@ -2,7 +2,7 @@ use capsid_model::ProjectId;
 use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError};
+use crate::controller::{ControllerStore, StoreError};
 use crate::records;
 
 impl ControllerStore {

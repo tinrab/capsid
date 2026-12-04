@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError, records};
+use crate::controller::{ControllerStore, StoreError, records};
 
 const PUT_LOGS: &str = "
     INSERT INTO remote_attempt_logs (attempt, instance, application, serial)

@@ -6,7 +6,7 @@ use capsid_model::{
     versions,
 };
 
-use super::{Result, image_id, valid_name};
+use crate::testing::{Result, image_id, valid_name};
 use crate::{ControllerStore, NewInstance};
 
 pub fn stopped(store: &mut ControllerStore) -> Result<Instance> {

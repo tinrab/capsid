@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use capsid_model::{Resources, Valid, job::group::Spec, workload::State, workspace::CreateRequest};
 
-use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
+use crate::controller::workspaces::tests::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
 use crate::{NewInstance, testing::valid_name};
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {

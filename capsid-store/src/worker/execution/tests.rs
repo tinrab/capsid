@@ -5,7 +5,7 @@ use capsid_model::{
     execution::Command, versions, worker::WorkerRecord,
 };
 
-use super::*;
+use crate::worker::execution::*;
 use crate::{
     Authority, ControllerStore, NewInstance, check_controller_binding,
     testing::{Result, enrolled_journal, small_spec},

@@ -18,7 +18,7 @@ pub use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     authority::Transaction,
     receipts::{self, RequestKind},

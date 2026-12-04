@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use capsid_model::versions;
 use rusqlite::Connection;
 
-use super::{StoreError, Transactions};
+use crate::{StoreError, Transactions};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

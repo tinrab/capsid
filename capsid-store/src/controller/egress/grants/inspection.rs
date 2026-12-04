@@ -10,7 +10,7 @@ use capsid_egress::{
 use capsid_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, execution, load, operation, policy, records, resolve};
+use crate::controller::egress::grants::{ControllerStore, StoreError, execution, load, operation, policy, records, resolve};
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {

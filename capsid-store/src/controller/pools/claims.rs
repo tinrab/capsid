@@ -8,7 +8,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::pools::{
     ControllerStore, Receipt, RequestKind, Resource, StoreError, Target, budget, find_instance,
     find_pool,
     members::{member, members, save_member},

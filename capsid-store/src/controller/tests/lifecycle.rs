@@ -1,4 +1,4 @@
-use super::*;
+use crate::controller::tests::*;
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {

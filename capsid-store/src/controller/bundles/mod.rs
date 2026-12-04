@@ -5,7 +5,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError};
+use crate::controller::{ControllerStore, StoreError};
 use crate::{
     Resource,
     records::{self, encode, list},

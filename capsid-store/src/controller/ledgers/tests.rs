@@ -4,7 +4,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use super::*;
+use crate::controller::ledgers::*;
 use crate::{
     NewInstance, StoreError,
     testing::{self, Result, valid_name},

@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{
+use crate::controller::{
     ControllerStore, StoreError,
     receipts::{self, RequestKind},
     records,

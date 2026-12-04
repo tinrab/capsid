@@ -7,7 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
     workloads::{self, moves},
 };

@@ -18,7 +18,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::controller::{
     ControllerStore, StoreError, authority::Transaction, find_instance, put_instance, records,
 };
 use crate::worker::COLLECTION_BATCH;

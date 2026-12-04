@@ -3,7 +3,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{drain, failure, find_volume, job_groups, management_reservations, volumes, workloads};
+use crate::controller::{drain, failure, find_volume, job_groups, management_reservations, volumes, workloads};
 use crate::{
     StoreError,
     placement::{self, Candidate, Inputs, Node, Request, Resident},

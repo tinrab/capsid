@@ -5,7 +5,7 @@ use capsid_model::{
 };
 use serde_json::json;
 
-use super::{Result, image_id, valid_name};
+use crate::testing::{Result, image_id, valid_name};
 use crate::{ControllerStore, NewInstance, StoreError};
 
 pub fn parent(

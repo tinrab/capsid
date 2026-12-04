@@ -5,7 +5,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::workspaces::{
     ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, find_instance,
     records, save, save_attachment,
 };

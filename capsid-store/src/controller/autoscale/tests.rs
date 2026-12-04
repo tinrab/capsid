@@ -5,7 +5,7 @@ use capsid_model::{
     workload::{Spec, State},
 };
 
-use super::*;
+use crate::controller::autoscale::*;
 use crate::{
     Authority,
     testing::{self, Result},

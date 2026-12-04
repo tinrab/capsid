@@ -12,7 +12,7 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::controller::egress::{
     ControllerStore, StoreError,
     receipts::{self, RequestKind},
     records, resolve, validate_selection,

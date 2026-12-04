@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{StoreError, Transactions, WorkerJournal, agent, node};
+use crate::worker::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::records;
 
 const UPSERT_WORKER_VOLUME: &str = "

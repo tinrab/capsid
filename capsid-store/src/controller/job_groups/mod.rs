@@ -13,7 +13,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
     records::{self, Named},

@@ -11,7 +11,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::workloads::{
     ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision, save,
     scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
 };

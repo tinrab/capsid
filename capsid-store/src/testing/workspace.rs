@@ -7,7 +7,7 @@ use capsid_model::{
     },
 };
 
-use super::{Result, spec, valid_name};
+use crate::testing::{Result, spec, valid_name};
 use crate::{Authority, ControllerStore, GrantReport, NewInstance};
 
 pub struct Fixture {

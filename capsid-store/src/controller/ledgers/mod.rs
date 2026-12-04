@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{
+use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     authority::Transaction,
     find_instance,

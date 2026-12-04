@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{StoreError, Transactions, WorkerJournal, node};
+use crate::worker::{StoreError, Transactions, WorkerJournal, node};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AgentState {

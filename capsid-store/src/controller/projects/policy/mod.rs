@@ -4,7 +4,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::find;
+use crate::controller::projects::find;
 use crate::{
     StoreError,
     placement::{Candidate, labels_match},

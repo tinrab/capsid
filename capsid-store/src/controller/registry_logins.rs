@@ -2,7 +2,7 @@ use capsid_host::secret::{HostKey, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
 use rusqlite::{OptionalExtension, params};
 
-use super::{ControllerStore, StoreError, secrets::metadata};
+use crate::controller::{ControllerStore, StoreError, secrets::metadata};
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret, project) VALUES (?1, ?2, ?3, ?4)

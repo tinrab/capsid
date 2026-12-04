@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{State, StoreError, attach, find, records};
+use crate::controller::workspaces::{State, StoreError, attach, find, records};
 
 const RUN_REFERENCES: &str = "
     SELECT DISTINCT request

@@ -20,7 +20,7 @@ use rusqlite::Connection as Sqlite;
 pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
-use super::{
+use crate::{
     AuthorityEpoch, Clock, StoreError, Transactions,
     schema::{self, Database},
 };

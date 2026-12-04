@@ -9,7 +9,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use super::{Result, enrolled_journal, image_id, small_spec};
+use crate::testing::{Result, enrolled_journal, image_id, small_spec};
 use crate::{
     Authority, ControllerStore, ManagementLease, NewInstance, WorkerJournal,
     node::{Capability, Capacity, Report, Scheduling},

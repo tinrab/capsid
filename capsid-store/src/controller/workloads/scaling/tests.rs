@@ -5,7 +5,7 @@ use capsid_model::{
     workload::{Spec, UpdatePhase},
 };
 
-use super::*;
+use crate::controller::workloads::scaling::*;
 use crate::{
     Authority, ControllerStore, NewInstance,
     testing::{self, Result},

@@ -17,7 +17,7 @@ use rusqlite::{
     session::Session,
 };
 
-use super::{
+use crate::authority::{
     Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
     Replica, StoreError,
 };

@@ -3,7 +3,7 @@ use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use capsid_model::SecretReference;
 
-use super::*;
+use crate::controller::secrets::*;
 use crate::{
     Authority,
     testing::{self, Result},

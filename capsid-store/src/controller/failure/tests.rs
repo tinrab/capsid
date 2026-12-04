@@ -7,7 +7,7 @@ use capsid_model::{
     workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
 
-use super::*;
+use crate::controller::failure::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result, valid_name},

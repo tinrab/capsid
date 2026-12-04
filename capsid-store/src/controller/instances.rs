@@ -11,7 +11,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
+use crate::controller::{
     ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
     management, pools, projects::quota, records, retention, templates, workloads, workspaces,
 };

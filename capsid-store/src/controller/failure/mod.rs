@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, records, volumes::put_volume};
+use crate::controller::{ControllerStore, StoreError, records, volumes::put_volume};
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 

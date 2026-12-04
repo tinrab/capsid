@@ -10,7 +10,7 @@ use capsid_model::{
     workload::{Spec, State, UpdatePhase, Workload},
 };
 
-use super::*;
+use crate::controller::drain::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result, small_spec, valid_name},

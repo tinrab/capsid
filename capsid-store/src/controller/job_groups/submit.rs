@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::job_groups::{
     INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order, receipts, records,
     workloads,
 };

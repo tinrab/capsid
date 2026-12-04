@@ -5,7 +5,7 @@ use capsid_model::{Attempt, Instance, versions, volume::Volume, worker::WorkerRe
 use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
 
-use super::{ManagementLease, StoreError, records, schema};
+use crate::{ManagementLease, StoreError, records, schema};
 
 const ATTEMPT_HISTORY: &str = "SELECT id,record FROM attempt_history";
 

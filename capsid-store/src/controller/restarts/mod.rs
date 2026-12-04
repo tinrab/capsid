@@ -4,7 +4,7 @@ use capsid_model::{
     time::BootTime,
 };
 
-use super::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
+use crate::controller::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
 use crate::placement::Candidate;
 
 impl ControllerStore {

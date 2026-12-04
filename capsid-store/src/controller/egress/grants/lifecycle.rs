@@ -11,7 +11,7 @@ use capsid_host::secret::{HostKey, Value};
 use capsid_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
-use super::{
+use crate::controller::egress::grants::{
     Change, ControllerStore, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt,
     StoreError, attempt_grant, clock, current, deadline, execution, load, owned_operation, policy,
     previous,

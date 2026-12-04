@@ -4,7 +4,7 @@ use capsid_host::{FileKind, StateLayout, file_kind};
 use capsid_model::{ClusterId, NodeId, cluster::Role};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use super::{StoreError, Transactions, WorkerJournal, records};
+use crate::worker::{StoreError, Transactions, WorkerJournal, records};
 
 pub fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection

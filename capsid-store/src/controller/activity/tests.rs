@@ -5,7 +5,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use super::Filter;
+use crate::controller::activity::Filter;
 use crate::testing::{self, Result};
 
 fn entry(at: u64, principal: Principal, project: Option<ProjectId>) -> Entry {

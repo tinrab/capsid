@@ -5,7 +5,7 @@ use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{
+use crate::{
     StoreError, Transactions, records,
     schema::{self, Database},
 };

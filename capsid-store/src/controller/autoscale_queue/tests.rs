@@ -5,7 +5,7 @@ use capsid_model::{
     workload::{Spec, State as ReplicaState},
 };
 
-use super::*;
+use crate::controller::autoscale_queue::*;
 use crate::{NewInstance, testing::Result};
 
 fn time(millis: u64) -> BootTime {

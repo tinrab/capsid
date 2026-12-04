@@ -6,7 +6,7 @@ use capsid_model::{
     restart::{Policy, delay_ms},
 };
 
-use super::*;
+use crate::controller::restarts::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result, image_id, spec},

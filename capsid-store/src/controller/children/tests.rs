@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use capsid_model::{ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding};
 
-use super::*;
+use crate::controller::children::*;
 use crate::testing::{
     self, Result,
     children::{bind, budget, child, parent, parent_on},

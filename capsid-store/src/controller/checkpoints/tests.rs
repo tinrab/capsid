@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy};
 
-use super::*;
+use crate::controller::checkpoints::*;
 use crate::{
     Authority, NewInstance, Placement,
     testing::{self, Result, spec},

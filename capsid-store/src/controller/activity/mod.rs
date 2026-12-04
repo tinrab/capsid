@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError};
+use crate::controller::{ControllerStore, StoreError};
 use crate::records::{decode, encode};
 
 // Which entries a reader sees; the API narrows it to what the caller's role

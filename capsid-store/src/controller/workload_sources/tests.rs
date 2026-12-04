@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{NamedCreation, Valid, workload::Spec};
 
-use super::*;
+use crate::controller::workload_sources::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result},

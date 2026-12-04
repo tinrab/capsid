@@ -10,7 +10,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use super::{
+use crate::controller::workloads::{
     StoreError, created, manual_stop, revision,
     rollout::{begin_rollout, insert_launch},
 };

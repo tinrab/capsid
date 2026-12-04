@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use serde_json::{Value, json};
 
-use super::{rollout::insert_launch, scaling::desired, *};
+use crate::controller::workloads::{rollout::insert_launch, scaling::desired, *};
 use crate::{
     Authority, NewInstance,
     controller::ledgers::record_event,

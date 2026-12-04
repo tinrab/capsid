@@ -1,6 +1,6 @@
 use capsid_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 
-use super::*;
+use crate::controller::jobs::*;
 use crate::{
     NewInstance, Placement,
     node::Capability,

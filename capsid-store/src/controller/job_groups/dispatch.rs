@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use super::{
+use crate::controller::job_groups::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
     save, workloads,
 };

@@ -1,7 +1,7 @@
 use capsid_host::StateLayout;
 use capsid_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
 
-use super::*;
+use crate::controller::private_network::*;
 use crate::{
     Authority, NewInstance,
     testing::{self, Result, valid_name},

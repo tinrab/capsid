@@ -4,7 +4,7 @@ use capsid_egress::{
 };
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid};
 
-use super::{Result, spec};
+use crate::testing::{Result, spec};
 use crate::{Authority, ControllerStore, NewInstance};
 
 pub struct Fixture {

@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{ControllerStore, Resource, StoreError, find_pool, records};
+use crate::controller::pools::{ControllerStore, Resource, StoreError, find_pool, records};
 
 pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreError> {
     records::list(

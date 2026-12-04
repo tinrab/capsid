@@ -14,7 +14,7 @@ use capsid_model::{
     worker::{CleanupState, WorkerRecord},
 };
 
-use super::*;
+use crate::controller::*;
 use crate::{
     WorkerJournal,
     testing::{self, Result, spec, valid_name},

@@ -9,7 +9,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{StoreError, Transactions, WorkerJournal};
+use crate::worker::{StoreError, Transactions, WorkerJournal};
 use crate::{Resource, records};
 
 const WORKER_TABLES: &str = "
