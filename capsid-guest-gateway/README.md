@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-guest-gateway/badge.svg)](https://docs.rs/capsid-guest-gateway)
 ![License](https://img.shields.io/crates/l/capsid-guest-gateway.svg)
 
-The host side of calls a Capsid guest makes: child sandboxes, brokered attachments, and the gateway.
+Handles the calls a Capsid guest makes to its host, such as starting child sandboxes and opening attachments.

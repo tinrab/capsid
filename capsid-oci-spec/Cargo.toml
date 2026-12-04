@@ -6,11 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/capsid-oci-spec"
-license = "Apache-2.0"
+license.workspace = true
 readme = "README.md"
 keywords = ["oci", "container", "image", "distribution", "spec"]
 categories = ["encoding", "data-structures"]
-include = ["src/**", "/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/PROVENANCE.md"]
+include.workspace = true
 
 [features]
 default = ["image", "distribution"]

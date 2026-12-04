@@ -44,7 +44,7 @@ pub use retention::admit_metadata;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
 use capsid_error::{Error, Result, retained_category};
-use capsid_network::{self as netns, Budget, protection};
+use capsid_network::{self as network, Budget, protection};
 
 // Keeps only the Docker features this host's engine can run.
 fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
@@ -173,7 +173,7 @@ impl Worker {
             capabilities.insert(Capability::WorkspaceData);
         }
 
-        if self.private_api.is_some() && netns::preflight_private().is_ok() {
+        if self.private_api.is_some() && network::preflight_private().is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
         }
 
@@ -181,7 +181,7 @@ impl Worker {
             capabilities.insert(Capability::SecretEnvironment);
         }
 
-        if self.egress_authority && netns::preflight().is_ok() {
+        if self.egress_authority && network::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
@@ -214,7 +214,7 @@ impl Worker {
             ingress: None,
             scheduling: Some(Scheduling {
                 labels: Default::default(),
-                public_egress: netns::preflight().is_ok(),
+                public_egress: network::preflight().is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),
             }),

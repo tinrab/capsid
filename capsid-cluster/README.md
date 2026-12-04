@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-cluster/badge.svg)](https://docs.rs/capsid-cluster)
 ![License](https://img.shields.io/crates/l/capsid-cluster.svg)
 
-Capsid's cluster services: the controller's server for members and the agent each enrolled worker runs.
+The Capsid controller's server for cluster members, and the agent every enrolled worker runs.

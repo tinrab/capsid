@@ -1,6 +1,6 @@
 [package]
 name = "capsid-proxy"
-description = "Capsid's service proxies: the routes a controller assigns, the proxy and relay runtimes, and connections to guest ports."
+description = "Capsid service proxies, which carry connections to guest ports on workers along routes a controller assigns."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

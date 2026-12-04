@@ -1,6 +1,6 @@
 [package]
 name = "capsid-cluster"
-description = "Capsid's cluster services: the controller's server for members and the agent each enrolled worker runs."
+description = "The Capsid controller's server for cluster members, and the agent every enrolled worker runs."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

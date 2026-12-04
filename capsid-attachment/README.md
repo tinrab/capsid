@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-attachment/badge.svg)](https://docs.rs/capsid-attachment)
 ![License](https://img.shields.io/crates/l/capsid-attachment.svg)
 
-Capsid's attachment broker, which connects a client to a process, port, or workspace on any worker.
+Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or direct grants.

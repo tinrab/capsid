@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-placement/badge.svg)](https://docs.rs/capsid-placement)
 ![License](https://img.shields.io/crates/l/capsid-placement.svg)
 
-Placement for Capsid: node capacity, memory and disk reservations, and the choice of a worker.
+Chooses the worker for a Capsid instance from node capacity, reservations, and labels.

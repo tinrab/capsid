@@ -1,6 +1,6 @@
 [package]
 name = "capsid-guest-gateway"
-description = "The host side of calls a Capsid guest makes: child sandboxes, brokered attachments, and the gateway."
+description = "Handles the calls a Capsid guest makes to its host, such as starting child sandboxes and opening attachments."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

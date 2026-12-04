@@ -55,10 +55,6 @@ const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
 
 const MAX_REFERENCE_BYTES: usize = 128;
 
-pub fn validate_guest_assets(path: &Path) -> Result<()> {
-    Assets::load(path).map(|_| ())
-}
-
 pub fn guest_agent(path: &Path) -> Result<PathBuf> {
     Ok(Assets::load(path)?.agent.path)
 }

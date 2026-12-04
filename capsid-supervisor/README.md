@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-supervisor/badge.svg)](https://docs.rs/capsid-supervisor)
 ![License](https://img.shields.io/crates/l/capsid-supervisor.svg)
 
-Capsid's VM supervisor: the process that boots one instance attempt, monitors it, and handles its boot snapshot.
+The Capsid VM supervisor, a process that boots one instance attempt, monitors it, and handles its boot snapshot.

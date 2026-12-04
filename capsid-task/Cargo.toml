@@ -1,6 +1,6 @@
 [package]
 name = "capsid-task"
-description = "The command line of Capsid's internal helper tasks, with which the binary re-executes itself."
+description = "The command line with which the Capsid binary re-executes itself as a supervisor, preparer, or network helper."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

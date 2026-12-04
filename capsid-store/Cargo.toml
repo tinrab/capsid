@@ -1,6 +1,6 @@
 [package]
 name = "capsid-store"
-description = "The Capsid controller's records over its replicated authority, with request receipts and the recovery database."
+description = "The Capsid controller's records in its replicated database, with request receipts and the recovery database."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -25,14 +25,11 @@ capsid-host.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
-capsid-raft.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]

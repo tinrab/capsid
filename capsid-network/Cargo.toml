@@ -1,6 +1,6 @@
 [package]
 name = "capsid-network"
-description = "Guest networking for Capsid on Linux: network namespaces, uplinks, and nftables egress and protection rules."
+description = "Network namespaces for Capsid guests, with uplinks and nftables egress and protection rules."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

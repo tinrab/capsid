@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-database/badge.svg)](https://docs.rs/capsid-database)
 ![License](https://img.shields.io/crates/l/capsid-database.svg)
 
-The SQLite plumbing that Capsid's databases share: errors, schema migrations, records, and transactions.
+The schema migrations, record encoding, errors, and transaction helpers that Capsid's SQLite databases share.

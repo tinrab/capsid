@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-controller/badge.svg)](https://docs.rs/capsid-controller)
 ![License](https://img.shields.io/crates/l/capsid-controller.svg)
 
-The request framework of Capsid's control actor, without domain logic.
+The Capsid control actor's request loop, which runs requests one at a time against the controller's state.

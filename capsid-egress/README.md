@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-egress/badge.svg)](https://docs.rs/capsid-egress)
 ![License](https://img.shields.io/crates/l/capsid-egress.svg)
 
-Guest egress for Capsid: access policies, grants, the egress gateway, and its DNS resolver.
+Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver.

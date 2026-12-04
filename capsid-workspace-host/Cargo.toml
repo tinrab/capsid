@@ -1,6 +1,6 @@
 [package]
 name = "capsid-workspace-host"
-description = "The host side of Capsid's shared workspaces: storage, mounts, data streams, and their gateway."
+description = "The host side of Capsid's shared workspaces: storage, mounts, and the gateway that guests reach them through."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "capsid-controller"
-description = "The request framework of Capsid's control actor, without domain logic."
+description = "The Capsid control actor's request loop, which runs requests one at a time against the controller's state."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

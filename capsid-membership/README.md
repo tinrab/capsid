@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-membership/badge.svg)](https://docs.rs/capsid-membership)
 ![License](https://img.shields.io/crates/l/capsid-membership.svg)
 
-A Capsid node's membership in a cluster: enrollment, certificate renewal and recovery, and the libp2p runtime.
+A Capsid node's side of cluster membership: enrollment, certificate renewal and recovery, and peer networking.

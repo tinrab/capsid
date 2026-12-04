@@ -1,6 +1,6 @@
 [package]
 name = "capsid-publication"
-description = "Published ports for Capsid: the host listeners and the HTTP and TCP forwarders into guests."
+description = "Publishes Capsid guest ports on the host, with HTTP and TCP forwarders into the guest."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

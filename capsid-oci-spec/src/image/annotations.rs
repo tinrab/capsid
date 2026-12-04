@@ -1,4 +1,4 @@
-// Derived from oci-spec-rs 7333834; Apache-2.0. See PROVENANCE.md.
+// Derived from oci-spec-rs 7333834; Apache-2.0.
 
 pub const ANNOTATION_CREATED: &str = "org.opencontainers.image.created";
 

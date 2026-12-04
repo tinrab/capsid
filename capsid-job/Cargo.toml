@@ -1,6 +1,6 @@
 [package]
 name = "capsid-job"
-description = "Capsid jobs, job groups, and function runs, with the controllers that place and finish them."
+description = "Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

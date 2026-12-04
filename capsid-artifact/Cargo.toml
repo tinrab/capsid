@@ -1,6 +1,6 @@
 [package]
 name = "capsid-artifact"
-description = "The content-addressed artifact cache of a Capsid host, and the prepared images stored in it."
+description = "The content-addressed cache where a Capsid host keeps prepared images and other artifacts."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

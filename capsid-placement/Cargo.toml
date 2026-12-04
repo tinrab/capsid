@@ -1,6 +1,6 @@
 [package]
 name = "capsid-placement"
-description = "Placement for Capsid: node capacity, memory and disk reservations, and the choice of a worker."
+description = "Chooses the worker for a Capsid instance from node capacity, reservations, and labels."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

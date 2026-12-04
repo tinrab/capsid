@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-image-catalog/badge.svg)](https://docs.rs/capsid-image-catalog)
 ![License](https://img.shields.io/crates/l/capsid-image-catalog.svg)
 
-Capsid's image databases: prepared images, their names, and the journals of pulls and prunes.
+The catalog of a Capsid host's prepared images, with journals of registry pulls and cache prunes.

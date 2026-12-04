@@ -128,7 +128,7 @@ A package depends only on packages in its own layer or below; when a change need
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `capsid-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
-`capsid-oci-spec` is maintained here. Follow its [provenance notes](../capsid-oci-spec/PROVENANCE.md) for wire models, semantic validation, generated coverage, and pinned specification fixtures. Change generated models through their bindings and generator. Keep Capsid's execution, registry routing, and platform policies in their callers.
+`capsid-oci-spec` is maintained here. Change generated models through their bindings and `capsid-oci-spec/tools/generate_models.py`, which reads the pinned specification sources in `capsid-oci-spec/tests/spec/`. Keep Capsid's execution, registry routing, and platform policies in their callers.
 
 ## Formatting
 
@@ -1090,7 +1090,6 @@ Two worker namespaces on one host establish local cluster behavior. Diagnostic u
 
 These sources describe the language and crate behavior used in this guide. The coding rules above are the project's own policy; a reference does not make every recommendation a language requirement.
 
-- [Capsid OCI models](../capsid-oci-spec/PROVENANCE.md) describes the specification sources, corrections, and generation.
 - [Google Rust Style Guide][google] informs the organization of focused style rules.
 - [Rust Style Guide][style] and [Rust API Guidelines][api] describe formatting, naming, and API conventions.
 - [Rust Reference][reference] and [standard library documentation][std] define language rules and type contracts.

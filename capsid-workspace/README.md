@@ -1,3 +1,3 @@
 # capsid-workspace
 
-The guest service behind Capsid's shared workspaces, with storage quotas and confined SFTP sessions.
+The guest service that stores Capsid's shared workspaces and serves them over confined SFTP sessions.

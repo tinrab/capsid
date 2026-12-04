@@ -184,10 +184,6 @@ impl ControllerStore {
         tx.commit()?;
         Ok(project)
     }
-
-    pub fn project_contents(&self, id: ProjectId) -> Result<Vec<Remaining>, StoreError> {
-        remaining(&self.connection, id)
-    }
 }
 
 fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remaining>, StoreError> {

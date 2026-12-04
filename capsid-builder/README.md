@@ -1,3 +1,3 @@
 # capsid-builder
 
-The guest program that unpacks OCI images into root filesystem disks for Capsid.
+Unpacks OCI images into root filesystem disks inside a Capsid builder VM.

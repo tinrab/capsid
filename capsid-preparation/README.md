@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-preparation/badge.svg)](https://docs.rs/capsid-preparation)
 ![License](https://img.shields.io/crates/l/capsid-preparation.svg)
 
-Capsid's image pipeline: registry pulls, the builder VM that turns layers into disks, and cache pruning.
+Turns OCI images into bootable Capsid disks: registry pulls, the builder VM, and cache pruning.

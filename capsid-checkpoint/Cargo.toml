@@ -1,6 +1,6 @@
 [package]
 name = "capsid-checkpoint"
-description = "Capture and restore of Firecracker VM state for Capsid checkpoints."
+description = "Captures and restores Firecracker VM state for Capsid checkpoints, forks, and moves."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

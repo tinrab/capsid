@@ -134,10 +134,6 @@ impl Control {
             ..Self::default()
         }
     }
-
-    pub fn is_disabled(&self) -> bool {
-        self == &Self::default()
-    }
 }
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;

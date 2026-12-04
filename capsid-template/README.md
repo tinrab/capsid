@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-template/badge.svg)](https://docs.rs/capsid-template)
 ![License](https://img.shields.io/crates/l/capsid-template.svg)
 
-Instance templates for Capsid: capturing disks as templates, copying them, and moving them between hosts.
+Capsid templates, instance disks that new instances start from, and their copies and moves between hosts.

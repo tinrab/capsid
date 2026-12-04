@@ -6,7 +6,7 @@ use capsid_model::{
 
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_network as netns;
+use capsid_network as network;
 use capsid_workload::{controller, sources};
 
 pub(crate) struct Create {
@@ -91,7 +91,7 @@ impl Request for Submit {
             if launch.private_network.is_some()
                 && matches!(spec.template.placement, Placement::Local)
             {
-                netns::preflight_private()?;
+                network::preflight_private()?;
             }
 
             if !launch.secret_environment.is_empty() {

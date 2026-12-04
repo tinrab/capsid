@@ -1,6 +1,6 @@
 [package]
 name = "capsid-model"
-description = "The types Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, API messages, and their validation."
+description = "Types that Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, and API messages, with validation."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

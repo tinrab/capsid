@@ -15,7 +15,7 @@ use capsid_egress::{
 use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use capsid_model::{AttemptId, RequestId};
-use capsid_network::{self as netns, PROXY_STOP, protection};
+use capsid_network::{PROXY_STOP, limit_resources, owned_lease, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
@@ -29,7 +29,7 @@ const MAX_NODE_ADDRESSES: usize = 1024;
 const DNS_PORT: u16 = 53;
 
 pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = netns::owned_lease(root, attempt)?;
+    let lease = owned_lease(root, attempt)?;
     if !lease.proxied() {
         return Err(Error::conflict("proxy has no restricted context"));
     }
@@ -42,7 +42,7 @@ pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
         return Err(Error::conflict("invalid restricted proxy owner"));
     }
 
-    netns::limit_resources(&[
+    limit_resources(&[
         (Resource::As, gateway::MEMORY_MIB * 1024 * 1024),
         (Resource::Nofile, MAX_DESCRIPTORS),
         (Resource::Core, 0),

@@ -25,7 +25,7 @@ use capsid_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
     Runtime, RuntimeMode, private_network::Network,
 };
-use capsid_network as netns;
+use capsid_network as network;
 use capsid_runtime::{Channel, Purpose};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
@@ -50,7 +50,7 @@ impl Worker {
         }
 
         if policy != EgressPolicy::None {
-            netns::preflight()?;
+            network::preflight()?;
         }
         Ok(())
     }
@@ -107,7 +107,7 @@ impl Worker {
         }
 
         if spec.private_network.is_some() {
-            netns::preflight_private()?;
+            network::preflight_private()?;
         }
         self.validate_egress(spec.egress)
     }

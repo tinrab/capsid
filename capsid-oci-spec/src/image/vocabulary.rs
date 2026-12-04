@@ -1,4 +1,4 @@
-// Derived from oci-spec-rs 7333834; Apache-2.0. See PROVENANCE.md.
+// Derived from oci-spec-rs 7333834; Apache-2.0.
 use crate::{ValidationError, validation::invalid};
 
 const MAX_MEDIA_TYPE_PART_BYTES: usize = 127;

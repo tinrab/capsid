@@ -1,6 +1,6 @@
 [package]
 name = "capsid-disk"
-description = "Instance and volume disks for Capsid: claims, leases, backing files, and the ext4 formatter."
+description = "Instance and volume disks for Capsid: sparse backing files, ext4 formatting, and the leases that guard them."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

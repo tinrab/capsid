@@ -18,7 +18,7 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_network as netns;
+use capsid_network as network;
 use capsid_protocol::{ErrorReport, reason};
 use capsid_template::transfer;
 use capsid_transfer::checkpoint as checkpoints;
@@ -741,7 +741,7 @@ impl Worker {
             }
         }
 
-        netns::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
+        network::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
         let config_path = self.root.attempt(instance.attempt).supervisor();
         match capsid_host::read_json_optional::<SupervisorConfig>(&config_path)? {
             Some(config)

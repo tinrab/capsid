@@ -1,6 +1,6 @@
 [package]
 name = "capsid-database"
-description = "The SQLite plumbing that Capsid's databases share: errors, schema migrations, records, and transactions."
+description = "The schema migrations, record encoding, errors, and transaction helpers that Capsid's SQLite databases share."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

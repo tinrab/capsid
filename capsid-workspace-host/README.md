@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-workspace-host/badge.svg)](https://docs.rs/capsid-workspace-host)
 ![License](https://img.shields.io/crates/l/capsid-workspace-host.svg)
 
-The host side of Capsid's shared workspaces: storage, mounts, data streams, and their gateway.
+The host side of Capsid's shared workspaces: storage, mounts, and the gateway that guests reach them through.

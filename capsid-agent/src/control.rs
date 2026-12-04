@@ -6,7 +6,8 @@ use capsid_guest::{
 };
 use capsid_protocol::{
     ErrorReport, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
-    boot::BootConfig, checkpoint::Action, decode_frame, ports, read_frame_body, write_frame,
+    boot::BootConfig, checkpoint::Action, console, decode_frame, ports, read_frame_body,
+    write_frame,
 };
 
 use crate::{agent::Agent, copy, forwarding::Forwarding, sessions};
@@ -67,7 +68,7 @@ impl<'a> Control<'a> {
 
     pub(crate) fn serve(&mut self) -> Result<()> {
         let listener = self.transport.listen(ports::GUEST)?;
-        println!("CAPSID_AGENT_READY version={VERSION}");
+        println!("{} version={VERSION}", console::AGENT_READY);
         while !self.agent.tick()? {
             self.update()?;
             if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?

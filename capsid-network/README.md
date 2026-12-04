@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-network/badge.svg)](https://docs.rs/capsid-network)
 ![License](https://img.shields.io/crates/l/capsid-network.svg)
 
-Guest networking for Capsid on Linux: network namespaces, uplinks, and nftables egress and protection rules.
+Network namespaces for Capsid guests, with uplinks and nftables egress and protection rules.

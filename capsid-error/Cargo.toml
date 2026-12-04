@@ -1,6 +1,6 @@
 [package]
 name = "capsid-error"
-description = "The error type of the Capsid host crates, with its categories and conversions."
+description = "The error type of the Capsid host crates, whose category sets the HTTP status of a reply."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-guest/badge.svg)](https://docs.rs/capsid-guest)
 ![License](https://img.shields.io/crates/l/capsid-guest.svg)
 
-Support code that the Capsid guest programs share.
+Code that the Capsid guest programs share: boot configuration, the host channel, and atomic files.

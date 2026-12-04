@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-host/badge.svg)](https://docs.rs/capsid-host)
 ![License](https://img.shields.io/crates/l/capsid-host.svg)
 
-Host primitives that the Capsid crates share: files, the state layout, processes, deadlines, and stream relays.
+Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays.

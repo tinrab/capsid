@@ -1,6 +1,6 @@
 [package]
 name = "capsid-runtime"
-description = "Instance runtimes for Capsid: Firecracker microVMs, and Docker containers under runc or gVisor."
+description = "Runs Capsid instances as Firecracker microVMs, or as Docker containers under runc or gVisor."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

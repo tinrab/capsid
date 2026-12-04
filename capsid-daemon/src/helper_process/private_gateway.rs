@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use capsid_attempt::private_network::{Context, GatewayKind, Route};
 use capsid_error::{Error, Result};
-use capsid_network as netns;
+use capsid_network::owned_lease;
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
@@ -18,7 +18,7 @@ const SERVICE_NETWORK: [u8; 2] = [198, 19];
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
 pub(crate) fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = netns::owned_lease(root, attempt)?;
+    let lease = owned_lease(root, attempt)?;
     let context = lease
         .private_context
         .ok_or_else(|| Error::conflict("private gateway has no attachment"))?;

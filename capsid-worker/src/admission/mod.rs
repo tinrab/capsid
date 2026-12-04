@@ -13,7 +13,7 @@ use capsid_model::InstanceSpec;
 use capsid_placement::reservation::{Footprint, Reservations};
 
 use capsid_error::{Error, Result};
-use capsid_network as netns;
+use capsid_network as network;
 
 // What the worker holds back from new admissions besides the instances it already runs.
 pub struct Admission {
@@ -106,7 +106,7 @@ impl Drop for UploadAllocation {
 pub fn footprint_memory_mib(footprint: &Footprint<'_>) -> Result<u64> {
     Ok(footprint.memory_mib(
         footprint.supervisor_memory_mib(),
-        netns::Budget::load()?.memory_mib(),
+        network::Budget::load()?.memory_mib(),
     ))
 }
 

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use capsid_cluster_protocol::{Enrollment, Renewal, digest};
 use capsid_identity::{Certificate, MemberInfo, SigningRequest};
+use capsid_membership::{join, probe, renew};
 use capsid_model::time::UnixMillis;
 
 use super::*;

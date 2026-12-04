@@ -1,6 +1,6 @@
 [package]
 name = "capsid-image-catalog"
-description = "Capsid's image databases: prepared images, their names, and the journals of pulls and prunes."
+description = "The catalog of a Capsid host's prepared images, with journals of registry pulls and cache prunes."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

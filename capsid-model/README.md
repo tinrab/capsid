@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-model/badge.svg)](https://docs.rs/capsid-model)
 ![License](https://img.shields.io/crates/l/capsid-model.svg)
 
-The types Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, API messages, and their validation.
+Types that Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, and API messages, with validation.

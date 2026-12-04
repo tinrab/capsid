@@ -1,6 +1,6 @@
 [package]
 name = "capsid-attachment"
-description = "Capsid's attachment broker, which connects a client to a process, port, or workspace on any worker."
+description = "Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or direct grants."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

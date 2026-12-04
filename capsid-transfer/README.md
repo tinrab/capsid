@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-transfer/badge.svg)](https://docs.rs/capsid-transfer)
 ![License](https://img.shields.io/crates/l/capsid-transfer.svg)
 
-Extent staging for moving Capsid disk images between hosts, and the checkpoint transfers built on it.
+Moves Capsid disk images and checkpoints between hosts in resumable extents.

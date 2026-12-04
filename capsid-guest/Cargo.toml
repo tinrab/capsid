@@ -1,6 +1,6 @@
 [package]
 name = "capsid-guest"
-description = "Support code that the Capsid guest programs share."
+description = "Code that the Capsid guest programs share: boot configuration, the host channel, and atomic files."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

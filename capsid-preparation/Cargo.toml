@@ -1,6 +1,6 @@
 [package]
 name = "capsid-preparation"
-description = "Capsid's image pipeline: registry pulls, the builder VM that turns layers into disks, and cache pruning."
+description = "Turns OCI images into bootable Capsid disks: registry pulls, the builder VM, and cache pruning."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

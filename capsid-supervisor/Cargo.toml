@@ -1,6 +1,6 @@
 [package]
 name = "capsid-supervisor"
-description = "Capsid's VM supervisor: the process that boots one instance attempt, monitors it, and handles its boot snapshot."
+description = "The Capsid VM supervisor, a process that boots one instance attempt, monitors it, and handles its boot snapshot."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

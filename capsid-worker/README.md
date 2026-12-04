@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-worker/badge.svg)](https://docs.rs/capsid-worker)
 ![License](https://img.shields.io/crates/l/capsid-worker.svg)
 
-A Capsid worker: admission against host capacity, launch through VM supervisors, reconciliation, and file management.
+A Capsid worker, which admits instances against host capacity, launches them through VM supervisors, and reconciles them.

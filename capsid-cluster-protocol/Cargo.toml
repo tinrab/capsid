@@ -1,6 +1,6 @@
 [package]
 name = "capsid-cluster-protocol"
-description = "The wire protocol between Capsid nodes: the route table, requests, enrollment, and session messages."
+description = "The wire protocol between Capsid nodes: routes, size limits, and enrollment, renewal, and session messages."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

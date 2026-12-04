@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-job/badge.svg)](https://docs.rs/capsid-job)
 ![License](https://img.shields.io/crates/l/capsid-job.svg)
 
-Capsid jobs, job groups, and function runs, with the controllers that place and finish them.
+Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish.

@@ -1,6 +1,6 @@
 [package]
 name = "capsid-worker"
-description = "A Capsid worker: admission against host capacity, launch through VM supervisors, reconciliation, and file management."
+description = "A Capsid worker, which admits instances against host capacity, launches them through VM supervisors, and reconciles them."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -36,7 +36,6 @@ capsid-p2p.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-store.workspace = true
-capsid-supervisor.workspace = true
 capsid-task.workspace = true
 capsid-template.workspace = true
 capsid-transfer.workspace = true

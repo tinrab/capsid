@@ -15,7 +15,7 @@ use capsid_store::ControllerStore;
 
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_network as netns;
+use capsid_network as network;
 use capsid_workload::{controller, sources};
 
 // The inspection a mutation answers with, carrying what its request selected.
@@ -75,7 +75,7 @@ impl Request for Deploy {
         if template.launch.private_network.is_some()
             && matches!(template.placement, Placement::Local)
         {
-            netns::preflight_private()?;
+            network::preflight_private()?;
         }
 
         if !template.launch.secret_environment.is_empty() {

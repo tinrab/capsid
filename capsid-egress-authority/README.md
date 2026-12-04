@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-egress-authority/badge.svg)](https://docs.rs/capsid-egress-authority)
 ![License](https://img.shields.io/crates/l/capsid-egress-authority.svg)
 
-The egress authority each Capsid worker runs, which forwards its gateway's requests to the controller.
+The local service that a Capsid worker's egress gateway asks for grants, accounting, and credentials.

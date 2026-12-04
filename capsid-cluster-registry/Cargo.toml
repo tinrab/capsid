@@ -1,6 +1,6 @@
 [package]
 name = "capsid-cluster-registry"
-description = "The Capsid controller's record of cluster members, their certificates, sessions, and relays."
+description = "The Capsid controller's records of cluster members: enrollment tokens, certificates, sessions, and relays."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

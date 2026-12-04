@@ -1,6 +1,6 @@
 [package]
 name = "capsid-builder"
-description = "The guest program that unpacks OCI images into root filesystem disks for Capsid."
+description = "Unpacks OCI images into root filesystem disks inside a Capsid builder VM."
 version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true

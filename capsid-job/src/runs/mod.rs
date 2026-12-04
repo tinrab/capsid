@@ -15,7 +15,7 @@ use capsid_artifact::{ArtifactCache, image};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_network as netns;
+use capsid_network as network;
 use capsid_preparation::{
     self as preparation,
     acquisition::{self, Progress, Selection},
@@ -220,7 +220,7 @@ fn admit(
     if target.is_none() {
         worker.validate_egress(run.launch.egress)?;
         if run.launch.private_network.is_some() {
-            netns::preflight_private()?;
+            network::preflight_private()?;
         }
     }
     Ok((mounts, workspaces))

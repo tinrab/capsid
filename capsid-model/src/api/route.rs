@@ -46,8 +46,6 @@ pub const IMAGE_PULLS: &str = "/v1/image-pulls";
 
 pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
 
-pub const IMAGE_PREPARATIONS: &str = "/v1/image-preparations";
-
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
 pub const BUNDLES: &str = "/v1/bundles";
@@ -65,8 +63,6 @@ pub const RELOCATIONS: &str = "/v1/relocations";
 pub const TEMPLATES: &str = "/v1/templates";
 
 pub const POOLS: &str = "/v1/pools";
-
-pub const POOL_CLAIMS: &str = "/v1/pool-claims";
 
 pub const WORKLOADS: &str = "/v1/workloads";
 
@@ -93,8 +89,6 @@ pub const EGRESS_REMOVE: &str = "/v1/egress/remove";
 pub const EGRESS_LOCAL: &str = "/v1/egress/local";
 
 pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
-
-pub const EGRESS_GRANTS: &str = "/v1/egress/grants";
 
 pub const CLUSTER: &str = "/v1/cluster";
 

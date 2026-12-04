@@ -5,16 +5,16 @@ use capsid_protocol::network;
 use rustix::process::Resource;
 
 use capsid_error::Result;
-use capsid_network::{self as netns, Budget};
+use capsid_network::{Budget, limit_resources, owned_lease};
 
 const MIB: u64 = 1024 * 1024;
 
 pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = netns::owned_lease(root, attempt)?;
+    let lease = owned_lease(root, attempt)?;
     // Debug mode processes TCP synchronously and lets a stalled client block UDP.
     // PID 1 death kills every TCP worker; --kill-child ties it to our owner.
     let budget = Budget::load()?;
-    netns::limit_resources(&[
+    limit_resources(&[
         (Resource::As, u64::from(budget.dns_address_space_mib) * MIB),
         (Resource::Nofile, u64::from(budget.dns_descriptors)),
         (Resource::Core, 0),
