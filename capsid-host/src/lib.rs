@@ -13,8 +13,6 @@ pub mod systemd;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod task;
-#[cfg(test)]
-mod testing;
 
 pub use deadline::{poll_until, poll_until_async, timed_out, with_deadline};
 pub use error::{Categorized, Error, Result};

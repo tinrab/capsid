@@ -38,7 +38,7 @@ use capsid_attachment::direct;
 use super::{egress_authority, private_services, secret_environment, workspaces};
 use capsid_guest_gateway::calls;
 use capsid_proxy::routes as proxy_routes;
-use capsid_cluster_registry::{self as registry, Registry};
+use capsid_cluster_registry::{self as registry, Registry, Worker};
 use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
 use capsid_controller::{Context, Request};
 use capsid_guest_gateway::{self as guest, GuestReply};
@@ -350,368 +350,364 @@ fn management_grant(
 }
 
 fn execute(worker: Worker<'_>, call: Call, secret_key: Option<&HostKey>) -> Result<Reply> {
-    {
-        match call {
-            Call::Egress { request, channel } => {
-                egress_authority::execute(self, *request, channel, secret_key)
-            }
-            Call::WorkspaceData(request) => workspaces::execute(self, request).map(Reply::Plan),
-            Call::PrivateServices(request) => private_services::execute(self, request),
-            Call::Guest(request) => self.guest(request).map(Reply::Guest),
-            Call::SecretEnvironment(request) => self
-                .secret_environment(request, secret_key)
-                .map(Reply::Bytes),
-            Call::DirectAttachment { request, broker } => {
-                self.direct_attachment(&request, &broker).map(Reply::Direct)
-            }
-            Call::ProxyRoutes(request) => proxy_routes::execute(self, request)
-                .map(|snapshot| Reply::Routes(Box::new(snapshot))),
-            Call::ProxyClose(request) => {
-                proxy_routes::close(self.registry, self.peer, request).map(Reply::Released)
-            }
-            Call::Poll(request) => self
-                .poll(*request)
-                .map(|polled| Reply::Polled(Box::new(polled))),
-            Call::Asset(Artifact::Image(request)) => self.asset(&request).map(Reply::Bytes),
-            Call::Asset(Artifact::Bundle(request)) => self.bundle(&request).map(Reply::Bytes),
-            Call::Asset(Artifact::Template(request)) => self.template(&request).map(Reply::Bytes),
-            Call::Asset(Artifact::Checkpoint(request)) => {
-                self.checkpoint(&request).map(Reply::Bytes)
-            }
-            Call::Asset(Artifact::Volume(request)) => self.volume(&request).map(Reply::Bytes),
-            Call::Upload(request) => self.upload(*request).map(Reply::Bytes),
+    match call {
+        Call::Egress { request, channel } => {
+            egress_authority::execute(worker, *request, channel, secret_key)
         }
+        Call::WorkspaceData(request) => workspaces::execute(worker, request).map(Reply::Plan),
+        Call::PrivateServices(request) => private_services::execute(worker, request),
+        Call::Guest(request) => guest(worker, request).map(Reply::Guest),
+        Call::SecretEnvironment(request) => secret_environment(worker, request, secret_key)
+            .map(Reply::Bytes),
+        Call::DirectAttachment { request, broker } => {
+            direct_attachment(worker, &request, &broker).map(Reply::Direct)
+        }
+        Call::ProxyRoutes(request) => proxy_routes::execute(worker, request)
+            .map(|snapshot| Reply::Routes(Box::new(snapshot))),
+        Call::ProxyClose(request) => {
+            proxy_routes::close(worker.registry, worker.peer, request).map(Reply::Released)
+        }
+        Call::Poll(request) => poll(worker, *request)
+            .map(|polled| Reply::Polled(Box::new(polled))),
+        Call::Asset(Artifact::Image(request)) => asset(worker, &request).map(Reply::Bytes),
+        Call::Asset(Artifact::Bundle(request)) => bundle(worker, &request).map(Reply::Bytes),
+        Call::Asset(Artifact::Template(request)) => template(worker, &request).map(Reply::Bytes),
+        Call::Asset(Artifact::Checkpoint(request)) => {
+            checkpoint(worker, &request).map(Reply::Bytes)
+        }
+        Call::Asset(Artifact::Volume(request)) => volume(worker, &request).map(Reply::Bytes),
+        Call::Upload(request) => upload(worker, *request).map(Reply::Bytes),
     }
+}
 
-    fn guest(self, request: calls::GuestCallRequest) -> Result<GuestReply> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-        } = self;
+fn guest(worker: Worker<'_>, request: calls::GuestCallRequest) -> Result<GuestReply> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |_| {
+        guest::execute(root, store, Some(request.session.node), &request.call, now)
+    })
+}
+
+fn secret_environment(
+    worker: Worker<'_>,
+    request: secret_environment::SecretEnvironmentRequest,
+    secret_key: Option<&HostKey>,
+) -> Result<Vec<u8>> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |report| {
+        if !report.has(Capability::SecretEnvironment) {
+            return Err(Error::denied(
+                "worker has no managed environment capability",
+            ));
+        }
+
+        let instance = store.secret_execution_instance(
+            request.session.node,
+            request.instance,
+            request.attempt,
+            request.command,
+        )?;
+        let environment = store.resolve_secret_environment(
+            secret_key,
+            &instance.spec.secret_environment,
+            &instance.spec.environment,
+            &instance.spec.argv,
+            &instance.spec.process,
+        )?;
+        secret::encode_launch_environment(instance.id, instance.attempt, &environment)
+            .map_err(Into::into)
+    })
+}
+
+fn direct_attachment(
+    worker: Worker<'_>,
+    request: &direct::DirectRequest,
+    broker: &Broker,
+) -> Result<direct::Reply> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    let (target, access, plan) =
         registry.with_execution(peer, request.session, epoch, |_| {
-            guest::execute(root, store, Some(request.session.node), &request.call, now)
-        })
-    }
-
-    fn secret_environment(
-        self,
-        request: secret_environment::SecretEnvironmentRequest,
-        secret_key: Option<&HostKey>,
-    ) -> Result<Vec<u8>> {
-        let Self {
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |report| {
-            if !report.has(Capability::SecretEnvironment) {
+            broker.direct_target(request)
+        })?;
+    let closing = matches!(request.action, direct::Action::Close);
+    registry.with_attachment_execution(
+        peer,
+        request.session,
+        epoch,
+        (!closing).then_some(&plan),
+        |report| {
+            if !report.has(Capability::DirectAttachments) {
                 return Err(Error::denied(
-                    "worker has no managed environment capability",
+                    "worker does not advertise direct attachments",
                 ));
             }
 
-            let instance = store.secret_execution_instance(
-                request.session.node,
-                request.instance,
-                request.attempt,
-                request.command,
-            )?;
-            let environment = store.resolve_secret_environment(
-                secret_key,
-                &instance.spec.secret_environment,
-                &instance.spec.environment,
-                &instance.spec.argv,
-                &instance.spec.process,
-            )?;
-            secret::encode_launch_environment(instance.id, instance.attempt, &environment)
-                .map_err(Into::into)
-        })
-    }
+            let ready = closing || attachment::ready(store, &target, access)?;
+            broker.direct_apply(request, ready)
+        },
+    )
+}
 
-    fn direct_attachment(
-        self,
-        request: &direct::DirectRequest,
-        broker: &Broker,
-    ) -> Result<direct::Reply> {
-        let Self {
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        let (target, access, plan) =
-            registry.with_execution(peer, request.session, epoch, |_| {
-                broker.direct_target(request)
-            })?;
-        let closing = matches!(request.action, direct::Action::Close);
-        registry.with_attachment_execution(
-            peer,
-            request.session,
-            epoch,
-            (!closing).then_some(&plan),
-            |report| {
-                if !report.has(Capability::DirectAttachments) {
+fn poll(worker: Worker<'_>, request: WorkerPoll) -> Result<Polled> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+    } = worker;
+    let node = request.session.node;
+    let cluster = registry.identity.info.id;
+    registry.with_execution(peer, request.session, epoch, |report| {
+        let volumes = match &request.volumes {
+            Some(facts) => volume_snapshot(store, cluster, node, report, facts)?,
+            None => None,
+        };
+        let delivery = store.worker_command(node, request.receipt.as_ref())?;
+        let acknowledged = match &request.observation {
+            Some(observation) => {
+                store.worker_observation(node, observation)?;
+                Some(ObservationAck {
+                    instance: observation.instance.id,
+                    attempt: observation.instance.attempt,
+                    sequence: observation.sequence,
+                })
+            }
+            None => None,
+        };
+        let running = request.image.or_else(|| {
+            delivery
+                .as_ref()
+                .filter(|delivery| delivery.instance.desired == DesiredState::Running)
+                .map(|delivery| delivery.instance.id)
+        });
+        let image = match (request.management_image, running) {
+            (Some(_), _) if request.image.is_some() => {
+                return Err(Error::invalid("image poll selects two roles"));
+            }
+            (Some(id), _) => Some(management_image(root, store, node, report, id, now)?),
+            (None, Some(id)) => instance_image(root, store, node, id)?,
+            (None, None) => None,
+        };
+        let delivery = delivery.map(|command| Delivery {
+            session: WorkerSession {
+                cluster,
+                node,
+                agent: request.session.agent,
+                controller_epoch: epoch,
+            },
+            command,
+        });
+        let private_networks = if report.has(Capability::PrivateNetworks) {
+            Some(store.list_private_networks()?)
+        } else {
+            None
+        };
+        Ok(Polled {
+            private_networks,
+            volumes,
+            session: request.session,
+            acknowledged,
+            delivery,
+            image,
+        })
+    })
+}
+
+fn asset(worker: Worker<'_>, request: &Asset) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |report| {
+        let allowed_image = match request.management {
+            Some(id) => {
+                if !report.has(Capability::Management) {
                     return Err(Error::denied(
-                        "worker does not advertise direct attachments",
+                        "worker has no management artifact capability",
                     ));
                 }
 
-                let ready = closing || attachment::ready(store, &target, access)?;
-                broker.direct_apply(request, ready)
-            },
-        )
-    }
-
-    fn poll(self, request: WorkerPoll) -> Result<Polled> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-        } = self;
-        let node = request.session.node;
-        let cluster = registry.identity.info.id;
-        registry.with_execution(peer, request.session, epoch, |report| {
-            let volumes = match &request.volumes {
-                Some(facts) => volume_snapshot(store, cluster, node, report, facts)?,
-                None => None,
-            };
-            let delivery = store.worker_command(node, request.receipt.as_ref())?;
-            let acknowledged = match &request.observation {
-                Some(observation) => {
-                    store.worker_observation(node, observation)?;
-                    Some(ObservationAck {
-                        instance: observation.instance.id,
-                        attempt: observation.instance.attempt,
-                        sequence: observation.sequence,
-                    })
+                let lease = management_grant(store, request.session.node, id, now)?;
+                if lease.intent.instance != request.instance {
+                    return Err(Error::denied(
+                        "management artifact belongs to another instance",
+                    ));
                 }
-                None => None,
-            };
-            let running = request.image.or_else(|| {
-                delivery
-                    .as_ref()
-                    .filter(|delivery| delivery.instance.desired == DesiredState::Running)
-                    .map(|delivery| delivery.instance.id)
-            });
-            let image = match (request.management_image, running) {
-                (Some(_), _) if request.image.is_some() => {
-                    return Err(Error::invalid("image poll selects two roles"));
-                }
-                (Some(id), _) => Some(management_image(root, store, node, report, id, now)?),
-                (None, Some(id)) => instance_image(root, store, node, id)?,
-                (None, None) => None,
-            };
-            let delivery = delivery.map(|command| Delivery {
-                session: WorkerSession {
-                    cluster,
-                    node,
-                    agent: request.session.agent,
-                    controller_epoch: epoch,
-                },
-                command,
-            });
-            let private_networks = if report.has(Capability::PrivateNetworks) {
-                Some(store.list_private_networks()?)
-            } else {
-                None
-            };
-            Ok(Polled {
-                private_networks,
-                volumes,
-                session: request.session,
-                acknowledged,
-                delivery,
-                image,
-            })
-        })
-    }
-
-    fn asset(self, request: &Asset) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |report| {
-            let allowed_image = match request.management {
-                Some(id) => {
-                    if !report.has(Capability::Management) {
-                        return Err(Error::denied(
-                            "worker has no management artifact capability",
-                        ));
-                    }
-
-                    let lease = management_grant(store, request.session.node, id, now)?;
-                    if lease.intent.instance != request.instance {
-                        return Err(Error::denied(
-                            "management artifact belongs to another instance",
-                        ));
-                    }
-                    lease.intent.runtime_image
-                }
-                None => Some(store.find_instance(request.instance)?.spec.image),
-            };
-            let instance = store.find_instance(request.instance)?;
-            if instance.worker != Some(request.session.node)
-                || allowed_image.as_ref() != Some(&request.image)
-            {
-                return Err(Error::denied(
-                    "artifact does not belong to an assigned worker image",
-                ));
+                lease.intent.runtime_image
             }
-            read_chunk(root, request)
-        })
-    }
-
-    fn bundle(self, request: &BundleChunk) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |_| {
-            let instance = store.find_instance(request.instance)?;
-            if instance.worker != Some(request.session.node)
-                || !instance
-                    .spec
-                    .bundles
-                    .iter()
-                    .any(|mount| mount.bundle == request.bundle)
-            {
-                return Err(Error::denied(
-                    "bundle does not belong to an assigned worker instance",
-                ));
-            }
-            bundle::read_chunk(root, &request.bundle, request.offset, CHUNK_BYTES)
-        })
-    }
-
-    fn template(self, request: &TemplateChunk) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |_| {
-            let instance = store.find_instance(request.instance)?;
-            if instance.worker != Some(request.session.node)
-                || instance.spec.template.as_ref().map(|disk| disk.id) != Some(request.template)
-            {
-                return Err(Error::denied(
-                    "template does not belong to an assigned worker instance",
-                ));
-            }
-            transfer::read(root, request.template, &request.part, request.offset)
-        })
-    }
-
-    // Serves a checkpoint exported to the controllers to a worker that
-    // restores it.
-    fn checkpoint(self, request: &CheckpointChunk) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |_| {
-            let instance = store.find_instance(request.instance)?;
-            let source = store.checkpoint_restore(instance.id, instance.attempt)?;
-            if instance.worker != Some(request.session.node)
-                || source.map(|source| source.checkpoint) != Some(request.checkpoint)
-            {
-                return Err(Error::denied(
-                    "checkpoint does not belong to an assigned worker restore",
-                ));
-            }
-
-            let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
-            if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
-                return Err(Error::busy(
-                    "checkpoint is still being exported to the controllers",
-                ));
-            }
-            checkpoints::read(root, record.id, &request.part, request.offset)
-        })
-    }
-
-    fn volume(self, request: &VolumeChunk) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            ..
-        } = self;
-        registry.with_execution(peer, request.session, epoch, |_| {
-            let node = request.session.node;
-            match store.find_volume(request.volume)?.source {
-                Some(volume::Source::Volume { id }) => {
-                    let source = store.volume_import(id, node)?;
-                    if source.moving.as_ref().map(|moving| moving.export)
-                        != Some(volume::Export::Ready)
-                    {
-                        return Err(Error::busy(
-                            "the moving volume is still being exported to the controllers",
-                        ));
-                    }
-                    volumes::read(root, source.id, &request.part, request.offset)
-                }
-                Some(volume::Source::Backup { .. }) => {
-                    let backup = store.backup_import(request.volume, node)?;
-                    volumes::read_backup(root, backup.id, &request.part, request.offset)
-                }
-                None => Err(Error::conflict("the volume imports no data")),
-            }
-        })
-    }
-
-    // Receives a checkpoint that the worker holding it exports, a template
-    // that a worker captured from an instance it ran, or the data of a
-    // volume that moves.
-    fn upload(self, request: Upload) -> Result<Vec<u8>> {
-        let Self {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = self;
-        let node = request.session.node;
-        let finished = registry.with_execution(peer, request.session, epoch, |_| match request
-            .subject
+            None => Some(store.find_instance(request.instance)?.spec.image),
+        };
+        let instance = store.find_instance(request.instance)?;
+        if instance.worker != Some(request.session.node)
+            || allowed_image.as_ref() != Some(&request.image)
         {
-            Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
-            Subject::Template { id } => receive_template(root, store, node, id, request.step),
-            Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
-            Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
-        })?;
-        Ok(serde_json::to_vec(&finished)?)
-    }
+            return Err(Error::denied(
+                "artifact does not belong to an assigned worker image",
+            ));
+        }
+        read_chunk(root, request)
+    })
+}
+
+fn bundle(worker: Worker<'_>, request: &BundleChunk) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |_| {
+        let instance = store.find_instance(request.instance)?;
+        if instance.worker != Some(request.session.node)
+            || !instance
+                .spec
+                .bundles
+                .iter()
+                .any(|mount| mount.bundle == request.bundle)
+        {
+            return Err(Error::denied(
+                "bundle does not belong to an assigned worker instance",
+            ));
+        }
+        bundle::read_chunk(root, &request.bundle, request.offset, CHUNK_BYTES)
+    })
+}
+
+fn template(worker: Worker<'_>, request: &TemplateChunk) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |_| {
+        let instance = store.find_instance(request.instance)?;
+        if instance.worker != Some(request.session.node)
+            || instance.spec.template.as_ref().map(|disk| disk.id) != Some(request.template)
+        {
+            return Err(Error::denied(
+                "template does not belong to an assigned worker instance",
+            ));
+        }
+        transfer::read(root, request.template, &request.part, request.offset)
+    })
+}
+
+// Serves a checkpoint exported to the controllers to a worker that
+// restores it.
+fn checkpoint(worker: Worker<'_>, request: &CheckpointChunk) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |_| {
+        let instance = store.find_instance(request.instance)?;
+        let source = store.checkpoint_restore(instance.id, instance.attempt)?;
+        if instance.worker != Some(request.session.node)
+            || source.map(|source| source.checkpoint) != Some(request.checkpoint)
+        {
+            return Err(Error::denied(
+                "checkpoint does not belong to an assigned worker restore",
+            ));
+        }
+
+        let record = store.find_checkpoint(CheckpointId::from_uuid(request.checkpoint))?;
+        if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
+            return Err(Error::busy(
+                "checkpoint is still being exported to the controllers",
+            ));
+        }
+        checkpoints::read(root, record.id, &request.part, request.offset)
+    })
+}
+
+fn volume(worker: Worker<'_>, request: &VolumeChunk) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
+    registry.with_execution(peer, request.session, epoch, |_| {
+        let node = request.session.node;
+        match store.find_volume(request.volume)?.source {
+            Some(volume::Source::Volume { id }) => {
+                let source = store.volume_import(id, node)?;
+                if source.moving.as_ref().map(|moving| moving.export)
+                    != Some(volume::Export::Ready)
+                {
+                    return Err(Error::busy(
+                        "the moving volume is still being exported to the controllers",
+                    ));
+                }
+                volumes::read(root, source.id, &request.part, request.offset)
+            }
+            Some(volume::Source::Backup { .. }) => {
+                let backup = store.backup_import(request.volume, node)?;
+                volumes::read_backup(root, backup.id, &request.part, request.offset)
+            }
+            None => Err(Error::conflict("the volume imports no data")),
+        }
+    })
+}
+
+// Receives a checkpoint that the worker holding it exports, a template
+// that a worker captured from an instance it ran, or the data of a
+// volume that moves.
+fn upload(worker: Worker<'_>, request: Upload) -> Result<Vec<u8>> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
+    let node = request.session.node;
+    let finished = registry.with_execution(peer, request.session, epoch, |_| match request
+        .subject
+    {
+        Subject::Checkpoint { id } => receive_checkpoint(root, store, node, id, request.step),
+        Subject::Template { id } => receive_template(root, store, node, id, request.step),
+        Subject::Volume { id } => receive_volume(root, store, node, id, request.step),
+        Subject::Backup { id } => receive_backup(root, store, node, id, request.step, now),
+    })?;
+    Ok(serde_json::to_vec(&finished)?)
 }
 
 fn source_worker(store: &ControllerStore, instance: InstanceId, node: NodeId) -> Result<()> {

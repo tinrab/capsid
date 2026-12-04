@@ -242,9 +242,9 @@ pub fn runtime_belongs_to(
 
 pub struct Network {
     data_streams: Option<usize>,
-    runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
     pub incoming: mpsc::Receiver<Incoming>,
-    api: JoinSet<Result<()>>,
+    pub api: JoinSet<Result<()>>,
     stop: CancellationToken,
 }
 

@@ -79,7 +79,7 @@ impl WorkerJournal {
             None => {
                 tx.execute(
                     "UPDATE controller_authority SET epoch = ?1 WHERE id = 1 AND epoch IS NULL",
-                    [epoch.0.to_string()],
+                    [epoch.to_string()],
                 )?;
             }
         }

@@ -2,19 +2,23 @@ use std::{
     fs::{self, File},
     mem,
     os::unix::process::ExitStatusExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use capsid_authority::*;
+use capsid_database::{StoreError, schema};
 use capsid_host::StateLayout;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
-use rusqlite::backup::Backup;
-
-use capsid_authority::*;
-use crate::{ControllerStore, NewInstance, check_controller_binding, testing::{Result, spec}};
 use capsid_worker_journal::WorkerJournal;
-use capsid_database::schema;
+use rusqlite::{Connection as Sqlite, backup::Backup};
+
+use crate::{
+    ControllerStore, NewInstance, check_controller_binding,
+    testing::{Result, spec},
+};
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;
@@ -238,8 +242,8 @@ fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
         tx.execute("INSERT INTO probe VALUES (?1, 'retained')", [id])?;
         tx.commit()?;
     }
-    let purged = store.replica.group.raft.metrics().borrow().purged;
-    assert!(purged.is_some_and(|log_id| log_id.index >= SNAPSHOT_ENTRIES));
+    let purged = store.replica.purged_index();
+    assert!(purged.is_some_and(|index| index >= SNAPSHOT_ENTRIES));
     drop(store);
     restore_database(&saved, &path)?;
     assert_eq!(rows(&probe(&path)?)?, 260);

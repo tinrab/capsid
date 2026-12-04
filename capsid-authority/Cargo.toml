@@ -7,6 +7,9 @@ description = "The controller's replicated SQLite authority: the database every 
 repository.workspace = true
 license-file.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 capsid-database.workspace = true
 capsid-host.workspace = true

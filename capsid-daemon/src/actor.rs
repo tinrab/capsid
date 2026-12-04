@@ -9,7 +9,7 @@ use capsid_protocol::ErrorReport;
 use capsid_placement::reservation::Reservations;
 
 use capsid_controller::{Context, Core, Job};
-use capsid_relocation::{self as relocation, checkpoint, restart};
+use capsid_relocation::{self as relocation, capture, restart};
 use capsid_guest_gateway::children;
 use capsid_workload::{self as workload, pool};
 use capsid_job::{self as job, runs};
@@ -194,7 +194,7 @@ fn reconcile_controllers(
     report("volume provisioning", volumes.poll_admitted(context.store, |_, _| Ok(true)));
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));
-    report("checkpoint reconciliation", checkpoint::poll(context));
+    report("checkpoint reconciliation", capture::poll(context));
     report("sandbox moves", relocation::poll(context));
     report("filesystem templates", templates.poll(context));
 }

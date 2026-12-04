@@ -7,6 +7,7 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
+use crate::named;
 use crate::controller::workspaces::{
     ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment, attachments,
     find, insert_attachment, insert_receipt, receipts, records, save_attachment,
@@ -181,7 +182,7 @@ fn attaching_client(
     input: &AttachRequest,
 ) -> Result<Instance, StoreError> {
     let client: Instance =
-        records::find_named(connection, Some(workspace.project), &input.instance)?;
+        named::find_named(connection, Some(workspace.project), &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
         return Err(StoreError::conflict(
             "workspace attachment requires the current running execution attempt",

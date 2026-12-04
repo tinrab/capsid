@@ -602,6 +602,66 @@ dependencies = [
 
 [[package]]
 name = "capsid"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "capsid-api",
+ "capsid-artifact",
+ "capsid-attachment",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-client",
+ "capsid-cluster",
+ "capsid-cluster-protocol",
+ "capsid-cluster-registry",
+ "capsid-daemon",
+ "capsid-egress",
+ "capsid-error",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-p2p",
+ "capsid-placement",
+ "capsid-preparation",
+ "capsid-protocol",
+ "capsid-proxy",
+ "capsid-recovery",
+ "capsid-registry",
+ "capsid-store",
+ "capsid-task",
+ "capsid-vmm",
+ "capsid-worker",
+ "capsid-workload",
+ "clap",
+ "futures-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "capsid-agent"
+version = "0.1.0"
+dependencies = [
+ "capsid-file",
+ "capsid-guest",
+ "capsid-protocol",
+ "capsid-relay",
+ "clap",
+ "httparse",
+ "nix 0.31.3",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
+name = "capsid-api"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
@@ -609,25 +669,359 @@ dependencies = [
  "capsid-artifact",
  "capsid-attachment",
  "capsid-attempt",
+ "capsid-authority",
  "capsid-bundle",
  "capsid-checkpoint",
+ "capsid-client",
+ "capsid-cluster",
+ "capsid-cluster-protocol",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-database",
+ "capsid-disk",
+ "capsid-egress",
+ "capsid-error",
+ "capsid-file",
+ "capsid-guest-gateway",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-image",
+ "capsid-job",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-network",
+ "capsid-p2p",
+ "capsid-placement",
+ "capsid-preparation",
+ "capsid-protocol",
+ "capsid-proxy",
+ "capsid-relocation",
+ "capsid-store",
+ "capsid-supervisor",
+ "capsid-template",
+ "capsid-vmm",
+ "capsid-volume",
+ "capsid-worker",
+ "capsid-worker-journal",
+ "capsid-workload",
+ "capsid-workspace-host",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-artifact"
+version = "0.1.0"
+dependencies = [
+ "capsid-client",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-vmm",
+ "futures-util",
+ "hyper",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-attachment"
+version = "0.1.0"
+dependencies = [
+ "capsid-attempt",
+ "capsid-client",
+ "capsid-cluster-protocol",
+ "capsid-cluster-registry",
+ "capsid-error",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-vmm",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-attempt"
+version = "0.1.0"
+dependencies = [
+ "capsid-egress",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-vmm",
+ "ipnet",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "capsid-authority"
+version = "0.1.0"
+dependencies = [
+ "capsid-database",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-raft",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-builder"
+version = "0.1.0"
+dependencies = [
+ "capsid-guest",
+ "capsid-image",
+ "capsid-protocol",
+ "clap",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "capsid-bundle"
+version = "0.1.0"
+dependencies = [
+ "capsid-error",
+ "capsid-file",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-vmm",
+ "tempfile",
+]
+
+[[package]]
+name = "capsid-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "capsid-artifact",
+ "capsid-attempt",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-vmm",
+ "rustix",
+ "serde",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-client"
+version = "0.1.0"
+dependencies = [
+ "capsid-file",
+ "capsid-identity",
+ "capsid-image",
+ "capsid-model",
+ "capsid-protocol",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "capsid-cluster"
+version = "0.1.0"
+dependencies = [
+ "capsid-artifact",
+ "capsid-attachment",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-bundle",
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
+ "capsid-database",
+ "capsid-egress",
+ "capsid-egress-authority",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-file",
+ "capsid-guest-gateway",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-network",
+ "capsid-p2p",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-proxy",
+ "capsid-publication",
+ "capsid-raft",
+ "capsid-recovery",
+ "capsid-relocation",
+ "capsid-store",
+ "capsid-supervisor",
+ "capsid-template",
+ "capsid-transfer",
+ "capsid-vmm",
+ "capsid-volume",
+ "capsid-worker",
+ "capsid-worker-journal",
+ "capsid-workload",
+ "capsid-workspace-host",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kvm-ioctls",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "capsid-cluster-protocol"
+version = "0.1.0"
+dependencies = [
+ "capsid-client",
+ "capsid-egress",
+ "capsid-error",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-model",
+ "capsid-p2p",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-store",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-cluster-registry"
+version = "0.1.0"
+dependencies = [
+ "capsid-authority",
+ "capsid-cluster-protocol",
+ "capsid-error",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-p2p",
+ "capsid-placement",
+ "capsid-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-controller"
+version = "0.1.0"
+dependencies = [
+ "capsid-artifact",
+ "capsid-authority",
+ "capsid-database",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-preparation",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-template",
+ "capsid-vmm",
+ "capsid-volume",
+ "capsid-worker",
+ "tokio",
+]
+
+[[package]]
+name = "capsid-daemon"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "capsid-api",
+ "capsid-artifact",
+ "capsid-attachment",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-bundle",
+ "capsid-checkpoint",
+ "capsid-client",
+ "capsid-cluster",
+ "capsid-cluster-protocol",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-database",
  "capsid-disk",
  "capsid-egress",
  "capsid-egress-authority",
  "capsid-error",
  "capsid-fault",
- "capsid-files",
+ "capsid-file",
+ "capsid-guest-gateway",
  "capsid-host",
  "capsid-identity",
  "capsid-image",
+ "capsid-job",
  "capsid-membership",
  "capsid-model",
  "capsid-network",
  "capsid-p2p",
+ "capsid-placement",
  "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
@@ -635,7 +1029,7 @@ dependencies = [
  "capsid-raft",
  "capsid-recovery",
  "capsid-registry",
- "capsid-relay",
+ "capsid-relocation",
  "capsid-store",
  "capsid-supervisor",
  "capsid-task",
@@ -644,6 +1038,9 @@ dependencies = [
  "capsid-vmm",
  "capsid-volume",
  "capsid-worker",
+ "capsid-worker-journal",
+ "capsid-workload",
+ "capsid-workspace-host",
  "futures-util",
  "goblin",
  "hickory-resolver",
@@ -674,242 +1071,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "capsid-agent"
-version = "0.1.0"
-dependencies = [
- "capsid-files",
- "capsid-guest",
- "capsid-protocol",
- "capsid-relay",
- "clap",
- "httparse",
- "nix 0.31.3",
- "rustix",
- "serde",
- "serde_json",
- "socket2",
- "tempfile",
-]
-
-[[package]]
-name = "capsid-artifact"
-version = "0.1.0"
-dependencies = [
- "capsid-client",
- "capsid-error",
- "capsid-fault",
- "capsid-host",
- "capsid-model",
- "capsid-protocol",
- "capsid-vmm",
- "futures-util",
- "hyper",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "capsid-attachment"
-version = "0.1.0"
-dependencies = [
- "capsid-client",
- "capsid-cluster-protocol",
- "capsid-error",
- "capsid-host",
- "capsid-identity",
- "capsid-membership",
- "capsid-model",
- "capsid-protocol",
- "capsid-store",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
-name = "capsid-attempt"
+name = "capsid-database"
 version = "0.1.0"
 dependencies = [
  "capsid-egress",
- "capsid-error",
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
- "capsid-vmm",
- "ipnet",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "capsid-builder"
-version = "0.1.0"
-dependencies = [
- "capsid-guest",
- "capsid-image",
- "capsid-protocol",
- "clap",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "capsid-bundle"
-version = "0.1.0"
-dependencies = [
- "capsid-error",
- "capsid-files",
- "capsid-host",
- "capsid-model",
- "capsid-protocol",
- "capsid-store",
- "capsid-vmm",
- "tempfile",
-]
-
-[[package]]
-name = "capsid-checkpoint"
-version = "0.1.0"
-dependencies = [
- "capsid-artifact",
- "capsid-attempt",
- "capsid-error",
- "capsid-host",
- "capsid-model",
- "capsid-protocol",
- "capsid-vmm",
- "rustix",
- "serde",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "capsid-cli"
-version = "0.1.0-alpha.3"
-dependencies = [
- "capsid",
- "capsid-artifact",
- "capsid-attachment",
- "capsid-attempt",
- "capsid-client",
- "capsid-cluster-protocol",
- "capsid-cluster-registry",
- "capsid-egress",
- "capsid-error",
- "capsid-host",
- "capsid-identity",
- "capsid-membership",
- "capsid-model",
- "capsid-p2p",
- "capsid-preparation",
- "capsid-protocol",
- "capsid-proxy",
- "capsid-recovery",
- "capsid-registry",
- "capsid-store",
- "capsid-task",
- "capsid-vmm",
- "clap",
- "futures-util",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "capsid-client"
-version = "0.1.0"
-dependencies = [
- "capsid-files",
- "capsid-identity",
- "capsid-image",
- "capsid-model",
- "capsid-protocol",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "capsid-cluster-protocol"
-version = "0.1.0"
-dependencies = [
- "capsid-client",
- "capsid-egress",
- "capsid-error",
- "capsid-host",
- "capsid-identity",
- "capsid-model",
- "capsid-p2p",
- "capsid-protocol",
- "capsid-store",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustls",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "uuid",
-]
-
-[[package]]
-name = "capsid-cluster-registry"
-version = "0.1.0"
-dependencies = [
- "capsid-cluster-protocol",
- "capsid-error",
- "capsid-host",
- "capsid-identity",
- "capsid-membership",
- "capsid-model",
- "capsid-p2p",
- "capsid-store",
+ "capsid-raft",
  "rusqlite",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "uuid",
-]
-
-[[package]]
-name = "capsid-controller"
-version = "0.1.0"
-dependencies = [
- "capsid-artifact",
- "capsid-error",
- "capsid-host",
- "capsid-model",
- "capsid-preparation",
- "capsid-protocol",
- "capsid-store",
- "capsid-template",
- "capsid-vmm",
- "capsid-volume",
- "capsid-worker",
- "tokio",
 ]
 
 [[package]]
@@ -980,8 +1154,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "capsid-client",
+ "capsid-database",
  "capsid-egress",
- "capsid-files",
+ "capsid-file",
  "capsid-host",
  "capsid-identity",
  "capsid-image",
@@ -1015,7 +1190,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "capsid-files"
+name = "capsid-file"
 version = "0.1.0"
 dependencies = [
  "capsid-protocol",
@@ -1032,7 +1207,7 @@ dependencies = [
 name = "capsid-guest"
 version = "0.1.0"
 dependencies = [
- "capsid-files",
+ "capsid-file",
  "capsid-protocol",
  "capsid-relay",
  "nix 0.31.3",
@@ -1043,6 +1218,37 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "vsock",
+]
+
+[[package]]
+name = "capsid-guest-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "capsid-attachment",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-client",
+ "capsid-cluster-protocol",
+ "capsid-database",
+ "capsid-egress",
+ "capsid-error",
+ "capsid-host",
+ "capsid-membership",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-worker",
+ "capsid-workload",
+ "capsid-workspace-host",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1101,6 +1307,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-image-catalog"
+version = "0.1.0"
+dependencies = [
+ "capsid-database",
+ "capsid-host",
+ "capsid-model",
+ "rusqlite",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "capsid-job"
+version = "0.1.0"
+dependencies = [
+ "capsid-artifact",
+ "capsid-authority",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-database",
+ "capsid-egress",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-host",
+ "capsid-model",
+ "capsid-network",
+ "capsid-placement",
+ "capsid-preparation",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-template",
+ "capsid-worker",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "capsid-membership"
 version = "0.1.0"
 dependencies = [
@@ -1112,8 +1356,10 @@ dependencies = [
  "capsid-model",
  "capsid-network",
  "capsid-p2p",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-store",
+ "capsid-worker-journal",
  "rustls",
  "serde",
  "serde_json",
@@ -1197,18 +1443,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-placement"
+version = "0.1.0"
+dependencies = [
+ "capsid-egress",
+ "capsid-model",
+ "capsid-p2p",
+ "serde",
+]
+
+[[package]]
 name = "capsid-preparation"
 version = "0.1.0"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
+ "capsid-authority",
  "capsid-bundle",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
  "capsid-image",
+ "capsid-image-catalog",
  "capsid-model",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-registry",
  "capsid-store",
@@ -1252,10 +1511,12 @@ dependencies = [
  "capsid-membership",
  "capsid-model",
  "capsid-p2p",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-publication",
  "capsid-store",
  "capsid-vmm",
+ "capsid-worker-journal",
  "rusqlite",
  "rustls",
  "serde",
@@ -1309,9 +1570,11 @@ dependencies = [
 name = "capsid-recovery"
 version = "0.1.0"
 dependencies = [
+ "capsid-authority",
  "capsid-disk",
  "capsid-error",
  "capsid-host",
+ "capsid-image-catalog",
  "capsid-model",
  "capsid-preparation",
  "capsid-protocol",
@@ -1320,6 +1583,7 @@ dependencies = [
  "capsid-store",
  "capsid-volume",
  "capsid-worker",
+ "capsid-worker-journal",
  "rusqlite",
  "rustix",
  "serde",
@@ -1358,15 +1622,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-relocation"
+version = "0.1.0"
+dependencies = [
+ "capsid-attempt",
+ "capsid-checkpoint",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-database",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-host",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-template",
+ "capsid-volume",
+ "capsid-worker",
+ "capsid-worker-journal",
+]
+
+[[package]]
 name = "capsid-store"
 version = "0.1.0"
 dependencies = [
+ "capsid-authority",
+ "capsid-database",
  "capsid-egress",
  "capsid-host",
  "capsid-model",
  "capsid-p2p",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-raft",
+ "capsid-worker-journal",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1424,6 +1714,7 @@ dependencies = [
  "capsid-fault",
  "capsid-host",
  "capsid-model",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-store",
  "capsid-transfer",
@@ -1479,17 +1770,20 @@ name = "capsid-volume"
 version = "0.1.0"
 dependencies = [
  "capsid-attempt",
+ "capsid-authority",
  "capsid-checkpoint",
  "capsid-disk",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
  "capsid-model",
+ "capsid-placement",
  "capsid-protocol",
  "capsid-store",
  "capsid-task",
  "capsid-transfer",
  "capsid-vmm",
+ "capsid-worker-journal",
  "rustix",
  "serde",
  "serde_json",
@@ -1503,20 +1797,24 @@ version = "0.1.0"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
+ "capsid-authority",
  "capsid-bundle",
  "capsid-checkpoint",
+ "capsid-database",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
  "capsid-fault",
- "capsid-files",
+ "capsid-file",
  "capsid-host",
  "capsid-membership",
  "capsid-model",
  "capsid-network",
  "capsid-p2p",
+ "capsid-placement",
  "capsid-preparation",
  "capsid-protocol",
+ "capsid-recovery",
  "capsid-store",
  "capsid-supervisor",
  "capsid-task",
@@ -1524,6 +1822,7 @@ dependencies = [
  "capsid-transfer",
  "capsid-vmm",
  "capsid-volume",
+ "capsid-worker-journal",
  "rusqlite",
  "rustix",
  "serde",
@@ -1531,6 +1830,50 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-worker-journal"
+version = "0.1.0"
+dependencies = [
+ "capsid-database",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "capsid-workload"
+version = "0.1.0"
+dependencies = [
+ "capsid-artifact",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-cluster-protocol",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-database",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-host",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-preparation",
+ "capsid-protocol",
+ "capsid-proxy",
+ "capsid-publication",
+ "capsid-store",
+ "capsid-task",
+ "capsid-template",
+ "capsid-worker",
+ "serde_json",
+ "tempfile",
+ "toml",
  "uuid",
 ]
 
@@ -1549,6 +1892,36 @@ dependencies = [
  "tempfile",
  "uuid",
  "vsock",
+]
+
+[[package]]
+name = "capsid-workspace-host"
+version = "0.1.0"
+dependencies = [
+ "capsid-attachment",
+ "capsid-attempt",
+ "capsid-authority",
+ "capsid-client",
+ "capsid-cluster-registry",
+ "capsid-controller",
+ "capsid-error",
+ "capsid-fault",
+ "capsid-host",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-store",
+ "capsid-vmm",
+ "capsid-worker",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

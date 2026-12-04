@@ -1,5 +1,6 @@
 mod admission;
 mod reconcile;
+mod retention;
 mod remote_history;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};

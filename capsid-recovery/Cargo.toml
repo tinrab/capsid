@@ -30,7 +30,6 @@ capsid-worker-journal.workspace = true
 capsid-image-catalog.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-worker = { workspace = true, features = ["testing"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 
 [lints]

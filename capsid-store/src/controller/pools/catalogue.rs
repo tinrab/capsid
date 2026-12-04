@@ -5,6 +5,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
+use crate::named;
 use crate::controller::pools::{
     ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
@@ -21,7 +22,7 @@ impl ControllerStore {
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn replay_create_pool(
@@ -121,7 +122,7 @@ impl ControllerStore {
         }
 
         budget(&tx)?;
-        let mut record: Pool = records::find_named(&tx, self.scope, target)?;
+        let mut record: Pool = named::find_named(&tx, self.scope, target)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
@@ -171,7 +172,7 @@ impl ControllerStore {
         target: impl Into<Target<PoolId>>,
     ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let record: Pool = records::find_named(&tx, self.scope, target)?;
+        let record: Pool = named::find_named(&tx, self.scope, target)?;
         let members = members::members(&tx, record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)

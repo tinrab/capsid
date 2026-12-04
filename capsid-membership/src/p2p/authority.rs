@@ -4,9 +4,9 @@ use capsid_identity::{PeerDigest, ScopedGrant};
 use capsid_model::time::UnixMillis;
 use capsid_p2p::PeerId;
 
-use capsid_model::Role;
+use capsid_model::cluster::Role;
 
-use crate::peers;
+use crate::{load_membership, peers};
 use capsid_error::{Error, Result};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
@@ -42,7 +42,7 @@ pub async fn with_authority<F: Future<Output = Result<()>>>(
 }
 
 async fn authorize(root: &Path, role: Role, remote: PeerId) -> Result<Authority> {
-    let member = cluster::membership::load_membership(root, role)?;
+    let member = load_membership(root, role)?;
     capsid_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {

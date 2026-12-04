@@ -24,6 +24,7 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 use capsid_attachment::{self as attachment, Access, Broker, Operation, Target};
 use capsid_controller::Context;
 use capsid_fault as fault;
+use capsid_attachment::workspace::check_instance;
 use capsid_error::{Error, Result};
 
 const CAPACITY: usize = 2;
@@ -205,7 +206,7 @@ impl Drop for Controller {
 }
 
 fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Result<Route> {
-    super::storage::check_instance(instance)?;
+    check_instance(instance)?;
     if let Some(node) = instance.worker {
         let target = Target {
             node,

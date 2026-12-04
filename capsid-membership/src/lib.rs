@@ -21,7 +21,7 @@ use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::{Enrollment, Grant, Renewal, digest, present};
-use crate::p2p::{self, Network, PeerTraffic};
+use crate::p2p::{Network, PeerTraffic};
 use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 

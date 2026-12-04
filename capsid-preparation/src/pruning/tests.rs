@@ -10,6 +10,7 @@ use capsid_store::{NewInstance, testing::valid_name};
 use capsid_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
+use crate as preparation;
 use capsid_artifact::{ObjectSpec, WriterKind};
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

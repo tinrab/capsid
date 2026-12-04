@@ -1,4 +1,5 @@
 pub mod controller;
+mod named;
 mod receipts;
 mod recovery;
 #[cfg(any(test, feature = "testing"))]
@@ -17,7 +18,9 @@ pub use controller::{
 pub use recovery::OfflineDatabase;
 use rusqlite::Connection;
 
+use capsid_authority as authority;
 use capsid_database::StoreError;
+use capsid_worker_journal as worker;
 use capsid_database::schema::Database;
 
 pub fn check_controller_binding(root: &Path) -> Result<(), StoreError> {

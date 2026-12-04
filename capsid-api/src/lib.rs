@@ -134,14 +134,6 @@ fn switching_protocols(protocol: &'static str) -> Response {
         .into_response()
 }
 
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.category().status())
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(self)).into_response()
-    }
-}
-
 impl ApiState {
     fn caller(&self) -> Result<&Caller> {
         self.caller

@@ -24,7 +24,7 @@ use capsid_placement::{node::{Capability, Report}, reservation::Reservations};
 pub use management::Handle as ManagementHandle;
 
 use capsid_worker::{IntentStore, Worker};
-use capsid_relocation::checkpoint;
+use capsid_relocation::capture;
 use crate::{egress_authority, secret_environment};
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_error::{Error, Result};
@@ -188,7 +188,7 @@ impl Enrolled {
                         diagnostic::error!("worker management cleanup: {}", error.report());
                     }
 
-                    if let Err(error) = checkpoint::poll_worker(&worker.root, &mut intents) {
+                    if let Err(error) = capture::poll_worker(&worker.root, &mut intents) {
                         diagnostic::error!("worker checkpoints: {}", error.report());
                     }
 

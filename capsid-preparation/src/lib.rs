@@ -43,7 +43,6 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 use capsid_task::{Invocation, Task};
-use crate::pull;
 use capsid_host::HostMemory;
 use capsid_artifact::Roots;
 use capsid_attempt::ProcessState;

@@ -8,7 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [features]
-fault-injection = []
+fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
 capsid-database.workspace = true
@@ -27,6 +27,7 @@ capsid-template.workspace = true
 capsid-worker.workspace = true
 
 [dev-dependencies]
+capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

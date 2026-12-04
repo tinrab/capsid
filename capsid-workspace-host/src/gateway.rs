@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use capsid_attachment::workspace::Source;
 use capsid_worker::InstanceFeed;
+use capsid_attachment::workspace::GLOBAL_LIMIT;
 use capsid_error::{Error, Result};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
@@ -76,7 +77,7 @@ impl Service {
                 mode,
                 endpoint,
                 session: current,
-                permits: Arc::new(Semaphore::new(super::data::GLOBAL_LIMIT)),
+                permits: Arc::new(Semaphore::new(GLOBAL_LIMIT)),
                 stop: stop.clone(),
             }
             .run(updates),

@@ -1,5 +1,10 @@
 use std::{borrow::Cow, error::Error as StdError, io, path::PathBuf};
 
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use capsid_host::Categorized;
 use capsid_model::{Category, PendingReason, Runtime, api::ErrorBody};
 use capsid_protocol::{
@@ -572,6 +577,14 @@ impl From<uuid::Error> for Error {
 impl From<hyper::http::Error> for Error {
     fn from(error: hyper::http::Error) -> Self {
         Self::internal("HTTP response construction failed").with_source(error)
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.category().status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(self)).into_response()
     }
 }
 

@@ -71,7 +71,7 @@ pub fn transfer_manifest(
     .map_err(ImageError::from)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn test_manifest(
     path: &str,
     digest: &ContentDigest,

@@ -42,10 +42,10 @@ const CONFIRM: Duration = Duration::from_secs(10);
 const PROPOSE: Duration = Duration::from_secs(30);
 
 #[cfg(not(any(test, feature = "testing")))]
-const SNAPSHOT_ENTRIES: u64 = 1024;
+pub const SNAPSHOT_ENTRIES: u64 = 1024;
 
 #[cfg(any(test, feature = "testing"))]
-const SNAPSHOT_ENTRIES: u64 = 128;
+pub const SNAPSHOT_ENTRIES: u64 = 128;
 
 pub fn log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -125,7 +125,7 @@ pub fn prepare_join(
     }
 
     let store = LogStore::open(&log)?;
-    store.set_label(EPOCH_LABEL, &epoch.0.to_string())?;
+    store.set_label(EPOCH_LABEL, &epoch.to_string())?;
     store.set_label(MEMBER_LABEL, &member.to_string())?;
     store.set_label(JOINING_LABEL, "true")?;
     Ok(())
@@ -200,6 +200,11 @@ impl Authority {
 }
 
 impl Replica {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn purged_index(&self) -> Option<u64> {
+        self.group.raft.metrics().borrow().purged.map(|log_id| log_id.index)
+    }
+
     fn leader(&self) -> bool {
         self.group
             .claimed_term(self.member)

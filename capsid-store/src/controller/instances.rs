@@ -11,6 +11,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
     management, pools, projects::quota, records, retention, templates, workloads, workspaces,
@@ -23,7 +24,7 @@ pub fn find_volume(
     scope: Option<ProjectId>,
     target: impl Into<Target<VolumeId>>,
 ) -> Result<Volume, StoreError> {
-    records::find_named(connection, scope, target)
+    named::find_named(connection, scope, target)
 }
 
 pub(crate) fn resolve_mounts(
@@ -286,7 +287,7 @@ pub(crate) fn find_instance(
     connection: &Connection,
     id: InstanceId,
 ) -> Result<Instance, StoreError> {
-    records::find_id::<Instance>(connection, &id)
+    named::find_id::<Instance>(connection, &id)
 }
 
 pub(crate) fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
@@ -316,7 +317,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<InstanceId>>,
     ) -> Result<Instance, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {

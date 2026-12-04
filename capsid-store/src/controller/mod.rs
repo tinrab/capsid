@@ -51,6 +51,7 @@ pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
 use capsid_authority::{self as authority, Authority, ControllerStatus};
+use crate::named;
 use crate::receipts;
 use capsid_database::{AuthorityEpoch, Resource, StoreError, target::Target, records};
 use capsid_authority::commits::Commits;
@@ -66,7 +67,7 @@ pub struct ControllerStore {
     pub(crate) actor: Option<Principal>,
 }
 
-impl records::Named for Instance {
+impl named::Named for Instance {
     type Id = InstanceId;
 
     const RESOURCE: Resource = Resource::Instance;
@@ -78,7 +79,7 @@ impl records::Named for Instance {
         "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-impl records::Named for Volume {
+impl named::Named for Volume {
     type Id = VolumeId;
 
     const RESOURCE: Resource = Resource::Volume;

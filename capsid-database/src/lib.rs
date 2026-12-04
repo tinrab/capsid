@@ -288,6 +288,10 @@ impl FromStr for AuthorityEpoch {
 }
 
 impl AuthorityEpoch {
+    pub fn uuid(&self) -> uuid::Uuid {
+        self.0
+    }
+
     pub fn from_record(value: &str) -> Result<Self, StoreError> {
         uuid::Uuid::parse_str(value)
             .map(Self)

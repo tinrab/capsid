@@ -72,7 +72,7 @@ impl ReplicatedConnection {
     pub fn open(authority: &Authority) -> Result<Self, StoreError> {
         let mut connection = Self::open_named(authority, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
-            let epoch = connection.replica.epoch.0.to_string();
+            let epoch = connection.replica.epoch.to_string();
             let tx = connection.write()?;
             tx.execute(
                 &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),

@@ -34,6 +34,7 @@ toml = { workspace = true, features = ["parse", "serde", "std"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
+capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

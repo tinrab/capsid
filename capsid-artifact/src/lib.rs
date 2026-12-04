@@ -24,7 +24,7 @@ pub use upload::Upload;
 use uuid::Uuid;
 
 use capsid_error::{Error, Result};
-use crate::image::{self, MAX_MANIFEST_BYTES};
+use crate::image::MAX_MANIFEST_BYTES;
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;

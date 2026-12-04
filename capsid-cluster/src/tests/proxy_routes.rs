@@ -6,6 +6,16 @@ use capsid_placement::node::NodeAddress;
 use capsid_proxy::routes::*;
 use crate::testing::Cluster;
 
+use std::{collections::BTreeMap, num::NonZeroU64};
+
+use capsid_cluster_registry::Registry;
+use capsid_identity::Identity;
+use capsid_model::{
+    AgentTag, AttemptId, NodeId, PublishedPort, WorkloadId,
+    publication::{Publication, Route},
+};
+use capsid_store::ControllerStore;
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_host::testing::free_address;
 use capsid_publication::wire::save_route;

@@ -145,7 +145,7 @@ impl ControllerStore {
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let key = key.ok_or(StoreError::busy("managed secret key is unavailable"))?;
-            let authority = self.authority_epoch()?.0;
+            let authority = self.authority_epoch()?.uuid();
             if !check_key(&self.connection, key, authority)? {
                 return Err(StoreError::conflict(
                     "managed secret key is not initialized",
@@ -160,7 +160,7 @@ impl ControllerStore {
     }
 
     pub fn check_secret_key(&self, key: &HostKey) -> Result<bool, StoreError> {
-        check_key(&self.connection, key, self.authority_epoch()?.0)
+        check_key(&self.connection, key, self.authority_epoch()?.uuid())
     }
 
     pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
@@ -195,7 +195,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("secret exceeds 64 KiB"));
         }
 
-        let authority = self.authority_epoch()?.0;
+        let authority = self.authority_epoch()?.uuid();
         let project = self.scope.unwrap_or(ProjectId::DEFAULT);
         let tx = self.connection.write()?;
         let bound = check_key(&tx, key, authority)?;
@@ -284,7 +284,7 @@ impl ControllerStore {
         project: Option<ProjectId>,
         reference: SecretReference,
     ) -> Result<Value, StoreError> {
-        let authority = self.authority_epoch()?.0;
+        let authority = self.authority_epoch()?.uuid();
         if !check_key(&self.connection, key, authority)? {
             return Err(StoreError::conflict(
                 "managed secret key is not initialized",

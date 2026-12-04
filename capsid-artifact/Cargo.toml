@@ -7,6 +7,9 @@ description = "Capsid's content-addressed artifact cache and the prepared images
 repository.workspace = true
 license-file.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 capsid-client.workspace = true
 capsid-error.workspace = true

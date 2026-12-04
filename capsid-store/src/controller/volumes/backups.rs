@@ -13,12 +13,13 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
+use crate::named::{self, Named};
 use crate::controller::volumes::{
     ControllerStore, StoreError, Target,
     catalog::{Receipt, created, insert_created, insert_new},
     find_volume, put_volume,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
 };
 use capsid_database::Resource;
 use crate::controller::{find_instance, projects::quota, workloads};
@@ -59,7 +60,7 @@ fn find_backup(
     scope: Option<ProjectId>,
     target: impl Into<Target<BackupId>>,
 ) -> Result<Backup, StoreError> {
-    records::find_named(connection, scope, target)
+    named::find_named(connection, scope, target)
 }
 
 fn put_backup(connection: &Connection, backup: &Backup) -> Result<(), StoreError> {

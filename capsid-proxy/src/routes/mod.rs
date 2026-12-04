@@ -81,10 +81,10 @@ pub struct Snapshot {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+pub struct Record {
     node: NodeId,
     workload: WorkloadId,
-    ports: Vec<PublishedPort>,
+    pub ports: Vec<PublishedPort>,
     agent: AgentTag,
     sequence: NonZeroU64,
     sha: String,
@@ -93,7 +93,7 @@ struct Record {
     closed: bool,
 }
 
-fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Record>> {
+pub fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Record>> {
     let value: Option<String> = connection
         .query_row(
             "SELECT record FROM proxy_routes WHERE node=?1",

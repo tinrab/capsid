@@ -7,6 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+use crate::named;
 use crate::controller::{
     ControllerStore, Resource, StoreError, checkpoints, find_instance, put_instance, records,
     workloads::{self, moves},
@@ -153,7 +154,7 @@ impl ControllerStore {
             ));
         }
 
-        let instance: Instance = records::find_named(&tx, self.scope, target)?;
+        let instance: Instance = named::find_named(&tx, self.scope, target)?;
         let Some(worker) = instance.worker else {
             return Err(StoreError::conflict(
                 "only a sandbox on a cluster worker can move",

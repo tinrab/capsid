@@ -623,7 +623,7 @@ fn test_readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_
     worker.validate(&spec)?;
     assert!(matches!(
         image::PreparedImage::load(&path),
-        Err(image::ImageError::Artifact(
+        Err(capsid_error::ImageError::Artifact(
             capsid_vmm::ArtifactError::Io { .. }
         ))
     ));

@@ -8,7 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [features]
-testing = ["capsid-database/testing"]
+testing = ["capsid-authority/testing", "capsid-database/testing"]
 
 [dependencies]
 capsid-authority.workspace = true
@@ -29,6 +29,10 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+capsid-authority = { workspace = true, features = ["testing"] }
+capsid-database = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

@@ -32,6 +32,7 @@ capsid-attempt.workspace = true
 capsid-task.workspace = true
 capsid-error.workspace = true
 capsid-daemon.workspace = true
+capsid-worker.workspace = true
 capsid-client.workspace = true
 capsid-egress.workspace = true
 capsid-host.workspace = true

@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     authority::Transaction,
     find_instance,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
 };
 
 const EVENTS_KEPT: u64 = 1000;
@@ -130,7 +131,7 @@ pub(crate) fn record_event(
     data: Value,
     now: UnixMillis,
 ) -> Result<(), StoreError> {
-    let mut ledger = match records::find_named::<Ledger>(tx, Some(project), name) {
+    let mut ledger = match named::find_named::<Ledger>(tx, Some(project), name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
         Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
         Err(error) => return Err(error),
@@ -306,7 +307,7 @@ impl ControllerStore {
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn remove_ledger(
@@ -331,7 +332,7 @@ impl ControllerStore {
             return Ok(ledger);
         }
 
-        let mut ledger: Ledger = records::find_named(&tx, self.scope, target)?;
+        let mut ledger: Ledger = named::find_named(&tx, self.scope, target)?;
         if bound(&tx, &ledger)? {
             return Err(StoreError::conflict(
                 "ledger is still bound by a retained sandbox, pending run, or workload",
@@ -729,7 +730,7 @@ pub(crate) fn pin(
 ) -> Result<(), StoreError> {
     Binding::validate_all(bindings)?;
     for binding in bindings {
-        let ledger: Ledger = records::find_named(connection, Some(project), binding.name.as_str())?;
+        let ledger: Ledger = named::find_named(connection, Some(project), binding.name.as_str())?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
             return Err(StoreError::conflict(format!(
                 "ledger {} no longer names its pinned ledger",

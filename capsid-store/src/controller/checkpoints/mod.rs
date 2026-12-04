@@ -9,6 +9,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target,
     authority::Transaction,
@@ -16,7 +17,7 @@ use crate::controller::{
     projects::quota,
     put_instance, put_operation,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
     request_in_transaction, workloads, workspaces,
 };
 
@@ -87,7 +88,7 @@ impl Named for Checkpoint {
 }
 
 fn find(connection: &Connection, id: Uuid) -> Result<Checkpoint, StoreError> {
-    records::find_id::<Checkpoint>(connection, &CheckpointId::from_uuid(id))
+    named::find_id::<Checkpoint>(connection, &CheckpointId::from_uuid(id))
 }
 
 fn save(connection: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
@@ -242,7 +243,7 @@ fn mutation_target(
     )?;
     match replayed {
         Some(checkpoint) => Ok((find(connection, checkpoint)?, true)),
-        None => Ok((records::find_named(connection, scope, target)?, false)),
+        None => Ok((named::find_named(connection, scope, target)?, false)),
     }
 }
 
@@ -502,7 +503,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<CheckpointId>>,
     ) -> Result<Checkpoint, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
@@ -657,7 +658,7 @@ impl ControllerStore {
     // Asks the worker that holds the checkpoint to copy it to the controllers.
     pub fn export_checkpoint(&mut self, target: &str) -> Result<Checkpoint, StoreError> {
         let tx = self.connection.write()?;
-        let mut record: Checkpoint = records::find_named(&tx, self.scope, target)?;
+        let mut record: Checkpoint = named::find_named(&tx, self.scope, target)?;
         if record.export.is_none() {
             let source = find_instance(&tx, record.instance)?;
             request_export(&mut record, &source)?;

@@ -11,9 +11,9 @@ use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
 use capsid_error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
-struct Pending {
-    request: RecoveryRequest,
-    key: String,
+pub struct Pending {
+    pub request: RecoveryRequest,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

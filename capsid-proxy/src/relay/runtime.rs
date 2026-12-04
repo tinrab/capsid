@@ -38,7 +38,7 @@ use tokio::{
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::ingress;
 use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
-use capsid_cluster_protocol::{DATA_PROTOCOL, Route};
+use capsid_cluster_protocol::{DATA_PROTOCOL, RelayConnectivity, Route};
 use capsid_error::{Error, Result};
 
 const STATUS: &str = "relay-status.json";

@@ -1,4 +1,4 @@
-pub mod checkpoint;
+pub mod capture;
 pub mod restart;
 
 pub mod template;

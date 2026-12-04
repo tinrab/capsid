@@ -44,10 +44,7 @@ use capsid_model::{
 use capsid_membership::load_membership;
 use capsid_cluster_protocol::Route;
 use capsid_egress::grants as wire;
-use capsid_model::{
-    AttemptId, InstanceId, ProcessIdentity, cluster::WorkerSession, time::BootId,
-    worker::CleanupState,
-};
+use capsid_model::{ProcessIdentity, time::BootId};
 use serde::{Deserialize, Serialize};
 use capsid_error::{Error, Result};
 

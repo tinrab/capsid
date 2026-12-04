@@ -11,10 +11,11 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
 };
 
 const WORKLOAD_OWNER: &str = "
@@ -70,7 +71,7 @@ pub(crate) fn validate_attachment(
     attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
-        records::find_named::<Network>(connection, Some(project), attachment.network)?
+        named::find_named::<Network>(connection, Some(project), attachment.network)?
             .validate_attachment(attachment)?;
     }
     Ok(())
@@ -361,7 +362,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<NetworkId>>,
     ) -> Result<Network, StoreError> {
-        records::find_named(&self.connection, self.scope, target)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
@@ -498,7 +499,7 @@ impl ControllerStore {
             return Ok(network);
         }
 
-        let network: Network = records::find_named(&tx, self.scope, target)?;
+        let network: Network = named::find_named(&tx, self.scope, target)?;
         let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
         let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
         let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;

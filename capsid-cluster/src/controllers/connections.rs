@@ -26,6 +26,7 @@ use capsid_cluster_protocol::CONTROLLER_BODY_LIMIT;
 use super::{controller_address, peer_info};
 use crate::transport;
 use capsid_cluster_protocol::{HttpError, Route, Traffic};
+use capsid_cluster_protocol::BODY_LIMIT;
 use capsid_error::{Error, Result};
 
 type Sender = SendRequest<Full<Bytes>>;

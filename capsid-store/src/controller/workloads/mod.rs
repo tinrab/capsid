@@ -18,11 +18,12 @@ pub use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     authority::Transaction,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
 };
 use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
 
@@ -133,11 +134,11 @@ pub fn find(
     scope: Option<ProjectId>,
     target: impl Into<Target<WorkloadId>>,
 ) -> Result<Workload, StoreError> {
-    records::find_named(connection, scope, target)
+    named::find_named(connection, scope, target)
 }
 
 pub fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Workload, StoreError> {
-    records::find_id::<Workload>(connection, &id)
+    named::find_id::<Workload>(connection, &id)
 }
 
 pub fn revision(connection: &Connection, id: RevisionId) -> Result<Revision, StoreError> {
@@ -166,7 +167,7 @@ fn insert(connection: &Connection, workload: &Workload) -> Result<(), StoreError
 }
 
 pub fn save(tx: &Transaction<'_>, workload: &Workload) -> Result<(), StoreError> {
-    let old: Option<Workload> = records::get_id(tx, &workload.id)?;
+    let old: Option<Workload> = named::get_id(tx, &workload.id)?;
     write(tx, UPDATE, workload)?;
     if let Some(old) = old {
         events::record_changes(tx, &old, workload)?;

@@ -29,6 +29,7 @@ use capsid_cluster_registry::Registry;
 use capsid_membership::{load_membership, p2p};
 use capsid_cluster_protocol::Route;
 use capsid_attempt::private_network;
+use capsid_cluster_protocol::PRIVATE_SERVICE_ALPN;
 use capsid_error::{Error, Result};
 
 const PLAN_MS: u64 = 5_000;
@@ -304,7 +305,7 @@ async fn outgoing(
                 &member.cluster,
                 member.credentials(),
                 dial.destination_session.node,
-                ALPN,
+                PRIVATE_SERVICE_ALPN,
                 socket,
             )
             .await?;

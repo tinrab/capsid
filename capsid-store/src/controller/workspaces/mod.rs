@@ -16,10 +16,11 @@ pub use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target, find_instance, find_volume,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
 };
 
 const REFERENCES_ATTEMPT: &str = "
@@ -178,7 +179,7 @@ fn find(
     scope: Option<ProjectId>,
     target: impl Into<Target<WorkspaceId>>,
 ) -> Result<Workspace, StoreError> {
-    records::find_named(connection, scope, target)
+    named::find_named(connection, scope, target)
 }
 
 fn attachment(

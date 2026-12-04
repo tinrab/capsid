@@ -8,7 +8,10 @@ use std::{
 
 use capsid_model::logs::RetainedLog;
 
-use crate::error::{Error, Result};
+use crate::{
+    atomic_json,
+    error::{Error, Result},
+};
 
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -36,7 +39,7 @@ pub fn capture(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if dirty && last_flush.elapsed() >= LOG_FLUSH_INTERVAL {
-                capsid_host::atomic_json(&path, &log)?;
+                atomic_json(&path, &log)?;
                 last_flush = Instant::now();
                 dirty = false;
             }
@@ -48,7 +51,7 @@ pub fn capture(
         stderr
             .join()
             .map_err(|_| Error::internal("serial stderr reader panicked"))??;
-        Ok(capsid_host::atomic_json(&path, &log)?)
+        Ok(atomic_json(&path, &log)?)
     })
 }
 

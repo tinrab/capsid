@@ -11,6 +11,7 @@ use capsid_store::{
 };
 
 use super::*;
+use capsid_cluster_protocol::Claim;
 use capsid_store::testing::reporting;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -119,7 +120,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     let destination = target();
     let selected = session(destination.node);
     let mut tasks = Vec::new();
-    for _ in 0..workspace::data::NODE_LIMIT {
+    for _ in 0..workspace::NODE_LIMIT {
         let owner = Arc::clone(&broker);
         let target = destination.clone();
         tasks.push(tokio::spawn(async move {
@@ -151,7 +152,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, destination.clone()).await);
     }
-    assert_eq!(broker.usage()?.workspace_data, workspace::data::NODE_LIMIT);
+    assert_eq!(broker.usage()?.workspace_data, workspace::NODE_LIMIT);
     assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
     let control = broker.poll(
         selected,

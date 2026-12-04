@@ -8,6 +8,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
+use crate::named;
 use crate::controller::pools::{
     ControllerStore, Receipt, RequestKind, Resource, StoreError, Target, budget, find_instance,
     find_pool,
@@ -221,7 +222,7 @@ impl ControllerStore {
             ));
         }
 
-        let record: Pool = records::find_named(&tx, self.scope, target)?;
+        let record: Pool = named::find_named(&tx, self.scope, target)?;
         let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
         if request.wait_ms > pool::MAX_WAIT_MS
             || lease_ms == 0

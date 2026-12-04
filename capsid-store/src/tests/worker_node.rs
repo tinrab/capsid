@@ -1,9 +1,15 @@
 use std::fs;
 
-use capsid_worker_journal::node::*;
 use capsid_authority::Authority;
+use capsid_host::StateLayout;
+use capsid_model::{ClusterId, cluster::Role};
+use capsid_worker_journal::{
+    WorkerJournal,
+    agent::{self, AgentState},
+    node::*,
+};
+
 use crate::{ControllerStore, check_controller_binding, testing::Result};
-use capsid_worker_journal::agent::{self, AgentState};
 
 #[test]
 fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {

@@ -7,6 +7,7 @@ use capsid_model::{
 use capsid_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
 
+use crate::named;
 use crate::controller::workspaces::{
     ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
     VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
@@ -44,7 +45,7 @@ impl ControllerStore {
             self.scope.unwrap_or(ProjectId::DEFAULT),
             input.name.as_str(),
         )?;
-        let storage: Instance = records::find_named(&tx, self.scope, &input.storage)?;
+        let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
         let uid = allocate_uid(&tx, &volume, &storage)?;

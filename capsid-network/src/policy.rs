@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 use ipnet::Ipv4Net;
 use serde::Deserialize;
 
+use capsid_attempt::network::BLOCKED;
 use capsid_error::{Error, Result};
 
 const EGRESS: &str = include_str!("../../network/egress.nft");
@@ -156,6 +157,8 @@ pub fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use capsid_attempt::network::blocked_networks;
+
     use super::*;
 
     type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;

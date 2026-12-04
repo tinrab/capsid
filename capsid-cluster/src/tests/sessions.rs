@@ -13,6 +13,11 @@ use capsid_cluster_protocol::sessions::*;
 use capsid_membership::peers;
 use crate::testing::Cluster;
 
+use std::num::NonZeroU64;
+
+use capsid_model::{AgentTag, NodeId, cluster::{Role, WorkerSession}, versions};
+use capsid_placement::node::{Capability, Report};
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_error::Error;
 

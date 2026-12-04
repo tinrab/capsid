@@ -17,6 +17,16 @@ use capsid_attachment::direct::*;
 use capsid_attachment::MAX_STREAMS_PER_NODE;
 use crate::testing::Cluster;
 
+use std::{sync::Arc, time::Instant};
+
+use capsid_attachment::{Broker, Operation, Target};
+use capsid_cluster_protocol::relay::Plan;
+use capsid_error::Error;
+use capsid_identity::ScopedGrant;
+use capsid_membership::{p2p, peers};
+use capsid_model::{ClusterId, NodeId, cluster::WorkerSession};
+use uuid::Uuid;
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_store::testing::reporting;
 use capsid_error as error;
@@ -48,7 +58,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
             (NodeId::new(), Role::Proxy, false),
             (fixture.plan.proxy, Role::Worker, false),
         ] {
-            let origin = cluster::p2p::Origin::from_test_binding(cluster::peers::Binding {
+            let origin = p2p::Origin::from_test_binding(peers::Binding {
                 version: versions::CLUSTER_PROTOCOL,
                 cluster: fixture.cluster.identity.info.id,
                 node,

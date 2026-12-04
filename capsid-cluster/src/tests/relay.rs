@@ -14,6 +14,11 @@ use capsid_cluster_registry::relay::*;
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
 use crate::testing::Cluster;
 
+use std::{collections::BTreeMap, num::NonZeroU64};
+
+use capsid_cluster_registry::Registry;
+use capsid_model::{AgentTag, NodeId, cluster::Role};
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_store::testing::reporting;
 use capsid_host::testing::free_address;

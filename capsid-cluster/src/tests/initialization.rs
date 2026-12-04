@@ -1,3 +1,5 @@
+use capsid_cluster_protocol::digest;
+
 use super::*;
 
 #[test]

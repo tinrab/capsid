@@ -8,7 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [features]
-fault-injection = []
+fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
 capsid-authority.workspace = true
@@ -75,6 +75,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

@@ -137,16 +137,16 @@ pub struct Worker {
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
     secret_key: Option<Arc<HostKey>>,
-    root: PathBuf,
-    mode: RuntimeMode,
-    drivers: Drivers,
+    pub root: PathBuf,
+    pub mode: RuntimeMode,
+    pub drivers: Drivers,
     journal: WorkerJournal,
     boot: BootId,
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
-    admission: Admission,
+    pub admission: Admission,
     network: NetworkOptions,
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.

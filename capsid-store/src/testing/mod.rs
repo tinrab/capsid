@@ -4,13 +4,14 @@ pub mod management;
 pub mod templates;
 pub mod workspace;
 
-use std::{num::NonZeroU64, path::Path};
+use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_model::{
-    ClusterId, InstanceSpec, Name, Resources, Runtime,
+    ClusterId, InstanceSpec, Name, NodeId, Resources, Runtime,
     cluster::{Role, WorkerSession},
     time::{BootTime, UnixMillis},
 };
+use capsid_placement::node::{Capability, Capacity, Report};
 use capsid_protocol::ContentDigest;
 
 use capsid_authority::Authority;

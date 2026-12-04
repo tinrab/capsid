@@ -12,11 +12,12 @@ pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, INSTANCE_BY_CREATION, Resource, StoreError, Target, find_instance,
     find_intent,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
     templates,
 };
 
@@ -42,7 +43,7 @@ impl Named for Pool {
 }
 
 fn find_pool(connection: &Connection, id: PoolId) -> Result<Pool, StoreError> {
-    records::find_id::<Pool>(connection, &id)
+    named::find_id::<Pool>(connection, &id)
 }
 
 fn save(connection: &Connection, record: &Pool) -> Result<(), StoreError> {

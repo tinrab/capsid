@@ -1,12 +1,14 @@
 use std::{fs, os::unix::fs::PermissionsExt};
 
 use capsid_host::{StateLayout, private_directory};
-use capsid_model::{InstanceId, Runtime, time::UnixMillis};
+use capsid_model::{
+    AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
+};
 use capsid_store::testing::valid_name;
 use capsid_vmm::{Firecracker, RuntimeConfig};
 
 use super::*;
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_vmm::Purpose;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -65,14 +67,14 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             grace_ms: 0,
         },
     )?;
-    run_supervisor(temporary.path(), attempt)?;
+    run(temporary.path(), attempt)?;
     let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
-    assert!(run_supervisor(temporary.path(), attempt).is_err());
+    assert!(run(temporary.path(), attempt).is_err());
     Ok(())
 }
 

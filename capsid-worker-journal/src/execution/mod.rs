@@ -587,7 +587,7 @@ fn check_command(
 // A restored volume replaces the volume a stopped instance mounts; the spec
 // changes only in the volume IDs it names. The controller restores a volume
 // only once the instance stopped, so the old intent already asked for that.
-fn remapped(old: &Instance, incoming: &Instance) -> bool {
+pub fn remapped(old: &Instance, incoming: &Instance) -> bool {
     if old.desired == DesiredState::Running || old.spec.mounts.len() != incoming.spec.mounts.len() {
         return false;
     }
@@ -809,3 +809,5 @@ pub fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> Resu
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;

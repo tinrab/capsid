@@ -454,6 +454,3 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod worker_retention;

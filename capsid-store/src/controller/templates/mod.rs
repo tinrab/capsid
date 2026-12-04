@@ -13,11 +13,12 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target, find_instance,
     projects::quota,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
     workloads,
 };
 
@@ -105,7 +106,7 @@ enum Receipt {
 }
 
 fn find_template(connection: &Connection, id: TemplateId) -> Result<Template, StoreError> {
-    records::find_id::<Template>(connection, &id)
+    named::find_id::<Template>(connection, &id)
 }
 
 fn save(connection: &Connection, record: &Template) -> Result<(), StoreError> {
@@ -294,10 +295,10 @@ impl ControllerStore {
         target: impl Into<Target<TemplateId>>,
     ) -> Result<Template, StoreError> {
         let target = target.into();
-        match records::find_named(&self.connection, self.scope, target.clone()) {
+        match named::find_named(&self.connection, self.scope, target.clone()) {
             Err(StoreError::NotFound { .. }) if self.scope.is_some() => {
                 let shared: Template =
-                    records::find_named(&self.connection, Some(ProjectId::DEFAULT), target)?;
+                    named::find_named(&self.connection, Some(ProjectId::DEFAULT), target)?;
                 if shared.shared {
                     Ok(shared)
                 } else {
@@ -314,7 +315,7 @@ impl ControllerStore {
     // Shares a template of `default` with every project, or stops sharing it.
     pub fn share_template(&mut self, target: &str, shared: bool) -> Result<Template, StoreError> {
         let tx = self.connection.write()?;
-        let mut record: Template = records::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
+        let mut record: Template = named::find_named(&tx, Some(ProjectId::DEFAULT), target)?;
         if record.shared != shared {
             record.shared = shared;
             save(&tx, &record)?;
@@ -395,7 +396,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("template name is already in use"));
         }
 
-        let instance: Instance = records::find_named(&tx, self.scope, &request.instance)?;
+        let instance: Instance = named::find_named(&tx, self.scope, &request.instance)?;
         check_source(&tx, &instance)?;
         check_capacity(&tx, reservation)?;
         quota::admit(
@@ -455,7 +456,7 @@ impl ControllerStore {
             return find_template(&tx, template);
         }
 
-        let mut record: Template = records::find_named(&tx, self.scope, target)?;
+        let mut record: Template = named::find_named(&tx, self.scope, target)?;
         if record.deletion_request.is_some() {
             return Err(StoreError::conflict(
                 "template deletion already accepted; retry its retained deletion request ID",

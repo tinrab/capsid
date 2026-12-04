@@ -247,7 +247,7 @@ pub fn claim(
 }
 
 pub fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) -> Result<()> {
-    super::checkpoint::restore::resume(
+    capsid_checkpoint::restore::resume(
         config,
         vm,
         restore.checkpoint,

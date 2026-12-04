@@ -24,10 +24,10 @@ use capsid_membership::p2p::Origin;
 use capsid_error::{Error, Result};
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
-const GRANT_TTL: Duration = Duration::from_secs(60);
+pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
 // How far a grant certificate's validity may lead or trail this host's clock.
-const CLOCK_SKEW: Duration = Duration::from_secs(30);
+pub const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
 const DRAIN: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -52,8 +52,8 @@ pub struct Delegation {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DirectGrant {
-    cluster: ClusterId,
-    node: NodeId,
+    pub cluster: ClusterId,
+    pub node: NodeId,
     instance: InstanceId,
     attempt: AttemptId,
     ticket: Uuid,
@@ -62,7 +62,7 @@ pub struct DirectGrant {
 }
 
 impl DirectGrant {
-    fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
+    pub fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
         Ok(Self {
             cluster,
             node: ticket.target.node,

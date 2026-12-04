@@ -10,6 +10,13 @@ use capsid_identity::Membership;
 use capsid_membership::credential_recovery::*;
 use crate::Service;
 
+use std::path::Path;
+
+use capsid_identity::private_read;
+use capsid_membership::credential_recovery::Pending;
+use capsid_membership::lock;
+use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role};
+
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 use capsid_cluster_registry::Registry;
 use capsid_host::testing::free_address;

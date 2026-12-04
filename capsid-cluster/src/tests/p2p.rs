@@ -432,7 +432,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
 #[tokio::test]
 async fn test_explicit_activation_preserves_node_history_and_requires_controller_replacement()
 -> Result {
-    use cluster::peers::{self, Activation};
+    use capsid_membership::peers::{self, Activation};
     for role in [Role::Worker, Role::Proxy] {
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
@@ -670,7 +670,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
-        client.alpn_protocols = vec![crate::capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec()];
+        client.alpn_protocols = vec![capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
             destination_member.certificate.member.node,
         ))?;

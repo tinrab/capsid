@@ -1,13 +1,22 @@
-use std::fs;
+use std::{fs, num::NonZeroU64};
 
-use capsid_model::{
-    ClusterId, DesiredState, NodeId, OperationId, RequestId, StartupStage, WorkspaceAttachmentId,
-    execution::Command, versions, worker::WorkerRecord,
-};
-
-use capsid_worker_journal::execution::*;
 use capsid_authority::Authority;
-use crate::{ControllerStore, NewInstance, check_controller_binding, testing::{Result, enrolled_journal, small_spec}};
+use capsid_database::StoreError;
+use capsid_model::{
+    Attempt, AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, OperationId,
+    RequestId, StartupStage, WorkspaceAttachmentId,
+    checkpoint::State,
+    execution::{Command, Delivery, Observation},
+    logs::RetainedLog,
+    versions,
+    worker::{CleanupState, WorkerRecord},
+};
+use capsid_worker_journal::{WorkerJournal, execution::*};
+
+use crate::{
+    ControllerStore, NewInstance, check_controller_binding,
+    testing::{Result, enrolled_journal, small_spec},
+};
 
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {
@@ -525,35 +534,6 @@ fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Resul
     );
     assert!(f.journal.get_execution_receipt()?.is_none());
     Ok(())
-}
-
-#[test]
-fn test_a_workers_checkpoint_copy_gives_way_to_a_record_that_asks_for_the_next_step() {
-    let record = |state, export| Checkpoint {
-        created_by: None,
-        project: capsid_model::ProjectId::DEFAULT,
-        last_error: None,
-        id: uuid::Uuid::nil(),
-        name: None,
-        instance: InstanceId::new(),
-        source_attempt: AttemptId::new(),
-        create_request: RequestId::new(),
-        state,
-        manifest: None,
-        restores: Vec::new(),
-        export,
-    };
-    let captured = record(State::Captured, None);
-    assert!(continues(&record(State::Creating, None), &captured));
-    assert!(!continues(
-        &record(State::Ready, Some(Export::Requested)),
-        &captured
-    ));
-    assert!(!continues(&record(State::Deleting, None), &captured));
-    assert!(continues(
-        &record(State::Deleting, None),
-        &record(State::Deleted, None)
-    ));
 }
 
 #[test]

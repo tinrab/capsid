@@ -13,10 +13,11 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::named::{self, Named};
 use crate::controller::{
     ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
-    records::{self, Named},
+    records,
     workloads,
 };
 
@@ -152,11 +153,11 @@ pub fn find(
     scope: Option<ProjectId>,
     target: impl Into<Target<JobGroupId>>,
 ) -> Result<Group, StoreError> {
-    records::find_named(connection, scope, target)
+    named::find_named(connection, scope, target)
 }
 
 fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group, StoreError> {
-    records::find_id::<Group>(connection, &id)
+    named::find_id::<Group>(connection, &id)
 }
 
 pub fn save(connection: &Connection, group: &Group) -> Result<(), StoreError> {

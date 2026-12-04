@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 pub use transport::Service;
 
 use capsid_cluster_protocol::{Grant, present};
+use capsid_cluster_registry as registry;
+use capsid_membership::p2p;
 use capsid_error::{Error, Result};
 
 pub fn check_standalone(root: &Path) -> Result<()> {

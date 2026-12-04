@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::dispatch::Reply;
 use capsid_cluster_registry::Worker;
+use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
 
 
@@ -28,7 +29,7 @@ pub fn require(
         return Ok(());
     }
 
-    super::require_online_worker(store, root, node, &[Capability::RestrictedEgress])
+    require_online_worker(store, root, node, &[Capability::RestrictedEgress])
         .map(drop)
         .map_err(|error| {
             Error::denied("selected worker does not support restricted network authority")
