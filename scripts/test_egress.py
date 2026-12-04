@@ -193,7 +193,7 @@ def lab(args):
                     f"http://{address}:18080/allowed",
                 )
             checks.append("guest_http_works_by_public_address_and_managed_dns")
-            query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x04capsid\x04test\x00\x00\x01\x00\x01"
+            query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x06capsid\x04test\x00\x00\x01\x00\x01"
             data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
             output = execute(
                 "/bin/busybox",

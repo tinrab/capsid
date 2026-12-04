@@ -80,12 +80,11 @@ class Lab:
         self.output.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.root = Path(scratch.mkdtemp(prefix="capsid-jg-", default_dir="/var/tmp"))
         os.environ["CAPSID_CONFIG_DIR"] = str(self.root / "client")
-        state = self.root / "controller"
+        state = self.root / "c"
         state.mkdir(mode=0o700)
         self.session = CliSession(args.capsid, state, self.output, True, args.assets)
         self.workers = [
-            SimpleNamespace(root=self.root / f"worker{i}", daemon=None)
-            for i in range(2)
+            SimpleNamespace(root=self.root / f"w{i}", daemon=None) for i in range(2)
         ]
         self.children = []
         self.observers = [

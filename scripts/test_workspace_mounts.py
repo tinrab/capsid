@@ -160,9 +160,7 @@ def main():
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(
-        scratch.mkdtemp(prefix="capsid-workspace-mounts-", default_dir="/var/tmp")
-    )
+    work = Path(scratch.mkdtemp(prefix="capsid-ws-mounts-", default_dir="/var/tmp"))
     guests, routes = [], []
     observer = Observer(guests, work)
     report = {

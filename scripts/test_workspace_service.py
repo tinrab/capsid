@@ -467,9 +467,7 @@ def main():
         return 77
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    work = Path(
-        scratch.mkdtemp(prefix="capsid-workspace-service-", default_dir="/var/tmp")
-    )
+    work = Path(scratch.mkdtemp(prefix="capsid-ws-service-", default_dir="/var/tmp"))
     guests, routes = [], []
     storage = None
     observer = Observer(guests, work)

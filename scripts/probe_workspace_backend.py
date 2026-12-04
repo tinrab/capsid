@@ -37,9 +37,7 @@ def main():
         "cleanup": [],
     }
     guests = []
-    work = Path(
-        scratch.mkdtemp(prefix="capsid-workspace-kernel-", default_dir="/var/tmp")
-    )
+    work = Path(scratch.mkdtemp(prefix="capsid-ws-kernel-", default_dir="/var/tmp"))
     try:
         guest = Guest(work, args.prepared, args.diagnostic_unjailed, guests)
         launch(guest, "workspace-kernel")

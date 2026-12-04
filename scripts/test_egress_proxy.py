@@ -674,13 +674,17 @@ def inside(report):
                 end(proxy)
                 end(fixture_process)
                 assert proxy.returncode == fixture_process.returncode == 0
-                assert (
-                    subprocess.run(
-                        ["ip", "link", "show", "fixture0"],
-                        capture_output=True,
-                        timeout=5,
-                    ).returncode
-                    != 0
+                # The kernel removes a network namespace, and the veth pair
+                # in it, some time after its last process exits.
+                wait_for(
+                    lambda: (
+                        subprocess.run(
+                            ["ip", "link", "show", "fixture0"],
+                            capture_output=True,
+                            timeout=5,
+                        ).returncode
+                        != 0
+                    )
                 )
                 summary = {
                     "scope": "host_namespace_proxy_core",

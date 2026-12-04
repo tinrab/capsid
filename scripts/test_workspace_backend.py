@@ -409,9 +409,7 @@ def main():
     )
     args.report_dir.mkdir(parents=True, exist_ok=False)
     guests, bridges = [], []
-    work = Path(
-        scratch.mkdtemp(prefix="capsid-workspace-backend-", default_dir="/var/tmp")
-    )
+    work = Path(scratch.mkdtemp(prefix="capsid-ws-backend-", default_dir="/var/tmp"))
     report = {
         "result": "failed",
         "scope": "three real VMs on one kernel; diagnostic unjailed; fixed local vsock routes",

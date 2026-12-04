@@ -89,10 +89,10 @@ def lab(args):
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-pw-", default_dir="/var/tmp"))
-    state = root / "controller"
+    state = root / "c"
     state.mkdir(mode=0o700)
     session = CliSession(args.capsid, state, args.report_dir, True, args.assets)
-    workers = [SimpleNamespace(root=root / f"worker{i}", daemon=None) for i in range(2)]
+    workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     holders, agents, terminals = [], [], []
     observers = [NodeObserver(owner) for owner in [session, *workers]]
     namespaces, ids, contexts = [], [], []

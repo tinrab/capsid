@@ -143,7 +143,7 @@ def main():
         )
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(parents=True, exist_ok=False)
-    root = Path(scratch.mkdtemp(prefix="capsid-workspace-cli-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="capsid-ws-cli-", default_dir="/var/tmp"))
     session = CliSession(
         args.capsid, root, args.report_dir, True, guest_assets=guest_assets
     )
