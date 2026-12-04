@@ -250,7 +250,7 @@ pub(crate) fn launch(
         }
         Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
-            let candidates = cluster::placement_candidates(store, root, labels)?;
+            let candidates = capsid_cluster_registry::placement::placement_candidates(store, root, labels)?;
             Ok(Some(
                 store.create_instance(
                     NewInstance::new(request, spec)

@@ -26,7 +26,7 @@ use capsid_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
-use crate::cluster::proxy::routes;
+use capsid_proxy::routes;
 use capsid_worker::management;
 use capsid_preparation::{self as preparation, Preparation};
 use capsid_volume as volume;

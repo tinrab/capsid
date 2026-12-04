@@ -10,23 +10,23 @@ use capsid_error::{Error, Result};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ownership {
-    pub(crate) node: NodeId,
+    pub node: NodeId,
 
-    pub(crate) workload: WorkloadId,
+    pub workload: WorkloadId,
 
-    pub(crate) agent: AgentTag,
+    pub agent: AgentTag,
 
-    pub(crate) sequence: NonZeroU64,
+    pub sequence: NonZeroU64,
 
-    pub(crate) controller_epoch: NonZeroU64,
+    pub controller_epoch: NonZeroU64,
 
-    pub(crate) closed: bool,
+    pub closed: bool,
 
-    pub(crate) revoked: bool,
+    pub revoked: bool,
 
-    pub(crate) sha256: String,
+    pub sha256: String,
 
-    pub(crate) fence: Option<FenceReceipt>,
+    pub fence: Option<FenceReceipt>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,17 +40,17 @@ pub struct FenceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FenceReceipt {
-    pub(crate) node: NodeId,
+    pub node: NodeId,
 
-    pub(crate) workload: WorkloadId,
+    pub workload: WorkloadId,
 
-    pub(crate) agent: AgentTag,
+    pub agent: AgentTag,
 
-    pub(crate) expected_sha256: String,
+    pub expected_sha256: String,
 
-    pub(crate) evidence: String,
+    pub evidence: String,
 
-    pub(crate) fenced_at: UnixMillis,
+    pub fenced_at: UnixMillis,
 }
 
 fn proxy(tx: &Transaction<'_>, node: NodeId) -> Result<bool> {
@@ -89,7 +89,7 @@ fn record_sha(tx: &Transaction<'_>, node: NodeId) -> Result<String> {
         .ok_or_else(|| Error::not_found("proxy has no retained route ownership"))
 }
 
-pub(crate) fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
+pub fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
     let tx = registry.connection.snapshot()?;
     let revoked = proxy(&tx, node)?;
     let sha256 = record_sha(&tx, node)?;
@@ -108,7 +108,7 @@ pub(crate) fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership
     })
 }
 
-pub(crate) fn fence(
+pub fn fence(
     registry: &mut Registry,
     node: NodeId,
     request: FenceRequest,

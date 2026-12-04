@@ -1,4 +1,4 @@
-pub(crate) mod fencing;
+pub mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
@@ -17,7 +17,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use capsid_cluster_protocol::digest;
-use crate::cluster::{dispatch::Worker, ingress::{self, Configuration}};
+use capsid_cluster_registry::Worker;
+use crate::ingress::{self, Configuration};
 use capsid_cluster_registry::{self as registry, Registry, controllers};
 use capsid_publication::wire::load_route;
 use capsid_error::{Error, Result};
@@ -28,7 +29,7 @@ const MAX_PROXY_ROUTES: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Observation {
+pub enum Observation {
     Pending,
     Serving {
         epoch: NonZeroU64,
@@ -39,43 +40,43 @@ pub(crate) enum Observation {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RoutePoll {
-    pub(crate) version: u32,
-    pub(crate) agent: AgentTag,
-    pub(crate) sequence: NonZeroU64,
-    pub(crate) last_controller_epoch: u64,
-    pub(crate) service: String,
-    pub(crate) ports: Vec<PublishedPort>,
-    pub(crate) observation: Observation,
+pub struct RoutePoll {
+    pub version: u32,
+    pub agent: AgentTag,
+    pub sequence: NonZeroU64,
+    pub last_controller_epoch: u64,
+    pub service: String,
+    pub ports: Vec<PublishedPort>,
+    pub observation: Observation,
 }
 
 // The controller's acknowledgement that a proxy actor released its listeners.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Released {}
+pub struct Released {}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Close {
-    pub(crate) version: u32,
-    pub(crate) agent: AgentTag,
-    pub(crate) workload: Option<WorkloadId>,
+pub struct Close {
+    pub version: u32,
+    pub agent: AgentTag,
+    pub workload: Option<WorkloadId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Snapshot {
-    pub(crate) version: u32,
-    pub(crate) cluster: ClusterId,
-    pub(crate) node: NodeId,
-    pub(crate) epoch: NonZeroU64,
-    pub(crate) workload: WorkloadId,
-    pub(crate) route: Route,
-    pub(crate) stop: bool,
-    pub(crate) ingress: Vec<Configuration>,
+pub struct Snapshot {
+    pub version: u32,
+    pub cluster: ClusterId,
+    pub node: NodeId,
+    pub epoch: NonZeroU64,
+    pub workload: WorkloadId,
+    pub route: Route,
+    pub stop: bool,
+    pub ingress: Vec<Configuration>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) controllers: Vec<Endpoint>,
+    pub controllers: Vec<Endpoint>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -117,7 +118,7 @@ fn open(store: &ControllerStore, root: &Path) -> Result<Option<Registry>> {
         .transpose()
 }
 
-pub(crate) fn merge(
+pub fn merge(
     store: &ControllerStore,
     root: &Path,
     workload: WorkloadId,
@@ -166,14 +167,14 @@ pub(crate) fn merge(
     Ok(())
 }
 
-pub(crate) fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
+pub fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
     let Some(registry) = open(store, root)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
 }
 
-pub(crate) fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
+pub fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
     let Worker {
         root,
         registry,
@@ -409,7 +410,7 @@ fn ingress(
         .collect()
 }
 
-pub(crate) fn close(
+pub fn close(
     registry: &mut Registry,
     peer: &PeerDigest,
     request: Close,
@@ -471,5 +472,3 @@ pub(crate) fn close(
     Ok(Released {})
 }
 
-#[cfg(test)]
-mod tests;

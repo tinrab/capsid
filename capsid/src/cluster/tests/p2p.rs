@@ -14,6 +14,7 @@ use capsid_membership::p2p::{PeerTraffic, install_peer_profile};
 use crate::{cluster::{self, Service}, testing::Result};
 use capsid_host::testing::free_address;
 use capsid_cluster_protocol::{Route, Traffic};
+use crate::cluster::ingress_server;
 use capsid_error::{self as error, Error};
 
 fn address() -> Result<Multiaddr> {
@@ -669,7 +670,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
-        client.alpn_protocols = vec![cluster::private_services::ALPN.to_vec()];
+        client.alpn_protocols = vec![cluster::capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
             destination_member.certificate.member.node,
         ))?;
@@ -684,7 +685,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             capsid_membership::p2p::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
                 net::serve_bridged(incoming.stream, |socket| {
                     let (_, current) = tokio::sync::watch::channel(None);
-                    cluster::ingress::serve(
+                    ingress_server::serve(
                         destination.clone(),
                         socket,
                         None,

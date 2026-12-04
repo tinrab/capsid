@@ -14,7 +14,8 @@ use capsid_model::{
 use capsid_protocol::ErrorReport;
 use capsid_store::ControllerStore;
 
-use crate::cluster::{self, proxy::routes};
+use crate::cluster;
+use capsid_proxy::routes;
 use capsid_controller::Context;
 use capsid_publication as publication;
 use capsid_task::{Invocation, Task};
@@ -78,7 +79,7 @@ impl Publishers {
         publication::open_directory(&self.root, workload.id)?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
             publication::request_stop(&self.root, workload.id)?;
-            cluster::ingress::retain(&self.root, workload.id, &[])?;
+            capsid_proxy::ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
 
@@ -107,7 +108,7 @@ impl Publishers {
         self.ensure_publisher(workload.id)?;
         let route = store.publish_route(workload.id, ready.clone())?;
         publication::mirror(&self.root, workload.id, &route)?;
-        cluster::ingress::retain(&self.root, workload.id, &ready)?;
+        capsid_proxy::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
 
@@ -118,7 +119,7 @@ impl Publishers {
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
         let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            cluster::placement_candidates(store, &self.root, &Default::default())?
+            capsid_cluster_registry::placement::placement_candidates(store, &self.root, &Default::default())?
         } else {
             Vec::new()
         };
@@ -140,7 +141,7 @@ impl Publishers {
                 else {
                     continue;
                 };
-                cluster::ingress::prepare(
+                capsid_proxy::ingress::prepare(
                     &self.root,
                     workload.id,
                     &target,

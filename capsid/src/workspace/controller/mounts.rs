@@ -254,7 +254,7 @@ fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
         attempt: instance.attempt,
     };
     attachment::check(context.store, &target, Access::WorkspaceClient)?;
-    cluster::require_online_worker(
+    capsid_cluster_registry::placement::require_online_worker(
         context.store,
         context.root,
         node,

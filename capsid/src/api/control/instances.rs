@@ -456,10 +456,10 @@ fn run(
         && store.get_creation(request.request_id)?.is_none()
         && store.get_run_intent(request.request_id)?.is_none()
     {
-        cluster::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(store, root, node, request.run.launch.egress)?;
         if !request.run.launch.secret_environment.is_empty() {
-            cluster::require_worker(
+            capsid_cluster_registry::placement::require_worker(
                 store,
                 root,
                 node,
@@ -501,14 +501,14 @@ fn create(
 
     store.validate_private_attachment(request.spec.private_network.as_ref())?;
     if let Some(node) = request.worker {
-        cluster::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(store, root, node, request.spec.egress)?;
         if request.spec.private_network.is_some() {
-            private_services::require(store, root, node)?;
+            capsid_cluster_registry::placement::require_private_worker(store, root, node)?;
         }
 
         if !request.spec.secret_environment.is_empty() {
-            cluster::require_worker(
+            capsid_cluster_registry::placement::require_worker(
                 store,
                 root,
                 node,
@@ -606,13 +606,13 @@ fn start(
     }
 
     if let Some(node) = instance.worker {
-        cluster::require_worker(store, root, node, &[Capability::Execution])?;
+        capsid_cluster_registry::placement::require_worker(store, root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(store, root, node, instance.spec.egress)?;
         if instance.spec.private_network.is_some() {
-            private_services::require(store, root, node)?;
+            capsid_cluster_registry::placement::require_private_worker(store, root, node)?;
         }
         if !instance.spec.secret_environment.is_empty() {
-            cluster::require_worker(
+            capsid_cluster_registry::placement::require_worker(
                 store,
                 root,
                 node,
@@ -693,7 +693,7 @@ fn remote_copy_target(
         return stopped_remote_copy_target(context, node, instance, request);
     }
 
-    cluster::require_online_worker(
+    capsid_cluster_registry::placement::require_online_worker(
         context.store,
         context.root,
         node,
@@ -737,7 +737,7 @@ fn stopped_remote_copy_target(
         ));
     }
 
-    let report = cluster::placement_candidates(store, root, &Default::default())?
+    let report = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
         .ok_or_else(|| {

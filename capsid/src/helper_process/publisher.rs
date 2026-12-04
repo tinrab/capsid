@@ -2,7 +2,7 @@ use std::path::Path;
 
 use capsid_model::WorkloadId;
 
-use crate::cluster::ingress::Remotes;
+use capsid_proxy::ingress::Remotes;
 use capsid_publication as publication;
 use capsid_error::Result;
 

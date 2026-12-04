@@ -11,6 +11,7 @@ license-file.workspace = true
 fault-injection = []
 
 [dependencies]
+capsid-proxy.workspace = true
 capsid-controller.workspace = true
 capsid-worker.workspace = true
 capsid-cluster-registry.workspace = true

@@ -11,10 +11,8 @@ use capsid_model::{
 };
 use capsid_store::{Authority, node::Ingress};
 
-use super::{
-    credentials::{IngressGrant, path},
-    *,
-};
+use capsid_proxy::ingress::{credentials::{IngressGrant, path}, *};
+use crate::cluster::ingress_server::*;
 use crate::{cluster::initialize, testing::Result};
 
 #[test]

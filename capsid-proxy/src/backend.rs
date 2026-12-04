@@ -10,23 +10,23 @@ use capsid_error::{Error, Result};
 use capsid_attempt::{Snapshot, SupervisorConfig};
 
 // A guest port that a remote worker asked this worker to open.
-pub(crate) struct Backend {
-    pub(crate) node: NodeId,
-    pub(crate) instance: InstanceId,
-    pub(crate) attempt: AttemptId,
-    pub(crate) port: NonZeroU16,
+pub struct Backend {
+    pub node: NodeId,
+    pub instance: InstanceId,
+    pub attempt: AttemptId,
+    pub port: NonZeroU16,
 }
 
-pub(crate) struct Running {
-    pub(crate) instance: Instance,
-    pub(crate) config: SupervisorConfig,
-    pub(crate) status: Snapshot,
+pub struct Running {
+    pub instance: Instance,
+    pub config: SupervisorConfig,
+    pub status: Snapshot,
 }
 
 impl Backend {
     // Opens the guest's forwarding port after `admits` accepts the running attempt.
     // Payload starts only after the guest accepts the declared-port handshake.
-    pub(crate) fn open(
+    pub fn open(
         &self,
         root: &Path,
         admits: impl FnOnce(&Running) -> Result<()>,

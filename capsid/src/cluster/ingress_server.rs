@@ -17,12 +17,10 @@ use capsid_vmm::Purpose;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
 
-use super::{
-    ALPN,
-    credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
-};
+use capsid_proxy::ingress::credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant};
 use capsid_attachment::direct;
-use crate::cluster::{backend::Backend, private_services};
+use capsid_proxy::backend::Backend;
+use crate::cluster::private_services;
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_error::{Error, Result};
 
@@ -79,10 +77,10 @@ where
         &membership.cluster,
         &membership.certificate.certificate,
         &membership.key,
-        vec![ALPN.to_vec()],
+        vec![capsid_cluster_protocol::INGRESS_ALPN.to_vec()],
     )?;
     if private.is_some() {
-        config.alpn_protocols.push(private_services::ALPN.to_vec());
+        config.alpn_protocols.push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
     }
 
     if direct.is_some() {
@@ -95,7 +93,7 @@ where
         TlsAcceptor::from(Arc::new(config)).accept(socket),
     )
     .await??;
-    if stream.get_ref().1.alpn_protocol() == Some(private_services::ALPN) {
+    if stream.get_ref().1.alpn_protocol() == Some(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()
@@ -116,8 +114,8 @@ where
         return Box::pin(crate::cluster::attachments::direct_worker::serve(root, stream, direct, origin)).await;
     }
 
-    if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
-        return Err(Error::denied("ingress ALPN required"));
+    if stream.get_ref().1.alpn_protocol() != Some(capsid_cluster_protocol::INGRESS_ALPN) {
+        return Err(Error::denied("ingress capsid_cluster_protocol::INGRESS_ALPN required"));
     }
 
     if let Some(origin) = &origin {

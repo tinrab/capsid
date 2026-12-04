@@ -38,7 +38,7 @@ use tokio::{
 };
 
 use capsid_cluster_protocol::relay::{RelayPoll, Snapshot};
-use crate::cluster::{attachments, ingress, private_services, transport};
+use crate::ingress;
 use capsid_membership::{self as membership, Renewer, p2p::{self, Network, PeerTraffic}};
 use capsid_cluster_protocol::{DATA_PROTOCOL, Route};
 use capsid_error::{Error, Result};
@@ -59,35 +59,35 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 const WORKER_PROTOCOLS: [&[u8]; 3] = [
     capsid_attachment::direct::ALPN,
-    private_services::ALPN,
-    ingress::ALPN,
+    capsid_cluster_protocol::PRIVATE_SERVICE_ALPN,
+    capsid_cluster_protocol::INGRESS_ALPN,
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
-    pub(crate) node: NodeId,
+    pub node: NodeId,
 
-    pub(crate) agent: AgentTag,
+    pub agent: AgentTag,
 
-    pub(crate) host_boot_id: BootId,
+    pub host_boot_id: BootId,
 
-    pub(crate) process: ProcessIdentity,
+    pub process: ProcessIdentity,
 
-    pub(crate) destination: NodeAddress,
+    pub destination: NodeAddress,
 
-    pub(crate) controller_epoch: u64,
+    pub controller_epoch: u64,
 
-    pub(crate) connected: bool,
+    pub connected: bool,
 
-    pub(crate) workers: usize,
+    pub workers: usize,
 
-    pub(crate) connections: usize,
+    pub connections: usize,
 
-    pub(crate) bytes_from_clients: u64,
+    pub bytes_from_clients: u64,
 
-    pub(crate) bytes_from_workers: u64,
+    pub bytes_from_workers: u64,
 
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
 }
 
 pub fn status(root: &Path) -> Result<RelayStatus> {

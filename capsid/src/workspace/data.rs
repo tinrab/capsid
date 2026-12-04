@@ -49,7 +49,7 @@ pub(crate) fn select(
 ) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
-        cluster::require_online_worker(
+        capsid_cluster_registry::placement::require_online_worker(
             store,
             root,
             node,

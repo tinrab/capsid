@@ -68,7 +68,7 @@ fn try_create(
 ) -> Result<Option<Creation>, Error> {
     if let Some(node) = target {
         worker.validate_image(&spec)?;
-        let candidates = match cluster::placement_candidates(store, root, &Default::default()) {
+        let candidates = match capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default()) {
             Ok(candidates) => candidates,
             Err(error) if error.category() == Category::Busy => return Ok(None),
             Err(error) => return Err(error),
@@ -203,7 +203,7 @@ fn admit(
     if run.launch.private_network.is_some()
         && let Some(node) = target
     {
-        private_services::require(store, root, node)?;
+        capsid_cluster_registry::placement::require_private_worker(store, root, node)?;
     }
 
     let mounts = store.resolve_mounts(&run.launch.mounts)?;

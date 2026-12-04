@@ -1,5 +1,6 @@
 mod bindings;
 mod certificates;
+pub mod placement;
 mod recovery;
 mod sessions;
 mod tokens;
@@ -10,8 +11,8 @@ use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
 pub use bindings::authorize_peer;
 use capsid_host::StateLayout;
-use capsid_identity::Identity;
-use capsid_model::{NodeId, access::ApiEndpoint, cluster::Endpoint};
+use capsid_identity::{Identity, PeerDigest};
+use capsid_model::{NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
 use capsid_store::{Authority, ControllerStore, FIRST_MEMBER, ReplicatedConnection, registry_path};
 pub use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
@@ -268,4 +269,14 @@ impl Registry {
             .optional()?
             .unwrap_or(false))
     }
+}
+
+// An authenticated worker's call, with the registry and store it may change.
+pub struct Worker<'a> {
+    pub root: &'a Path,
+    pub registry: &'a mut Registry,
+    pub store: &'a mut ControllerStore,
+    pub peer: &'a PeerDigest,
+    pub epoch: NonZeroU64,
+    pub now: UnixMillis,
 }

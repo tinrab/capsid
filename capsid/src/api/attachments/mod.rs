@@ -117,7 +117,7 @@ fn select_logs(
     }
 
     if let Some(node) = instance.worker {
-        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
+        capsid_cluster_registry::placement::require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -142,7 +142,7 @@ fn select_result(
     let attempt = attempt.unwrap_or(instance.attempt);
     store.find_attempt(&instance.id.to_string(), attempt)?;
     if let Some(node) = instance.worker {
-        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
+        capsid_cluster_registry::placement::require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -184,7 +184,7 @@ fn select_command(
             attempt: instance.attempt,
         };
         attachment::check(store, &target, Access::Application)?;
-        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
+        capsid_cluster_registry::placement::require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }
 

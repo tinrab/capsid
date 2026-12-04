@@ -32,6 +32,7 @@ members = [
     "capsid-p2p",
     "capsid-preparation",
     "capsid-protocol",
+    "capsid-proxy",
     "capsid-publication",
     "capsid-raft",
     "capsid-registry",
@@ -79,6 +80,7 @@ default-members = [
     "capsid-p2p",
     "capsid-preparation",
     "capsid-protocol",
+    "capsid-proxy",
     "capsid-publication",
     "capsid-raft",
     "capsid-registry",
@@ -102,6 +104,7 @@ repository = "https://github.com/tinrab/capsid"
 license-file = "LICENSE"
 
 [workspace.dependencies]
+capsid-proxy = { path = "capsid-proxy" }
 capsid-controller = { path = "capsid-controller" }
 capsid-worker = { path = "capsid-worker" }
 capsid-cluster-registry = { path = "capsid-cluster-registry" }

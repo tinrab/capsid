@@ -23,14 +23,15 @@ use capsid_store::{
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
-use super::{backend::Backend, dispatch::{Reply, Worker}, transport};
+use capsid_proxy::backend::Backend;
+use super::{dispatch::Reply, transport};
+use capsid_cluster_registry::Worker;
 use capsid_cluster_registry::Registry;
 use capsid_membership::{load_membership, p2p};
 use capsid_cluster_protocol::Route;
 use capsid_attempt::private_network;
 use capsid_error::{Error, Result};
 
-pub(crate) const ALPN: &[u8] = b"capsid-private-service-v1";
 const PLAN_MS: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,20 +59,6 @@ pub(crate) enum PrivateServiceRequest {
         source_peer: PeerDigest,
         dial: Box<Dial>,
     },
-}
-
-pub(crate) fn require(store: &ControllerStore, root: &Path, node: NodeId) -> Result<()> {
-    let denied = || {
-        Error::denied(
-            "private worker requires online private-service capability and direct ingress",
-        )
-    };
-    let report = super::require_online_worker(store, root, node, &[Capability::PrivateNetworks])
-        .map_err(|error| denied().with_source(error))?;
-    if !report.serves_private_networks() {
-        return Err(denied());
-    }
-    Ok(())
 }
 
 pub(crate) fn execute(worker: Worker<'_>, request: PrivateServiceRequest) -> Result<Reply> {

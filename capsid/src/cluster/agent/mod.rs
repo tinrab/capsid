@@ -23,13 +23,15 @@ use serde::{Deserialize, Serialize};
 
 use capsid_identity::{Connectivity, Membership};
 use peer_ingress::PeerIngress;
-use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, ingress, private_services, secret_environment, transport, workspaces};
+use super::{attachments::worker::Attachments, delivery::{Assignment, Delivery}, egress_authority, private_services, secret_environment, transport, workspaces};
+use capsid_proxy::ingress;
 use capsid_membership::{self as membership, Renewer, renew_locked, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::{sessions::{Ack, Connect, Connected, Disconnect, Heartbeat}, Route};
 use crate::{daemon::Host, guest, recovery, cluster::enrolled::{Authority, Enrolled}, workspace};
 use capsid_worker::{PrivateGateway, Worker, WorkerConfig};
 use capsid_network::protection;
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
+use crate::cluster::ingress_server;
 use capsid_error::{Error, Result};
 
 const STATUS: &str = "agent-status.json";
@@ -333,7 +335,7 @@ pub async fn serve(host: Host, labels: Labels, connectivity: Connectivity) -> Re
         ));
     }
 
-    if connectivity.ingress() && !ingress::server_capable(&root)? {
+    if connectivity.ingress() && !ingress_server::server_capable(&root)? {
         renew_locked(&root, Role::Worker).await?;
     }
 
@@ -546,7 +548,7 @@ impl Services {
         };
         let ingress = match connectivity {
             Connectivity::Direct(endpoint) => Some(
-                ingress::listen(
+                ingress_server::listen(
                     root.to_owned(),
                     endpoint,
                     Some(attachments.direct(worker.management())),

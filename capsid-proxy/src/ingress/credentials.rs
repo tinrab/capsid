@@ -18,23 +18,23 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 
-pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);
+pub const GRANT_TTL: Duration = Duration::from_secs(300);
 
 // How far a grant certificate's validity may lead or trail another host's clock.
-pub(crate) const CLOCK_SKEW: Duration = Duration::from_secs(30);
+pub const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
 // A prepared route is reissued once less than this is left of its grant.
 const REISSUE_BEFORE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct IngressGrant {
-    pub(crate) cluster: ClusterId,
-    pub(crate) node: NodeId,
-    pub(crate) workload: WorkloadId,
-    pub(crate) revision: RevisionId,
-    pub(crate) instance: InstanceId,
-    pub(crate) attempt: AttemptId,
-    pub(crate) port: NonZeroU16,
+pub struct IngressGrant {
+    pub cluster: ClusterId,
+    pub node: NodeId,
+    pub workload: WorkloadId,
+    pub revision: RevisionId,
+    pub instance: InstanceId,
+    pub attempt: AttemptId,
+    pub port: NonZeroU16,
 }
 
 impl ScopedGrant for IngressGrant {
@@ -75,18 +75,18 @@ impl ScopedGrant for IngressGrant {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Configuration {
-    pub(crate) cluster: Info,
-    pub(crate) node: NodeId,
-    pub(crate) ingress: Ingress,
-    pub(crate) workload: WorkloadId,
-    pub(crate) target: PublicationTarget,
-    pub(crate) expires: UnixMillis,
-    pub(crate) ports: BTreeMap<NonZeroU16, capsid_identity::Issued>,
+pub struct Configuration {
+    pub cluster: Info,
+    pub node: NodeId,
+    pub ingress: Ingress,
+    pub workload: WorkloadId,
+    pub target: PublicationTarget,
+    pub expires: UnixMillis,
+    pub ports: BTreeMap<NonZeroU16, capsid_identity::Issued>,
 }
 
 impl Configuration {
-    pub(crate) fn install(&self, root: &Path) -> Result<()> {
+    pub fn install(&self, root: &Path) -> Result<()> {
         self.validate()?;
         let file = path(root, self.workload, self.target.attempt);
         capsid_host::private_directory(
@@ -100,7 +100,7 @@ impl Configuration {
         Ok(())
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.ingress.validate()?;
         if self.ingress.version() != versions::CLUSTER_PROTOCOL || !self.ingress.available() {
             return Err(Error::invalid("unsupported or unavailable ingress route"));
@@ -137,7 +137,7 @@ impl Configuration {
     }
 }
 
-pub(crate) fn export(
+pub fn export(
     root: &Path,
     workload: WorkloadId,
     target: &PublicationTarget,
@@ -168,13 +168,13 @@ pub(crate) fn export(
     Ok(config)
 }
 
-pub(crate) fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
+pub fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
     root.publisher(workload)
         .ingress()
         .join(format!("{attempt}.json"))
 }
 
-pub(crate) fn retain(
+pub fn retain(
     root: &Path,
     workload: WorkloadId,
     targets: &[PublicationTarget],
@@ -215,7 +215,7 @@ pub(crate) fn retain(
     Ok(capsid_host::sync_directory(directory)?)
 }
 
-pub(crate) fn prepare(
+pub fn prepare(
     root: &Path,
     workload: WorkloadId,
     target: &PublicationTarget,

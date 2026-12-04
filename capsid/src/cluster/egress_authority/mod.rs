@@ -9,7 +9,8 @@ use capsid_model::{
 use capsid_store::{ControllerStore, node::Capability};
 use serde::{Deserialize, Serialize};
 
-use super::dispatch::{Reply, Worker};
+use super::dispatch::Reply;
+use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
 
 

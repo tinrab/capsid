@@ -21,7 +21,8 @@ use capsid_store::{
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
-use crate::cluster::{self, proxy::{FenceReceipt, FenceRequest, Ownership, relay}};
+use crate::cluster;
+use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, relay};
 use capsid_membership::peers::{Binding, ReplaceRequest};
 use capsid_cluster_protocol::{Grant, InitRequest, sessions::Node, RecoveryCertificate, RecoveryRequest, TokenRequest};
 use capsid_error::{Error, Result};

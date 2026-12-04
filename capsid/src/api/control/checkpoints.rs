@@ -213,7 +213,7 @@ impl Request for Fork {
             // Without a placement the fork starts beside its source, which
             // holds the checkpoint's files.
             (None, None) => {
-                cluster::require_worker(store, root, source_worker, &[Capability::Execution])?;
+                capsid_cluster_registry::placement::require_worker(store, root, source_worker, &[Capability::Execution])?;
                 store.create_instance(NewInstance {
                     placement: Placement::Worker(source_worker),
                     ..new
@@ -221,7 +221,7 @@ impl Request for Fork {
             }
             (Some(node), _) => {
                 let candidates =
-                    cluster::restore_candidates(store, root, &Labels::default(), manifest)?;
+                    capsid_cluster_registry::placement::restore_candidates(store, root, &Labels::default(), manifest)?;
                 if !candidates.iter().any(|candidate| candidate.node == node) {
                     return Err(Error::conflict(format!(
                         "worker {node} is not an online worker that can restore this checkpoint"
@@ -230,7 +230,7 @@ impl Request for Fork {
                 store.create_instance(new.targeted(node, &candidates))?
             }
             (None, Some(labels)) => {
-                let candidates = cluster::restore_candidates(store, root, labels, manifest)?;
+                let candidates = capsid_cluster_registry::placement::restore_candidates(store, root, labels, manifest)?;
                 if candidates.is_empty() {
                     return Err(Error::busy(
                         "no online worker with these labels can restore this checkpoint",

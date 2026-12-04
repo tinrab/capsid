@@ -239,7 +239,7 @@ fn execution_lifecycle(
 }
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    if let Some((epoch, nodes)) = cluster::worker_inventory(context.store, context.root)? {
+    if let Some((epoch, nodes)) = capsid_cluster_registry::placement::worker_inventory(context.store, context.root)? {
         let workers: Vec<_> = nodes
             .iter()
             .filter_map(capsid_cluster_protocol::sessions::Node::worker_presence)

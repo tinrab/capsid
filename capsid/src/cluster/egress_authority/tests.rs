@@ -15,7 +15,8 @@ use capsid_store::{
 };
 
 use super::*;
-use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, testing::Result};
+use crate::{cluster::{self, testing::Cluster}, testing::Result};
+use capsid_cluster_registry::Worker;
 use capsid_store::testing::reporting;
 use capsid_cluster_protocol::sessions;
 use capsid_error as error;
@@ -130,7 +131,7 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) = cluster::worker_inventory(&self.store, self.cluster.path())?
+        let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(&self.store, self.cluster.path())?
             .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
@@ -425,7 +426,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) = cluster::worker_inventory(&fixture.store, fixture.cluster.path())?
+    let (_, nodes) = capsid_cluster_registry::placement::worker_inventory(&fixture.store, fixture.cluster.path())?
         .ok_or("missing inventory")?;
     let report = nodes
         .into_iter()

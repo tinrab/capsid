@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
-use capsid::cluster::proxy::{self, relay};
+use capsid_proxy::{self as proxy, relay};
 use capsid_error::{Error, Result};
 use capsid_model::{PublishedPort, cluster::Role};
 use clap::Subcommand;

@@ -11,7 +11,7 @@ use capsid_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
-use crate::cluster::{ingress::{self, Remote}, transport};
+use crate::ingress::{self, Remote};
 use capsid_membership::{self as membership, Renewer, p2p::{Network, PeerTraffic}};
 use capsid_cluster_protocol::Route;
 use capsid_publication::{TcpPorts, routing::{Backends, Endpoint, Routing, Upstream}};
@@ -34,27 +34,27 @@ struct Definition {
 
 #[derive(Serialize, Deserialize)]
 pub struct ProxyStatus {
-    pub(crate) node: NodeId,
+    pub node: NodeId,
 
-    pub(crate) agent: AgentTag,
+    pub agent: AgentTag,
 
-    pub(crate) host_boot_id: BootId,
+    pub host_boot_id: BootId,
 
-    pub(crate) process: ProcessIdentity,
+    pub process: ProcessIdentity,
 
-    pub(crate) workload: Option<WorkloadId>,
+    pub workload: Option<WorkloadId>,
 
-    pub(crate) controller_epoch: u64,
+    pub controller_epoch: u64,
 
-    pub(crate) generation: Option<u64>,
+    pub generation: Option<u64>,
 
-    pub(crate) bound: bool,
+    pub bound: bool,
 
-    pub(crate) connected: bool,
+    pub connected: bool,
 
-    pub(crate) connections: BTreeMap<AttemptId, u32>,
+    pub connections: BTreeMap<AttemptId, u32>,
 
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
 }
 
 pub fn status(root: &Path) -> Result<ProxyStatus> {

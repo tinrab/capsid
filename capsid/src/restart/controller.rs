@@ -9,7 +9,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, StoreError, node::Capability, placement::Candidate};
 
-use crate::cluster::{placement_candidates, require_worker};
+use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
 use capsid_worker::{management, Worker};
 use capsid_fault as fault;

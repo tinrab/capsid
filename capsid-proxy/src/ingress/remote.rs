@@ -10,16 +10,14 @@ use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::Uni
 use capsid_protocol::forwarding;
 
 use super::{
-    ALPN,
     credentials::{Configuration, path},
 };
 use capsid_membership::p2p;
-use crate::cluster::transport;
 use capsid_publication::routing::{Connecting, RemoteConnector, RemoteUpstream};
 use capsid_error::{Error, Result};
 
 // Opens publisher routes to attempts on other workers.
-pub(crate) struct Remotes;
+pub struct Remotes;
 
 impl RemoteConnector for Remotes {
     fn open(
@@ -36,7 +34,7 @@ impl RemoteConnector for Remotes {
 // A route to a published port on another worker, carried over the cluster's
 // data path with the per-port credential the controller issued for it.
 #[derive(Clone)]
-pub(crate) struct Remote {
+pub struct Remote {
     path: PathBuf,
     workload: WorkloadId,
     target: PublicationTarget,
@@ -45,7 +43,7 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    pub(crate) fn create(
+    pub fn create(
         root: &Path,
         workload: WorkloadId,
         target: &PublicationTarget,
@@ -92,7 +90,7 @@ impl Remote {
                     &config.cluster,
                     credential.credentials(),
                     config.node,
-                    ALPN,
+                    capsid_cluster_protocol::INGRESS_ALPN,
                     transport,
                 )
                 .await?;

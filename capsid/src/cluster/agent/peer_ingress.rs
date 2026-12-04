@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::cluster;
 use capsid_attachment::direct;
 use capsid_membership::{p2p::Network, peers};
+use crate::cluster::ingress_server;
 use capsid_error::{Error, Result};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
@@ -132,7 +133,7 @@ impl Streams {
         self.running.spawn(async move {
             super::with_authority(&root, cluster::Role::Worker, incoming.peer, |origin| {
                 let serving = |socket| {
-                    cluster::ingress::serve(root.clone(), socket, direct, private, Some(origin))
+                    ingress_server::serve(root.clone(), socket, direct, private, Some(origin))
                 };
                 net::serve_bridged(incoming.stream, serving)
             })

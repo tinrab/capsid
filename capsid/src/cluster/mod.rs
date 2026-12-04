@@ -1,16 +1,14 @@
 pub mod agent;
 pub(crate) mod attachments;
-mod backend;
 pub(crate) mod controllers;
 mod delivery;
 pub(crate) mod enrolled;
 mod dispatch;
 pub(crate) mod egress_authority;
 pub(crate) mod guest_calls;
-pub(crate) mod ingress;
+pub(crate) mod ingress_server;
 mod polling;
 pub(crate) mod private_services;
-pub mod proxy;
 pub(crate) mod secret_environment;
 mod transport;
 pub(crate) mod workspaces;
@@ -32,10 +30,7 @@ use capsid_protocol::ContentDigest;
 use capsid_store::Authority;
 pub use controllers::join_controller;
 pub use capsid_membership::credential_recovery::{PendingRequest, recover, recovery_request};
-pub(crate) use dispatch::{
-    ConfigurePeer, placement_candidates, require_online_worker, require_worker, restore_candidates,
-    worker_inventory,
-};
+pub(crate) use dispatch::ConfigurePeer;
 pub use capsid_membership::{join, probe, renew};
 pub(crate) use capsid_membership::p2p::{install_peer_profile, normalize_peer_profile, peer_memory_reservation};
 use serde::{Deserialize, Serialize};

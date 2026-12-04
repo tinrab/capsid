@@ -477,7 +477,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match cluster::placement_candidates(context.store, context.root, &Labels::default()) {
+        match capsid_cluster_registry::placement::placement_candidates(context.store, context.root, &Labels::default()) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
@@ -527,7 +527,7 @@ fn retry_blocker(
         if context.store.worker_lost(node)? {
             Ok(true)
         } else {
-            cluster::require_worker(context.store, context.root, node, &[Capability::Execution])
+            capsid_cluster_registry::placement::require_worker(context.store, context.root, node, &[Capability::Execution])
                 .map(|_| true)
         }
     } else {

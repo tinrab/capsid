@@ -37,7 +37,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use capsid_attachment::direct;
-use super::{egress_authority, guest_calls, private_services, proxy::routes as proxy_routes, secret_environment, workspaces};
+use super::{egress_authority, guest_calls, private_services, secret_environment, workspaces};
+use capsid_proxy::routes as proxy_routes;
 use capsid_cluster_registry::{self as registry, Registry};
 use capsid_attachment::{self as attachment, Access, Broker, Target, workspace::Source};
 use capsid_controller::{Context, Request};
@@ -267,7 +268,7 @@ impl Request for WorkerRequest {
             epoch: self.caller.epoch,
             now: context.wall,
         };
-        worker.execute(self.call, context.secret_key)
+        execute(worker, self.call, context.secret_key)
     }
 }
 
@@ -348,90 +349,8 @@ fn management_grant(
     Ok(lease)
 }
 
-// The capability gate for work aimed at one worker; it may be offline.
-pub(crate) fn require_worker(
-    store: &ControllerStore,
-    root: &Path,
-    node: NodeId,
-    required: &[Capability],
-) -> Result<Report> {
-    Registry::load(store, root)?.require_worker(node, required)
-}
-
-// The capability gate for work that needs the worker online now.
-pub(crate) fn require_online_worker(
-    store: &ControllerStore,
-    root: &Path,
-    node: NodeId,
-    required: &[Capability],
-) -> Result<Report> {
-    Registry::load(store, root)?.require_online_worker(node, required)
-}
-
-pub(crate) fn worker_inventory(
-    store: &ControllerStore,
-    root: &Path,
-) -> Result<Option<(u64, Vec<super::Node>)>> {
-    let Some(identity) = Identity::load_if_present(root)? else {
-        return Ok(None);
-    };
-    let registry = Registry::open(&store.authority(), identity)?;
-    let epoch = registry::accepted_epoch(&registry.connection)?;
-    let nodes = registry.nodes(epoch, capsid_host::boot_time()?.ms)?;
-    Ok(Some((epoch.get(), nodes)))
-}
-
-pub(crate) fn placement_candidates(
-    store: &ControllerStore,
-    root: &Path,
-    labels: &Labels,
-) -> Result<Vec<Candidate>> {
-    let (_, nodes) = worker_inventory(store, root)?.ok_or_else(|| {
-        Error::busy("cluster placement requires capsid cluster init and an enrolled online worker")
-    })?;
-    Ok(nodes
-        .into_iter()
-        .filter_map(|node| {
-            if !node.serves(&[]) {
-                return None;
-            }
-
-            let report = node.report?;
-            placement::labels_match(labels, &report).then_some(Candidate {
-                node: node.id,
-                report,
-            })
-        })
-        .collect())
-}
-
-// The placement candidates that can restore a checkpoint with this manifest.
-pub(crate) fn restore_candidates(
-    store: &ControllerStore,
-    root: &Path,
-    labels: &Labels,
-    manifest: &capsid_model::checkpoint::Manifest,
-) -> Result<Vec<Candidate>> {
-    Ok(placement_candidates(store, root, labels)?
-        .into_iter()
-        .filter(|candidate| {
-            candidate.report.has(Capability::Execution)
-                && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
-        })
-        .collect())
-}
-
-pub(crate) struct Worker<'a> {
-    pub(crate) root: &'a Path,
-    pub(crate) registry: &'a mut Registry,
-    pub(crate) store: &'a mut ControllerStore,
-    pub(crate) peer: &'a PeerDigest,
-    pub(crate) epoch: NonZeroU64,
-    pub(crate) now: UnixMillis,
-}
-
-impl Worker<'_> {
-    fn execute(self, call: Call, secret_key: Option<&HostKey>) -> Result<Reply> {
+fn execute(worker: Worker<'_>, call: Call, secret_key: Option<&HostKey>) -> Result<Reply> {
+    {
         match call {
             Call::Egress { request, channel } => {
                 egress_authority::execute(self, *request, channel, secret_key)

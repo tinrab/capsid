@@ -65,7 +65,7 @@ impl Request for Create {
         }
 
         if let Some(node) = request.worker {
-            let candidate = cluster::placement_candidates(store, root, &Default::default())?
+            let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
                 .into_iter()
                 .find(|candidate| {
                     candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
@@ -182,7 +182,7 @@ impl Request for Move {
         let volume = store.find_volume(&self.target)?;
         let node = match self.request.node {
             Some(node) => {
-                let candidate = cluster::placement_candidates(store, root, &Default::default())?
+                let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
                     .into_iter()
                     .find(|candidate| {
                         candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
@@ -333,7 +333,7 @@ impl Request for Restore {
 }
 
 fn admit_on(store: &ControllerStore, root: &Path, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate = cluster::placement_candidates(store, root, &Default::default())?
+    let candidate = capsid_cluster_registry::placement::placement_candidates(store, root, &Default::default())?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::RemoteVolumes))
         .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;

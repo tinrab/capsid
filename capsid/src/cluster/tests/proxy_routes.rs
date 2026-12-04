@@ -3,11 +3,12 @@ use capsid_identity::{PeerDigest, private_read};
 use capsid_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versions};
 use capsid_store::node::NodeAddress;
 
-use super::*;
-use crate::{cluster::{self, dispatch::Worker, testing::Cluster}, testing::Result};
+use capsid_proxy::routes::*;
+use crate::{cluster::{self, testing::Cluster}, testing::Result};
 use capsid_host::testing::free_address;
 use capsid_publication::wire::save_route;
 use capsid_error as error;
+use capsid_cluster_registry::Worker;
 
 struct Fixture {
     cluster: Cluster,

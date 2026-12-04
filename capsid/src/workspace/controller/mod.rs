@@ -213,7 +213,7 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Re
             attempt: instance.attempt,
         };
         attachment::check(store, &target, Access::WorkspaceStorage)?;
-        cluster::require_online_worker(
+        capsid_cluster_registry::placement::require_online_worker(
             store,
             root,
             node,

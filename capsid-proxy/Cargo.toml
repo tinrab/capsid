@@ -1,0 +1,48 @@
+[package]
+name = "capsid-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Capsid's service proxies: the routes a controller assigns to proxies, the proxy and relay processes, the service ingress credentials, and connections to a guest port on a worker."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+capsid-attachment.workspace = true
+capsid-attempt.workspace = true
+capsid-client.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-membership.workspace = true
+capsid-model = { workspace = true, features = ["sql"] }
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-publication.workspace = true
+capsid-store.workspace = true
+capsid-vmm.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+    "signal",
+    "process",
+    "io-std",
+] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true
