@@ -1,11 +1,11 @@
 [package]
 name = "capsid-vmm"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Instance runtimes for Capsid: Firecracker command building and snapshots, the Docker engine, guest channels, and boot artifacts."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 testing = []

@@ -1,11 +1,11 @@
 [package]
 name = "capsid-protocol"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Versioned, size-bounded messages between the host and the guest agent."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 sql = ["dep:rusqlite"]

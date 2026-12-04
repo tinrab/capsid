@@ -1,11 +1,11 @@
 [package]
 name = "capsid-template"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's instance templates: capturing an instance's disks as a template, copying them, and moving them between hosts."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-placement.workspace = true

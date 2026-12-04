@@ -1,11 +1,12 @@
 [package]
 name = "capsid-builder"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The guest program that unpacks OCI images into root filesystems, so the host never runs filesystem tools on image content."
+publish = false
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-guest.workspace = true

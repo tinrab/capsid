@@ -1,11 +1,11 @@
 [package]
 name = "capsid-attachment"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's attachment broker: tickets that connect a client to a process, port, or workspace in an instance on any worker, and the direct grants that let a proxy carry them."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-placement.workspace = true

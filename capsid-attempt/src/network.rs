@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use capsid_error::{Error, Result};
 
-pub const BLOCKED: &str = include_str!("../../network/blocked4.nft");
+pub const BLOCKED: &str = include_str!("../rules/blocked4.nft");
 
 const MAX_PROTECTED_ADDRESSES: usize = 256;
 

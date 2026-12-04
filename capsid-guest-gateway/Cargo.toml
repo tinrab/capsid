@@ -1,11 +1,11 @@
 [package]
 name = "capsid-guest-gateway"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The host side of calls a Capsid guest makes: child sandboxes, brokered attachments, and the gateway each worker runs for its guests."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

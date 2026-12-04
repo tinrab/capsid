@@ -1,11 +1,11 @@
 [package]
 name = "capsid-egress-authority"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The egress authority client a Capsid worker's gateway uses: the requests it sends the controller for grants, accounting, and credentials."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 fault-injection = ["capsid-fault/fault-injection"]

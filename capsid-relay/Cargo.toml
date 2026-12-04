@@ -1,11 +1,11 @@
 [package]
 name = "capsid-relay"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Thread-based relays and the connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses them only in tests."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-protocol.workspace = true

@@ -1,11 +1,11 @@
 [package]
 name = "capsid-guest"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Support shared by the Capsid guest programs: boot configuration, host channels, accept loops, atomic files, and the guest error type."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-file.workspace = true

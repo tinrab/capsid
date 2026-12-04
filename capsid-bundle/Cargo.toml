@@ -1,11 +1,11 @@
 [package]
 name = "capsid-bundle"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's code bundles: content-addressed archives of application files staged into guests before launch."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-error.workspace = true

@@ -5,17 +5,17 @@ use serde::Deserialize;
 use capsid_attempt::network::BLOCKED;
 use capsid_error::{Error, Result};
 
-const EGRESS: &str = include_str!("../../network/egress.nft");
-const EGRESS_PROTECTED: &str = include_str!("../../network/egress-protected.nft");
-const EGRESS_PROXY: &str = include_str!("../../network/egress-proxy.nft");
-const EGRESS_SERVICES: &str = include_str!("../../network/egress-services.nft");
-const PRIVATE: &str = include_str!("../../network/private.nft");
-const PRIVATE_PROXY: &str = include_str!("../../network/private-proxy.nft");
-const NODE: &str = include_str!("../../network/node.nft");
-const PROTECTION: &str = include_str!("../../network/protection.nft");
+const EGRESS: &str = include_str!("../rules/egress.nft");
+const EGRESS_PROTECTED: &str = include_str!("../rules/egress-protected.nft");
+const EGRESS_PROXY: &str = include_str!("../rules/egress-proxy.nft");
+const EGRESS_SERVICES: &str = include_str!("../rules/egress-services.nft");
+const PRIVATE: &str = include_str!("../rules/private.nft");
+const PRIVATE_PROXY: &str = include_str!("../rules/private-proxy.nft");
+const NODE: &str = include_str!("../rules/node.nft");
+const PROTECTION: &str = include_str!("../rules/protection.nft");
 
 static BUDGET: LazyLock<serde_json::Result<Budget>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../../network/limits.json")));
+    LazyLock::new(|| serde_json::from_str(include_str!("../rules/limits.json")));
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

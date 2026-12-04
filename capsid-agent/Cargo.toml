@@ -1,11 +1,12 @@
 [package]
 name = "capsid-agent"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The guest init and application supervisor, which runs as PID 1 in every Capsid guest."
+publish = false
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 socket2.workspace = true

@@ -1,12 +1,11 @@
 [package]
 name = "capsid-oci-spec"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Capsid-owned OCI image and distribution data models"
 license = "Apache-2.0"
-publish = false
 
 [features]
 default = ["image", "distribution"]

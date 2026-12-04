@@ -1,11 +1,11 @@
 [package]
 name = "capsid-transfer"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's extent staging for moving disk images between hosts, and the checkpoint transfers built on it."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-checkpoint.workspace = true

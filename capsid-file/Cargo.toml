@@ -1,11 +1,11 @@
 [package]
 name = "capsid-file"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Bounded file snapshots and descriptor-rooted publication for `capsid cp`."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-protocol.workspace = true

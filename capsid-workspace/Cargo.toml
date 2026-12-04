@@ -1,11 +1,12 @@
 [package]
 name = "capsid-workspace"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The guest service behind shared workspaces: storage, quotas, and confined SFTP sessions."
+publish = false
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-guest.workspace = true

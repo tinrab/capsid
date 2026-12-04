@@ -1,11 +1,11 @@
 [package]
 name = "capsid-controller"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The control actor's request framework: the core it owns, the context it lends to requests, and the channel that queues them."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 testing = ["capsid-vmm/testing", "capsid-worker/testing"]

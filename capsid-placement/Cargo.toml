@@ -1,11 +1,11 @@
 [package]
 name = "capsid-placement"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's placement: node capacity reports, the memory and disk reservations of instances and helpers, and the choice of a worker for an instance."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-egress.workspace = true

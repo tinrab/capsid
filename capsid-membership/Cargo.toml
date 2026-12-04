@@ -1,11 +1,11 @@
 [package]
 name = "capsid-membership"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid node membership: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime a member runs."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 testing = []

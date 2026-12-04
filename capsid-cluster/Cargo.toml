@@ -1,11 +1,11 @@
 [package]
 name = "capsid-cluster"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's cluster services: the controller's HTTP server for members, its handlers for worker calls and deliveries, and the agent each enrolled worker runs."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 fault-injection = ["capsid-fault/fault-injection"]

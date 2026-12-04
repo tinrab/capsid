@@ -1,11 +1,11 @@
 [package]
 name = "capsid-supervisor"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's VM supervisor: the process that boots one instance attempt, monitors it, and restores or captures its boot snapshot."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-artifact.workspace = true

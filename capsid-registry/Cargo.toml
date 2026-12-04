@@ -1,11 +1,11 @@
 [package]
 name = "capsid-registry"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Read-only OCI registry pulls, anonymous or with credentials."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-image.workspace = true

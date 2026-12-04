@@ -1,11 +1,11 @@
 [package]
 name = "capsid-cluster-registry"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The controller's record of cluster members: enrollment tokens, certificates, peer bindings, worker sessions, and relays."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

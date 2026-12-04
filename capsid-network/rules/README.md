@@ -1,6 +1,6 @@
 # Egress policy proof
 
-This directory contains the shared destination ranges, compiled numeric budget, and policy template embedded by the runtime. The driver renders numeric placeholders from `limits.json` before loading the policy. test_egress_network.py exercises packet-level cases through real Firecracker VMs. [test_egress.py](../scripts/test_egress.py) separately exercises the integrated CLI.
+This directory contains the shared destination ranges, compiled numeric budget, and policy template embedded by the runtime. The driver renders numeric placeholders from `limits.json` before loading the policy. test_egress_network.py exercises packet-level cases through real Firecracker VMs. [test_egress.py](../../scripts/test_egress.py) separately exercises the integrated CLI.
 
 ## Run the proof
 
@@ -13,11 +13,11 @@ Choose a fresh report directory. The driver creates a new user and network names
 
 The fixture creates an external-service namespace, a simulated compute-node router, and two VM namespaces. Each VM namespace has its own TAP, DNS fixture, and veth uplink. The VMs deliberately use the same guest address, gateway, and MAC. Firecracker supports TAP networking and documents namespaced NAT as an option for guests with overlapping addresses. See [the pinned network setup guide](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/network-setup.md).
 
-Each guest runs the trusted static BusyBox [probe](../guest/egress-init) from a shared read-only disk. The host builds that disk from repository-owned files, never by mounting or extracting an application image. The services use public and protected addresses inside the disposable test network. No request goes to those addresses on the actual internet.
+Each guest runs the trusted static BusyBox [probe](../../guest/egress-init) from a shared read-only disk. The host builds that disk from repository-owned files, never by mounting or extracting an application image. The services use public and protected addresses inside the disposable test network. No request goes to those addresses on the actual internet.
 
 ## Policy and observations
 
-[blocked4.nft](blocked4.nft) defines one destination set shared by instance and node filtering. Its private, shared, loopback, link-local, documentation, benchmarking, reserved, and protocol-assignment ranges follow the [IANA special-purpose registry](https://www.iana.org/assignments/iana-ipv4-special-registry/). It also denies multicast. Whole protocol-assignment and deprecated relay ranges are deliberately denied, including their more specific exceptions. This is an explicit conservative policy, not a claim to implement every exception in the registry.
+[blocked4.nft](../../capsid-attempt/rules/blocked4.nft) defines one destination set shared by instance and node filtering. Its private, shared, loopback, link-local, documentation, benchmarking, reserved, and protocol-assignment ranges follow the [IANA special-purpose registry](https://www.iana.org/assignments/iana-ipv4-special-registry/). It also denies multicast. Whole protocol-assignment and deprecated relay ranges are deliberately denied, including their more specific exceptions. This is an explicit conservative policy, not a claim to implement every exception in the registry.
 
 [egress.nft](egress.nft) is the per-instance policy. The driver prepends the shared definitions and installs the transaction while the TAP is down. It populates protected public destinations before enabling the TAP. Filtering rejects incorrect source IPs and MACs, IPv6 frames, private destinations, and explicit protected destinations. Guest access to namespace-local services is limited to the gateway DNS port. Forwarding is restricted to the uplink and conntrack replies. NAT translates the guest address to its namespace's uplink address.
 

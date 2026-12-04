@@ -28,7 +28,7 @@ def main():
     files = [*REPO.glob("*.md")]
     files.extend((REPO / "capsid-oci-spec").glob("*.md"))
     files.extend((REPO / "docs").glob("*.md"))
-    for name in ("network",):
+    for name in ("capsid-network/rules",):
         files.extend((REPO / name).rglob("*.md"))
     errors = []
     for source in sorted(set(files)):

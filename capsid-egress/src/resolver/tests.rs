@@ -18,7 +18,7 @@ fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)
 }
 
-// The networks in network/blocked4.nft, which the worker passes in production.
+// The networks in capsid-attempt/rules/blocked4.nft, which the worker passes in production.
 fn blocked() -> Result<Vec<Ipv4Net>> {
     Ok([
         "0.0.0.0/8",

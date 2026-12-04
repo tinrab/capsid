@@ -1,11 +1,11 @@
 [package]
 name = "capsid-worker"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "A Capsid worker: admission of instances against the host's capacity, their launch through VM supervisors, reconciliation, and file management helpers."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 testing = ["capsid-vmm/testing"]
@@ -57,7 +57,9 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
-capsid-recovery.workspace = true
+# Path only, so that packaging drops this dev-dependency: capsid-recovery
+# depends on this crate.
+capsid-recovery = { path = "../capsid-recovery" }
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }

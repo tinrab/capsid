@@ -1,11 +1,11 @@
 [package]
 name = "capsid-api"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Capsid's HTTP API: the routes on the daemon's Unix socket and the TLS network listener, with API tokens, roles, and request authentication."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 capsid-authority.workspace = true

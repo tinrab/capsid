@@ -116,6 +116,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-bundle`: code bundles staged into guests before launch.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
+  Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, checkpoint artifacts and their verification, and the storage quota.
 - `capsid-transfer`: extent staging for moving disk images between hosts, and the checkpoint transfers built on it.
@@ -159,7 +160,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `network/`: the nftables rules and limits for guest networking and egress; its README describes them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.

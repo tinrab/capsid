@@ -123,66 +123,65 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 repository = "https://github.com/tinrab/capsid"
-license-file = "LICENSE"
+license = "Apache-2.0"
 
 [workspace.dependencies]
-capsid-authority = { path = "capsid-authority" }
-capsid-worker-journal = { path = "capsid-worker-journal" }
-capsid-image-catalog = { path = "capsid-image-catalog" }
-capsid-database = { path = "capsid-database" }
-capsid-placement = { path = "capsid-placement" }
-capsid-api = { path = "capsid-api" }
-capsid-cluster = { path = "capsid-cluster" }
-capsid-guest-gateway = { path = "capsid-guest-gateway" }
-capsid-workload = { path = "capsid-workload" }
-capsid-relocation = { path = "capsid-relocation" }
-capsid-job = { path = "capsid-job" }
-capsid-workspace-host = { path = "capsid-workspace-host" }
-capsid-recovery = { path = "capsid-recovery" }
-capsid-proxy = { path = "capsid-proxy" }
-capsid-controller = { path = "capsid-controller" }
-capsid-worker = { path = "capsid-worker" }
-capsid-cluster-registry = { path = "capsid-cluster-registry" }
-capsid-attachment = { path = "capsid-attachment" }
-capsid-egress-authority = { path = "capsid-egress-authority" }
-capsid-membership = { path = "capsid-membership" }
-capsid-cluster-protocol = { path = "capsid-cluster-protocol" }
-capsid-preparation = { path = "capsid-preparation" }
-capsid-supervisor = { path = "capsid-supervisor" }
-capsid-template = { path = "capsid-template" }
-capsid-volume = { path = "capsid-volume" }
-capsid-transfer = { path = "capsid-transfer" }
-capsid-bundle = { path = "capsid-bundle" }
-capsid-publication = { path = "capsid-publication" }
-capsid-network = { path = "capsid-network" }
-capsid-checkpoint = { path = "capsid-checkpoint" }
-capsid-artifact = { path = "capsid-artifact" }
-capsid-disk = { path = "capsid-disk" }
-capsid-attempt = { path = "capsid-attempt" }
-capsid-task = { path = "capsid-task" }
-capsid-fault = { path = "capsid-fault" }
-capsid-error = { path = "capsid-error" }
-capsid-daemon = { path = "capsid-daemon" }
-capsid-client = { path = "capsid-client" }
-capsid-egress = { path = "capsid-egress" }
-capsid-file = { path = "capsid-file" }
-capsid-guest = { path = "capsid-guest" }
-capsid-host = { path = "capsid-host" }
-capsid-identity = { path = "capsid-identity" }
-capsid-image = { path = "capsid-image" }
-capsid-model = { path = "capsid-model" }
-capsid-oci-spec = { path = "capsid-oci-spec", default-features = false }
-capsid-p2p = { path = "capsid-p2p" }
-capsid-protocol = { path = "capsid-protocol" }
-capsid-raft = { path = "capsid-raft" }
-capsid-registry = { path = "capsid-registry" }
-capsid-relay = { path = "capsid-relay" }
-capsid-store = { path = "capsid-store" }
-capsid-vmm = { path = "capsid-vmm" }
+capsid-authority = { version = "0.1.0-alpha.1", path = "capsid-authority" }
+capsid-worker-journal = { version = "0.1.0-alpha.1", path = "capsid-worker-journal" }
+capsid-image-catalog = { version = "0.1.0-alpha.1", path = "capsid-image-catalog" }
+capsid-database = { version = "0.1.0-alpha.1", path = "capsid-database" }
+capsid-placement = { version = "0.1.0-alpha.1", path = "capsid-placement" }
+capsid-api = { version = "0.1.0-alpha.1", path = "capsid-api" }
+capsid-cluster = { version = "0.1.0-alpha.1", path = "capsid-cluster" }
+capsid-guest-gateway = { version = "0.1.0-alpha.1", path = "capsid-guest-gateway" }
+capsid-workload = { version = "0.1.0-alpha.1", path = "capsid-workload" }
+capsid-relocation = { version = "0.1.0-alpha.1", path = "capsid-relocation" }
+capsid-job = { version = "0.1.0-alpha.1", path = "capsid-job" }
+capsid-workspace-host = { version = "0.1.0-alpha.1", path = "capsid-workspace-host" }
+capsid-recovery = { version = "0.1.0-alpha.1", path = "capsid-recovery" }
+capsid-proxy = { version = "0.1.0-alpha.1", path = "capsid-proxy" }
+capsid-controller = { version = "0.1.0-alpha.1", path = "capsid-controller" }
+capsid-worker = { version = "0.1.0-alpha.1", path = "capsid-worker" }
+capsid-cluster-registry = { version = "0.1.0-alpha.1", path = "capsid-cluster-registry" }
+capsid-attachment = { version = "0.1.0-alpha.1", path = "capsid-attachment" }
+capsid-egress-authority = { version = "0.1.0-alpha.1", path = "capsid-egress-authority" }
+capsid-membership = { version = "0.1.0-alpha.1", path = "capsid-membership" }
+capsid-cluster-protocol = { version = "0.1.0-alpha.1", path = "capsid-cluster-protocol" }
+capsid-preparation = { version = "0.1.0-alpha.1", path = "capsid-preparation" }
+capsid-supervisor = { version = "0.1.0-alpha.1", path = "capsid-supervisor" }
+capsid-template = { version = "0.1.0-alpha.1", path = "capsid-template" }
+capsid-volume = { version = "0.1.0-alpha.1", path = "capsid-volume" }
+capsid-transfer = { version = "0.1.0-alpha.1", path = "capsid-transfer" }
+capsid-bundle = { version = "0.1.0-alpha.1", path = "capsid-bundle" }
+capsid-publication = { version = "0.1.0-alpha.1", path = "capsid-publication" }
+capsid-network = { version = "0.1.0-alpha.1", path = "capsid-network" }
+capsid-checkpoint = { version = "0.1.0-alpha.1", path = "capsid-checkpoint" }
+capsid-artifact = { version = "0.1.0-alpha.1", path = "capsid-artifact" }
+capsid-disk = { version = "0.1.0-alpha.1", path = "capsid-disk" }
+capsid-attempt = { version = "0.1.0-alpha.1", path = "capsid-attempt" }
+capsid-task = { version = "0.1.0-alpha.1", path = "capsid-task" }
+capsid-fault = { version = "0.1.0-alpha.1", path = "capsid-fault" }
+capsid-error = { version = "0.1.0-alpha.1", path = "capsid-error" }
+capsid-daemon = { version = "0.1.0-alpha.1", path = "capsid-daemon" }
+capsid-client = { version = "0.1.0-alpha.1", path = "capsid-client" }
+capsid-egress = { version = "0.1.0-alpha.1", path = "capsid-egress" }
+capsid-file = { version = "0.1.0-alpha.1", path = "capsid-file" }
+capsid-guest = { version = "0.1.0-alpha.1", path = "capsid-guest" }
+capsid-host = { version = "0.1.0-alpha.1", path = "capsid-host" }
+capsid-identity = { version = "0.1.0-alpha.1", path = "capsid-identity" }
+capsid-image = { version = "0.1.0-alpha.1", path = "capsid-image" }
+capsid-model = { version = "0.1.0-alpha.1", path = "capsid-model" }
+capsid-oci-spec = { version = "0.1.0-alpha.1", path = "capsid-oci-spec", default-features = false }
+capsid-p2p = { version = "0.1.0-alpha.1", path = "capsid-p2p" }
+capsid-protocol = { version = "0.1.0-alpha.1", path = "capsid-protocol" }
+capsid-raft = { version = "0.1.0-alpha.1", path = "capsid-raft" }
+capsid-registry = { version = "0.1.0-alpha.1", path = "capsid-registry" }
+capsid-relay = { version = "0.1.0-alpha.1", path = "capsid-relay" }
+capsid-store = { version = "0.1.0-alpha.1", path = "capsid-store" }
+capsid-vmm = { version = "0.1.0-alpha.1", path = "capsid-vmm" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"

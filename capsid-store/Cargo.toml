@@ -1,11 +1,11 @@
 [package]
 name = "capsid-store"
-version.workspace = true
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "The Capsid controller store: the controller's records over the replicated authority, request receipts, and the recovery database."
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 testing = ["capsid-authority/testing", "capsid-database/testing"]
