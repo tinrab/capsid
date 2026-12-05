@@ -1,0 +1,114 @@
+---
+title: Quickstart
+description: Run a command in a microVM, work in a sandbox, publish a port, and deploy a service with Capsid.
+icon: Rocket
+---
+
+This page assumes a host with a running daemon; see [Installation](/docs/installation).
+Run the commands as root on that host, or from a machine with a [context](/docs/installation#use-capsid-from-another-machine) for it.
+
+## Run a command
+
+```sh
+capsid run --rm docker.io/library/alpine:3.22 -- echo "hello from a microVM"
+```
+
+The first run pulls the image and converts it into a VM disk, which takes a while.
+Later runs boot from the converted image.
+
+Arguments after `--` replace the image's command.
+The output streams to your terminal, and `capsid run` exits with the command's exit status.
+`--rm` removes the instance when it exits.
+
+## Work in a sandbox
+
+Start a VM that stays up, with `-d` to return once it runs:
+
+```sh
+capsid run -d --name box docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Run commands in it, or open a shell:
+
+```sh
+capsid exec box -- python3 -c 'import platform; print(platform.release())'
+capsid exec -it box -- /bin/bash
+```
+
+The first command prints the guest's kernel version, not the host's.
+
+Copy files in and out. The instance side of `cp` is `NAME:/absolute/path`:
+
+```sh
+capsid cp report.py box:/root/report.py
+capsid exec box -- python3 /root/report.py
+capsid cp box:/root/out.csv .
+```
+
+List instances, read the main process's output, then stop and remove the sandbox:
+
+```sh
+capsid ps
+capsid logs box
+capsid stop box
+capsid rm box
+```
+
+Instances have no network access by default.
+Pass `--egress public` to `capsid run` to let one reach the internet.
+
+## Publish a port
+
+```sh
+capsid run -d --name web -p 8080:80 --readiness-http 80:/ docker.io/library/nginx:alpine
+curl http://127.0.0.1:8080
+```
+
+`-p HOST:GUEST` binds the host port on `127.0.0.1`.
+Write `0.0.0.0:8080:80` to listen on every interface.
+`--readiness-http` tells Capsid the instance is ready once `GET /` on port 80 succeeds.
+
+To reach a port without publishing it on the host, forward it for as long as the command runs:
+
+```sh
+capsid forward web 9000:80
+```
+
+## Deploy a service
+
+A manifest describes a workload that Capsid keeps running.
+Save this as `web.toml`:
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+image = "docker.io/library/nginx:alpine"
+replicas = 2
+published_ports = ["8080:80"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+```
+
+The service publishes port 8080 too, so remove the `web` instance from the previous section first:
+
+```sh
+capsid stop web && capsid rm web
+capsid deploy web.toml
+```
+
+`capsid deploy` returns once both replicas are ready.
+Port 8080 forwards to every ready replica.
+Run `capsid deploy` again after editing the file to roll out a new revision.
+
+## Next steps
+
+- [Deploy a web service](/docs/guides/deploy-a-web-service) covers updates, rollback, and autoscaling.
+- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code) drives sandboxes from Python.
+- [Concepts](/docs/concepts) defines the terms these pages use.

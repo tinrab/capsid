@@ -1,0 +1,29 @@
+---
+title: Guides
+description: Step-by-step guides for running containers, sandboxes, services, scrapers, and scheduled jobs in Firecracker microVMs with Capsid.
+icon: Compass
+---
+
+Each guide starts from a host with a running daemon.
+If you don't have one yet, follow [Installation](/docs/installation) first.
+
+<Cards>
+  <Card title="Run a Docker image in a Firecracker microVM" href="/docs/guides/run-docker-image-in-microvm">
+    Boot an existing container image in its own VM, and map familiar `docker run` flags.
+  </Card>
+  <Card title="Run untrusted code in a sandbox" href="/docs/guides/run-untrusted-code">
+    Execute code from users or AI agents in a VM with no network, from the CLI or Python.
+  </Card>
+  <Card title="Deploy a web service" href="/docs/guides/deploy-a-web-service">
+    Readiness checks, rolling updates, rollback, and autoscaling.
+  </Card>
+  <Card title="Build a web scraper" href="/docs/guides/build-a-web-scraper">
+    Fetch pages in parallel with Python, each in a fresh microVM.
+  </Card>
+  <Card title="Restrict outbound traffic" href="/docs/guides/restrict-outbound-traffic">
+    Allow a sandbox to reach only listed hosts, and use API keys it can't read.
+  </Card>
+  <Card title="Schedule cron jobs" href="/docs/guides/schedule-cron-jobs">
+    Run a container on a schedule, with timeouts and retries.
+  </Card>
+</Cards>

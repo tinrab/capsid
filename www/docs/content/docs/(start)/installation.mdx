@@ -1,0 +1,126 @@
+---
+title: Installation
+description: Build Capsid, install Firecracker, and run the Capsid daemon on a Linux host.
+icon: Download
+---
+
+A Capsid host runs the `capsid daemon` service.
+The `capsid` CLI talks to it over a Unix socket, or over SSH from another machine.
+
+## Requirements
+
+- x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
+- Root. The daemon runs each VM under the Firecracker jailer, which needs root.
+- At least 3 GiB of free disk space under the state directory, `/var/lib/capsid` by default.
+- [Nix](https://nixos.org/download/) with flakes enabled, which pins the guest kernel and tools that the build uses.
+- A Rust toolchain from [rustup](https://rustup.rs/), with the musl target for the guest programs.
+- For workloads with network access: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and IPv4 forwarding enabled.
+
+## Build Capsid
+
+Capsid has no prebuilt packages yet.
+Build the CLI and the guest assets from the repository:
+
+```sh
+git clone https://github.com/tinrab/capsid
+cd capsid
+rustup target add x86_64-unknown-linux-musl
+nix develop
+cargo build --release --locked -p capsid
+sudo install target/release/capsid /usr/local/bin/
+```
+
+The guest assets are the kernel, the guest agent, and the disks that Capsid boots to convert images.
+Build them inside the same `nix develop` shell:
+
+```sh
+python3 scripts/build_builder.py --output guest-assets
+sudo mkdir -p /opt/capsid
+sudo cp -r guest-assets /opt/capsid/guest
+```
+
+The daemon reads `/opt/capsid/guest/builder.json`, which names the other files in that directory.
+
+<Callout>
+To use the CLI only, for example to manage a remote host, `cargo install capsid --version 0.1.0-alpha.1 --locked` is enough.
+</Callout>
+
+## Install Firecracker
+
+Capsid needs the static Firecracker and jailer binaries, version 1.17.0, on the daemon's `PATH`:
+
+```sh
+version=v1.17.0
+curl -fsSL "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-x86_64.tgz" | tar -xz
+sudo install "release-$version-x86_64/firecracker-$version-x86_64" /usr/local/bin/firecracker
+sudo install "release-$version-x86_64/jailer-$version-x86_64" /usr/local/bin/jailer
+```
+
+## Check the host
+
+```sh
+sudo capsid doctor --storage-path /var/lib
+```
+
+`capsid doctor` checks KVM, cgroups, the jailer's privileges, the Firecracker and jailer versions, and free storage.
+Each failed check prints the fix under it.
+
+## Run the daemon
+
+Create a key for stored secrets, then a systemd unit for the daemon:
+
+```sh
+sudo mkdir -p /etc/capsid
+sudo capsid secret keygen --output /etc/capsid/secret.key
+```
+
+```ini title="/etc/systemd/system/capsid.service"
+[Unit]
+Description=Capsid
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/capsid daemon --guest-assets /opt/capsid/guest/builder.json --secret-key-file /etc/capsid/secret.key
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Start it with `capsid up`, which starts the unit and waits until the API answers:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable capsid
+sudo capsid up
+```
+
+```txt
+Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
+```
+
+The API socket is readable only by root, so run the CLI with `sudo` or from a root shell.
+
+### Docker and gVisor
+
+To also run workloads in containers, point the daemon at the Docker socket.
+Add `--gvisor-runtime runsc` if gVisor is installed as a Docker runtime:
+
+```sh
+capsid daemon --guest-assets /opt/capsid/guest/builder.json --docker-socket /var/run/docker.sock --gvisor-runtime runsc
+```
+
+## Use Capsid from another machine
+
+Add a context that reaches the host over SSH, then select it:
+
+```sh
+capsid context add server --endpoint ssh://root@server.example
+capsid context use server
+capsid ps
+```
+
+## Next steps
+
+Run your first workload in the [quickstart](/docs/quickstart).

@@ -1,0 +1,144 @@
+---
+title: Restrict outbound traffic
+description: Limit which hosts a sandbox or AI agent can reach with an egress allowlist, and let it call APIs such as Anthropic's with a key that never enters the VM.
+---
+
+A Capsid instance has one of three kinds of outbound access:
+
+| Setting | Access |
+| --- | --- |
+| `--egress none` | Nothing. The default. |
+| `--egress public` | The internet, except private, loopback, and link-local addresses such as `169.254.169.254`. |
+| `--egress-policy NAME` | Only the hosts and API routes that the policy `NAME` lists. |
+
+This guide writes a policy that lets `pip` install packages from PyPI and nothing else, then adds an API route whose key stays on the host.
+
+## Allow a list of hosts
+
+A policy is a JSON file:
+
+```json title="pypi.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": [
+      { "destination": { "host": "pypi.org", "port": 443 }, "operation": "connect" },
+      { "destination": { "host": "files.pythonhosted.org", "port": 443 }, "operation": "connect" }
+    ],
+    "limits": {
+      "concurrent": 8,
+      "requests": 1000,
+      "bytes": 1073741824,
+      "lifetime_seconds": 3600,
+      "idle_seconds": 120
+    }
+  }
+}
+```
+
+Each permission names an exact hostname and port.
+Wildcards and IP addresses aren't accepted.
+`connect` allows a tunnel to the destination, which HTTPS uses; `http` allows plain HTTP requests.
+`limits` caps concurrent connections, requests, transferred bytes, and how long a connection may last and sit idle.
+
+Store the policy and start a sandbox with it:
+
+```sh
+capsid egress put pypi --file pypi.json
+capsid run -d --name box --egress-policy pypi docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the instance to a gateway on the host, which allows or refuses each connection.
+`pip` follows those variables, so this works:
+
+```sh
+capsid exec box -- pip install requests
+```
+
+A request to any other host fails:
+
+```sh
+capsid exec box -- python3 -c "import urllib.request; urllib.request.urlopen('https://example.com')"
+```
+
+A program that ignores the proxy variables can't connect anywhere.
+
+To change the policy, run `capsid egress put` again with the same name.
+`capsid egress ls` lists policies, and `capsid egress status box` shows the instance's access.
+
+## Keep API keys out of the sandbox
+
+An agent that calls a model API needs a key, and anything inside the VM can read it.
+A **broker route** keeps the key on the host instead: the sandbox sends requests to a local URL, and the host forwards them to the API with the key added.
+
+The daemon needs a secret key file for this; see [Installation](/docs/installation#run-the-daemon).
+Store the API key as a secret:
+
+```sh
+capsid secret put anthropic-key --json < api-key.txt | jq -c .reference
+```
+
+Write a route that uses the printed reference:
+
+```json title="anthropic.json"
+{
+  "kind": "broker",
+  "spec": {
+    "upstream": { "host": "api.anthropic.com", "port": 443 },
+    "methods": ["POST"],
+    "paths": ["/v1/messages"],
+    "secret": { "id": "SECRET_ID", "revision": 1 },
+    "credential_header": "x-api-key",
+    "credential_prefix": "",
+    "request_headers": ["anthropic-version"],
+    "limits": {
+      "concurrent": 8,
+      "requests": 1000,
+      "bytes": 268435456,
+      "lifetime_seconds": 3600,
+      "idle_seconds": 120
+    }
+  }
+}
+```
+
+```sh
+capsid egress put anthropic --file anthropic.json --json | jq -c .reference
+```
+
+Add the route to a policy under a name, here `model`:
+
+```json title="agent.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": [],
+    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } },
+    "limits": {
+      "concurrent": 8,
+      "requests": 1000,
+      "bytes": 268435456,
+      "lifetime_seconds": 3600,
+      "idle_seconds": 120
+    }
+  }
+}
+```
+
+```sh
+capsid egress put agent --file agent.json
+capsid run -d --name agent --egress-policy agent docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Inside the instance, `CAPSID_BROKER_URL` holds the broker's address, and each route is a path under it.
+Point the API client at the route and give it any placeholder key:
+
+```python
+import os
+from anthropic import Anthropic
+
+client = Anthropic(base_url=f"{os.environ['CAPSID_BROKER_URL']}/model", api_key="unused")
+```
+
+The broker accepts only the methods and paths the route lists, drops the placeholder, and adds the real key.
+Use `--egress-policy brokered:agent` instead to give the instance the public internet as well as the routes.

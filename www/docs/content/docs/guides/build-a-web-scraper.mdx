@@ -1,0 +1,101 @@
+---
+title: Build a web scraper
+description: Build a parallel web scraper in Python where each page is fetched in its own Firecracker microVM, with retries, timeouts, and no access to your private network.
+---
+
+This guide builds a scraper with the Capsid Python SDK.
+Each call of the scraping function runs in a fresh microVM, so a page that crashes the parser or hangs the fetch takes down only its own VM, and the URLs you scrape can't reach your internal network.
+
+## Install the SDK
+
+```sh
+pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+```
+
+The SDK runs the `capsid` CLI, which must be on `PATH` and able to reach the daemon.
+
+## Write the scraper
+
+```python title="scraper.py"
+import capsid
+
+app = capsid.App("scraper")
+
+
+@app.function(
+    packages=["httpx==0.28.1", "beautifulsoup4==4.13.4"],
+    egress="public",
+    timeout=60,
+    retries=1,
+)
+def scrape(url):
+    import httpx
+    from bs4 import BeautifulSoup
+
+    response = httpx.get(url, follow_redirects=True, timeout=20)
+    page = BeautifulSoup(response.text, "html.parser")
+    return {
+        "url": url,
+        "status": response.status_code,
+        "title": page.title.string if page.title else None,
+        "links": len(page.find_all("a", href=True)),
+    }
+
+
+if __name__ == "__main__":
+    urls = [
+        "https://example.com",
+        "https://www.rust-lang.org",
+        "https://firecracker-microvm.github.io",
+    ]
+    with app.run():
+        for result in scrape.map(urls, concurrency=4):
+            print(result)
+```
+
+```sh
+python3 scraper.py
+```
+
+What each part does:
+
+- `packages` are installed with pip into a template the first time you run the app, so later calls start with them in place.
+- `egress="public"` lets the function reach the internet.
+  Private address ranges, loopback, and link-local addresses stay blocked, so a URL such as `http://10.0.0.5/admin` or `http://169.254.169.254/` fails.
+- `timeout=60` stops a call that runs longer than 60 seconds, and `retries=1` runs a failed call once more in a new VM.
+- `scrape.map` runs up to four calls at a time and yields results in input order.
+  Pass `order=False` to get them as they finish.
+- `app.run()` sets the app up for the duration of the `with` block and tears it down after.
+
+Arguments and return values travel between your process and the VM with `pickle`, so return plain data rather than open objects.
+
+## Start faster with warm VMs
+
+Booting a VM for every call adds latency.
+`warm=N` keeps N VMs booted while `app.run()` is open, and each call takes one:
+
+```python
+@app.function(packages=[...], egress="public", warm=4)
+def scrape(url):
+    ...
+```
+
+Each warm VM still serves only one call and is destroyed after it.
+
+## Call it from other code
+
+`.remote()` runs one call and returns its result, and `.spawn()` starts one and returns a handle:
+
+```python
+with app.run():
+    page = scrape.remote("https://example.com")
+    call = scrape.spawn("https://www.rust-lang.org")
+    print(call.get())
+```
+
+To run the scraper on a schedule, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
+
+## Scrape with a headless browser
+
+Pages that render with JavaScript need a browser.
+The repository's [`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) runs headless Chromium crawlers as child VMs of a coordinator job, which hands out URLs and collects reports through shared logs called ledgers.

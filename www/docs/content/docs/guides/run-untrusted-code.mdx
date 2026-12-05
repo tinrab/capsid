@@ -1,0 +1,102 @@
+---
+title: Run untrusted code in a sandbox
+description: Execute code from users or AI agents in an isolated Firecracker microVM with no network access, resource limits, and automatic cleanup, from the CLI or Python.
+---
+
+Code that an AI agent writes, or that a user submits, should not run next to your application.
+A Capsid sandbox is a microVM with its own kernel and a fixed share of CPU, memory, and disk.
+It has no network access unless you grant it, and it can stop itself after a set lifetime even if the program that started it crashes.
+
+## From the CLI
+
+Start a sandbox that waits for commands and stops after ten minutes:
+
+```sh
+capsid run -d --name session-1 --lifetime-seconds 600 --cpus 1 --memory-mib 512 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Copy the code in, run it, and read the exit status:
+
+```sh
+capsid cp main.py session-1:/root/main.py
+capsid exec session-1 -- timeout 30 python3 /root/main.py
+echo $?
+```
+
+`capsid exec` streams the command's output and exits with its status.
+Add `-i` to send your standard input to the command.
+Remove the sandbox when the session ends:
+
+```sh
+capsid stop session-1 && capsid rm session-1
+```
+
+## From Python
+
+The Python SDK isn't on PyPI yet.
+Install it from the repository:
+
+```sh
+pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+```
+
+The SDK runs the `capsid` CLI, so the CLI must be on `PATH` and able to reach the daemon.
+Pass `cli=capsid.Cli(context="server")` to use another context.
+
+```python title="sandbox.py"
+import capsid
+
+code = """
+import sys
+print(sys.version)
+"""
+
+with capsid.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
+    sandbox.write("/root/main.py", code)
+    process = sandbox.exec("python3", "/root/main.py", timeout=30)
+    print(process.returncode, process.text)
+```
+
+Leaving the `with` block removes the sandbox.
+`exec` waits for the command and returns its exit status and output; `timeout=30` stops the command after 30 seconds and raises `TimeoutError`.
+Other useful calls:
+
+| Call | Does |
+| --- | --- |
+| `sandbox.exec(..., input=data)` | Sends `data` to the command's standard input. |
+| `sandbox.exec(..., check=True)` | Raises `ExecError` when the command fails. |
+| `sandbox.spawn(...)` | Starts a command in the background and returns it without waiting. |
+| `sandbox.upload(local, remote)`, `sandbox.download(remote, local)` | Copy files and directories. |
+| `sandbox.read(path)`, `sandbox.write(path, data)` | Read or write one file. |
+| `capsid.Sandbox.attach(name)` | Reconnect to a sandbox another process started. |
+
+## Install packages without giving the code network access
+
+Install dependencies once in a sandbox that may reach the internet, save its files as a template, and start the untrusted sessions from that template with no network:
+
+```sh
+capsid run -d --name base --egress public docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec base -- pip install pandas==2.3.3
+capsid stop base
+capsid template create pandas --from base
+```
+
+```python
+with capsid.Sandbox.create(template="pandas", lifetime=600) as sandbox:
+    ...
+```
+
+Public egress still blocks private address ranges, loopback, and link-local addresses, including the cloud metadata service at `169.254.169.254`.
+To allow only some hosts, use an [egress policy](/docs/guides/restrict-outbound-traffic).
+
+## Fork a sandbox
+
+`fork` copies a running sandbox, with its memory, processes, and files, into new sandboxes:
+
+```python
+copies = sandbox.fork(3)
+```
+
+An agent can use this to try several actions from the same state and keep the one that worked.
+Open connections don't carry over to the copies.

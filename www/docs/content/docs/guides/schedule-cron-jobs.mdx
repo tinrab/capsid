@@ -1,0 +1,83 @@
+---
+title: Schedule cron jobs
+description: Run a container image on a cron schedule in an isolated Firecracker microVM, with timeouts, retries, time zones, and overlap control.
+---
+
+A Capsid job is finite work: it runs a command to completion in a fresh microVM, with a timeout and a retry policy.
+Add a cron schedule and Capsid runs it at every matching time.
+
+## Write the job
+
+```toml title="nightly.toml"
+name = "nightly"
+kind = "job"
+image = "docker.io/library/alpine:3.22"
+argv = ["/bin/sh", "-c", "date; wget -qO- https://example.com | head -n 5"]
+egress = "public"
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[job]
+schedule = "0 3 * * *"
+timezone = "Europe/Berlin"
+concurrency = "skip"
+timeout_ms = 600000
+retry = "on_failure"
+max_attempts = 3
+backoff_ms = 5000
+```
+
+- `schedule` is a cron expression.
+  Add a leading field for seconds when you need it: `*/30 * * * * *` runs every 30 seconds.
+- `timezone` is an IANA time zone name, UTC by default.
+- `concurrency` decides what happens when a run is due while the previous one is still going: `skip` the new run, `queue` it to start after, or `replace` the old run.
+- `timeout_ms` stops a run after 10 minutes.
+- `retry = "on_failure"` retries a failed run in a new VM, up to `max_attempts` attempts in total, `backoff_ms` apart.
+
+## Deploy it
+
+```sh
+capsid deploy nightly.toml
+```
+
+Deploying runs the job once right away, then at each scheduled time.
+Without a `schedule`, `capsid deploy` runs the job once, waits for it, and exits with its exit status.
+
+## Check runs and output
+
+```sh
+capsid workload runs nightly
+capsid workload inspect nightly
+```
+
+`workload runs` lists each run with its attempts and state.
+`workload inspect` shows the schedule's counters and the latest run's instance; pass that instance's ID to `capsid logs` to read the output.
+
+To retry a failed run by hand, use `capsid workload retry nightly`.
+To stop the schedule, remove the job with `capsid workload rm nightly`.
+
+## From Python
+
+The Python SDK declares the same job with a decorator:
+
+```python title="report.py"
+import capsid
+
+app = capsid.App("reports")
+
+
+@app.function(schedule="0 3 * * *", timezone="Europe/Berlin", egress="public", timeout=600)
+def nightly():
+    import urllib.request
+
+    with urllib.request.urlopen("https://example.com") as response:
+        print(response.status)
+
+
+if __name__ == "__main__":
+    app.deploy()
+```
+
+`app.deploy()` deploys each scheduled function as a job, which Capsid then calls with no arguments at each scheduled time.

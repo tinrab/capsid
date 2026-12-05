@@ -1,0 +1,45 @@
+---
+title: Introduction
+description: Capsid runs Linux applications in Firecracker microVMs, or in containers under runc or gVisor, through one CLI.
+icon: House
+---
+
+Capsid runs ordinary Linux applications in Firecracker microVMs.
+You give it an OCI image, the same one you would give Docker, and it boots that image in a VM with its own kernel, its own disk, and network rules enforced on the host.
+The same CLI can also run the image in a Docker container under runc or gVisor.
+
+```sh
+capsid run --rm docker.io/library/alpine:3.22 -- uname -r
+```
+
+## What you can run
+
+- Sandboxes that you run commands in, copy files to and from, snapshot, and fork, for AI agents and untrusted code.
+- Services that keep replicas running behind a published port, with readiness checks, rolling updates, rollback, and autoscaling.
+- Jobs that run to completion, with timeouts, retries, and cron schedules.
+- Python functions, where each call runs in a fresh microVM.
+
+Each workload gets no network access unless you grant it.
+You can allow the public internet, or a policy that lists the hosts it may reach and the API credentials the host adds on its behalf.
+
+## One host or many
+
+Capsid starts on a single Linux server.
+When you need more capacity, other hosts join as workers and proxies, and the same commands and manifests place work across them.
+
+<Callout type="warn">
+Capsid is alpha software.
+It runs on x86-64 Linux with KVM, and commands, manifests, and stored formats can change between releases.
+</Callout>
+
+<Cards>
+  <Card title="Installation" href="/docs/installation">
+    Set up a host and start the daemon.
+  </Card>
+  <Card title="Quickstart" href="/docs/quickstart">
+    Run a command, a sandbox, and a service.
+  </Card>
+  <Card title="Guides" href="/docs/guides">
+    Walkthroughs for common tasks.
+  </Card>
+</Cards>

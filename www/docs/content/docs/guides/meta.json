@@ -1,0 +1,15 @@
+{
+  "title": "Guides",
+  "description": "Walkthroughs for common tasks",
+  "icon": "Compass",
+  "root": true,
+  "pages": [
+    "index",
+    "run-docker-image-in-microvm",
+    "run-untrusted-code",
+    "deploy-a-web-service",
+    "build-a-web-scraper",
+    "restrict-outbound-traffic",
+    "schedule-cron-jobs"
+  ]
+}

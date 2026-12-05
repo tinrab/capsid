@@ -1,0 +1,19 @@
+---
+title: Concepts
+description: The objects Capsid manages, from instances and attempts to workloads, templates, volumes, and egress policies.
+icon: Shapes
+---
+
+<Callout type="warn">This page is a work in progress and will grow into a section of its own.</Callout>
+
+| Term | Meaning |
+| --- | --- |
+| Instance | One isolated environment: a microVM or a container, with its own writable disk and network rules. `capsid run` creates one. |
+| Attempt | One boot of an instance on one host. A restart or a move starts a new attempt of the same instance. |
+| Image | An OCI image from a registry or an archive. Capsid converts it into a disk before the first boot. |
+| Template | A saved filesystem captured from a stopped instance, used to start new instances with the same files. |
+| Checkpoint | The memory and disk state of a running instance, used to restore it or fork copies of it. |
+| Workload | A service or a job declared in a manifest and kept running by `capsid deploy`. |
+| Volume | A named disk that outlives instances. One instance mounts it at a time. |
+| Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests. |
+| Project | A namespace for all of the above, with its own quotas and API tokens. |

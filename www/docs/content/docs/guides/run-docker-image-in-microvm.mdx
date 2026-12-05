@@ -1,0 +1,70 @@
+---
+title: Run a Docker image in a Firecracker microVM
+description: Boot an existing Docker or OCI image in a Firecracker microVM with its own kernel, without rebuilding it, and map docker run flags to Capsid.
+---
+
+Containers share the host's kernel.
+A Firecracker microVM gives the same image its own kernel behind hardware virtualization, so the host kernel is no longer the boundary between the workload and the machine.
+Capsid boots unmodified OCI images this way: it converts the image into a disk, boots it with a pinned guest kernel, and starts the image's entrypoint with its environment, working directory, and user.
+
+## Run an image from a registry
+
+```sh
+capsid run --rm docker.io/library/redis:8-alpine -- redis-server --version
+```
+
+The image's `ENTRYPOINT` stays and the arguments after `--` replace its `CMD`, as with `docker run`.
+Pull an image ahead of time with `capsid pull`, so that the first run doesn't wait for the conversion:
+
+```sh
+capsid pull docker.io/library/postgres:18
+```
+
+## Run an image you built locally
+
+Capsid reads OCI archives.
+Export the image with Docker Buildx, then import it under a name:
+
+```sh
+docker buildx build --output type=oci,dest=app.tar .
+capsid image import --name app app.tar
+capsid run -d --name app -p 8000:8000 app
+```
+
+## From docker run to capsid run
+
+Most flags carry over:
+
+| Docker | Capsid |
+| --- | --- |
+| `docker run IMAGE CMD...` | `capsid run IMAGE -- CMD...` |
+| `-d`, `--name`, `--rm`, `--entrypoint` | same |
+| `-e KEY=VALUE`, `-w /dir`, `-u user` | same |
+| `-p 8080:80` | same, bound to `127.0.0.1` unless you give an address |
+| `-v data:/data` | `--mount volume=data,target=/data` |
+| `--cpus 2 --memory 1g` | `--cpus 2 --memory-mib 1024` |
+| `--restart on-failure` | `--restart on_failure` |
+| `docker exec -it NAME sh` | `capsid exec -it NAME -- sh` |
+| `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same |
+
+A few defaults differ:
+
+- Instances can't open outbound connections unless you pass `--egress public` or an [egress policy](/docs/guides/restrict-outbound-traffic).
+  Published ports work either way.
+- Writes go to a private disk of fixed size, `--writable-mib` MiB, 2048 by default.
+- `--mount` takes named volumes only, not host paths.
+  Create one with `capsid volume create data --size 10GiB`.
+- The process gets the image's environment variables and the ones you pass with `-e`, nothing from your shell.
+- Ctrl-C in an attached `capsid run` stops the VM; in `capsid logs -f` it only detaches.
+
+## Use a container runtime instead
+
+The same image runs in a container when the daemon has a Docker socket (see [Installation](/docs/installation#docker-and-gvisor)):
+
+```sh
+capsid run --rm --runtime docker docker.io/library/alpine:3.22 -- uname -r
+capsid run --rm --runtime docker --isolation gvisor docker.io/library/alpine:3.22 -- uname -r
+```
+
+The first prints the host's kernel version.
+The second runs under gVisor, which answers system calls in a user-space kernel, and prints the version gVisor reports.

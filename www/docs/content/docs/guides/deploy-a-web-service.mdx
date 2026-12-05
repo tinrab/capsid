@@ -1,0 +1,111 @@
+---
+title: Deploy a web service
+description: Deploy an HTTP service in Firecracker microVMs with Capsid, with health checks, zero-downtime rolling updates, rollback, scaling, and autoscaling.
+---
+
+A service is a manifest that Capsid keeps running: a number of replicas of one image, a published port that forwards to the ready ones, and a readiness check that gates traffic and updates.
+
+## Write the manifest
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+image = "docker.io/library/nginx:1.29-alpine"
+replicas = 2
+published_ports = ["0.0.0.0:8080:80"]
+
+[environment]
+NGINX_ENTRYPOINT_QUIET_LOGS = "1"
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 512
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+interval_ms = 1000
+failure_threshold = 3
+```
+
+A replica receives traffic once `GET /` on port 80 succeeds.
+`0.0.0.0` publishes the port on every interface; without an address, Capsid binds `127.0.0.1`.
+Replicas have no outbound network access unless the manifest sets `egress = "public"`.
+
+## Deploy
+
+```sh
+capsid deploy web.toml
+```
+
+`capsid deploy` waits until every replica is ready, then exits.
+Check on the service with:
+
+```sh
+capsid workload ls
+capsid workload inspect web
+curl http://127.0.0.1:8080
+```
+
+## Update
+
+Change the manifest, for example the image tag, and deploy it again:
+
+```sh
+capsid deploy web.toml
+```
+
+Each deploy creates a revision.
+By default Capsid rolls it out one replica at a time: it starts a new replica, waits until it is ready, then drains and stops an old one.
+If a new replica doesn't become ready within the update's timeout, the deploy fails with `rollout failed`, Capsid removes that replica, and the old ones keep serving.
+
+Tune the rollout in an `[update]` table:
+
+```toml
+[update]
+strategy = "rolling"      # or "stop_before_start" when two versions can't run at once
+ready_timeout_ms = 60000
+drain_timeout_ms = 5000
+```
+
+## Roll back
+
+List the revisions and roll back to one of them:
+
+```sh
+capsid workload revisions web
+capsid workload rollback web REVISION
+```
+
+## Scale
+
+Set the replica count directly:
+
+```sh
+capsid scale web --replicas 4
+```
+
+Or let Capsid scale on open connections:
+
+```toml
+[autoscale]
+min_replicas = 1
+max_replicas = 8
+
+[autoscale.source]
+kind = "connections"
+upper_connections = 8
+lower_connections = 2
+```
+
+Capsid adds a replica when connections exceed `upper_connections` per ready replica for the scale-up window, 5 seconds by default.
+It removes one when they stay below `lower_connections` per replica for the scale-down window, 60 seconds by default.
+Pause it with `capsid workload autoscale pause web` and resume it with `capsid workload autoscale resume web`.
+
+## Remove
+
+```sh
+capsid workload rm web
+```
