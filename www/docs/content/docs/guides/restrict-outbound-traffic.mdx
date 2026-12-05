@@ -5,11 +5,11 @@ description: Limit which hosts a sandbox or AI agent can reach with an egress al
 
 A Capsid instance has one of three kinds of outbound access:
 
-| Setting | Access |
-| --- | --- |
-| `--egress none` | Nothing. The default. |
-| `--egress public` | The internet, except private, loopback, and link-local addresses such as `169.254.169.254`. |
-| `--egress-policy NAME` | Only the hosts and API routes that the policy `NAME` lists. |
+| Setting                | Access                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| `--egress none`        | Nothing. The default.                                                                       |
+| `--egress public`      | The internet, except private, loopback, and link-local addresses such as `169.254.169.254`. |
+| `--egress-policy NAME` | Only the hosts and API routes that the policy `NAME` lists.                                 |
 
 This guide writes a policy that lets `pip` install packages from PyPI and nothing else, then adds an API route whose key stays on the host.
 

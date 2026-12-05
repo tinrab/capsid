@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "tabWidth": 2,
+  "singleQuote": true,
+  "proseWrap": "preserve",
+  "sortImports": true,
+  "sortTailwindcss": {
+    "stylesheet": "./src/styles/app.css",
+    "functions": ["cn"]
+  },
+  "ignorePatterns": ["src/routeTree.gen.ts", "pnpm-lock.yaml"]
+}

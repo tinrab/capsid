@@ -62,14 +62,14 @@ Leaving the `with` block removes the sandbox.
 `exec` waits for the command and returns its exit status and output; `timeout=30` stops the command after 30 seconds and raises `TimeoutError`.
 Other useful calls:
 
-| Call | Does |
-| --- | --- |
-| `sandbox.exec(..., input=data)` | Sends `data` to the command's standard input. |
-| `sandbox.exec(..., check=True)` | Raises `ExecError` when the command fails. |
-| `sandbox.spawn(...)` | Starts a command in the background and returns it without waiting. |
-| `sandbox.upload(local, remote)`, `sandbox.download(remote, local)` | Copy files and directories. |
-| `sandbox.read(path)`, `sandbox.write(path, data)` | Read or write one file. |
-| `capsid.Sandbox.attach(name)` | Reconnect to a sandbox another process started. |
+| Call                                                               | Does                                                               |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `sandbox.exec(..., input=data)`                                    | Sends `data` to the command's standard input.                      |
+| `sandbox.exec(..., check=True)`                                    | Raises `ExecError` when the command fails.                         |
+| `sandbox.spawn(...)`                                               | Starts a command in the background and returns it without waiting. |
+| `sandbox.upload(local, remote)`, `sandbox.download(remote, local)` | Copy files and directories.                                        |
+| `sandbox.read(path)`, `sandbox.write(path, data)`                  | Read or write one file.                                            |
+| `capsid.Sandbox.attach(name)`                                      | Reconnect to a sandbox another process started.                    |
 
 ## Install packages without giving the code network access
 

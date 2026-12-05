@@ -1,6 +1,7 @@
 import { llms, loader } from 'fumadocs-core/source';
-import { defineDocs } from 'fumadocs-mdx/macro';
 import { lucideIconsPlugin } from 'fumadocs-core/source/lucide-icons';
+import { defineDocs } from 'fumadocs-mdx/macro';
+
 import { docsRoute } from './shared';
 
 export const docs = defineDocs({

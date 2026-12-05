@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
+
 import { baseOptions } from '@/lib/layout.shared';
 
 export const Route = createFileRoute('/')({
@@ -20,7 +21,7 @@ function Home() {
         { text: 'Guides', url: '/docs/guides' },
       ]}
     >
-      <main className="flex flex-col flex-1 items-center justify-center gap-8 px-4 py-16">
+      <main className="flex flex-1 flex-col items-center justify-center gap-8 px-4 py-16">
         <div className="max-w-2xl text-center">
           <h1 className="mb-4 text-4xl font-semibold tracking-tight">Capsid</h1>
           <p className="text-lg text-fd-muted-foreground">

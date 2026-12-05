@@ -3,5 +3,12 @@
   "description": "Install Capsid and run your first workload",
   "icon": "BookOpen",
   "root": true,
-  "pages": ["---Getting started---", "index", "installation", "quickstart", "---Reference---", "concepts"]
+  "pages": [
+    "---Getting started---",
+    "index",
+    "installation",
+    "quickstart",
+    "---Reference---",
+    "concepts"
+  ]
 }

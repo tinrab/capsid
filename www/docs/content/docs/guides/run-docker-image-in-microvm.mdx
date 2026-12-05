@@ -35,17 +35,17 @@ capsid run -d --name app -p 8000:8000 app
 
 Most flags carry over:
 
-| Docker | Capsid |
-| --- | --- |
-| `docker run IMAGE CMD...` | `capsid run IMAGE -- CMD...` |
-| `-d`, `--name`, `--rm`, `--entrypoint` | same |
-| `-e KEY=VALUE`, `-w /dir`, `-u user` | same |
-| `-p 8080:80` | same, bound to `127.0.0.1` unless you give an address |
-| `-v data:/data` | `--mount volume=data,target=/data` |
-| `--cpus 2 --memory 1g` | `--cpus 2 --memory-mib 1024` |
-| `--restart on-failure` | `--restart on_failure` |
-| `docker exec -it NAME sh` | `capsid exec -it NAME -- sh` |
-| `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same |
+| Docker                                     | Capsid                                                |
+| ------------------------------------------ | ----------------------------------------------------- |
+| `docker run IMAGE CMD...`                  | `capsid run IMAGE -- CMD...`                          |
+| `-d`, `--name`, `--rm`, `--entrypoint`     | same                                                  |
+| `-e KEY=VALUE`, `-w /dir`, `-u user`       | same                                                  |
+| `-p 8080:80`                               | same, bound to `127.0.0.1` unless you give an address |
+| `-v data:/data`                            | `--mount volume=data,target=/data`                    |
+| `--cpus 2 --memory 1g`                     | `--cpus 2 --memory-mib 1024`                          |
+| `--restart on-failure`                     | `--restart on_failure`                                |
+| `docker exec -it NAME sh`                  | `capsid exec -it NAME -- sh`                          |
+| `docker cp`, `logs -f`, `ps`, `stop`, `rm` | same                                                  |
 
 A few defaults differ:
 

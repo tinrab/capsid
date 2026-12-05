@@ -1,7 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { generateOGImage } from 'fumadocs-ui/og/takumi';
-import { source } from '@/lib/source';
+
 import { appName } from '@/lib/shared';
+import { source } from '@/lib/source';
 
 export const Route = createFileRoute('/og/docs/$')({
   server: {
