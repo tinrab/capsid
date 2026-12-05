@@ -10,7 +10,6 @@ readme = "README.md"
 keywords = ["capsid", "workspace", "sftp", "guest"]
 categories = ["virtualization"]
 include.workspace = true
-publish = false
 
 [dependencies]
 capsid-guest.workspace = true
