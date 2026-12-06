@@ -270,7 +270,7 @@ pub const MAX_ROLES: usize = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 15] = [
+const PROJECT_KINDS: [ObjectKind; 16] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -286,6 +286,7 @@ const PROJECT_KINDS: [ObjectKind; 15] = [
     ObjectKind::Ledger,
     ObjectKind::Workspace,
     ObjectKind::Secret,
+    ObjectKind::Egress,
 ];
 
 pub const VIEWER: &str = "viewer";
@@ -829,6 +830,8 @@ mod tests {
         let operator = role(OPERATOR)?;
         assert!(viewer.allows(read) && !viewer.allows(output));
         assert!(member.allows(output) && !member.allows(tokens));
+        // Every kind a project holds, egress policies included.
+        assert!(member.allows("egress.write".parse()?));
         assert!(admin.allows(tokens) && !admin.allows(quota));
         assert!(operator.allows(quota) && !operator.allows(read));
         assert!(role(CLUSTER_ADMIN)?.allows("cluster.write".parse()?));

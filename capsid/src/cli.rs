@@ -288,6 +288,29 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    // Clap checks argument types only when it builds the values.
+    #[test]
+    fn test_project_spending_flags_parse() -> Result {
+        for rate in ["5", "none"] {
+            Cli::try_parse_from([
+                "capsid",
+                "project",
+                "set",
+                "team",
+                "--requests-per-minute",
+                rate,
+                "--token-requests-per-minute",
+                rate,
+                "--budget",
+                "vcpu_seconds=3600/day:stop",
+            ])?;
+        }
+        Cli::try_parse_from(["capsid", "project", "set", "team", "--clear-budgets"])?;
+        Cli::try_parse_from(["capsid", "usage", "--since", "2h", "--by", "hour"])?;
+        Cli::try_parse_from(["capsid", "usage", "export", "--after", "3600000"])?;
+        Ok(())
+    }
+
     #[test]
     fn test_host_commands_refuse_a_daemon_selection() -> Result {
         let cli = Cli::try_parse_from(["capsid", "--socket", "/run/api.sock", "version"])?;

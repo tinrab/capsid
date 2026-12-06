@@ -658,12 +658,10 @@ def main():
         assert {entry["project_name"] for entry in alpha.json("activity")} == {"alpha"}
         checked("activity_names_tokens_and_shows_each_role_its_share")
 
-        assert all(
-            total["project"]
-            == record_id(alpha.json("project", "inspect", "alpha")["project"])
-            for total in alpha_viewer.json("usage")
-        )
-        alpha_viewer.refused("usage", "export", contains="may not")
+        alpha_id = record_id(alpha.json("project", "inspect", "alpha")["project"])
+        totals = alpha_member.json("usage")
+        assert totals and all(t["project"] == alpha_id for t in totals), totals
+        alpha_member.refused("usage", "export", contains="may not")
         session.command("project", "set", "beta", "--token-requests-per-minute", 5)
         for _ in range(10):
             limited = beta.execute("ps", expected=None)
@@ -683,9 +681,15 @@ def main():
                 # Records that hold an instance or a template go first.
                 for project in ("alpha", "beta"):
                     for kind in ("pool", "workload", "template", "checkpoint"):
+                        # Removing a template can remove its checkpoint first.
                         for item in session.json("--project", project, kind, "ls"):
-                            session.command(
-                                "--project", project, kind, "rm", record_id(item)
+                            session.execute(
+                                "--project",
+                                project,
+                                kind,
+                                "rm",
+                                record_id(item),
+                                expected=None,
                             )
                 for instance in session.json("--all-projects", "ps"):
                     session.command("--all-projects", "stop", instance["id"])

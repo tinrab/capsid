@@ -10,8 +10,11 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 
-use super::{Caller, authenticate, secret_digest};
-use crate::testing::Result;
+use super::{Caller, authenticate, creates, secret_digest};
+use crate::{
+    access::{Check, Param},
+    testing::Result,
+};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -142,5 +145,27 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         assert_eq!(error.category(), capsid_model::Category::Unauthenticated);
         assert_eq!(error.to_string(), Error::unauthenticated().to_string());
     }
+    Ok(())
+}
+
+#[test]
+fn test_a_write_to_a_name_the_project_lacks_is_checked_as_a_create() -> Result {
+    let mut store = capsid_store::testing::store()?;
+    let team = project(&mut store, "team-a")?;
+    store.set_scope(Some(team));
+    let check = |verb| Check {
+        action: Action::new(ObjectKind::Secret, verb),
+        cluster: false,
+        object: Some(Param::Record(ObjectKind::Secret)),
+    };
+    let secret = Param::Record(ObjectKind::Secret);
+    assert!(creates(&store, check(Verb::Write), secret, "registry"));
+    assert!(!creates(&store, check(Verb::Read), secret, "registry"));
+    assert!(!creates(
+        &store,
+        check(Verb::Write),
+        Param::Claim,
+        "registry"
+    ));
     Ok(())
 }

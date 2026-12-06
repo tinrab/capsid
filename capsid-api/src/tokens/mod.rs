@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
 use capsid_controller::{Context, Request};
+use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
-    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject},
+    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, Verb},
     api::ALL_PROJECTS,
     project::Project,
     time::UnixMillis,
@@ -12,7 +13,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::{ControllerStore, Reach};
 
-use crate::access::{Param, Rule};
+use crate::access::{Check, Param, Rule};
 
 // Who sent a request and the project it acts in; `project` is `None` when the
 // caller selected every project.
@@ -207,7 +208,7 @@ impl Request for Authorize {
                 caller.project = None;
             }
             Rule::Act(check) => match (check.object, &self.target) {
-                (Some(param), Some(target)) => {
+                (Some(param), Some(target)) if !creates(store, check, param, target) => {
                     let resolved = match param {
                         Param::Record(kind) => store.resolve_object(&ObjectTarget {
                             kind,
@@ -237,6 +238,25 @@ impl Request for Authorize {
         }
         Ok(Authorized { caller, visible })
     }
+}
+
+// A write that names a record the project does not hold yet, such as `secret
+// put` of a new name, creates it: the caller needs the action in the project,
+// as on a collection.
+fn creates(store: &ControllerStore, check: Check, param: Param, target: &str) -> bool {
+    let Param::Record(kind) = param else {
+        return false;
+    };
+
+    let target = ObjectTarget {
+        kind,
+        name: Some(target.to_owned()),
+    };
+    check.action.verb == Verb::Write
+        && matches!(
+            store.resolve_object(&target),
+            Err(StoreError::NotFound { .. })
+        )
 }
 
 #[cfg(test)]

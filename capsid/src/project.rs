@@ -103,13 +103,17 @@ pub(crate) struct SpendArgs {
 
     // API requests a minute each daemon serves the project, or `none`.
     #[arg(long, value_parser = parse_rate)]
-    requests_per_minute: Option<Option<u32>>,
+    requests_per_minute: Option<Rate>,
 
     // API requests a minute each daemon serves each of the project's tokens,
     // or `none`.
     #[arg(long, value_parser = parse_rate)]
-    token_requests_per_minute: Option<Option<u32>>,
+    token_requests_per_minute: Option<Rate>,
 }
+
+// A request rate, or none to remove it.
+#[derive(Clone, Copy)]
+struct Rate(Option<u32>);
 
 impl SpendArgs {
     fn budgets(&self) -> Option<Vec<Budget>> {
@@ -123,12 +127,12 @@ impl SpendArgs {
     }
 }
 
-fn parse_rate(value: &str) -> Result<Option<u32>> {
+fn parse_rate(value: &str) -> Result<Rate> {
     match value {
-        "none" => Ok(None),
+        "none" => Ok(Rate(None)),
         value => value
             .parse()
-            .map(Some)
+            .map(|rate| Rate(Some(rate)))
             .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
     }
 }
@@ -274,8 +278,8 @@ fn update(
         placement,
         labels,
         budgets: spend.budgets(),
-        requests_per_minute: spend.requests_per_minute,
-        token_requests_per_minute: spend.token_requests_per_minute,
+        requests_per_minute: spend.requests_per_minute.map(|rate| rate.0),
+        token_requests_per_minute: spend.token_requests_per_minute.map(|rate| rate.0),
     })
 }
 
@@ -315,8 +319,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             }
 
             limits.budgets = spend.budgets().unwrap_or_default();
-            limits.requests_per_minute = spend.requests_per_minute.flatten();
-            limits.token_requests_per_minute = spend.token_requests_per_minute.flatten();
+            limits.requests_per_minute = spend.requests_per_minute.and_then(|rate| rate.0);
+            limits.token_requests_per_minute =
+                spend.token_requests_per_minute.and_then(|rate| rate.0);
             let request = CreateRequest {
                 request_id: request.announce("project", json),
                 name,
