@@ -20,7 +20,6 @@ capsid-artifact = { workspace = true, optional = true }
 capsid-authority.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-error.workspace = true
-capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model.workspace = true
 capsid-placement.workspace = true

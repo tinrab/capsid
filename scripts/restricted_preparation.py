@@ -75,7 +75,6 @@ def run(
                         str(session.capsid),
                         "--socket",
                         str(session.socket_path),
-                        "--json",
                         "workload",
                         "wait",
                         "preparation-job",
@@ -161,9 +160,13 @@ def run(
                 )
             )
         flag.unlink()
-        output, _ = waiter.communicate(timeout=120)
+        waiter.communicate(timeout=120)
         assert waiter.returncode == 0, diagnostic_path.read_text()
-        completed = json.loads(output)
+        # The waiter reports progress only without --json; the finished run
+        # comes from a second wait, which returns at once.
+        completed = command(
+            "workload", "wait", "preparation-job", "--run", pending["job"]["id"]
+        )
         diagnostic = (
             "worker resource capacity is unavailable"
             if admission_busy

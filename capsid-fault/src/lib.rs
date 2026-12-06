@@ -179,16 +179,6 @@ pub fn admit(root: &Path, attempt: AttemptId) -> Result<()> {
     )
 }
 
-pub fn reservation(root: &Path, attempt: AttemptId) -> Result<()> {
-    inject(
-        root,
-        "attempt_reservation_failed",
-        attempt.record(),
-        Category::Internal,
-        "injected attempt reservation failure after the instance commit",
-    )
-}
-
 pub fn restart_capacity(root: &Path, attempt: AttemptId) -> Result<()> {
     inject(
         root,
