@@ -417,7 +417,14 @@ impl Agent {
             self.observe(result)?;
             if label(&self.record.state) != previous {
                 previous = label(&self.record.state);
-                diagnostic::error!("worker {}: {previous}", self.record.node);
+                if matches!(
+                    self.record.state,
+                    State::Disconnected { .. } | State::Unavailable { .. }
+                ) {
+                    diagnostic::warning!("worker {}: {previous}", self.record.node);
+                } else {
+                    diagnostic::info!("worker {}: {previous}", self.record.node);
+                }
             }
 
             self.record.renewal_error = self.client.renewer.error().map(str::to_owned);

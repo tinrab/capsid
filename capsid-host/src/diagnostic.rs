@@ -8,6 +8,13 @@ pub fn emit(level: &str, message: fmt::Arguments<'_>) {
 }
 
 #[macro_export]
+macro_rules! diagnostic_info {
+    ($($argument:tt)*) => {
+        $crate::diagnostic::emit("info", format_args!($($argument)*))
+    };
+}
+
+#[macro_export]
 macro_rules! diagnostic_warning {
     ($($argument:tt)*) => {
         $crate::diagnostic::emit("warning", format_args!($($argument)*))
@@ -21,4 +28,6 @@ macro_rules! diagnostic_error {
     };
 }
 
-pub use crate::{diagnostic_error as error, diagnostic_warning as warning};
+pub use crate::{
+    diagnostic_error as error, diagnostic_info as info, diagnostic_warning as warning,
+};

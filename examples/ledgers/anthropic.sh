@@ -33,7 +33,7 @@ cat >"$work/route.json" <<JSON
   }
 }
 JSON
-route=$("$capsid" egress put anthropic --file "$work/route.json" | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["reference"]))')
+route=$("$capsid" --json egress put anthropic --file "$work/route.json" | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["reference"]))')
 
 cat >"$work/policy.json" <<JSON
 {
