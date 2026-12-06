@@ -635,7 +635,7 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<()> {
         ACTIVE_INTENTS,
         [],
         execution::ACTIVE_CAPACITY as u64,
-        StoreError::busy("worker accepted instance capacity reached"),
+        StoreError::quota_exceeded("worker accepted instance capacity reached"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
         return Err(StoreError::conflict(

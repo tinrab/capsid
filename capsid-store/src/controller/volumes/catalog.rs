@@ -110,7 +110,9 @@ pub(crate) fn insert_new(
             RETAINED_ON_WORKER,
             [node],
             CAPACITY as u64,
-            StoreError::busy("worker volume catalogue is full, including retained removal records"),
+            StoreError::quota_exceeded(
+                "worker volume catalogue is full, including retained removal records",
+            ),
         )?;
     }
 

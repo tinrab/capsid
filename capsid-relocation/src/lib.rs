@@ -36,7 +36,8 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
         match moves::step(context, &mut next) {
             Ok(()) => next.blocked = None,
             Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) if error.category() == Category::Busy => {
+            // A full target waits for room, like a busy one.
+            Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
                 next.blocked = Some(reason::of(&error));
             }
             Err(error) => {

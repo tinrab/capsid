@@ -482,11 +482,13 @@ fn retry(
     {
         Ok(true) if instance.worker.is_none() => {
             let started = context.store.find_instance(instance.id)?;
-            context.worker.reserve_attempt(&started)?;
+            context.reserve_committed(&started);
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error @ StoreError::Busy(_)) => step.block(context.store, plan, &reason::of(&error)),
+        Err(error @ (StoreError::Busy(_) | StoreError::QuotaExceeded(_))) => {
+            step.block(context.store, plan, &reason::of(&error))
+        }
         Err(error) => Err(error.into()),
     }
 }

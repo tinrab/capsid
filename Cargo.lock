@@ -968,6 +968,7 @@ dependencies = [
  "capsid-authority",
  "capsid-cluster-registry",
  "capsid-error",
+ "capsid-fault",
  "capsid-host",
  "capsid-model",
  "capsid-placement",

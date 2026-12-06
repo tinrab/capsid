@@ -25,7 +25,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
             node: Some(target),
         };
         match context.store.move_volume(volume.id, &request, target, None) {
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {}
             result => {
                 result?;
             }

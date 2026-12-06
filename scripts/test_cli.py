@@ -131,6 +131,39 @@ def main():
         assert len(session.json("ps")) == 2
         checks.append("lost_create_response_deduplication")
 
+        # A reservation that fails after the instance is committed leaves the
+        # attempt to the worker's reconcile, which reserves and launches it.
+        if session.json("version").get("fault_injection"):
+            faults = root / "faults"
+            faults.mkdir(mode=0o700, exist_ok=True)
+            flag = faults / "attempt_reservation_failed"
+            flag.touch(mode=0o600)
+            try:
+                command(
+                    "run",
+                    "-d",
+                    "--name",
+                    "deferred",
+                    "--prepared",
+                    args.prepared,
+                    "--memory-mib",
+                    128,
+                    "--writable-mib",
+                    64,
+                    *readiness,
+                )
+            finally:
+                flag.unlink()
+            assert flag.with_suffix(".reached").exists()
+            wait(
+                lambda: inspect("deferred")["observed"].get("application_ready", False),
+                timeout=60,
+            )
+            assert command("exec", "deferred", "--", "echo", "reserved") == "reserved\n"
+            command("stop", "deferred")
+            command("rm", "deferred")
+            checks.append("failed_attempt_reservation_is_repaired_by_reconcile")
+
         exec_id = str(uuid.uuid4())
         argv = [
             "exec",

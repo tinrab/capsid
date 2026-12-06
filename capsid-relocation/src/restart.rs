@@ -221,7 +221,9 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     let started = match placed {
         Ok(started) => started,
         // Placement on the instance's worker can be full, or the worker draining.
-        Err(error @ (StoreError::Busy(_) | StoreError::Conflict(_))) => {
+        Err(
+            error @ (StoreError::Busy(_) | StoreError::QuotaExceeded(_) | StoreError::Conflict(_)),
+        ) => {
             let reason = reason::of(&error);
             return wait(context.store, instance, plan, Waiting::Capacity { reason });
         }
@@ -229,7 +231,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     };
     if started && instance.worker.is_none() {
         let restarted = context.store.find_instance(instance.id)?;
-        context.worker.reserve_attempt(&restarted)?;
+        context.reserve_committed(&restarted);
         fault::point(context.root, "restart_committed", plan.start_request)?;
     }
     Ok(())

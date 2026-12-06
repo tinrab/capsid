@@ -84,7 +84,7 @@ impl Request for Restore {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<RestoreReply> {
+    fn run(self, mut context: Context<'_>) -> Result<RestoreReply> {
         let (target, request) = (self.target, self.request.request_id);
         let checkpoint = context.store.checkpoint_restore_target(&target, request)?;
         let instance = context.store.find_instance(checkpoint.instance)?;
@@ -134,7 +134,7 @@ impl Request for Restore {
         let checkpoint = context.store.restore_checkpoint(&target, request)?;
         if instance.worker.is_none() {
             let current = context.store.find_instance(instance.id)?;
-            context.worker.reserve_attempt(&current)?;
+            context.reserve_committed(&current);
         }
 
         let operation = context
@@ -163,7 +163,7 @@ impl Request for Fork {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Creation> {
+    fn run(self, mut context: Context<'_>) -> Result<Creation> {
         let record = context.store.find_checkpoint(&self.target)?;
         let manifest = record
             .manifest
@@ -193,7 +193,7 @@ impl Request for Fork {
             context.worker.validate(&spec)?;
             let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
             let creation = context.store.create_instance(new)?;
-            context.worker.reserve_attempt(&creation.instance)?;
+            context.reserve_committed(&creation.instance);
             return Ok(creation);
         };
 

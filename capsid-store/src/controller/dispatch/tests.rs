@@ -384,7 +384,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     let request = RequestId::new();
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     assert!(store.get_creation(request)?.is_none());
     let (original, specification, instance) = first.ok_or("missing first instance")?;
@@ -404,7 +404,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
         store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
-        Err(StoreError::Busy(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;

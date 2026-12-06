@@ -1,7 +1,10 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_error::Result;
-use capsid_model::{NodeId, api::Creation, cluster::Labels};
+use capsid_fault as fault;
+use capsid_host::diagnostic;
+use capsid_model::{Instance, NodeId, api::Creation, cluster::Labels};
 use capsid_placement::{Candidate, reservation::Footprint};
+use capsid_protocol::ErrorReport;
 use capsid_store::NewInstance;
 
 use crate::Context;
@@ -35,7 +38,7 @@ impl Context<'_> {
                     &self.store.list_instances()?,
                 )?;
                 let creation = self.store.create_instance(instance)?;
-                self.worker.reserve_attempt(&creation.instance)?;
+                self.reserve_committed(&creation.instance);
                 Ok(creation)
             }
             Destination::Worker(node) => {
@@ -50,6 +53,22 @@ impl Context<'_> {
                     .store
                     .create_instance(instance.scheduled(&candidates))?)
             }
+        }
+    }
+
+    // Reserves the local attempt of an instance the store already committed. The
+    // commit is the request's outcome, and the worker's reconcile admits and
+    // reserves any attempt without a journal record, so a failure here only
+    // delays the launch.
+    pub fn reserve_committed(&mut self, instance: &Instance) {
+        let attempt = instance.attempt;
+        if let Err(error) = fault::reservation(self.root, attempt)
+            .and_then(|()| self.worker.reserve_attempt(instance))
+        {
+            diagnostic::warning!(
+                "attempt {attempt}: reservation left to the worker reconcile: {}",
+                error.report()
+            );
         }
     }
 
