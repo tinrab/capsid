@@ -130,7 +130,7 @@ fn suspended(project: &str) -> StoreError {
 }
 
 // A project being purged admits nothing, so that its contents only shrink.
-fn check_removal(project: &Project) -> Result<()> {
+pub(crate) fn check_removal(project: &Project) -> Result<()> {
     if project.removal.is_some() {
         return Err(StoreError::conflict(format!(
             "project {} is being purged",

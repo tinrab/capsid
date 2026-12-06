@@ -395,7 +395,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             request,
         } => {
             let request = RemoveRequest {
-                request_id: request.resolve(),
+                request_id: request.announce("project removal", json),
                 purge,
             };
             let project: Project = client

@@ -82,7 +82,7 @@ Resume starts the instances that suspension stopped and leaves the ones that wer
 `capsid project rm --purge` removes everything in the project first.
 From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
 When nothing is left, it deletes the project with its tokens, role grants, registry logins, and bundles.
-A removal that cannot happen yet, such as a template another project still launches from, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
+A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
 The project's usage stays exportable for its 35 days.
 
 ## Usage

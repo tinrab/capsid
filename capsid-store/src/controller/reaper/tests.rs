@@ -101,24 +101,17 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
     };
     let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
     store.remove_ledger(ledger.id, RequestId::new())?;
+    let rows = |store: &ControllerStore| {
+        records::count(
+            &store.connection,
+            "SELECT COUNT(*) FROM ledgers WHERE id = ?1",
+            [ledger.id],
+        )
+    };
     store.reap_removed(at(0))?;
-    assert_eq!(
-        records::count(
-            &store.connection,
-            "SELECT COUNT(*) FROM ledgers WHERE id = ?1",
-            [ledger.id]
-        )?,
-        1
-    );
+    assert_eq!(rows(&store)?, 1);
     store.reap_removed(at(REMOVED_RETENTION_MS))?;
-    assert_eq!(
-        records::count(
-            &store.connection,
-            "SELECT COUNT(*) FROM ledgers WHERE id = ?1",
-            [ledger.id]
-        )?,
-        0
-    );
+    assert_eq!(rows(&store)?, 0);
     Ok(())
 }
 

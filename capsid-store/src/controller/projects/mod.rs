@@ -53,7 +53,8 @@ const CONTENTS: [(&str, &str); 14] = [
     ),
     (
         "volume backups",
-        "SELECT COALESCE(name, id) FROM volume_backups WHERE project = ?1 ORDER BY 1 LIMIT 10",
+        "SELECT COALESCE(name, id) FROM volume_backups
+        WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
     (
         "checkpoints",
@@ -72,7 +73,8 @@ const CONTENTS: [(&str, &str); 14] = [
     ),
     (
         "job groups",
-        "SELECT name FROM job_groups WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+        "SELECT name FROM job_groups
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
         "workspaces",
@@ -81,7 +83,8 @@ const CONTENTS: [(&str, &str); 14] = [
     ),
     (
         "ledgers",
-        "SELECT name FROM ledgers WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+        "SELECT name FROM ledgers
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
         "private networks",
@@ -95,12 +98,14 @@ const CONTENTS: [(&str, &str); 14] = [
     ),
     (
         "secrets",
-        "SELECT name FROM managed_secrets WHERE project = ?1 ORDER BY 1 LIMIT 10",
+        "SELECT name FROM managed_secrets
+        WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
     // A run keeps its name only while it is pending.
     (
         "runs",
-        "SELECT name FROM run_intents WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+        "SELECT name FROM run_intents
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
 ];
 
@@ -304,12 +309,7 @@ impl ControllerStore {
             ));
         }
 
-        if project.removal.is_some() {
-            return Err(StoreError::conflict(format!(
-                "project {} is being purged",
-                project.name
-            )));
-        }
+        quota::check_removal(&project)?;
 
         let previous = project.clone();
         project.suspension = suspension;
@@ -332,12 +332,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
 
-        if project.removal.is_some() {
-            return Err(StoreError::conflict(format!(
-                "project {} is being purged",
-                project.name
-            )));
-        }
+        quota::check_removal(&project)?;
 
         let remaining = remaining(&tx, project.id)?;
         if !remaining.is_empty() {

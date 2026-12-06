@@ -16,7 +16,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore,
-    controller::volumes::*,
+    controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
     testing::{Result, enrolled_journal, valid_name},
 };
 
@@ -489,7 +489,7 @@ fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Re
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
     f.source.reap_removed(UnixMillis::from_ms(1))?;
     f.source
-        .reap_removed(UnixMillis::from_ms(2 * 24 * 60 * 60 * 1000))?;
+        .reap_removed(UnixMillis::from_ms(2 * REMOVED_RETENTION_MS))?;
     let reaped = f.snapshot()?;
     assert!(reaped.volumes.is_empty());
     f.worker.accept_volumes(f.session, &reaped)?;

@@ -195,6 +195,15 @@ impl Request for Authorize {
         let mut caller = authenticate(store, self.bearer.as_ref(), self.project.as_deref(), now)?;
         store.set_scope(caller.scope());
         let mut visible = None;
+        if let Rule::Act(check) = &self.rule
+            && let Some(project) = purging(&caller, *check)
+        {
+            return Err(Error::conflict(format!(
+                "project {} is being purged",
+                project.name
+            )));
+        }
+
         match self.rule {
             Rule::Open | Rule::Authenticated => {}
             Rule::Internal => {
@@ -208,13 +217,6 @@ impl Request for Authorize {
                 // Guests and the daemon's helpers name records by ID in any
                 // project.
                 caller.project = None;
-            }
-            Rule::Act(check) if changes_purged(&caller, check) => {
-                let name = caller.project.as_ref().map(|project| project.name.as_str());
-                return Err(Error::conflict(format!(
-                    "project {} is being purged",
-                    name.unwrap_or_default()
-                )));
             }
             Rule::Act(check) => match (check.object, &self.target) {
                 (Some(param), Some(target)) if !creates(store, check, param, target) => {
@@ -245,14 +247,14 @@ impl Request for Authorize {
     }
 }
 
-// A project being purged only shrinks, so nothing may write or run in it.
-fn changes_purged(caller: &Caller, check: Check) -> bool {
-    !check.cluster
-        && matches!(check.action.verb, Verb::Write | Verb::Exec)
-        && caller
-            .project
-            .as_ref()
-            .is_some_and(|project| project.removal.is_some())
+// The caller's project, when it is being purged and the check would write or
+// run in it; a purged project only shrinks.
+fn purging(caller: &Caller, check: Check) -> Option<&Project> {
+    let changes = !check.cluster && matches!(check.action.verb, Verb::Write | Verb::Exec);
+    caller
+        .project
+        .as_ref()
+        .filter(|project| changes && project.removal.is_some())
 }
 
 // A write that names a record the project does not hold yet, such as `secret

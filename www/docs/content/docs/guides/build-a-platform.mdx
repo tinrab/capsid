@@ -107,7 +107,7 @@ capsid project rm acme --purge --wait
 ```
 
 The project accepts no writes from then on, and the controller stops and removes its instances and its other records, then deletes the project and its tokens.
-Without `--wait` the command returns at once, and `capsid project inspect acme` shows the purge and anything that holds it up, such as a template another project still launches from.
+Without `--wait` the command returns at once, and `capsid project inspect acme` shows the purge and anything that holds it up, such as a volume that an instance mounts until its worker has removed the instance.
 The project's usage stays in the export for 35 days, so bill its last hours after it is gone.
 
 ## Watch the cluster

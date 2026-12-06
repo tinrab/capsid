@@ -230,6 +230,7 @@ impl Actor {
         if due(reaped, REAP_INTERVAL) {
             report("removed records", context.store.reap_removed(context.wall));
         }
+
         if let Ok(helpers) = helpers {
             let reserved = Reservations {
                 memory_mib: publication_memory,

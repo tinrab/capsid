@@ -126,10 +126,7 @@ pub struct AgentTag {
 
 impl RequestId {
     pub fn internal() -> Self {
-        let mut bytes = *Uuid::new_v4().as_bytes();
-        bytes[..6].copy_from_slice(b"capsid");
-        bytes[6] = (bytes[6] & 0x0f) | 0x80;
-        Self(Uuid::from_bytes(bytes))
+        Self::tagged(*Uuid::new_v4().as_bytes())
     }
 
     // The internal ID a step of `parent` takes, the same each time, so that a
@@ -141,13 +138,18 @@ impl RequestId {
             .finalize();
         let mut bytes = [0_u8; 16];
         bytes.copy_from_slice(&digest[..16]);
-        bytes[..6].copy_from_slice(b"capsid");
-        bytes[6] = (bytes[6] & 0x0f) | 0x80;
-        Self(Uuid::from_bytes(bytes))
+        Self::tagged(bytes)
     }
 
     pub fn is_internal(self) -> bool {
         self.0.as_bytes()[..6] == *b"capsid" && self.0.as_bytes()[6] >> 4 == 8
+    }
+
+    // Marks the ID as the controller's own, which `is_internal` recognizes.
+    fn tagged(mut bytes: [u8; 16]) -> Self {
+        bytes[..6].copy_from_slice(b"capsid");
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        Self(Uuid::from_bytes(bytes))
     }
 }
 
