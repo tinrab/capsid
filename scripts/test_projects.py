@@ -670,6 +670,8 @@ def main():
         assert "requests a minute" in limited.stderr, limited
         assert alpha.json("ps") is not None, "another project shared beta's rate"
         session.command("project", "set", "beta", "--token-requests-per-minute", "none")
+        quota = session.json("project", "inspect", "beta")["project"]["quota"]
+        assert "token_requests_per_minute" not in quota, quota
         checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
 
         # alpha now holds a record of nearly every kind. A plain removal names

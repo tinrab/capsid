@@ -7,7 +7,7 @@ use std::{
 
 use capsid_protocol::{named_enum, session};
 use jiff::{Timestamp, civil::Time, tz::Offset};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
@@ -868,7 +868,7 @@ pub struct UpdateRequest {
     pub gpus: Option<bool>,
 
     // `Some(None)` closes host ports.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub host_ports: Option<Option<PortRange>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -889,11 +889,21 @@ pub struct UpdateRequest {
     pub budgets: Option<Vec<Budget>>,
 
     // `Some(None)` removes the rate.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub requests_per_minute: Option<Option<u32>>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub token_requests_per_minute: Option<Option<u32>>,
+}
+
+// A field that is present, even as `null`, is a change; serde would otherwise
+// read `null` as an absent field and drop the clear.
+fn present<'de, T, D>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 impl UpdateRequest {
@@ -983,6 +993,20 @@ mod tests {
         assert!(PROJECT_NAME.validate("Team").is_err());
         assert!(PROJECT_NAME.validate("a_b").is_err());
         assert!(PROJECT_NAME.validate("-a").is_err());
+    }
+
+    #[test]
+    fn test_an_update_that_clears_a_rate_or_ports_keeps_the_clear() -> Result {
+        let clear = UpdateRequest {
+            host_ports: Some(None),
+            token_requests_per_minute: Some(None),
+            ..UpdateRequest::default()
+        };
+        let read: UpdateRequest = serde_json::from_str(&serde_json::to_string(&clear)?)?;
+        assert_eq!(read.host_ports, Some(None));
+        assert_eq!(read.token_requests_per_minute, Some(None));
+        assert_eq!(read.requests_per_minute, None);
+        Ok(())
     }
 
     fn project(name: &str, quota: Quota) -> Project {
