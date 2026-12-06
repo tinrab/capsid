@@ -1,7 +1,6 @@
 use std::{
     io,
     net::SocketAddr,
-    os::fd::AsFd,
     path::Path,
     pin::Pin,
     sync::Arc,
@@ -80,7 +79,7 @@ impl AsyncWrite for Connection {
 // Accepts TCP connections and finishes their TLS handshakes off the accept
 // loop, so a slow client cannot hold up the others.
 pub(crate) struct Listener {
-    connections: mpsc::Receiver<(Connection, SocketAddr)>,
+    connections: mpsc::Receiver<Connection>,
     accepting: JoinHandle<()>,
 }
 
@@ -104,14 +103,10 @@ impl Listener {
     }
 }
 
-async fn accept(
-    listener: TcpListener,
-    acceptor: TlsAcceptor,
-    sender: mpsc::Sender<(Connection, SocketAddr)>,
-) {
+async fn accept(listener: TcpListener, acceptor: TlsAcceptor, sender: mpsc::Sender<Connection>) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let (stream, _) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
                 diagnostic::warning!("network API accept: {}", error.report());
@@ -133,7 +128,7 @@ async fn accept(
                     stream,
                     _permit: permit,
                 };
-                let _ = sender.send((connection, peer)).await;
+                let _ = sender.send(connection).await;
             }
         });
     }
@@ -150,12 +145,11 @@ pub(crate) async fn serve(mut listener: Listener, app: Router, stop: Cancellatio
             () = stop.cancelled() => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             accepted = listener.connections.recv() => match accepted {
-                Some((connection, _)) => connection,
+                Some(connection) => connection,
                 None => break,
             },
         };
-        let socket = connection.stream.get_ref().0.as_fd().try_clone_to_owned();
-        let peer = PeerSocket(socket.ok().map(Arc::new));
+        let peer = PeerSocket::of(connection.stream.get_ref().0);
         let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
         let stop = stop.clone();
         connections.spawn(async move {
@@ -172,6 +166,7 @@ pub(crate) async fn serve(mut listener: Listener, app: Router, stop: Cancellatio
                 () = stop.cancelled() => serving.as_mut().graceful_shutdown(),
             }
 
+            // A client that drops mid-request is routine; nothing reports it.
             let _ = serving.await;
         });
     }

@@ -33,7 +33,7 @@ impl IdentityStore {
         let metadata = lock.metadata()?;
         if !metadata.is_file()
             || metadata.uid() != rustix::process::geteuid().as_raw()
-            || metadata.mode() & 0o777 != 0o600
+            || metadata.mode() & 0o7777 != 0o600
             || metadata.nlink() != 1
         {
             return Err(Error::Identity(

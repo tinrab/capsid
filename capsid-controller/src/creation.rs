@@ -60,10 +60,10 @@ impl Context<'_> {
     // reserves any attempt without a journal record, as it does for every
     // instance `capsid run` creates, so a failure here only delays the launch.
     pub fn reserve_committed(&mut self, instance: &Instance) {
-        let attempt = instance.attempt;
         if let Err(error) = self.worker.reserve_attempt(instance) {
             diagnostic::warning!(
-                "attempt {attempt}: reservation left to the worker reconcile: {}",
+                "attempt {}: reservation left to the worker reconcile: {}",
+                instance.attempt,
                 error.report()
             );
         }

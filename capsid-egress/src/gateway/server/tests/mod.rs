@@ -46,13 +46,13 @@ async fn test_a_failed_connection_is_reported_while_a_panicked_handler_ends_the_
     tasks.spawn(async { Err(Error::internal("guest HTTP connection ended")) });
     tasks.spawn(async { Ok(()) });
     while let Some(joined) = tasks.join_next().await {
-        finished(joined, &errors)?;
+        report_connection(joined, &errors)?;
     }
 
     let mut tasks = JoinSet::<Result<()>>::new();
     tasks.spawn(async { panic!("handler bug") });
     let joined = tasks.join_next().await.ok_or("panicked task missing")?;
-    assert!(finished(joined, &errors).is_err());
+    assert!(report_connection(joined, &errors).is_err());
     Ok(())
 }
 

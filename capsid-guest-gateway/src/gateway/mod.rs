@@ -38,7 +38,7 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 // One ledger entry plus room for the request line and headers around it.
 const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + 16 * 1024;
 
-const GLOBAL_CONNECTIONS: usize = 256;
+const HOST_CONNECTIONS: usize = 256;
 
 // A ledger read can hold its connection for 30 seconds, so each guest gets its
 // own share of the host's connections and cannot hold all of them.
@@ -78,7 +78,7 @@ impl Service {
         let (session, current) = watch::channel(None);
         let task = ServiceTask::<Error>::spawn("guest gateway", move |stopping| async move {
             let mut listeners = BTreeMap::<AttemptId, ServiceTask<Error>>::new();
-            let permits = Arc::new(Semaphore::new(GLOBAL_CONNECTIONS));
+            let host_permits = Arc::new(Semaphore::new(HOST_CONNECTIONS));
             loop {
                 tokio::select! {
                     _ = stopping.cancelled() => break,
@@ -133,10 +133,10 @@ impl Service {
                         instance,
                         process,
                     });
-                    let permits = Arc::clone(&permits);
+                    let host_permits = Arc::clone(&host_permits);
                     let task =
                         ServiceTask::spawn("guest gateway listener", move |stop| async move {
-                            accept(listener, path, context, permits, stop).await;
+                            accept(listener, path, context, host_permits, stop).await;
                             Ok(())
                         });
                     listeners.insert(attempt, task);
@@ -170,7 +170,7 @@ async fn accept(
     listener: UnixListener,
     path: PathBuf,
     context: Arc<Context>,
-    permits: Arc<Semaphore>,
+    host_permits: Arc<Semaphore>,
     stop: CancellationToken,
 ) {
     let attempt = context.instance.attempt;
@@ -182,10 +182,10 @@ async fn accept(
         || diagnostic::warning!("guest gateway {attempt}: guest connection limit reached"),
         move |stream| {
             let context = Arc::clone(&context);
-            let host = Arc::clone(&permits).try_acquire_owned();
+            let host = Arc::clone(&host_permits).try_acquire_owned();
             async move {
                 let Ok(_host) = host else {
-                    return Err(Error::busy("guest gateway host connection limit reached"));
+                    return Err(Error::busy("host connection limit reached"));
                 };
                 serve(context, stream).await
             }

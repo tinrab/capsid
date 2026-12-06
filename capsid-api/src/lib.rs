@@ -67,13 +67,19 @@ struct GuestEndpoint {
 #[derive(Clone)]
 struct PeerSocket(Option<Arc<OwnedFd>>);
 
+impl PeerSocket {
+    fn of(socket: impl AsFd) -> Self {
+        Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
+    }
+}
+
 impl
     axum::extract::connect_info::Connected<
         axum::serve::IncomingStream<'_, tokio::net::UnixListener>,
     > for PeerSocket
 {
     fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::UnixListener>) -> Self {
-        Self(stream.io().as_fd().try_clone_to_owned().ok().map(Arc::new))
+        Self::of(stream.io())
     }
 }
 

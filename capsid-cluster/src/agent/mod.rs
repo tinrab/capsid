@@ -417,13 +417,12 @@ impl Agent {
             self.observe(result)?;
             if label(&self.record.state) != previous {
                 previous = label(&self.record.state);
-                if matches!(
-                    self.record.state,
-                    State::Disconnected { .. } | State::Unavailable { .. }
-                ) {
-                    diagnostic::warning!("worker {}: {previous}", self.record.node);
-                } else {
-                    diagnostic::info!("worker {}: {previous}", self.record.node);
+                let node = self.record.node;
+                match self.record.state {
+                    State::Disconnected { .. } | State::Unavailable { .. } => {
+                        diagnostic::warning!("worker {node}: {previous}");
+                    }
+                    _ => diagnostic::info!("worker {node}: {previous}"),
                 }
             }
 

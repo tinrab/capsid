@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-use capsid_model::{AttemptId, InstanceId, InstanceSpec, SecretReference};
+use capsid_model::{AttemptId, Category, InstanceId, InstanceSpec, SecretReference};
 
 use super::*;
 use crate::testing;
@@ -393,7 +393,7 @@ fn test_private_read_accepts_an_owned_file_and_rejects_links_modes_and_oversize(
         read_private(&path, 31)
             .map_err(|error| error.category())
             .err(),
-        Some(capsid_model::Category::PermissionDenied)
+        Some(Category::PermissionDenied)
     );
 
     let alias = directory.path().join("alias");

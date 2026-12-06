@@ -218,7 +218,7 @@ pub async fn serve<A: Authority>(
             result = &mut monitor => break result,
             result = &mut collecting => break result,
             Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = finished(joined, &errors) {
+                if let Err(error) = report_connection(joined, &errors) {
                     break Err(error);
                 }
             }
@@ -251,9 +251,9 @@ pub async fn serve<A: Authority>(
     ending.cancel();
     drop(listeners);
     while let Some(joined) = tasks.join_next().await {
-        let finished = finished(joined, &errors);
-        if finished.is_err() && result.is_ok() {
-            result = finished;
+        let ended = report_connection(joined, &errors);
+        if ended.is_err() && result.is_ok() {
+            result = ended;
         }
     }
 
@@ -267,14 +267,14 @@ pub async fn serve<A: Authority>(
 
 fn reap(tasks: &mut JoinSet<Result<()>>, errors: &ErrorLog) -> Result<()> {
     while let Some(joined) = tasks.try_join_next() {
-        finished(joined, errors)?;
+        report_connection(joined, errors)?;
     }
     Ok(())
 }
 
 // A failed connection is the guest's or the upstream's problem and ends only that
 // connection; a panicked handler is a gateway bug and ends the gateway.
-fn finished(joined: std::result::Result<Result<()>, JoinError>, errors: &ErrorLog) -> Result<()> {
+fn report_connection(joined: Result<Result<()>, JoinError>, errors: &ErrorLog) -> Result<()> {
     if let Err(error) = joined? {
         errors.report(&error);
     }
