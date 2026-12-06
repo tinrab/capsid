@@ -1,7 +1,9 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     ProjectId,
-    project::{CreateRequest, MAX_PROJECTS, PROJECT_NAME, Project, Remaining, UpdateRequest},
+    project::{
+        CreateRequest, MAX_PROJECTS, PROJECT_NAME, Project, Remaining, Suspension, UpdateRequest,
+    },
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -118,6 +120,8 @@ impl ControllerStore {
             name: request.name.clone(),
             quota: request.quota.clone(),
             policy: request.policy.clone().unwrap_or_default(),
+            labels: request.labels.clone(),
+            suspension: None,
             created_at: now,
         };
         tx.execute(
@@ -158,6 +162,31 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(project)
+    }
+
+    // Sets or clears a project's suspension and returns the project as it was.
+    pub fn set_suspension(
+        &mut self,
+        target: impl Into<Target<ProjectId>>,
+        suspension: Option<Suspension>,
+    ) -> Result<Project> {
+        let tx = self.connection.write()?;
+        let mut project = lookup(&tx, target.into())?;
+        if project.is_default() {
+            return Err(StoreError::invalid("the default project cannot be suspended"));
+        }
+
+        let previous = project.clone();
+        project.suspension = suspension;
+        records::update(
+            &tx,
+            UPDATE,
+            params![project.id, records::encode(&project)?],
+            Resource::Project,
+            project.id,
+        )?;
+        tx.commit()?;
+        Ok(previous)
     }
 
     // Removes an empty project and its tokens; otherwise lists what remains.

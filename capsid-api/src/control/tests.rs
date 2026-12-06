@@ -124,6 +124,7 @@ fn project(core: &mut Core, name: &str) -> Result<project::Project> {
             name: name.into(),
             quota: Default::default(),
             policy: None,
+            labels: Default::default(),
         },
         UnixMillis::from_ms(1),
     )?)
@@ -1282,6 +1283,15 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             &mut core,
         ),
     );
+    cases.hidden(
+        &[route::SECRET_REMOVE],
+        dispatch(
+            secrets::Remove {
+                name: "token".into(),
+            },
+            &mut core,
+        ),
+    );
     cases.empty(
         &[route::REGISTRY_LOGINS],
         dispatch(registry_logins::List, &mut core),
@@ -1389,6 +1399,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let listed = dispatch(
         projects::List {
             caller: caller.clone(),
+            selector: Default::default(),
         },
         &mut core,
     )?;

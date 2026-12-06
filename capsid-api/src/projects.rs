@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::Path,
+    extract::{Path, Query},
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -8,7 +8,7 @@ use capsid_identity::Identity;
 use capsid_model::{
     access::{CreateTokenRequest, Created, Token, Whoami},
     api::route,
-    project::{CreateRequest, Inspection, Project, UpdateRequest},
+    project::{CreateRequest, Inspection, ListQuery, Project, Transition, UpdateRequest},
 };
 
 use crate::{
@@ -16,9 +16,13 @@ use crate::{
     control::{cluster, projects as control, tokens},
 };
 
-async fn list(state: ApiState) -> Result<Json<Vec<Project>>> {
+async fn list(state: ApiState, Query(query): Query<ListQuery>) -> Result<Json<Vec<Project>>> {
     let caller = state.caller()?.clone();
-    state.call(control::List { caller }).await.map(Json)
+    let selector = query.selector.as_deref().unwrap_or_default().parse()?;
+    state
+        .call(control::List { caller, selector })
+        .await
+        .map(Json)
 }
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Project>> {
@@ -46,6 +50,14 @@ async fn update(
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Project>> {
     state.call(control::Remove { target }).await.map(Json)
+}
+
+async fn suspend(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
+    state.call(control::Suspend { target }).await.map(Json)
+}
+
+async fn resume(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
+    state.call(control::Resume { target }).await.map(Json)
 }
 
 async fn whoami(state: ApiState) -> Result<Json<Whoami>> {
@@ -92,6 +104,8 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::PROJECTS, get(list).post(create))
         .route(route::PROJECT, get(inspect).post(update))
         .route(route::PROJECT_REMOVE, post(remove))
+        .route(route::PROJECT_SUSPEND, post(suspend))
+        .route(route::PROJECT_RESUME, post(resume))
         .route(route::WHOAMI, get(whoami))
         .route(route::TOKENS, get(list_tokens).post(create_token))
         .route(route::TOKEN, get(inspect_token))

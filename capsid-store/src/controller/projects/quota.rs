@@ -97,6 +97,12 @@ impl ControllerStore {
     }
 }
 
+fn suspended(project: &str) -> StoreError {
+    StoreError::conflict(format!(
+        "project {project} is suspended; it starts nothing until it is resumed"
+    ))
+}
+
 // Refuses a change that would take the project past a limit. Only the limits
 // the change adds to are checked, so a lowered quota stops nothing that runs.
 pub(crate) fn admit(connection: &Connection, project: ProjectId, needed: &Usage) -> Result<()> {
@@ -112,6 +118,11 @@ pub(crate) fn admit_launch(
     needed: &Usage,
 ) -> Result<()> {
     let project = find(connection, project)?;
+    let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
+    if adds && project.suspension.is_some() {
+        return Err(suspended(&project.name));
+    }
+
     let limited = Limit::ALL
         .into_iter()
         .any(|limit| needed.get(limit) > 0 && project.limit(limit).is_some());
@@ -174,6 +185,11 @@ pub(crate) fn admit_queued(
     capacity: u64,
     queue: &str,
 ) -> Result<()> {
+    let record = find(connection, project)?;
+    if record.suspension.is_some() {
+        return Err(suspended(&record.name));
+    }
+
     let held = records::count(connection, query, [Some(project)])?;
     let queued = records::count(connection, query, [Option::<ProjectId>::None])?;
     match queue_refusal(queue, capacity, project, held, queued) {

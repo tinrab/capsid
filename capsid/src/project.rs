@@ -9,7 +9,7 @@ use capsid_model::{
     cluster::Labels,
     project::{
         CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota, RuntimeChoice,
-        UpdateRequest, parse_mib,
+        Transition, UpdateRequest, parse_mib,
     },
 };
 use clap::{Args, Subcommand};
@@ -125,11 +125,19 @@ pub(crate) enum Command {
         #[command(flatten)]
         quota: QuotaArgs,
 
+        // A label the provider keeps on the project, such as `customer=acme`.
+        #[arg(long = "label", value_parser = daemon::label)]
+        labels: Vec<(String, String)>,
+
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    Ls,
+    Ls {
+        // Lists only projects with these labels, as `KEY=VALUE[,KEY=VALUE]`.
+        #[arg(long)]
+        selector: Option<Labels>,
+    },
 
     Inspect {
         target: Option<String>,
@@ -152,6 +160,23 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         policy: PolicyArgs,
+
+        #[arg(long = "label", value_parser = daemon::label)]
+        labels: Vec<(String, String)>,
+
+        #[arg(long = "unlabel")]
+        unlabels: Vec<String>,
+    },
+
+    // Refuses new instances, runs, deploys, and claims in the project and
+    // stops what runs; reads still work.
+    Suspend {
+        target: String,
+    },
+
+    // Starts again what suspension stopped.
+    Resume {
+        target: String,
     },
 
     Rm {
@@ -159,7 +184,12 @@ pub(crate) enum Command {
     },
 }
 
-fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<UpdateRequest> {
+fn update(
+    quota: &QuotaArgs,
+    unset: Vec<Limit>,
+    policy: PolicyArgs,
+    labels: Vec<(String, Option<String>)>,
+) -> Result<UpdateRequest> {
     let mut limits: Vec<(Limit, Option<u64>)> = quota
         .limits()
         .into_iter()
@@ -192,7 +222,17 @@ fn update(quota: &QuotaArgs, unset: Vec<Limit>, policy: PolicyArgs) -> Result<Up
         public_bind: policy.public_bind,
         egress: policy.egress,
         placement,
+        labels,
     })
+}
+
+// A selector as the query string carries it.
+fn written(selector: &Labels) -> String {
+    selector
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 // The project named on the command line, or the selected one.
@@ -212,6 +252,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Create {
             name,
             quota,
+            labels,
             request,
         } => {
             let mut limits = Quota::default();
@@ -224,12 +265,17 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 name,
                 quota: limits,
                 policy: None,
+                labels: Labels::try_from(labels.into_iter().collect::<BTreeMap<_, _>>())?,
             };
             let project: Project = client.post(route::PROJECTS, &request).await?;
             output::describe(json, &project)?;
         }
-        Command::Ls => {
-            let projects: Vec<Project> = client.get(route::PROJECTS).await?;
+        Command::Ls { selector } => {
+            let path = match selector {
+                Some(selector) => format!("{}?selector={}", route::PROJECTS, written(&selector)),
+                None => route::PROJECTS.to_owned(),
+            };
+            let projects: Vec<Project> = client.get(&path).await?;
             output::describe(json, &projects)?;
         }
         Command::Inspect { target } => {
@@ -247,10 +293,29 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             quota,
             unset,
             policy,
+            labels,
+            unlabels,
         } => {
-            let request = update(&quota, unset, policy)?;
+            let labels = labels
+                .into_iter()
+                .map(|(key, value)| (key, Some(value)))
+                .chain(unlabels.into_iter().map(|key| (key, None)))
+                .collect();
+            let request = update(&quota, unset, policy, labels)?;
             let project: Project = client.post(&route::project(target), &request).await?;
             output::describe(json, &project)?;
+        }
+        Command::Suspend { target } => {
+            let transition: Transition = client
+                .post(&route::project_suspend(target), &serde_json::json!({}))
+                .await?;
+            output::describe(json, &transition)?;
+        }
+        Command::Resume { target } => {
+            let transition: Transition = client
+                .post(&route::project_resume(target), &serde_json::json!({}))
+                .await?;
+            output::describe(json, &transition)?;
         }
         Command::Rm { target } => {
             let project: Project = client

@@ -538,7 +538,7 @@ fn create(
     Ok(creation)
 }
 
-fn start(context: &mut Context<'_>, target: &str, request: &InstanceRequest) -> Result<StartReply> {
+pub(crate) fn start(context: &mut Context<'_>, target: &str, request: &InstanceRequest) -> Result<StartReply> {
     let store = &*context.store;
     let instance = store.find_instance(target)?;
     if let Some(operation) =
@@ -628,7 +628,7 @@ fn require_remote_worker(
     Ok(())
 }
 
-fn mutate(
+pub(crate) fn mutate(
     context: &mut Context<'_>,
     target: &str,
     request: &InstanceRequest,

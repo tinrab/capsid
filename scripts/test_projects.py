@@ -618,6 +618,26 @@ def main():
         )
         checked("the_default_policy_refuses_published_host_ports")
 
+        session.command("project", "set", "beta", "--label", "customer=b-corp")
+        labelled = session.json("project", "ls", "--selector", "customer=b-corp")
+        assert [project["name"] for project in labelled] == ["beta"], labelled
+        beta.refused("project", "suspend", "beta", contains="may not")
+        suspended = session.json("project", "suspend", "beta")
+        assert "web" in suspended["changed"], suspended
+
+        def observed(kind):
+            return beta.json("inspect", "web")["observed"]["kind"] == kind
+
+        session.wait(lambda: observed("stopped"), 120)
+        beta.refused(
+            "run", "-d", "--name", "late", "--prepared", prepared, contains="suspended"
+        )
+        assert beta.json("ps"), "a suspended project's records are unreadable"
+        resumed = session.json("project", "resume", "beta")
+        assert resumed["changed"] == ["web"], resumed
+        session.wait(lambda: observed("running"), 120)
+        checked("a_suspended_project_stops_its_instances_and_resume_starts_them")
+
         entries = session.json("--all-projects", "activity", "--limit", 1000)
         principals = {
             entry["principal"].get("name")

@@ -1,4 +1,10 @@
-use axum::{Json, Router, body::Bytes, extract::Path, http::HeaderMap, routing::get};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::Path,
+    http::HeaderMap,
+    routing::{get, post},
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
@@ -76,8 +82,13 @@ pub(crate) async fn inspect(
     state.call(control::Get { name }).await.map(Json)
 }
 
+async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretMetadata>> {
+    state.call(control::Remove { name }).await.map(Json)
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::SECRETS, get(list))
         .route(route::SECRET, get(inspect).post(put))
+        .route(route::SECRET_REMOVE, post(remove))
 }

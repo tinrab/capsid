@@ -1,10 +1,15 @@
-use std::{collections::BTreeSet, fmt, ops::RangeInclusive, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    ops::RangeInclusive,
+    str::FromStr,
+};
 
 use capsid_protocol::{named_enum, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, ProjectId, RequestId, Runtime, access,
+    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
     cluster::Labels,
     error::{Error, Result},
     job::group,
@@ -36,6 +41,13 @@ pub struct Project {
     #[serde(default)]
     pub policy: Policy,
 
+    // The provider's own records, such as a customer or a plan.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<Suspension>,
+
     pub created_at: UnixMillis,
 }
 
@@ -46,6 +58,8 @@ impl Project {
             name: DEFAULT.to_owned(),
             quota: Quota::default(),
             policy: Policy::unrestricted(),
+            labels: Labels::default(),
+            suspension: None,
             created_at,
         }
     }
@@ -66,6 +80,42 @@ impl Project {
             None => limit.default_share(),
         }
     }
+}
+
+// A suspended project admits no new compute; resume starts the instances
+// that suspension stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suspension {
+    pub at: UnixMillis,
+
+    pub stopped: Vec<InstanceId>,
+}
+
+// What suspend or resume did, with the instances it could not stop or start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub project: Project,
+
+    pub changed: Vec<String>,
+
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skipped {
+    pub instance: String,
+
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ListQuery {
+    // Labels a listed project carries, as `KEY=VALUE[,KEY=VALUE]`.
+    pub selector: Option<String>,
 }
 
 // The limits a cluster admin set; `Project::limit` says what an unset one
@@ -632,6 +682,9 @@ pub struct CreateRequest {
 
     #[serde(default)]
     pub policy: Option<Policy>,
+
+    #[serde(default)]
+    pub labels: Labels,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -658,10 +711,25 @@ pub struct UpdateRequest {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<Labels>,
+
+    // Labels to set; `None` removes one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<(String, Option<String>)>,
 }
 
 impl UpdateRequest {
     pub fn apply(&self, project: &mut Project) -> Result<()> {
+        if !self.labels.is_empty() {
+            let mut labels: BTreeMap<String, String> = project.labels.clone().into();
+            for (key, value) in &self.labels {
+                match value {
+                    Some(value) => labels.insert(key.clone(), value.clone()),
+                    None => labels.remove(key),
+                };
+            }
+            project.labels = Labels::try_from(labels)?;
+        }
+
         for (limit, value) in &self.limits {
             project.quota.set(*limit, *value)?;
         }
@@ -730,6 +798,8 @@ mod tests {
             name: name.to_owned(),
             quota,
             policy: Policy::unrestricted(),
+            labels: Labels::default(),
+            suspension: None,
             created_at: UnixMillis::from_ms(1),
         }
     }
@@ -825,4 +895,27 @@ mod tests {
         );
         assert!("9-8".parse::<PortRange>().is_err());
     }
+
+    #[test]
+    fn test_label_updates_set_and_remove_keys() -> Result {
+        let mut team = project("team", Quota::default());
+        let update = UpdateRequest {
+            labels: vec![
+                ("customer".into(), Some("acme".into())),
+                ("plan".into(), Some("free".into())),
+            ],
+            ..UpdateRequest::default()
+        };
+        update.apply(&mut team)?;
+        let update = UpdateRequest {
+            labels: vec![("plan".into(), None)],
+            ..UpdateRequest::default()
+        };
+        update.apply(&mut team)?;
+        assert_eq!(team.labels, "customer=acme".parse()?);
+        assert!(team.labels.contains(&"customer=acme".parse()?));
+        assert!(!team.labels.contains(&"customer=other".parse()?));
+        Ok(())
+    }
+
 }

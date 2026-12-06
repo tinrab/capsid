@@ -21,6 +21,7 @@ fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
         name: name.into(),
         quota: Quota::default(),
         policy: None,
+        labels: Default::default(),
     };
     Ok(store.create_project(&request, NOW)?.id)
 }

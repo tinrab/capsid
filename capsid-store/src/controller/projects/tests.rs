@@ -2,7 +2,7 @@ use capsid_database::{StoreError, records};
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
     RunSpec, Valid, VolumeMount, ledger, pool, private_network,
-    project::{CreateRequest, Limit, Project, Quota, UpdateRequest},
+    project::{CreateRequest, Limit, Project, Quota, Suspension, UpdateRequest},
     run::RunSource,
     time::UnixMillis,
     volume, workload,
@@ -21,6 +21,7 @@ fn request(name: &str) -> CreateRequest {
         name: name.into(),
         quota: Quota::default(),
         policy: None,
+        labels: Default::default(),
     }
 }
 
@@ -569,5 +570,30 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     assert_ne!(second.id, first.id);
     let rows = records::count(&store.connection, "SELECT COUNT(*) FROM requests", [])?;
     assert_eq!(rows, 1, "the insert prunes expired receipts");
+    Ok(())
+}
+
+#[test]
+fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
+    let suspension = Suspension {
+        at: UnixMillis::from_ms(2),
+        stopped: Vec::new(),
+    };
+    store.set_suspension(team.id, Some(suspension))?;
+    store.set_scope(Some(team.id));
+    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")));
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains("suspended")),
+        "{refused:?}"
+    );
+    store.set_suspension(team.id, None)?;
+    store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?;
+    assert!(
+        store
+            .set_suspension(ProjectId::DEFAULT, None)
+            .is_err()
+    );
     Ok(())
 }

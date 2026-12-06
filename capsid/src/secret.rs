@@ -53,6 +53,10 @@ pub(crate) enum StoreCommand {
     Inspect {
         name: String,
     },
+
+    Rm {
+        name: String,
+    },
 }
 
 impl Command {
@@ -127,6 +131,15 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
         StoreCommand::Inspect { name } => {
             let metadata: SecretMetadata = client
                 .get(&route::secret(route::secret_name(&name)?))
+                .await?;
+            output::describe(json, &metadata)?;
+        }
+        StoreCommand::Rm { name } => {
+            let metadata: SecretMetadata = client
+                .post(
+                    &route::secret_remove(route::secret_name(&name)?),
+                    &serde_json::json!({}),
+                )
                 .await?;
             output::describe(json, &metadata)?;
         }

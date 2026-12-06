@@ -28,6 +28,7 @@ fn project(store: &mut ControllerStore) -> Result {
             name: "team-a".into(),
             quota: Quota::default(),
             policy: None,
+            labels: Default::default(),
         },
         UnixMillis::from_ms(1),
     )?;

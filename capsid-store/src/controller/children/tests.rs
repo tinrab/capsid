@@ -370,6 +370,7 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
                 ..Default::default()
             },
             policy: None,
+            labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),
     )?;
@@ -400,6 +401,7 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
             name: "team-a".into(),
             quota: Default::default(),
             policy: None,
+            labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),
     )?;

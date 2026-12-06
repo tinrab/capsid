@@ -9,6 +9,7 @@ fn team(store: &mut ControllerStore) -> Result<ProjectId> {
         name: "team".into(),
         quota: Default::default(),
         policy: None,
+        labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
 }

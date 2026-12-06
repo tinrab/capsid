@@ -359,6 +359,7 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
                 ..Default::default()
             },
             policy: None,
+            labels: Default::default(),
         },
         UnixMillis::from_ms(1),
     )?;

@@ -123,6 +123,8 @@ pub const ACTIVITY: &str = "/v1/activity";
 routes! {
     PROJECT, project = "/v1/projects/{target}" (target);
     PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
+    PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
+    PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);
     TOKEN, token = "/v1/tokens/{target}" (target);
     TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
     ROLE, role = "/v1/roles/{name}" (name);
@@ -215,6 +217,7 @@ routes! {
     WORKSPACE_DETACH, workspace_detach = "/v1/workspace-attachments/{id}/detach" (id);
 
     SECRET, secret = "/v1/secrets/{name}" (name);
+    SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
     LEDGER, ledger = "/v1/ledgers/{target}" (target);
     LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);

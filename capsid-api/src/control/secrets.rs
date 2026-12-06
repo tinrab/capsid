@@ -58,3 +58,15 @@ impl Request for Get {
             .ok_or_else(|| Error::not_found("secret not found"))
     }
 }
+
+pub(crate) struct Remove {
+    pub name: String,
+}
+
+impl Request for Remove {
+    type Reply = SecretMetadata;
+
+    fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        Ok(context.store.remove_secret(&self.name)?)
+    }
+}

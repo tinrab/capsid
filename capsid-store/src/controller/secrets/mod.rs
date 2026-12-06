@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
 use capsid_model::{
     ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata,
@@ -36,6 +36,16 @@ const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1
 const LIST: &str = "
     SELECT name, id, revision FROM managed_secrets
     WHERE ?1 IS NULL OR project = ?1 ORDER BY name";
+
+// Instances that still bind a secret, by the ID their spec carries.
+const BOUND: &str = "
+    SELECT name FROM instances
+    WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
+    ORDER BY name LIMIT 10";
+
+const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
+
+const DELETE_REVISIONS: &str = "DELETE FROM managed_secret_revisions WHERE secret = ?1";
 
 const BIND_KEY: &str = "INSERT INTO managed_secret_key VALUES (1, ?1)";
 
@@ -275,6 +285,28 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(result)
+    }
+
+    // Removes a secret and its revisions once no instance binds it.
+    pub fn remove_secret(&mut self, name: &str) -> Result<SecretMetadata> {
+        let project = self.project();
+        let tx = self.connection.write()?;
+        let current = metadata(&tx, project, name)?
+            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+        let id = current.reference.id.to_string();
+        let bound: Vec<Option<String>> = records::values(&tx, BOUND, params![project, id])?;
+        if !bound.is_empty() {
+            let names: Vec<String> = bound.into_iter().flatten().collect();
+            return Err(StoreError::conflict(format!(
+                "secret {name} is bound by instances {}; remove them first",
+                names.join(", ")
+            )));
+        }
+
+        tx.prepare_cached(DELETE_REVISIONS)?.execute([&id])?;
+        tx.prepare_cached(DELETE_SECRET)?.execute([&id])?;
+        tx.commit()?;
+        Ok(current)
     }
 
     pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>> {

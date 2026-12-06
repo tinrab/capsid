@@ -142,7 +142,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS
         | EGRESS_GRANT_REVOKE => cluster(),
-        PROJECT_REMOVE => Entry {
+        PROJECT_REMOVE | PROJECT_SUSPEND | PROJECT_RESUME => Entry {
             cluster: true,
             ..collection(ObjectKind::Project)
         },
@@ -201,7 +201,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         }
         WORKSPACE | WORKSPACE_ATTACH | WORKSPACE_REMOVE => record(ObjectKind::Workspace),
         SECRETS | REGISTRY_LOGINS | REGISTRY_LOGOUT => collection(ObjectKind::Secret),
-        SECRET => record(ObjectKind::Secret),
+        SECRET | SECRET_REMOVE => record(ObjectKind::Secret),
         LEDGERS => collection(ObjectKind::Ledger),
         LEDGER | LEDGER_REMOVE | LEDGER_SNAPSHOT | LEDGER_ENTRIES => record(ObjectKind::Ledger),
         EGRESS | EGRESS_REMOVE | EGRESS_NAME | EGRESS_REVISION => collection(ObjectKind::Egress),

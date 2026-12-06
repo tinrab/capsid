@@ -174,6 +174,22 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
     }
 }
 
+// Parses `KEY=VALUE` pairs separated by commas, as label selectors are written.
+impl FromStr for Labels {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let mut labels = BTreeMap::new();
+        for pair in value.split(',').filter(|pair| !pair.is_empty()) {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| Error::invalid("labels are written KEY=VALUE[,KEY=VALUE]"))?;
+            labels.insert(key.to_owned(), value.to_owned());
+        }
+        Self::try_from(labels)
+    }
+}
+
 impl From<Labels> for BTreeMap<String, String> {
     fn from(labels: Labels) -> Self {
         labels.0

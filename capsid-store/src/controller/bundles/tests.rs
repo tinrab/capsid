@@ -33,6 +33,7 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
             name: "team-a".into(),
             quota: Default::default(),
             policy: None,
+            labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),
     )?;
