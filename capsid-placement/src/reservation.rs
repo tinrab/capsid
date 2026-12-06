@@ -3,6 +3,7 @@ use std::ops::{Add, AddAssign};
 use capsid_model::{
     EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime, mib, volume,
 };
+use capsid_runtime::docker;
 
 const HEADROOM_MIB: u64 = 512;
 
@@ -101,6 +102,14 @@ impl Footprint<'_> {
         }
     }
 
+    // A networked container has a second container that holds its namespace.
+    fn holder_memory_mib(&self) -> u64 {
+        match self.runtime {
+            Runtime::Firecracker => 0,
+            Runtime::Docker => docker::HOLDER_MEMORY_MIB,
+        }
+    }
+
     pub fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
         u64::from(self.resources.memory_mib)
             .saturating_add(supervisor_mib)
@@ -111,7 +120,7 @@ impl Footprint<'_> {
             })
             .saturating_add(
                 if self.egress != EgressPolicy::None || self.private_network {
-                    network_mib
+                    network_mib.saturating_add(self.holder_memory_mib())
                 } else {
                     0
                 },

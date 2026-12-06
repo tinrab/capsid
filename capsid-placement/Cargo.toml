@@ -16,6 +16,7 @@ include.workspace = true
 capsid-egress.workspace = true
 capsid-model.workspace = true
 capsid-p2p.workspace = true
+capsid-runtime.workspace = true
 serde.workspace = true
 
 [lints]

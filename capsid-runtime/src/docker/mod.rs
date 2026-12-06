@@ -51,7 +51,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 // always runs under runc, whatever the instance's isolation.
 const HOLDER_RUNTIME: &str = "runc";
 
-const HOLDER_MEMORY_MIB: u64 = 16;
+pub const HOLDER_MEMORY_MIB: u64 = 16;
 
 const HOLDER_PIDS_LIMIT: i64 = 4;
 
