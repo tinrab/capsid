@@ -147,6 +147,8 @@ impl Attachment {
 
 pub const MAX_SERVICES: usize = 64;
 
+pub const MAX_NETWORKS: u64 = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSpec {

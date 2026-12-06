@@ -8,13 +8,14 @@ use capsid_model::{
         self, Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
         NetworkSpec, Service, ServicePort,
     },
+    project::Limit,
     workload::{Lifecycle, State, UpdatePhase, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{ControllerStore, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
 };
@@ -44,8 +45,6 @@ const WORKLOAD_DECLARATIONS: &str = "
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
-const LIVE_NETWORKS: &str = "SELECT COUNT(*) FROM private_networks WHERE name IS NOT NULL";
-
 const LIST: &str = "
     SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
     ORDER BY name";
@@ -57,8 +56,6 @@ const INSERT: &str = "
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
 
 const ALLOCATE_ADDRESS: &str = "INSERT INTO private_service_addresses (service) VALUES (?1)";
-
-const MAX_NETWORKS: u64 = 128;
 
 impl Named for Network {
     type Id = NetworkId;
@@ -416,13 +413,7 @@ impl ControllerStore {
             ));
         }
 
-        records::ensure_capacity(
-            &tx,
-            LIVE_NETWORKS,
-            [],
-            MAX_NETWORKS,
-            StoreError::quota_exceeded("private network catalogue is full"),
-        )?;
+        quota::admit_record(&tx, project, Limit::Networks)?;
 
         let network = Network {
             project,

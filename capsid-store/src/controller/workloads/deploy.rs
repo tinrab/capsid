@@ -3,11 +3,12 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     access::Principal,
+    project::Limit,
     run::RunSource,
     time::UnixMillis,
     workload::{
-        AcquisitionState, Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template,
-        UpdateStrategy, Workload,
+        AcquisitionState, Kind, Lifecycle, Placement, Revision, Spec, Template, UpdateStrategy,
+        Workload,
     },
 };
 use rusqlite::{Connection, params};
@@ -30,8 +31,6 @@ use crate::{
     },
     receipts::{self, RequestKind},
 };
-
-const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL";
 
 fn template_mounts(
     connection: &Connection,
@@ -226,13 +225,7 @@ fn declare(
     spec: &Spec,
     created_by: Option<Principal>,
 ) -> Result<Workload> {
-    records::ensure_capacity(
-        tx,
-        DECLARED_WORKLOADS,
-        [],
-        MAX_WORKLOADS as u64,
-        StoreError::quota_exceeded("local workload capacity is full"),
-    )?;
+    quota::admit_record(tx, project, Limit::Workloads)?;
     let workload = Workload {
         created_by,
         project,

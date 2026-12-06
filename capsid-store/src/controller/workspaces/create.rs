@@ -1,6 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, ProjectId, WorkspaceId, mib,
+    project::Limit,
     volume::{self, Filesystem, Volume},
     workspace::{self, CreateRequest, Quota, State, Workspace},
 };
@@ -10,6 +11,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
+        projects::quota,
         volumes::find_volume,
         workspaces::{
             INSERT_WORKSPACE, Receipt, VOLUME_RESERVATIONS, VOLUME_RETAINED, find, insert_receipt,
@@ -90,13 +92,7 @@ impl ControllerStore {
 }
 
 fn check_catalogue(connection: &Connection, project: ProjectId, name: &str) -> Result<()> {
-    records::ensure_capacity(
-        connection,
-        "SELECT COUNT(*) FROM workspaces",
-        [],
-        workspace::MAX_WORKSPACES as u64,
-        StoreError::quota_exceeded("workspace catalogue is full, including removal records"),
-    )?;
+    quota::admit_record(connection, project, Limit::Workspaces)?;
     if records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)",

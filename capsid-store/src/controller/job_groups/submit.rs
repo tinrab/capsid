@@ -2,6 +2,7 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     JobGroupId, ProjectId, RequestId, Valid,
     job::group::{self, Group, State},
+    project::Limit,
     run::RunSource,
     time::UnixMillis,
     workload::{Kind, Spec, Workload},
@@ -12,6 +13,7 @@ use crate::{
     ControllerStore,
     controller::{
         job_groups::{INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order},
+        projects::quota,
         workloads,
     },
     receipts::{self, RequestKind},
@@ -76,13 +78,7 @@ impl ControllerStore {
             return find_by_id(&tx, group);
         }
 
-        records::ensure_capacity(
-            &tx,
-            "SELECT COUNT(*) FROM job_groups",
-            [],
-            group::MAX_GROUPS as u64,
-            StoreError::quota_exceeded("retained job-group history is full"),
-        )?;
+        quota::admit_record(&tx, project, Limit::JobGroups)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",

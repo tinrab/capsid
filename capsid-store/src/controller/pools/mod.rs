@@ -25,7 +25,9 @@ const TEMPLATE_CONSUMERS: &str = "
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
-const CLAIMS: &str = "SELECT COUNT(*) FROM pool_claims";
+const CLAIMS: &str = "
+    SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
+    WHERE p.project = ?1";
 
 const CLAIM_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)";
 
@@ -66,12 +68,14 @@ fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
     )
 }
 
-// Pool receipts and claims share one request budget.
-fn budget(connection: &Connection) -> Result<()> {
-    let claims = records::count(connection, CLAIMS, [])?;
+// A project's pool receipts and the claims on its pools share one request
+// budget.
+fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
+    let claims = records::count(connection, CLAIMS, [project])?;
     receipts::ensure_capacity(
         connection,
         RequestKind::Pool,
+        Some(project),
         claims,
         u64::from(pool::MAX_REQUESTS),
     )

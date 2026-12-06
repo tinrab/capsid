@@ -5,14 +5,10 @@ use std::{
 
 use capsid_error::{Error, Result};
 use capsid_host::lock;
-use capsid_model::ProjectId;
+use capsid_model::{ProjectId, project::Limit};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::ApiState;
-
-// A project without a session quota gets half of the daemon's streaming
-// slots, so one project cannot hold every one.
-const DEFAULT_PROJECT_SESSIONS: u64 = (capsid_protocol::session::MAX_ACTIVE / 2) as u64;
 
 // Open exec, TCP, copy, and upload sessions per project on this daemon.
 #[derive(Default)]
@@ -69,23 +65,22 @@ impl ApiState {
         let global = Arc::clone(global)
             .try_acquire_owned()
             .map_err(|_| Error::busy(format!("{what} limit reached")))?;
-        // The default project and callers across every project share only the
-        // daemon-wide limit.
-        let project = match &self.caller()?.project {
-            Some(project) if !project.is_default() => {
-                let limit = project
-                    .quota
-                    .sessions
-                    .map_or(DEFAULT_PROJECT_SESSIONS, u64::from);
-                let slot = self.open_sessions.take(project.id, limit).ok_or_else(|| {
-                    Error::quota(format!(
-                        "project {} has {limit} sessions open, its limit",
-                        project.name
-                    ))
-                })?;
-                Some(slot)
-            }
-            _ => None,
+        // Callers across every project, and `default` without a session
+        // quota, share only the daemon-wide limit.
+        let caller = self.caller()?;
+        let project = match &caller.project {
+            Some(project) => project
+                .limit(Limit::Sessions)
+                .map(|limit| {
+                    self.open_sessions.take(project.id, limit).ok_or_else(|| {
+                        Error::quota(format!(
+                            "project {} has {limit} sessions open, its limit",
+                            project.name
+                        ))
+                    })
+                })
+                .transpose()?,
+            None => None,
         };
         Ok(Permit {
             _global: global,

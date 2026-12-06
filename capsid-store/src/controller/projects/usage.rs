@@ -2,7 +2,7 @@ use capsid_database::{Result, records};
 use capsid_model::{
     Instance, MIB, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
-    project::Usage,
+    project::{Limit, Usage},
     run::{self, RunIntent},
     template::{self, Template},
     volume::{self, Volume, backup::Backup},
@@ -38,6 +38,58 @@ const CHECKPOINTS: &str = "SELECT record FROM checkpoints WHERE project = ?1";
 
 const TEMPLATES: &str = "SELECT record FROM templates WHERE project = ?1";
 
+// The live records a counted limit covers, in one project or, without one,
+// across the cluster. A removed record gives up its name.
+fn counted(limit: Limit) -> Option<&'static str> {
+    Some(match limit {
+        Limit::Networks => {
+            "SELECT COUNT(*) FROM private_networks
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        Limit::Ledgers => {
+            "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        Limit::Pools => {
+            "SELECT COUNT(*) FROM sandbox_pools
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        Limit::Workloads => {
+            "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        Limit::JobGroups => {
+            "SELECT COUNT(*) FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        // A template's name is optional, so its state tells a live one.
+        Limit::Templates => {
+            "SELECT COUNT(*) FROM templates
+            WHERE state <> 'deleted' AND (?1 IS NULL OR project = ?1)"
+        }
+        Limit::Workspaces => {
+            "SELECT COUNT(*) FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
+        // A cluster token has no project and counts only toward the cluster.
+        Limit::Tokens => "SELECT COUNT(*) FROM api_tokens WHERE ?1 IS NULL OR project = ?1",
+        Limit::Vcpus
+        | Limit::MemoryMib
+        | Limit::Gpus
+        | Limit::Instances
+        | Limit::DiskMib
+        | Limit::SnapshotMib
+        | Limit::Sessions => return None,
+    })
+}
+
+pub(crate) fn count(
+    connection: &Connection,
+    project: Option<ProjectId>,
+    limit: Limit,
+) -> Result<u64> {
+    match counted(limit) {
+        Some(query) => records::count(connection, query, [project]),
+        None => Ok(0),
+    }
+}
+
 fn instance_usage(usage: &mut Usage, instance: &Instance) {
     usage.instances += 1;
     usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
@@ -57,6 +109,12 @@ pub(crate) fn usage_except(
     launch: Option<RequestId>,
 ) -> Result<Usage> {
     let mut usage = Usage::default();
+    for limit in Limit::ALL {
+        if counted(limit).is_some() {
+            usage.set(limit, count(connection, Some(project), limit)?);
+        }
+    }
+
     for instance in records::list::<Instance>(connection, INSTANCES, [project])? {
         instance_usage(&mut usage, &instance);
     }

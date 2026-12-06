@@ -1,13 +1,14 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     ProjectId, RequestId, TokenId,
-    access::{Grant, MAX_TOKENS, Token},
+    access::{Grant, Token},
+    project::Limit,
     time::UnixMillis,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{ControllerStore, projects::quota},
     receipts::{self, RequestKind},
 };
 
@@ -27,10 +28,6 @@ const INSERT: &str =
     "INSERT INTO api_tokens (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
 const UPDATE: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
-
-const COUNT: &str = "SELECT COUNT(*) FROM api_tokens";
-
-const COUNT_PROJECT: &str = "SELECT COUNT(*) FROM api_tokens WHERE project = ?1";
 
 const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
@@ -77,13 +74,11 @@ impl ControllerStore {
             )));
         }
 
-        records::ensure_capacity(
-            &tx,
-            COUNT,
-            [],
-            MAX_TOKENS,
-            StoreError::quota_exceeded("the cluster holds the maximum number of tokens"),
-        )?;
+        match project_of(token.grant) {
+            Some(project) => quota::admit_record(&tx, project, Limit::Tokens)?,
+            None => quota::admit_cluster_record(&tx, Limit::Tokens)?,
+        }
+
         tx.execute(
             INSERT,
             params![
@@ -129,10 +124,6 @@ impl ControllerStore {
 
     pub fn list_cluster_tokens(&self) -> Result<Vec<Token>> {
         records::list(&self.connection, LIST_PROJECT, [Option::<ProjectId>::None])
-    }
-
-    pub fn count_tokens(&self, project: ProjectId) -> Result<u64> {
-        records::count(&self.connection, COUNT_PROJECT, [project])
     }
 
     // Finds a token by ID or name among the tokens `project` may see.

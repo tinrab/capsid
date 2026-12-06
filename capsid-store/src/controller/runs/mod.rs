@@ -27,6 +27,9 @@ use crate::controller::{
 
 const MAX_PENDING_RUNS: u64 = 128;
 
+const PENDING_RUNS: &str =
+    "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)";
+
 pub struct NewInstance<'a> {
     pub request: RequestId,
 
@@ -240,12 +243,12 @@ impl ControllerStore {
             )));
         }
 
-        records::ensure_capacity(
+        quota::admit_queued(
             &tx,
-            "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL",
-            [],
+            project,
+            PENDING_RUNS,
             MAX_PENDING_RUNS,
-            StoreError::busy("pending run queue is full"),
+            "pending run queue",
         )?;
 
         ledgers::check(&tx, project, &run.launch.ledgers)?;

@@ -3,11 +3,11 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, MIB, ObservedState, ProjectId, RequestId, RevisionId,
     TemplateId, WorkloadId,
     access::Principal,
-    project::Usage,
+    project::{Limit, Usage},
     run::RunSource,
     template::{
-        CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, RevisionConsumer,
-        STORAGE_BUDGET, State, Template, validate_source,
+        CreateRequest, Defaults, Inspection, MAX_REQUESTS, RevisionConsumer, STORAGE_BUDGET, State,
+        Template, validate_source,
     },
     workload::AcquisitionState,
 };
@@ -84,8 +84,6 @@ const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state,
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
 
 const LAUNCH_REVISION: &str = "SELECT revision FROM workload_launches WHERE request = ?1";
-
-const LIVE_TEMPLATES: &str = "SELECT COUNT(*) FROM templates WHERE state <> 'deleted'";
 
 impl Named for Template {
     type Id = TemplateId;
@@ -236,15 +234,17 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<()> {
     Ok(())
 }
 
-fn check_capacity(connection: &Connection, reservation: u64) -> Result<()> {
-    let count = records::count(connection, LIVE_TEMPLATES, [])?;
-    let requests = receipts::count(connection, RequestKind::Template)?;
-    if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
-        return Err(StoreError::quota_exceeded(
-            "template catalogue or receipt capacity is full",
-        ));
-    }
-
+// Each template the project holds keeps room in its request history for the
+// request that removes it.
+fn check_capacity(connection: &Connection, project: ProjectId, reservation: u64) -> Result<()> {
+    quota::admit_record(connection, project, Limit::Templates)?;
+    receipts::ensure_capacity(
+        connection,
+        RequestKind::Template,
+        Some(project),
+        quota::count_records(connection, project, Limit::Templates)?,
+        MAX_REQUESTS as u64,
+    )?;
     if reservation == 0
         || reservation > STORAGE_BUDGET
         || reserved(connection)?.saturating_add(reservation) > STORAGE_BUDGET
@@ -402,7 +402,7 @@ impl ControllerStore {
 
         let instance: Instance = named::find_named(&tx, self.scope, &request.instance)?;
         check_source(&tx, &instance)?;
-        check_capacity(&tx, reservation)?;
+        check_capacity(&tx, instance.project, reservation)?;
         quota::admit(
             &tx,
             instance.project,

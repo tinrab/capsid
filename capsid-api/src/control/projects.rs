@@ -51,7 +51,6 @@ impl Request for Get {
 
         Ok(Inspection {
             usage: context.store.project_usage(project.id)?,
-            tokens: context.store.count_tokens(project.id)?,
             project,
         })
     }

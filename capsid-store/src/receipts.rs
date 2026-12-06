@@ -1,17 +1,34 @@
 use capsid_database::{Result, StoreError, records};
-use capsid_model::{ProjectId, RequestId};
+use capsid_model::{ProjectId, RequestId, time::UnixMillis};
 use rusqlite::{
     Connection, OptionalExtension, ToSql, params,
     types::{ToSqlOutput, ValueRef},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-const SELECT: &str = "SELECT project, record FROM requests WHERE kind=?1 AND request=?2";
+// A receipt lets a client retry a request and read what it made. After this
+// window the request ID is new again, and the receipt no longer counts toward
+// its project's request history.
+pub(crate) const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+
+// Expired receipts that one insert removes, so that no request pays for a
+// long backlog.
+const PRUNE_BATCH: u32 = 64;
+
+const SELECT: &str =
+    "SELECT project, record FROM requests WHERE kind = ?1 AND request = ?2 AND created >= ?3";
 
 const INSERT: &str =
-    "INSERT INTO requests (kind, request, project, record) VALUES (?1, ?2, ?3, ?4)";
+    "INSERT INTO requests (kind, request, project, created, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const COUNT: &str = "SELECT COUNT(*) FROM requests WHERE kind=?1";
+const COUNT: &str =
+    "SELECT COUNT(*) FROM requests WHERE kind = ?1 AND project = ?2 AND created >= ?3";
+
+const EXPIRED: &str = "DELETE FROM requests WHERE kind = ?1 AND request = ?2 AND created < ?3";
+
+const PRUNE: &str = "
+    DELETE FROM requests WHERE rowid IN (
+        SELECT rowid FROM requests WHERE created < ?1 ORDER BY created LIMIT ?2)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestKind {
@@ -89,6 +106,17 @@ impl ToSql for RequestKind {
     }
 }
 
+// Receipts older than this are expired.
+pub(crate) fn horizon() -> UnixMillis {
+    UnixMillis::from_ms(UnixMillis::now().as_ms().saturating_sub(RETENTION_MS))
+}
+
+// Without a scope a record goes to `default`, as `ControllerStore::project`
+// says, so its receipt belongs there too.
+fn owner(project: Option<ProjectId>) -> ProjectId {
+    project.unwrap_or(ProjectId::DEFAULT)
+}
+
 // A request ID that another project used is reported as reused, the same way
 // a different request under that ID is, so the reply says nothing about it.
 // A lookup outside any project matches every receipt.
@@ -100,7 +128,7 @@ pub(crate) fn get<T: DeserializeOwned>(
 ) -> Result<Option<T>> {
     let row = connection
         .prepare_cached(SELECT)?
-        .query_row(params![kind, request], |row| {
+        .query_row(params![kind, request, horizon()], |row| {
             Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?))
         })
         .optional()?;
@@ -133,32 +161,44 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     request: RequestId,
     receipt: &T,
 ) -> Result<()> {
-    // Without a scope the record goes to `default`, as
-    // `ControllerStore::project` says, so the receipt belongs there too.
+    let horizon = horizon();
+    connection
+        .prepare_cached(EXPIRED)?
+        .execute(params![kind, request, horizon])?;
+    connection
+        .prepare_cached(PRUNE)?
+        .execute(params![horizon, PRUNE_BATCH])?;
     connection.prepare_cached(INSERT)?.execute(params![
         kind,
         request,
-        project.unwrap_or(ProjectId::DEFAULT),
+        owner(project),
+        UnixMillis::now(),
         records::encode(receipt)?
     ])?;
     Ok(())
 }
 
-pub(crate) fn count(connection: &Connection, kind: RequestKind) -> Result<u64> {
-    records::count(connection, COUNT, [kind])
+// The project's receipts of `kind` within the retention window.
+pub(crate) fn count(
+    connection: &Connection,
+    kind: RequestKind,
+    project: Option<ProjectId>,
+) -> Result<u64> {
+    records::count(connection, COUNT, params![kind, owner(project), horizon()])
 }
 
-// Refuses a new request once the receipts of `kind`, with the `reserved`
-// records that share their budget, reach `maximum`.
+// Refuses a new request once the project's receipts of `kind`, with the
+// `reserved` records that share their budget, reach `maximum`.
 pub(crate) fn ensure_capacity(
     connection: &Connection,
     kind: RequestKind,
+    project: Option<ProjectId>,
     reserved: u64,
     maximum: u64,
 ) -> Result<()> {
-    if count(connection, kind)? + reserved >= maximum {
+    if count(connection, kind, project)? + reserved >= maximum {
         return Err(StoreError::quota_exceeded(format!(
-            "{} request history is full",
+            "the project made {maximum} {} requests in the last day, its limit",
             kind.noun()
         )));
     }

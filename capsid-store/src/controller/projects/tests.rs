@@ -1,4 +1,4 @@
-use capsid_database::StoreError;
+use capsid_database::{StoreError, records};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ProjectId, RequestId, Valid,
     project::{CreateRequest, Limit, Quota, UpdateRequest},
@@ -7,6 +7,8 @@ use capsid_model::{
 
 use crate::{
     NewInstance,
+    controller::projects::quota,
+    receipts::{self, RequestKind},
     testing::{self, Result},
 };
 
@@ -240,7 +242,10 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     let message = refused(
         store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c"))),
     )?;
-    assert_eq!(message, "project team-a uses 2 of 2 vCPUs; this needs 1");
+    assert_eq!(
+        message,
+        "project team-a uses 2 of 2 vCPUs; this needs 1; a cluster admin raises the limit with `capsid project set team-a --vcpus`"
+    );
     assert_eq!(store.project_usage(team.id)?.vcpus, 2);
 
     // Another project's instances do not count.
@@ -432,5 +437,134 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
         .get_run_intent(member.run_request)?
         .ok_or("missing member intent")?;
     assert_eq!(intent.project, team.id);
+    Ok(())
+}
+
+fn ledger(name: &str) -> Result<Valid<capsid_model::ledger::Spec>> {
+    Ok(Valid::create(capsid_model::ledger::Spec {
+        name: testing::valid_name(name),
+        limits: Default::default(),
+    })?)
+}
+
+#[test]
+fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let other = store.create_project(&request("team-b"), UnixMillis::from_ms(1))?;
+    let share = Limit::Ledgers
+        .default_share()
+        .ok_or("ledgers have no share")?;
+    store.set_scope(Some(team.id));
+    for index in 0..share {
+        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+    }
+    let Err(StoreError::QuotaExceeded(message)) =
+        store.create_ledger(RequestId::new(), ledger("one-more")?)
+    else {
+        return Err("a ledger past the default share was created".into());
+    };
+    assert!(message.contains("--ledgers"), "{message}");
+    assert_eq!(store.project_usage(team.id)?.ledgers, share);
+
+    // Another project still has its own share, and a removed ledger frees a
+    // place in its project.
+    store.set_scope(Some(other.id));
+    store.create_ledger(RequestId::new(), ledger("ledger-0")?)?;
+    store.set_scope(Some(team.id));
+    store.remove_ledger("ledger-0", RequestId::new())?;
+    store.create_ledger(RequestId::new(), ledger("replacement")?)?;
+
+    // A cluster admin raises the limit up to the cluster's.
+    store.set_scope(None);
+    store.update_project(
+        "team-a",
+        &UpdateRequest {
+            limits: vec![(Limit::Ledgers, Some(share + 1))],
+            ..UpdateRequest::default()
+        },
+    )?;
+    store.set_scope(Some(team.id));
+    store.create_ledger(RequestId::new(), ledger("one-more")?)?;
+    Ok(())
+}
+
+#[test]
+fn test_default_shares_only_the_cluster_limit() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let cap = Limit::Ledgers.cluster_cap().ok_or("ledgers have no cap")?;
+    store.set_scope(Some(ProjectId::DEFAULT));
+    for index in 0..cap {
+        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+    }
+    store.set_scope(Some(team.id));
+    let Err(StoreError::QuotaExceeded(message)) =
+        store.create_ledger(RequestId::new(), ledger("first")?)
+    else {
+        return Err("a ledger past the cluster cap was created".into());
+    };
+    assert!(message.contains("the cluster holds"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let other = store.create_project(&request("team-b"), UnixMillis::from_ms(1))?;
+    // A queue of four ledgers, so each project other than `default` holds one.
+    let queued =
+        "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)";
+    let admit = |store: &crate::ControllerStore, project| {
+        quota::admit_queued(&store.connection, project, queued, 4, "test queue")
+    };
+    store.set_scope(Some(team.id));
+    admit(&store, team.id)?;
+    store.create_ledger(RequestId::new(), ledger("queued")?)?;
+    assert!(matches!(admit(&store, team.id), Err(StoreError::Busy(_))));
+    admit(&store, other.id)?;
+
+    store.set_scope(Some(ProjectId::DEFAULT));
+    for name in ["first", "second", "third"] {
+        admit(&store, ProjectId::DEFAULT)?;
+        store.create_ledger(RequestId::new(), ledger(name)?)?;
+    }
+    assert!(matches!(
+        admit(&store, ProjectId::DEFAULT),
+        Err(StoreError::Busy(_))
+    ));
+    assert!(matches!(admit(&store, other.id), Err(StoreError::Busy(_))));
+    Ok(())
+}
+
+#[test]
+fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(team.id));
+    let reused = RequestId::new();
+    let first = store.create_ledger(reused, ledger("first")?)?;
+    assert!(store.create_ledger(reused, ledger("second")?).is_err());
+    let count = |store: &crate::ControllerStore, project| {
+        receipts::count(&store.connection, RequestKind::Ledger, Some(project))
+    };
+    assert_eq!(count(&store, team.id)?, 1);
+    assert_eq!(count(&store, ProjectId::DEFAULT)?, 0);
+    assert!(
+        receipts::ensure_capacity(&store.connection, RequestKind::Ledger, Some(team.id), 0, 1)
+            .is_err()
+    );
+    receipts::ensure_capacity(&store.connection, RequestKind::Ledger, None, 0, 1)?;
+
+    // Age every receipt past the window.
+    let tx = store.connection.write()?;
+    tx.execute("UPDATE requests SET created = 0", [])?;
+    tx.commit()?;
+    assert_eq!(count(&store, team.id)?, 0);
+    let second = store.create_ledger(reused, ledger("second")?)?;
+    assert_ne!(second.id, first.id);
+    let rows = records::count(&store.connection, "SELECT COUNT(*) FROM requests", [])?;
+    assert_eq!(rows, 1, "the insert prunes expired receipts");
     Ok(())
 }

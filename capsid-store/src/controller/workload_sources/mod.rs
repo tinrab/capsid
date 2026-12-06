@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, templates, workloads};
+use crate::controller::{ControllerStore, projects::quota, templates, workloads};
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;
 
@@ -15,7 +15,8 @@ const PENDING: &str = "
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
-        AND s.state IN ('queued', 'acquiring')";
+        AND s.state IN ('queued', 'acquiring')
+        AND (?1 IS NULL OR w.project = ?1)";
 
 const LIVE: &str = "
     SELECT s.record FROM workload_sources s
@@ -110,12 +111,12 @@ impl ControllerStore {
             let definition = workloads::revision(&tx, revision)?;
             let workload = workloads::find_by_id(&tx, definition.workload)?;
             if workload.state == Lifecycle::Active {
-                records::ensure_capacity(
+                quota::admit_queued(
                     &tx,
+                    workload.project,
                     PENDING,
-                    [],
                     MAX_PENDING_ACQUISITIONS,
-                    StoreError::busy("revision acquisition queue is full"),
+                    "revision acquisition queue",
                 )?;
 
                 source.state = AcquisitionState::Queued;

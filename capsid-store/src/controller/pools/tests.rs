@@ -421,3 +421,32 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     assert_eq!(recovered.find_pool("agents")?.failures, 0);
     Ok(())
 }
+
+#[test]
+fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
+    let mut fixture = Fixture::create()?;
+    let boot = capsid_host::boot_time()?;
+    let mut first = None;
+    for _ in 0..claims::MAX_ENDED_CLAIMS + 8 {
+        let waiting = fixture.store.claim_pool(
+            "agents",
+            ClaimRequest {
+                request_id: RequestId::new(),
+                lease_ms: None,
+                wait_ms: 5000,
+            },
+            &boot,
+            UnixMillis::from_ms(0),
+        )?;
+        fixture
+            .store
+            .end_pool_claim(waiting.id.to_string(), End::Cancelled, None)?;
+        first.get_or_insert(waiting.request.request_id);
+    }
+
+    let kept = fixture.store.list_pool_claims(fixture.pool.id)?;
+    assert_eq!(kept.len(), claims::MAX_ENDED_CLAIMS as usize);
+    let first = first.ok_or("no claim was made")?;
+    assert!(fixture.store.find_pool_claim(first).is_err());
+    Ok(())
+}

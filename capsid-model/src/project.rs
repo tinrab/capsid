@@ -4,11 +4,15 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, ProjectId, RequestId, Runtime,
+    EgressPolicy, Isolation, ProjectId, RequestId, Runtime, access,
     cluster::Labels,
     error::{Error, Result},
+    job::group,
+    ledger,
     name::NameRule,
+    pool, private_network, template,
     time::UnixMillis,
+    workload, workspace,
 };
 
 pub const DEFAULT: &str = "default";
@@ -49,9 +53,20 @@ impl Project {
     pub fn is_default(&self) -> bool {
         self.id == ProjectId::DEFAULT
     }
-}
 
-// Unset limits are unlimited.
+    // The limit that applies. A limit the quota leaves unset is unlimited,
+    // except that a project other than `default` gets the limit's default
+    // share of what the cluster or a daemon holds, so that it cannot take all
+    // of it. `default`, which a cluster with one project uses, shares only the
+    // cluster's limits.
+    pub fn limit(&self, limit: Limit) -> Option<u64> {
+        self.quota.get(limit).or_else(|| {
+            (!self.is_default())
+                .then(|| limit.default_share())
+                .flatten()
+        })
+    }
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
@@ -75,6 +90,30 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub networks: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledgers: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pools: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workloads: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_groups: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub templates: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u32>,
 }
 
 named_enum! {
@@ -87,11 +126,31 @@ named_enum! {
         DiskMib = "disk_mib",
         SnapshotMib = "snapshot_mib",
         Sessions = "sessions",
+        Networks = "networks",
+        Ledgers = "ledgers",
+        Pools = "pools",
+        Workloads = "workloads",
+        JobGroups = "job_groups",
+        Templates = "templates",
+        Workspaces = "workspaces",
+        Tokens = "tokens",
     }
 }
 
+// A project other than `default` that leaves a cluster-wide limit unset gets
+// this fraction of it.
+const DEFAULT_SHARE: u64 = 8;
+
+// A project other than `default` holds at most this fraction of a queue that
+// every project shares, so a queue one project fills still admits others.
+const QUEUE_SHARE: u64 = 4;
+
+pub fn queue_share(capacity: u64) -> u64 {
+    capacity.div_ceil(QUEUE_SHARE)
+}
+
 impl Limit {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 15] = [
         Self::Vcpus,
         Self::MemoryMib,
         Self::Gpus,
@@ -99,6 +158,14 @@ impl Limit {
         Self::DiskMib,
         Self::SnapshotMib,
         Self::Sessions,
+        Self::Networks,
+        Self::Ledgers,
+        Self::Pools,
+        Self::Workloads,
+        Self::JobGroups,
+        Self::Templates,
+        Self::Workspaces,
+        Self::Tokens,
     ];
 
     pub fn unit(self) -> &'static str {
@@ -108,6 +175,65 @@ impl Limit {
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
+            Self::Networks => "private networks",
+            Self::Ledgers => "ledgers",
+            Self::Pools => "pools",
+            Self::Workloads => "workloads",
+            Self::JobGroups => "job groups",
+            Self::Templates => "templates",
+            Self::Workspaces => "workspaces",
+            Self::Tokens => "tokens",
+        }
+    }
+
+    // The `capsid project` option that sets the limit.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Vcpus => "vcpus",
+            Self::MemoryMib => "memory",
+            Self::Gpus => "gpus",
+            Self::Instances => "instances",
+            Self::DiskMib => "disk",
+            Self::SnapshotMib => "snapshots",
+            Self::Sessions => "sessions",
+            Self::Networks => "networks",
+            Self::Ledgers => "ledgers",
+            Self::Pools => "pools",
+            Self::Workloads => "workloads",
+            Self::JobGroups => "job-groups",
+            Self::Templates => "templates",
+            Self::Workspaces => "workspaces",
+            Self::Tokens => "tokens",
+        }
+    }
+
+    // The most the cluster holds of a kind of record, across every project.
+    pub fn cluster_cap(self) -> Option<u64> {
+        match self {
+            Self::Networks => Some(private_network::MAX_NETWORKS),
+            Self::Ledgers => Some(ledger::MAX_LEDGERS as u64),
+            Self::Pools => Some(u64::from(pool::MAX_POOLS)),
+            Self::Workloads => Some(workload::MAX_WORKLOADS as u64),
+            Self::JobGroups => Some(group::MAX_GROUPS as u64),
+            Self::Templates => Some(template::MAX_TEMPLATES as u64),
+            Self::Workspaces => Some(workspace::MAX_WORKSPACES as u64),
+            Self::Tokens => Some(access::MAX_TOKENS),
+            Self::Vcpus
+            | Self::MemoryMib
+            | Self::Gpus
+            | Self::Instances
+            | Self::DiskMib
+            | Self::SnapshotMib
+            | Self::Sessions => None,
+        }
+    }
+
+    // What `Project::limit` applies when a project other than `default`
+    // leaves this limit unset. Sessions are counted per daemon.
+    pub fn default_share(self) -> Option<u64> {
+        match self {
+            Self::Sessions => Some(capsid_protocol::session::MAX_ACTIVE as u64 / 2),
+            limit => limit.cluster_cap().map(|cap| cap.div_ceil(DEFAULT_SHARE)),
         }
     }
 }
@@ -118,7 +244,7 @@ impl FromStr for Limit {
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, or sessions",
+                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, workloads, job_groups, templates, workspaces, or tokens",
                 )
             })
     }
@@ -134,6 +260,14 @@ impl Quota {
             Limit::DiskMib => self.disk_mib,
             Limit::SnapshotMib => self.snapshot_mib,
             Limit::Sessions => self.sessions.map(u64::from),
+            Limit::Networks => self.networks.map(u64::from),
+            Limit::Ledgers => self.ledgers.map(u64::from),
+            Limit::Pools => self.pools.map(u64::from),
+            Limit::Workloads => self.workloads.map(u64::from),
+            Limit::JobGroups => self.job_groups.map(u64::from),
+            Limit::Templates => self.templates.map(u64::from),
+            Limit::Workspaces => self.workspaces.map(u64::from),
+            Limit::Tokens => self.tokens.map(u64::from),
         }
     }
 
@@ -144,6 +278,15 @@ impl Quota {
                 .transpose()
                 .map_err(|_| Error::invalid("quota limit is too large"))
         };
+        if let (Some(value), Some(cap)) = (value, limit.cluster_cap())
+            && value > cap
+        {
+            return Err(Error::invalid(format!(
+                "the cluster holds at most {cap} {}",
+                limit.unit()
+            )));
+        }
+
         match limit {
             Limit::Vcpus => self.vcpus = narrow(value)?,
             Limit::MemoryMib => self.memory_mib = value,
@@ -152,6 +295,14 @@ impl Quota {
             Limit::DiskMib => self.disk_mib = value,
             Limit::SnapshotMib => self.snapshot_mib = value,
             Limit::Sessions => self.sessions = narrow(value)?,
+            Limit::Networks => self.networks = narrow(value)?,
+            Limit::Ledgers => self.ledgers = narrow(value)?,
+            Limit::Pools => self.pools = narrow(value)?,
+            Limit::Workloads => self.workloads = narrow(value)?,
+            Limit::JobGroups => self.job_groups = narrow(value)?,
+            Limit::Templates => self.templates = narrow(value)?,
+            Limit::Workspaces => self.workspaces = narrow(value)?,
+            Limit::Tokens => self.tokens = narrow(value)?,
         }
         Ok(())
     }
@@ -173,9 +324,56 @@ pub struct Usage {
     pub snapshot_mib: u64,
 
     pub sessions: u64,
+
+    pub networks: u64,
+
+    pub ledgers: u64,
+
+    pub pools: u64,
+
+    pub workloads: u64,
+
+    pub job_groups: u64,
+
+    pub templates: u64,
+
+    pub workspaces: u64,
+
+    pub tokens: u64,
 }
 
 impl Usage {
+    // One more record of a counted kind.
+    pub fn one(limit: Limit) -> Self {
+        let mut usage = Self::default();
+        usage.set(limit, 1);
+        usage
+    }
+
+    fn slot(&mut self, limit: Limit) -> &mut u64 {
+        match limit {
+            Limit::Vcpus => &mut self.vcpus,
+            Limit::MemoryMib => &mut self.memory_mib,
+            Limit::Gpus => &mut self.gpus,
+            Limit::Instances => &mut self.instances,
+            Limit::DiskMib => &mut self.disk_mib,
+            Limit::SnapshotMib => &mut self.snapshot_mib,
+            Limit::Sessions => &mut self.sessions,
+            Limit::Networks => &mut self.networks,
+            Limit::Ledgers => &mut self.ledgers,
+            Limit::Pools => &mut self.pools,
+            Limit::Workloads => &mut self.workloads,
+            Limit::JobGroups => &mut self.job_groups,
+            Limit::Templates => &mut self.templates,
+            Limit::Workspaces => &mut self.workspaces,
+            Limit::Tokens => &mut self.tokens,
+        }
+    }
+
+    pub fn set(&mut self, limit: Limit, value: u64) {
+        *self.slot(limit) = value;
+    }
+
     pub fn get(&self, limit: Limit) -> u64 {
         match limit {
             Limit::Vcpus => self.vcpus,
@@ -185,23 +383,28 @@ impl Usage {
             Limit::DiskMib => self.disk_mib,
             Limit::SnapshotMib => self.snapshot_mib,
             Limit::Sessions => self.sessions,
+            Limit::Networks => self.networks,
+            Limit::Ledgers => self.ledgers,
+            Limit::Pools => self.pools,
+            Limit::Workloads => self.workloads,
+            Limit::JobGroups => self.job_groups,
+            Limit::Templates => self.templates,
+            Limit::Workspaces => self.workspaces,
+            Limit::Tokens => self.tokens,
         }
     }
 
     pub fn add(&mut self, other: &Self) {
-        self.vcpus = self.vcpus.saturating_add(other.vcpus);
-        self.memory_mib = self.memory_mib.saturating_add(other.memory_mib);
-        self.gpus = self.gpus.saturating_add(other.gpus);
-        self.instances = self.instances.saturating_add(other.instances);
-        self.disk_mib = self.disk_mib.saturating_add(other.disk_mib);
-        self.snapshot_mib = self.snapshot_mib.saturating_add(other.snapshot_mib);
-        self.sessions = self.sessions.saturating_add(other.sessions);
+        for limit in Limit::ALL {
+            let slot = self.slot(limit);
+            *slot = slot.saturating_add(other.get(limit));
+        }
     }
 
-    // The first limit that `needed` would take past the quota.
-    pub fn exceeds(&self, needed: &Self, quota: &Quota) -> Option<Shortfall> {
+    // The first limit that `needed` would take past what the project allows.
+    pub fn exceeds(&self, needed: &Self, project: &Project) -> Option<Shortfall> {
         Limit::ALL.into_iter().find_map(|limit| {
-            let maximum = quota.get(limit)?;
+            let maximum = project.limit(limit)?;
             let wanted = needed.get(limit);
             let used = self.get(limit);
             (wanted > 0 && used.saturating_add(wanted) > maximum).then_some(Shortfall {
@@ -228,11 +431,12 @@ pub struct Shortfall {
 impl Shortfall {
     pub fn describe(&self, project: &str) -> String {
         format!(
-            "project {project} uses {} of {} {}; this needs {}",
+            "project {project} uses {} of {} {}; this needs {}; a cluster admin raises the limit with `capsid project set {project} --{}`",
             self.used,
             self.maximum,
             self.limit.unit(),
-            self.needed
+            self.needed,
+            self.limit.flag()
         )
     }
 }
@@ -481,8 +685,6 @@ pub struct Inspection {
     pub project: Project,
 
     pub usage: Usage,
-
-    pub tokens: u64,
 }
 
 // What keeps a project from being removed.
@@ -507,12 +709,25 @@ mod tests {
         assert!(PROJECT_NAME.validate("-a").is_err());
     }
 
+    fn project(name: &str, quota: Quota) -> Project {
+        Project {
+            id: ProjectId::new(),
+            name: name.to_owned(),
+            quota,
+            policy: Policy::unrestricted(),
+            created_at: UnixMillis::from_ms(1),
+        }
+    }
+
     #[test]
     fn test_a_shortfall_names_the_first_exceeded_limit() -> Result {
-        let quota = Quota {
-            vcpus: Some(16),
-            ..Quota::default()
-        };
+        let project = project(
+            "ci",
+            Quota {
+                vcpus: Some(16),
+                ..Quota::default()
+            },
+        );
         let used = Usage {
             vcpus: 14,
             memory_mib: 100_000,
@@ -523,13 +738,44 @@ mod tests {
             memory_mib: 512,
             ..Usage::default()
         };
-        let shortfall = used.exceeds(&needed, &quota).ok_or("within the quota")?;
+        let shortfall = used.exceeds(&needed, &project).ok_or("within the quota")?;
         assert_eq!(shortfall.limit, Limit::Vcpus);
         assert_eq!(
             shortfall.describe("ci"),
-            "project ci uses 14 of 16 vCPUs; this needs 4"
+            "project ci uses 14 of 16 vCPUs; this needs 4; a cluster admin raises the limit with `capsid project set ci --vcpus`"
         );
-        assert!(used.exceeds(&Usage::default(), &quota).is_none());
+        assert!(used.exceeds(&Usage::default(), &project).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn test_unset_cluster_limits_default_to_a_share_except_in_default() -> Result {
+        let team = project("team", Quota::default());
+        assert_eq!(team.limit(Limit::Pools), Some(4));
+        assert_eq!(team.limit(Limit::Networks), Some(16));
+        assert_eq!(team.limit(Limit::Sessions), Some(8));
+        assert_eq!(team.limit(Limit::Vcpus), None);
+        let default = Project::default_project(UnixMillis::from_ms(1));
+        assert_eq!(default.limit(Limit::Pools), None);
+        assert_eq!(default.limit(Limit::Sessions), None);
+
+        let mut quota = Quota::default();
+        quota.set(Limit::Pools, Some(32))?;
+        assert_eq!(project("team", quota.clone()).limit(Limit::Pools), Some(32));
+        assert!(quota.set(Limit::Pools, Some(33)).is_err());
+        quota.set(Limit::Pools, None)?;
+        assert_eq!(project("team", quota).limit(Limit::Pools), Some(4));
+
+        let used = Usage::one(Limit::Pools);
+        let shortfall = Usage {
+            pools: 4,
+            ..Usage::default()
+        }
+        .exceeds(&used, &team)
+        .ok_or("within the default share")?;
+        assert_eq!((shortfall.limit, shortfall.maximum), (Limit::Pools, 4));
+        assert_eq!(queue_share(128), 32);
+        assert_eq!(queue_share(2), 1);
         Ok(())
     }
 

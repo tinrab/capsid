@@ -39,6 +39,30 @@ pub(crate) struct QuotaArgs {
 
     #[arg(long)]
     sessions: Option<u64>,
+
+    #[arg(long)]
+    networks: Option<u64>,
+
+    #[arg(long)]
+    ledgers: Option<u64>,
+
+    #[arg(long)]
+    pools: Option<u64>,
+
+    #[arg(long)]
+    workloads: Option<u64>,
+
+    #[arg(long)]
+    job_groups: Option<u64>,
+
+    #[arg(long)]
+    templates: Option<u64>,
+
+    #[arg(long)]
+    workspaces: Option<u64>,
+
+    #[arg(long)]
+    tokens: Option<u64>,
 }
 
 impl QuotaArgs {
@@ -51,6 +75,14 @@ impl QuotaArgs {
             (Limit::DiskMib, self.disk),
             (Limit::SnapshotMib, self.snapshots),
             (Limit::Sessions, self.sessions),
+            (Limit::Networks, self.networks),
+            (Limit::Ledgers, self.ledgers),
+            (Limit::Pools, self.pools),
+            (Limit::Workloads, self.workloads),
+            (Limit::JobGroups, self.job_groups),
+            (Limit::Templates, self.templates),
+            (Limit::Workspaces, self.workspaces),
+            (Limit::Tokens, self.tokens),
         ]
         .into_iter()
         .filter_map(|(limit, value)| value.map(|value| (limit, value)))
@@ -113,7 +145,8 @@ pub(crate) enum Command {
         #[command(flatten)]
         quota: QuotaArgs,
 
-        // Clears a limit, such as `vcpus` or `memory_mib`.
+        // Clears a limit, such as `vcpus` or `memory_mib`; a cleared count
+        // limit, such as `networks`, returns to its default share.
         #[arg(long = "unset")]
         unset: Vec<Limit>,
 
@@ -244,7 +277,7 @@ fn usage(inspection: &Inspection) -> Vec<Used> {
         .map(|limit| Used {
             limit: limit.as_str(),
             used: inspection.usage.get(limit),
-            quota: inspection.project.quota.get(limit),
+            quota: inspection.project.limit(limit),
             unit: limit.unit(),
         })
         .collect()

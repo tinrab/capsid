@@ -306,7 +306,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     store.reconcile_job_groups(&[], &boot)?;
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
-    let count = receipts::count(&tx, RequestKind::JobGroup)?;
+    let count = receipts::count(&tx, RequestKind::JobGroup, None)?;
     for _ in count..group::MAX_REQUESTS as u64 - 2 {
         insert_receipt(
             &tx,
@@ -379,7 +379,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     );
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
-        receipts::count(&store.connection, RequestKind::JobGroup)?,
+        receipts::count(&store.connection, RequestKind::JobGroup, None)?,
         group::MAX_REQUESTS as u64
     );
     Ok(())
@@ -462,7 +462,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         records::count(
             &store.connection,
             MEMBER_RECEIPTS,
-            params![RequestKind::Workload, workload.id]
+            params![RequestKind::Workload, workload.id, receipts::horizon()]
         )?,
         group::MAX_MEMBER_REQUESTS as u64
     );

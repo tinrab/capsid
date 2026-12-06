@@ -4,9 +4,10 @@ use capsid_model::{
     DesiredState, Instance, LeaseToken, LedgerId, NAME, ProjectId, RequestId, Valid,
     ledger::{
         Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, Ledger,
-        LedgerOperation, LedgerReply, MAX_LEASE_MS, MAX_LEDGERS, MAX_READ_BYTES, MAX_READ_ENTRIES,
-        Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
+        LedgerOperation, LedgerReply, MAX_LEASE_MS, MAX_READ_BYTES, MAX_READ_ENTRIES, Page, Query,
+        Snapshot, SnapshotRequest, Spec, State, Writer,
     },
+    project::Limit,
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, Hasher};
@@ -15,14 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    controller::{ControllerStore, instances::find_instance},
+    controller::{ControllerStore, instances::find_instance, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
 };
 
 const EVENTS_KEPT: u64 = 1000;
-
-const LIVE_LEDGERS: &str = "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL";
 
 const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
 
@@ -94,16 +93,6 @@ impl Named for Ledger {
     const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
 }
 
-fn ensure_ledger_capacity(connection: &Connection) -> Result<()> {
-    records::ensure_capacity(
-        connection,
-        LIVE_LEDGERS,
-        [],
-        MAX_LEDGERS as u64,
-        StoreError::quota_exceeded("ledger catalogue is full"),
-    )
-}
-
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     connection.prepare_cached(INSERT)?.execute(params![
         ledger.id,
@@ -140,7 +129,7 @@ pub(crate) fn ensure_events(connection: &Connection, project: ProjectId, name: &
         return Ok(());
     }
 
-    ensure_ledger_capacity(connection)?;
+    quota::admit_record(connection, project, Limit::Ledgers)?;
 
     let ledger = Ledger {
         id: LedgerId::new(),
@@ -286,7 +275,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("ledger name is already in use"));
         }
 
-        ensure_ledger_capacity(&tx)?;
+        quota::admit_record(&tx, project, Limit::Ledgers)?;
 
         let ledger = Ledger {
             id: LedgerId::new(),

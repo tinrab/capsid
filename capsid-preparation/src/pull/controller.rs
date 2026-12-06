@@ -16,6 +16,7 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
+    project::queue_share,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
@@ -30,6 +31,27 @@ use crate::{
         acquire::acquire, find, registry_login,
     },
 };
+
+fn owner(request: &PullRequest) -> ProjectId {
+    request.project.unwrap_or(ProjectId::DEFAULT)
+}
+
+// Orders queued pulls so that projects take turns: each project's first pull,
+// then each one's second, and so on, in queue order within a turn. One
+// project's long queue then does not hold back another project's first pull.
+pub(crate) fn in_turns(jobs: Vec<PullOperation>) -> Vec<PullOperation> {
+    let mut turns: HashMap<ProjectId, usize> = HashMap::new();
+    let mut ranked: Vec<(usize, PullOperation)> = jobs
+        .into_iter()
+        .map(|job| {
+            let turn = turns.entry(owner(&job.request)).or_default();
+            *turn += 1;
+            (*turn, job)
+        })
+        .collect();
+    ranked.sort_by_key(|(turn, _)| *turn);
+    ranked.into_iter().map(|(_, job)| job).collect()
+}
 
 // The worker's admission as an acquisition sees it: it records what running
 // acquisitions reserve and decides whether another may start.
@@ -139,15 +161,25 @@ impl Puller {
         }
 
         images.require_assets()?;
-        if self
-            .journal
-            .pending::<PullOperation>()?
-            .iter()
-            .filter(|job| job.pending())
-            .count()
-            >= MAX_QUEUED
+        // A project other than `default` holds at most its share of the queue,
+        // as with the queues in the controller store.
+        let queued = self.queued()?;
+        let project = owner(&request);
+        let share = queue_share(MAX_QUEUED as u64);
+        if project != ProjectId::DEFAULT
+            && queued
+                .iter()
+                .filter(|job| owner(&job.request) == project)
+                .count() as u64
+                >= share
         {
-            return Err(Error::busy("registry pull queue is full"));
+            return Err(Error::busy(format!(
+                "the project holds {share} entries of the registry pull queue, its share"
+            )));
+        }
+
+        if queued.len() >= MAX_QUEUED {
+            return Err(Error::busy("the registry pull queue is full"));
         }
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
@@ -160,19 +192,21 @@ impl Puller {
         };
         self.journal.insert(
             operation.request.request_id,
-            operation.request.project.unwrap_or(ProjectId::DEFAULT),
+            owner(&operation.request),
             &operation.request.reference.to_string(),
             &operation,
         )?;
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
-        for job in self.journal.pending::<PullOperation>()? {
-            if !job.pending() {
-                continue;
-            }
+    fn queued(&self) -> Result<Vec<PullOperation>> {
+        let mut jobs = self.journal.pending::<PullOperation>()?;
+        jobs.retain(PullOperation::pending);
+        Ok(jobs)
+    }
 
+    pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
+        for job in in_turns(self.queued()?) {
             let id = job.request.request_id;
             if let Some(preparation) = job.preparation {
                 self.observe_preparation(images, job, preparation)?;

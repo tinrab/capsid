@@ -125,11 +125,7 @@ fn insert_receipt(
     receipt: &Receipt,
     limit: usize,
 ) -> Result<()> {
-    if receipts::count(connection, RequestKind::Workspace)? >= limit as u64 {
-        return Err(StoreError::quota_exceeded(
-            "workspace request history is full",
-        ));
-    }
+    receipts::ensure_capacity(connection, RequestKind::Workspace, project, 0, limit as u64)?;
     receipts::insert(connection, project, RequestKind::Workspace, id, receipt)
 }
 

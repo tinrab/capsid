@@ -17,6 +17,7 @@ use crate::{
             Receipt, budget, find_by_id,
             members::{member, members, update_member},
         },
+        projects::quota,
     },
     named,
     receipts::{self, RequestKind},
@@ -27,8 +28,10 @@ const OWNING_MEMBER: &str = "
     JOIN instances i ON i.creation_request = m.request
     WHERE i.id = ?1";
 
-const WAITING_CLAIMS: &str =
-    "SELECT COUNT(*) FROM pool_claims WHERE json_extract(record, '$.state.kind') = 'waiting'";
+const WAITING_CLAIMS: &str = "
+    SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
+    WHERE json_extract(c.record, '$.state.kind') = 'waiting'
+        AND (?1 IS NULL OR p.project = ?1)";
 
 const CLAIMS: &str = "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid";
 
@@ -41,6 +44,16 @@ const SCOPED_CLAIM: &str = "
             WHERE sandbox_pools.id = pool_claims.pool AND sandbox_pools.project = ?2))";
 
 const UPDATE_CLAIM: &str = "UPDATE pool_claims SET record = ?2 WHERE request = ?1";
+
+// Ended claims a pool keeps for status reads; older ones are deleted, so that
+// claims do not use up the project's request budget for good.
+pub(crate) const MAX_ENDED_CLAIMS: u32 = 64;
+
+const PRUNE_ENDED: &str = "
+    DELETE FROM pool_claims WHERE rowid IN (
+        SELECT rowid FROM pool_claims
+        WHERE pool = ?1 AND json_extract(record, '$.state.kind') = 'ended'
+        ORDER BY rowid DESC LIMIT -1 OFFSET ?2)";
 
 const INSERT_CLAIM: &str =
     "INSERT INTO pool_claims (request, id, pool, record) VALUES (?1, ?2, ?3, ?4)";
@@ -74,7 +87,13 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
         params![claim.request.request_id, records::encode(claim)?],
         Resource::Pool,
         claim.request.request_id,
-    )
+    )?;
+    if matches!(claim.state, ClaimState::Ended { .. }) {
+        connection
+            .prepare_cached(PRUNE_ENDED)?
+            .execute(params![claim.pool, MAX_ENDED_CLAIMS])?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -219,7 +238,6 @@ impl ControllerStore {
             return Ok(old);
         }
 
-        budget(&tx)?;
         if receipts::get::<Receipt>(&tx, self.scope, RequestKind::Pool, request.request_id)?
             .is_some()
         {
@@ -229,6 +247,7 @@ impl ControllerStore {
         }
 
         let record: Pool = named::find_named(&tx, self.scope, &target)?;
+        budget(&tx, record.project)?;
         let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
         if request.wait_ms > pool::MAX_WAIT_MS
             || lease_ms == 0
@@ -257,12 +276,12 @@ impl ControllerStore {
                 return Err(StoreError::busy("pool has no ready member"));
             }
 
-            records::ensure_capacity(
+            quota::admit_queued(
                 &tx,
+                record.project,
                 WAITING_CLAIMS,
-                [],
                 u64::from(pool::MAX_WAITERS),
-                StoreError::busy("pool claim waiting queue is full"),
+                "pool claim waiting queue",
             )?;
         }
 

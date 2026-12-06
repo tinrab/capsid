@@ -66,7 +66,7 @@ const RESERVED_RECEIPTS: &str = "
             ELSE 0
         END
     ), 0)
-    FROM job_groups";
+    FROM job_groups WHERE project = ?1";
 
 const MEMBERS: &str = "
     SELECT group_id, workload, submission, queue_order, slot_run, slot_order, cancel_request,
@@ -98,7 +98,7 @@ const RETRYING: &str = "
 
 const MEMBER_RECEIPTS: &str = "
     SELECT COUNT(*) FROM requests
-    WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2";
+    WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2 AND created >= ?3";
 
 const DISPATCH_ORDER: &str = "
     SELECT w.record FROM workloads w
@@ -136,18 +136,19 @@ fn insert_receipt(
     id: RequestId,
     receipt: &Request,
 ) -> Result<()> {
-    let count = receipts::count(connection, RequestKind::JobGroup)?;
-    // Preserve room for each group's first cancellation and removal. The
-    // caller changes group intent in this same transaction before writing its
-    // receipt, so those operations consume their reserved room. Repeated new
-    // mutation IDs cannot spend another group's cleanup budget.
-    let reserved = records::count(connection, RESERVED_RECEIPTS, [])?;
-    if count + reserved >= group::MAX_REQUESTS as u64 {
-        return Err(StoreError::quota_exceeded(
-            "job-group receipt history is full",
-        ));
-    }
-
+    // Preserve room for each of the project's groups' first cancellation and
+    // removal. The caller changes group intent in this same transaction before
+    // writing its receipt, so those operations consume their reserved room.
+    // Repeated new mutation IDs cannot spend another group's cleanup budget.
+    let owner = project.unwrap_or(ProjectId::DEFAULT);
+    let reserved = records::count(connection, RESERVED_RECEIPTS, [owner])?;
+    receipts::ensure_capacity(
+        connection,
+        RequestKind::JobGroup,
+        project,
+        reserved,
+        group::MAX_REQUESTS as u64,
+    )?;
     receipts::insert(connection, project, RequestKind::JobGroup, id, receipt)
 }
 
@@ -338,7 +339,7 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
     records::ensure_capacity(
         connection,
         MEMBER_RECEIPTS,
-        params![RequestKind::Workload, workload],
+        params![RequestKind::Workload, workload, receipts::horizon()],
         group::MAX_MEMBER_REQUESTS as u64,
         StoreError::quota_exceeded(
             "group member receipt history is full; replay the original removal request",

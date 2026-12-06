@@ -69,9 +69,12 @@ pub(crate) const CONTROLLER: &str = "
         kind TEXT NOT NULL,
         request TEXT NOT NULL,
         project TEXT NOT NULL,
+        created INTEGER NOT NULL,
         record TEXT NOT NULL,
         PRIMARY KEY(kind, request)
     );
+    CREATE INDEX IF NOT EXISTS requests_created ON requests(created);
+    CREATE INDEX IF NOT EXISTS requests_project ON requests(kind, project, created);
     CREATE TABLE IF NOT EXISTS run_intents (
         request TEXT PRIMARY KEY,
         project TEXT NOT NULL,

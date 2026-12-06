@@ -2,13 +2,16 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
-    project::{Limit, Usage},
+    project::{Limit, Shortfall, Usage, queue_share},
 };
 use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore,
-    projects::{find, usage::usage_except},
+    projects::{
+        find,
+        usage::{count, usage_except},
+    },
 };
 
 const CHILD: &str = "
@@ -111,16 +114,87 @@ pub(crate) fn admit_launch(
     let project = find(connection, project)?;
     let limited = Limit::ALL
         .into_iter()
-        .any(|limit| needed.get(limit) > 0 && project.quota.get(limit).is_some());
+        .any(|limit| needed.get(limit) > 0 && project.limit(limit).is_some());
     if !limited {
         return Ok(());
     }
 
     let used = usage_except(connection, project.id, launch)?;
-    match used.exceeds(needed, &project.quota) {
+    match used.exceeds(needed, &project) {
         Some(shortfall) => Err(StoreError::quota_exceeded(
             shortfall.describe(&project.name),
         )),
         None => Ok(()),
     }
+}
+
+// Admits one more record of a counted kind, such as a pool: the project's limit
+// first, so that a full project hears about its own limit, then the cluster's.
+pub(crate) fn admit_record(
+    connection: &Connection,
+    project: ProjectId,
+    limit: Limit,
+) -> Result<()> {
+    let record = find(connection, project)?;
+    if let Some(maximum) = record.limit(limit) {
+        let used = count(connection, Some(project), limit)?;
+        if used >= maximum {
+            return Err(StoreError::quota_exceeded(
+                Shortfall {
+                    limit,
+                    used,
+                    needed: 1,
+                    maximum,
+                }
+                .describe(&record.name),
+            ));
+        }
+    }
+    admit_cluster_record(connection, limit)
+}
+
+pub(crate) fn count_records(
+    connection: &Connection,
+    project: ProjectId,
+    limit: Limit,
+) -> Result<u64> {
+    count(connection, Some(project), limit)
+}
+
+pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {
+    if let Some(cap) = limit.cluster_cap()
+        && count(connection, None, limit)? >= cap
+    {
+        return Err(StoreError::quota_exceeded(format!(
+            "the cluster holds its maximum of {cap} {}",
+            limit.unit()
+        )));
+    }
+    Ok(())
+}
+
+// Admits one more entry to a queue that every project shares. `query` counts
+// the entries of the project it binds, or of every project for NULL. A
+// project other than `default` holds at most its share, so the rest of the
+// queue stays open to other projects.
+pub(crate) fn admit_queued(
+    connection: &Connection,
+    project: ProjectId,
+    query: &str,
+    capacity: u64,
+    queue: &str,
+) -> Result<()> {
+    if project != ProjectId::DEFAULT {
+        let share = queue_share(capacity);
+        if records::count(connection, query, [Some(project)])? >= share {
+            return Err(StoreError::busy(format!(
+                "the project holds {share} entries of the {queue}, its share"
+            )));
+        }
+    }
+
+    if records::count(connection, query, [Option::<ProjectId>::None])? >= capacity {
+        return Err(StoreError::busy(format!("the {queue} is full")));
+    }
+    Ok(())
 }

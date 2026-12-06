@@ -2,6 +2,7 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
+    project::Limit,
     run::{self, RunSource, RunStage},
 };
 use capsid_protocol::ContentDigest;
@@ -12,7 +13,7 @@ use crate::{
         ControllerStore,
         instances::{INSTANCE_BY_CREATION, get_intent},
         pools::{Receipt, budget, claims, find_by_id, members, previous, update_pool},
-        projects::policy,
+        projects::{policy, quota},
         templates,
     },
     named,
@@ -21,8 +22,6 @@ use crate::{
 
 const LIST: &str =
     "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid";
-
-const POOLS: &str = "SELECT COUNT(*) FROM sandbox_pools";
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
@@ -65,14 +64,8 @@ impl ControllerStore {
             return Ok(record);
         }
 
-        budget(&tx)?;
-        records::ensure_capacity(
-            &tx,
-            POOLS,
-            [],
-            u64::from(pool::MAX_POOLS),
-            StoreError::quota_exceeded("pool catalogue is full"),
-        )?;
+        budget(&tx, project)?;
+        quota::admit_record(&tx, project, Limit::Pools)?;
 
         let source = RunSource::Template {
             template,
@@ -127,8 +120,8 @@ impl ControllerStore {
             return Ok(record);
         }
 
-        budget(&tx)?;
         let mut record: Pool = named::find_named(&tx, self.scope, &target)?;
+        budget(&tx, record.project)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
