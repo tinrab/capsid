@@ -154,7 +154,11 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
         .get_project(project)?
         .suspension
         .ok_or("the project is not suspended")?;
-    assert!(suspension.reason.is_some_and(|reason| reason.contains("budget")));
+    assert!(
+        suspension
+            .reason
+            .is_some_and(|reason| reason.contains("budget"))
+    );
     Ok(())
 }
 

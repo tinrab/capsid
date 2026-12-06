@@ -471,7 +471,13 @@ def main():
         web_only.refused("volume", "inspect", "data", contains="may not")
         web_only.refused("logs", "web", contains="may not")
         alpha.command(
-            "access", "grant", "member", "--on", "instance/web", "--to", "token/alpha-web"
+            "access",
+            "grant",
+            "member",
+            "--on",
+            "instance/web",
+            "--to",
+            "token/alpha-web",
         )
         web_only.command("logs", "web")
         held = {
@@ -496,14 +502,10 @@ def main():
             "--action",
             "instance.output",
         )
-        alpha.command(
-            "access", "grant", "log-reader", "--to", "token/alpha-viewer"
-        )
+        alpha.command("access", "grant", "log-reader", "--to", "token/alpha-viewer")
         alpha_viewer.command("logs", "web")
         session.refused("role", "rm", "log-reader", contains="still granted")
-        alpha.command(
-            "access", "revoke", "log-reader", "--from", "token/alpha-viewer"
-        )
+        alpha.command("access", "revoke", "log-reader", "--from", "token/alpha-viewer")
         session.command("role", "rm", "log-reader")
         checked("roles_on_one_record_and_custom_roles_reach_only_what_they_name")
 
@@ -655,6 +657,22 @@ def main():
         ), own
         assert {entry["project_name"] for entry in alpha.json("activity")} == {"alpha"}
         checked("activity_names_tokens_and_shows_each_role_its_share")
+
+        assert all(
+            total["project"]
+            == record_id(alpha.json("project", "inspect", "alpha")["project"])
+            for total in alpha_viewer.json("usage")
+        )
+        alpha_viewer.refused("usage", "export", contains="may not")
+        session.command("project", "set", "beta", "--token-requests-per-minute", 5)
+        for _ in range(10):
+            limited = beta.execute("ps", expected=None)
+            if limited.returncode != 0:
+                break
+        assert "requests a minute" in limited.stderr, limited
+        assert alpha.json("ps") is not None, "another project shared beta's rate"
+        session.command("project", "set", "beta", "--token-requests-per-minute", "none")
+        checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
 
         report.succeed()
     except Exception:

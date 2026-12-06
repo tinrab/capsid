@@ -5,9 +5,9 @@ use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance,
-    job_group, ledger, node, output, peer, pool, private_network, project, proxy, recovery,
-    registry, secret, service, ssh, template, token, usage, volume, workload, workspace,
+    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image,
+    instance, job_group, ledger, node, output, peer, pool, private_network, project, proxy,
+    recovery, registry, secret, service, ssh, template, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -102,7 +102,7 @@ pub(crate) enum Commands {
     Workspace(workspace::Command),
 
     #[command(subcommand)]
-    Project(project::Command),
+    Project(Box<project::Command>),
 
     #[command(subcommand)]
     Token(token::Command),

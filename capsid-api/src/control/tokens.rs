@@ -3,8 +3,8 @@ use capsid_error::Result;
 use capsid_model::{
     ProjectId, TokenId, Validate,
     access::{
-        Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget,
-        Principal, Relationship, Subject, Token, Verb,
+        Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
+        Relationship, Subject, Token, Verb,
     },
     time::UnixMillis,
 };

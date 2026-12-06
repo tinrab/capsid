@@ -151,7 +151,10 @@ mod tests {
     #[test]
     fn test_times_fall_in_the_hour_that_starts_before_them() {
         assert_eq!(hour_of(UnixMillis::from_ms(HOUR_MS)).as_ms(), HOUR_MS);
-        assert_eq!(hour_of(UnixMillis::from_ms(2 * HOUR_MS - 1)).as_ms(), HOUR_MS);
+        assert_eq!(
+            hour_of(UnixMillis::from_ms(2 * HOUR_MS - 1)).as_ms(),
+            HOUR_MS
+        );
         assert_eq!(hour_of(UnixMillis::from_ms(5)).as_ms(), 0);
     }
 

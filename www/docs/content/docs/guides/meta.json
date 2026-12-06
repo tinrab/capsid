@@ -10,6 +10,7 @@
     "deploy-a-web-service",
     "build-a-web-scraper",
     "restrict-outbound-traffic",
-    "schedule-cron-jobs"
+    "schedule-cron-jobs",
+    "build-a-platform"
   ]
 }

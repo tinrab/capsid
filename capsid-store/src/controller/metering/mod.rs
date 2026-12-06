@@ -113,6 +113,7 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
                 (Meter::InstanceSeconds, 1),
             ]);
         }
+
         let resource = (
             "instance",
             instance.id.to_string(),
@@ -123,7 +124,11 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
 
     for volume in records::list::<Volume>(connection, VOLUMES, [])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
-            let resource = ("volume", volume.id.to_string(), volume.spec.name.to_string());
+            let resource = (
+                "volume",
+                volume.id.to_string(),
+                volume.spec.name.to_string(),
+            );
             let held = [(Meter::DiskMibSeconds, volume.spec.size_mib)];
             read(&mut readings, volume.project, resource, &held);
         }
@@ -148,7 +153,12 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
                 Meter::SnapshotMibSeconds,
                 manifest.stored_bytes().div_ceil(MIB),
             )];
-            read(&mut readings, checkpoint.project, ("checkpoint", id, name), &held);
+            read(
+                &mut readings,
+                checkpoint.project,
+                ("checkpoint", id, name),
+                &held,
+            );
         }
     }
 
@@ -164,7 +174,12 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
                 Meter::SnapshotMibSeconds,
                 manifest.private_disk.size_bytes.div_ceil(MIB),
             )];
-            read(&mut readings, template.project, ("template", id, name), &held);
+            read(
+                &mut readings,
+                template.project,
+                ("template", id, name),
+                &held,
+            );
         }
     }
     Ok(readings)
@@ -307,12 +322,7 @@ impl ControllerStore {
     }
 
     // A project's use of one meter since `from`, in thousandths.
-    pub fn metered_since(
-        &self,
-        project: ProjectId,
-        meter: Meter,
-        from: UnixMillis,
-    ) -> Result<u64> {
+    pub fn metered_since(&self, project: ProjectId, meter: Meter, from: UnixMillis) -> Result<u64> {
         metered_since(&self.connection, project, meter, from)
     }
 }

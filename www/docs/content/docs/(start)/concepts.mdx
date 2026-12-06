@@ -1,6 +1,6 @@
 ---
 title: Concepts
-description: The objects Capsid manages, from instances and attempts to workloads, templates, volumes, and egress policies.
+description: The objects Capsid manages, from instances and attempts to workloads, templates, volumes, and egress policies, and how projects, permissions, usage, and budgets divide a cluster between tenants.
 icon: Shapes
 ---
 
@@ -39,6 +39,93 @@ capsid project usage team
 
 Queues that every project shares, such as pending runs, waiting pool claims, registry pulls, and image builds, take at most a quarter of their entries from one project other than `default`.
 Registry pulls and image builds start in turns by project, so a long queue from one project does not delay another project's first image.
+
+## Permissions
+
+A token acts through the roles it holds.
+A role is a set of actions, each written `kind.verb`: `instance.read`, `volume.write`, `instance.output` for logs and results, or `instance.exec` for exec, file copies, and forwarded ports.
+A pattern such as `volume.*` or `*.read` covers every action it matches.
+
+A relationship grants a role on an object to a subject, such as `member` on `project/team` to `token/ci`.
+A role granted on the cluster applies in every project, one granted on a project applies to everything in it, and one granted on a record, such as `instance/web`, applies to that record alone.
+A token that holds roles only on some records lists only those records.
+
+| Role            | Actions                                                                                                    |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `viewer`        | Reads every record in its project, without output or exec.                                                 |
+| `member`        | Everything on the project's records, including output and exec.                                            |
+| `admin`         | What `member` can do, plus tokens, grants, and the activity log.                                           |
+| `operator`      | Projects, tokens, grants, activity, usage, and metrics, but no record's contents. Grant it on the cluster. |
+| `cluster-admin` | Every action.                                                                                              |
+
+`capsid token create` grants one role when it creates the token, `member` on the selected project unless `--role` and `--on` say otherwise.
+`capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns:
+
+```sh
+capsid role create log-reader --action instance.read --action instance.output
+capsid access grant log-reader --on instance/web --to token/support --ttl 7d
+capsid access ls --subject token/support
+```
+
+A token can grant only what it holds: it needs `access.write` on the object and every action of the role it grants.
+A command on the daemon's Unix socket, which only root can open, holds every action without a token.
+
+## Suspension
+
+`capsid project suspend` stops a project's running instances and refuses new instances, runs, and claims until `capsid project resume`.
+Reads still work, so a tenant can see and copy out what it holds.
+Resume starts the instances that suspension stopped and leaves the ones that were already stopped alone.
+
+## Usage
+
+The controller adds up what each project holds once a minute:
+
+| Meter                  | What it counts                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| `vcpu_seconds`         | vCPUs of running instances, with the budget each reserves for child sandboxes. |
+| `memory_mib_seconds`   | Memory of running instances.                                                   |
+| `gpu_seconds`          | GPUs of running instances.                                                     |
+| `instance_seconds`     | Running instances.                                                             |
+| `disk_mib_seconds`     | Volumes and instance writable disks, whether or not anything runs.             |
+| `snapshot_mib_seconds` | Backups, checkpoints, and templates.                                           |
+
+The meters count what a project allocated, not what its guests used: an idle instance with 2 vCPUs accrues 2 vCPU seconds a second.
+Usage is kept in hourly buckets for 35 days.
+When no controller led the cluster for more than 10 minutes, Capsid bills only the last 10 minutes of the gap.
+
+`capsid usage` shows the selected project's totals, by meter, resource, or hour, and amounts in the meter's unit:
+
+```sh
+capsid usage --since 24h --by resource
+```
+
+`capsid usage export` returns every project's closed hours, at most a day of them, with a `next` cursor.
+A billing system that stores the cursor and passes it back with `--after` reads each hour once.
+Export needs `usage.read` on the cluster, which `operator` holds.
+
+## Budgets
+
+A budget caps one meter over a UTC day or month.
+Past a budget, the project's new instances are refused; a budget that ends in `:stop` also suspends the project, which stops what runs.
+An operator resumes a project that a budget suspended after raising or clearing the budget.
+
+```sh
+capsid project set team --budget vcpu_seconds=360000/month --budget instance_seconds=86400/day:stop
+capsid project set team --clear-budgets
+```
+
+Budgets read the buckets as of the last sample, so a project can pass one by up to a minute of usage.
+
+## Request rates
+
+`--requests-per-minute` caps the API requests a project's tokens make together, and `--token-requests-per-minute` caps each token.
+A request over the rate is refused with `quota_exceeded` and the seconds until the next one is allowed.
+Each daemon counts on its own, so a client that spreads its requests over three controllers can make three times the rate.
+
+## Metrics
+
+`GET /v1/metrics` on each daemon serves Prometheus text to callers with `metrics.read` on the cluster: instances by project and state, suspended projects, usage totals by project and meter, and the API requests that daemon answered, by route and status.
+Labels name projects but never individual records, so the number of series grows with projects, not instances.
 
 ## Request IDs
 

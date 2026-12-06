@@ -4,8 +4,9 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate, is_default,
+    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
     error::{Error, Result},
+    is_default,
     time::UnixMillis,
 };
 
@@ -247,13 +248,18 @@ impl FromStr for ActionPattern {
 }
 
 impl Serialize for ActionPattern {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for ActionPattern {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         let value = String::deserialize(deserializer)?;
         value.parse().map_err(serde::de::Error::custom)
     }
@@ -317,11 +323,12 @@ impl Role {
             .chain(PROJECT_KINDS)
             .map(|kind| ActionPattern::exact(kind, Verb::Read));
         let viewer: Vec<ActionPattern> = reads.collect();
-        let member: Vec<ActionPattern> = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
-            .into_iter()
-            .map(|kind| ActionPattern::exact(kind, Verb::Read))
-            .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
-            .collect();
+        let member: Vec<ActionPattern> =
+            [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
+                .into_iter()
+                .map(|kind| ActionPattern::exact(kind, Verb::Read))
+                .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
+                .collect();
         let admin: Vec<ActionPattern> = member
             .iter()
             .copied()
@@ -471,9 +478,7 @@ impl FromStr for ObjectTarget {
         }
 
         match (kind, &name) {
-            (ObjectKind::Cluster, Some(_)) => {
-                Err(Error::invalid("the cluster object has no name"))
-            }
+            (ObjectKind::Cluster, Some(_)) => Err(Error::invalid("the cluster object has no name")),
             (ObjectKind::Cluster | ObjectKind::Project, _) | (_, Some(_)) => {
                 Ok(Self { kind, name })
             }
@@ -734,7 +739,9 @@ impl Validate for CreateTokenRequest {
         if let Some(role) = &self.role {
             NAME.validate(role)?;
         } else if self.on.is_some() {
-            return Err(Error::invalid("a token's object needs a role to grant on it"));
+            return Err(Error::invalid(
+                "a token's object needs a role to grant on it",
+            ));
         }
         Ok(())
     }

@@ -211,11 +211,7 @@ fn find_role(connection: &Connection, name: &str) -> Result<Role> {
 }
 
 fn held(connection: &Connection, subject: &Subject, now: UnixMillis) -> Result<Vec<Relationship>> {
-    records::list(
-        connection,
-        HELD,
-        params![subject.kind(), subject.id(), now],
-    )
+    records::list(connection, HELD, params![subject.kind(), subject.id(), now])
 }
 
 // Whether a relationship reaches `object` in `project`: it is on the object,
@@ -270,7 +266,11 @@ fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn insert(connection: &Connection, relationship: &Relationship, now: UnixMillis) -> Result<()> {
+pub(crate) fn insert(
+    connection: &Connection,
+    relationship: &Relationship,
+    now: UnixMillis,
+) -> Result<()> {
     prune(connection, now)?;
     find_role(connection, &relationship.role)?;
     records::ensure_capacity(
@@ -303,7 +303,9 @@ pub(crate) fn remove_subject(connection: &Connection, subject: &Subject) -> Resu
 }
 
 pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Result<()> {
-    connection.prepare_cached(DELETE_PROJECT)?.execute([project])?;
+    connection
+        .prepare_cached(DELETE_PROJECT)?
+        .execute([project])?;
     Ok(())
 }
 
@@ -465,7 +467,9 @@ impl ControllerStore {
         let scope = self.scope;
         let mut statement = self.connection.prepare_cached(query)?;
         let found: Vec<(TokenId, String)> = statement
-            .query_map(params![target.name, scope], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![target.name, scope], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         match found.as_slice() {
             [] => Err(StoreError::not_found(Resource::Token, target.name.clone())),
@@ -504,7 +508,14 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if holds(&self.connection, granter, write, &Object::cluster(), None, now)? {
+        if holds(
+            &self.connection,
+            granter,
+            write,
+            &Object::cluster(),
+            None,
+            now,
+        )? {
             return Ok(true);
         }
 
@@ -515,7 +526,11 @@ impl ControllerStore {
     }
 
     // Writes a relationship the caller was allowed to grant.
-    pub fn grant(&mut self, request: RequestId, relationship: &Relationship) -> Result<Relationship> {
+    pub fn grant(
+        &mut self,
+        request: RequestId,
+        relationship: &Relationship,
+    ) -> Result<Relationship> {
         let tx = self.connection.write()?;
         if let Some(granted) = receipts::replay(
             &tx,
@@ -574,7 +589,11 @@ impl ControllerStore {
         )
     }
 
-    pub fn relationships_of(&self, subject: &Subject, now: UnixMillis) -> Result<Vec<Relationship>> {
+    pub fn relationships_of(
+        &self,
+        subject: &Subject,
+        now: UnixMillis,
+    ) -> Result<Vec<Relationship>> {
         held(&self.connection, subject, now)
     }
 
@@ -598,7 +617,10 @@ impl ControllerStore {
 
     pub fn put_role(&mut self, role: &Role) -> Result<Role> {
         let tx = self.connection.write()?;
-        if Role::built_in().iter().any(|built_in| built_in.name == role.name) {
+        if Role::built_in()
+            .iter()
+            .any(|built_in| built_in.name == role.name)
+        {
             return Err(StoreError::conflict(format!(
                 "{} is a built-in role and cannot change",
                 role.name

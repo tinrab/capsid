@@ -102,11 +102,7 @@ fn render(gauges: &Gauges, requests: &BTreeMap<(String, u16), u64>) -> String {
 async fn metrics(state: ApiState) -> Result<Response> {
     let gauges = state.call(control::Measure).await?;
     let text = render(&gauges, &state.requests.snapshot());
-    Ok((
-        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        text,
-    )
-        .into_response())
+    Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response())
 }
 
 pub(crate) fn routes() -> Router<ApiState> {
@@ -142,7 +138,11 @@ mod tests {
         let text = render(&gauges, &requests);
         assert!(text.contains("capsid_instances{project=\"team \\\"a\\\"\",state=\"running\"} 2"));
         assert!(text.contains("capsid_project_suspended{project=\"team-b\"} 1"));
-        assert!(text.contains("capsid_usage_milli{project=\"team-b\",meter=\"vcpu_seconds\"} 1500"));
-        assert!(text.contains("capsid_api_requests_total{route=\"/v1/instances\",status=\"200\"} 3"));
+        assert!(
+            text.contains("capsid_usage_milli{project=\"team-b\",meter=\"vcpu_seconds\"} 1500")
+        );
+        assert!(
+            text.contains("capsid_api_requests_total{route=\"/v1/instances\",status=\"200\"} 3")
+        );
     }
 }

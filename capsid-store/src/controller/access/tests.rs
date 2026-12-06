@@ -101,7 +101,13 @@ fn test_a_role_on_a_project_reaches_its_records_and_no_other_project() -> Result
     assert_eq!(store.reached_projects(subject, NOW)?, Some([a].into()));
 
     let operator = token(&mut store, "operator", None)?;
-    grant(&mut store, Object::cluster(), None, CLUSTER_ADMIN, &operator)?;
+    grant(
+        &mut store,
+        Object::cluster(),
+        None,
+        CLUSTER_ADMIN,
+        &operator,
+    )?;
     assert_eq!(
         store.reach(Some(&operator), INSTANCE_WRITE, Some(b), NOW)?,
         Reach::Everything

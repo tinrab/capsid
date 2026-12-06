@@ -11,7 +11,10 @@ use capsid_model::{
 
 use crate::{ApiState, control::access as control};
 
-async fn list(state: ApiState, Query(query): Query<AccessQuery>) -> Result<Json<Vec<Relationship>>> {
+async fn list(
+    state: ApiState,
+    Query(query): Query<AccessQuery>,
+) -> Result<Json<Vec<Relationship>>> {
     let caller = state.caller()?.clone();
     state.call(control::List { caller, query }).await.map(Json)
 }

@@ -189,12 +189,7 @@ impl Request for Authorize {
     fn run(self, context: Context<'_>) -> Result<Authorized> {
         let store = context.store;
         let now = context.wall;
-        let mut caller = authenticate(
-            store,
-            self.bearer.as_ref(),
-            self.project.as_deref(),
-            now,
-        )?;
+        let mut caller = authenticate(store, self.bearer.as_ref(), self.project.as_deref(), now)?;
         store.set_scope(caller.scope());
         let mut visible = None;
         match self.rule {
@@ -220,13 +215,7 @@ impl Request for Authorize {
                         })?,
                         Param::Claim => store.resolve_claim(target)?,
                     };
-                    caller.require(
-                        store,
-                        check.action,
-                        &resolved.object,
-                        resolved.project,
-                        now,
-                    )?;
+                    caller.require(store, check.action, &resolved.object, resolved.project, now)?;
                 }
                 _ => {
                     let project = if check.cluster { None } else { caller.scope() };

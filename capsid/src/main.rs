@@ -154,7 +154,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cluster::run(command, client, json).await
         }),
         Commands::Project(command) => connected(target, async |client| {
-            project::run(command, client, json).await
+            project::run(*command, client, json).await
         }),
         Commands::Token(command) => connected(target, async |client| {
             token::run(command, client, json).await
@@ -174,9 +174,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Activity(args) => connected(target, async |client| {
             activity::run(args, client, json).await
         }),
-        Commands::Usage(args) => connected(target, async |client| {
-            usage::run(args, client, json).await
-        }),
+        Commands::Usage(args) => {
+            connected(target, async |client| usage::run(args, client, json).await)
+        }
     }
 }
 

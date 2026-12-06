@@ -116,7 +116,8 @@ mod tests {
         let admin = caller(&mut core.store, "admin", team, ADMIN)?;
         core.store
             .record_activity(&entry(&Principal::Root, ProjectId::DEFAULT))?;
-        core.store.record_activity(&entry(&member.principal, team))?;
+        core.store
+            .record_activity(&entry(&member.principal, team))?;
         core.store.record_activity(&entry(&admin.principal, team))?;
 
         let every = root(&core, None)?;

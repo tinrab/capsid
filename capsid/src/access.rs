@@ -131,9 +131,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 object: on,
                 subject: from,
             };
-            client
-                .post::<_, ()>(route::ACCESS_REVOKE, &request)
-                .await?;
+            client.post::<_, ()>(route::ACCESS_REVOKE, &request).await?;
         }
         Command::Ls { on, subject } => {
             let path = match (on, subject) {
@@ -148,7 +146,11 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn run_role(command: RoleCommand, client: &Client, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run_role(
+    command: RoleCommand,
+    client: &Client,
+    json: bool,
+) -> Result<ExitCode> {
     match command {
         RoleCommand::Create { name, actions } => {
             let role: Role = client

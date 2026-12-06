@@ -1,0 +1,104 @@
+---
+title: Build a platform on Capsid
+description: Give each customer a project with labels, a scoped token, budgets, and request rates, and feed the usage export into your own billing.
+---
+
+Capsid does not know about accounts, plans, or prices.
+It gives a provider the pieces to build them: projects that keep tenants apart, tokens that hold roles, budgets and rates that bound what a tenant spends, and a usage export to bill from.
+This guide sets up a backend that creates a project per customer and bills each one hourly.
+
+## Serve the network API
+
+Tokens reach Capsid over TLS on the controller's network API, which starts once the node is a cluster controller:
+
+```sh
+capsid daemon --guest-assets /opt/capsid/guest/builder.json --api-listen 0.0.0.0:7443
+capsid cluster init --endpoint controller.example:7000
+```
+
+## Give the backend an operator token
+
+Your backend creates projects and tokens for customers, sets their limits, and reads usage.
+The `operator` role on the cluster does exactly that, without reading or running anything inside a customer's project:
+
+```sh
+capsid token create billing-backend --role operator --on cluster --ttl 90d --credentials backend.json
+```
+
+The backend runs the CLI with `CAPSID_CREDENTIALS=backend.json`, or calls the API with the token in the file.
+Rotate the token before it expires by creating a new one and revoking the old one with `capsid token revoke billing-backend`.
+
+## Create a project per customer
+
+Labels hold your own identifiers, so you can find a customer's project without a lookup table:
+
+```sh
+capsid project create acme --label customer=cus_1042 --label plan=team \
+  --vcpus 16 --memory 32GiB --instances 40 \
+  --budget vcpu_seconds=20000000/month \
+  --budget instance_seconds=4000000/month:stop \
+  --requests-per-minute 600 --token-requests-per-minute 120
+capsid project ls --selector plan=team
+```
+
+Quota limits such as `--vcpus` cap what the project holds at one time.
+Budgets cap what it accrues over a UTC day or month: past the first budget above, Capsid refuses the customer's new instances, and past the second, the `:stop` suspends the project, which stops its running instances.
+Request rates bound the API calls of the project and of each of its tokens, counted on each daemon.
+
+When a customer changes plan, set the new limits and budgets; `--budget` replaces every budget the project had:
+
+```sh
+capsid project set acme --label plan=scale --vcpus 64 --budget vcpu_seconds=80000000/month
+```
+
+## Give the customer's application a token
+
+Create the customer's token in their project.
+`member` can do everything in the project except manage tokens and grants:
+
+```sh
+capsid --project acme token create acme-app --role member --ttl 30d --credentials acme-app.json
+```
+
+The token sees only the `acme` project: another customer's records answer as not found.
+For narrower access, define a role and grant it on one record:
+
+```sh
+capsid role create log-reader --action instance.read --action instance.output
+capsid --project acme token create acme-support --role log-reader --on instance/web --ttl 7d
+```
+
+## Bill from the usage export
+
+The controller meters what each project holds once a minute, in hourly buckets.
+`capsid usage export` returns the closed hours of every project, at most a day of them per call, oldest first, with the cursor to pass next:
+
+```sh
+capsid --json usage export
+capsid --json usage export --after 1767225600000
+```
+
+Each bucket names its hour, project, meter, resource, and the amount in thousandths of the meter's unit.
+A closed hour never changes, so a backend that saves `next` after it stores the buckets reads each hour exactly once, and can stop and resume at any point.
+Match `project` to your customer through the project's labels, and price the amounts however your plans say.
+
+Buckets are kept for 35 days, so run the export at least that often.
+A customer can see its own totals with `capsid usage`, and its operators with `capsid usage --by resource` or `--by hour`.
+
+## Suspend and resume
+
+Suspend a customer that stops paying, or that you need to stop at once:
+
+```sh
+capsid project suspend acme
+capsid project resume acme
+```
+
+Suspension stops the project's running instances and refuses new ones; the customer can still read its records and copy out its data.
+Resume starts the instances that suspension stopped.
+A budget with `:stop` suspends a project the same way, and Capsid does not resume it by itself: raise or clear the budget, then resume.
+
+## Watch the cluster
+
+Point Prometheus at `/v1/metrics` on each daemon with a token that holds `metrics.read` on the cluster, such as the operator token.
+It reports instances by project and state, suspended projects, usage by project and meter, and the API requests each daemon answered.

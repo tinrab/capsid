@@ -72,7 +72,10 @@ const EXEMPT: &[(&str, &str)] = &[
         route::ROLES,
         "roles are cluster-wide definitions that grant nothing until a relationship names them",
     ),
-    (route::ROLE, "reads one role definition, as `ROLES` lists them"),
+    (
+        route::ROLE,
+        "reads one role definition, as `ROLES` lists them",
+    ),
     (
         route::ARTIFACT,
         "content-addressed bytes, not a record; using them needs the transfer that carried them",

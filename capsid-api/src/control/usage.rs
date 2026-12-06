@@ -68,6 +68,7 @@ impl Request for Measure {
                 .entry((name(instance.project), instance.observed.kind()))
                 .or_default() += 1;
         }
+
         let usage = store
             .usage_totals(None, &Query::default())?
             .into_iter()

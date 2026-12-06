@@ -140,9 +140,7 @@ impl Request for List {
         if let Some(target) = &query.subject {
             let target: SubjectTarget = target.parse()?;
             let (subject, _) = subject(store, &target)?;
-            if caller.subject.as_ref() != Some(&subject)
-                && !caller.holds_here(store, READ, now)?
-            {
+            if caller.subject.as_ref() != Some(&subject) && !caller.holds_here(store, READ, now)? {
                 return Err(caller.denied(READ, &here(&caller)));
             }
 

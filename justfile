@@ -290,6 +290,11 @@ test-cli *args:
 test-projects *args:
     {{ python }} scripts/test_projects.py "$@"
 
+# Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
+[positional-arguments]
+test-usage *args:
+    {{ python }} scripts/test_usage.py "$@"
+
 # Check named-volume ownership, retention, management copy, and cleanup.
 [positional-arguments]
 test-volumes *args:

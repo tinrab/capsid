@@ -196,9 +196,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         JOB_GROUP | JOB_GROUP_SUBMIT | JOB_GROUP_CANCEL | JOB_GROUP_REMOVE => {
             record(ObjectKind::JobGroup)
         }
-        WORKSPACES | WORKSPACE_ATTACHMENT | WORKSPACE_DETACH => {
-            collection(ObjectKind::Workspace)
-        }
+        WORKSPACES | WORKSPACE_ATTACHMENT | WORKSPACE_DETACH => collection(ObjectKind::Workspace),
         WORKSPACE | WORKSPACE_ATTACH | WORKSPACE_REMOVE => record(ObjectKind::Workspace),
         SECRETS | REGISTRY_LOGINS | REGISTRY_LOGOUT => collection(ObjectKind::Secret),
         SECRET | SECRET_REMOVE => record(ObjectKind::Secret),

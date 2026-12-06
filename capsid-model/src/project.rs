@@ -9,9 +9,10 @@ use capsid_protocol::{named_enum, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access, is_default,
+    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
     cluster::Labels,
     error::{Error, Result},
+    is_default,
     job::group,
     ledger,
     name::NameRule,
@@ -207,7 +208,10 @@ impl Period {
                 Self::Day => date,
                 Self::Month => date.first_of_month(),
             })
-            .and_then(|date| utc.to_timestamp(date.to_datetime(jiff::civil::Time::midnight())).ok())
+            .and_then(|date| {
+                utc.to_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
+                    .ok()
+            })
             .and_then(|start| u64::try_from(start.as_millisecond()).ok());
         UnixMillis::from_ms(started.unwrap_or_default())
     }
@@ -252,7 +256,9 @@ impl FromStr for Budget {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::invalid("a budget is METER=AMOUNT/PERIOD[:stop], such as vcpu_seconds=3600/day");
+        let invalid = || {
+            Error::invalid("a budget is METER=AMOUNT/PERIOD[:stop], such as vcpu_seconds=3600/day")
+        };
         let (meter, rest) = value.split_once('=').ok_or_else(invalid)?;
         let (amount, rest) = rest.split_once('/').ok_or_else(invalid)?;
         let (period, overrun) = match rest.split_once(':') {
@@ -848,6 +854,7 @@ impl UpdateRequest {
                     "a project has at most {MAX_BUDGETS} budgets"
                 )));
             }
+
             project.quota.budgets.clone_from(budgets);
         }
 
@@ -867,6 +874,7 @@ impl UpdateRequest {
                     None => labels.remove(key),
                 };
             }
+
             project.labels = Labels::try_from(labels)?;
         }
 
@@ -1058,7 +1066,6 @@ mod tests {
         Ok(())
     }
 
-
     #[test]
     fn test_budgets_parse_and_periods_start_at_utc_boundaries() -> Result {
         let budget: Budget = "vcpu_seconds=3600/day:stop".parse()?;
@@ -1078,5 +1085,4 @@ mod tests {
         assert_eq!(Period::Month.start(now).timestamp(), "2026-03-01T00:00:00Z");
         Ok(())
     }
-
 }

@@ -36,12 +36,13 @@ impl Request for List {
         for project in context.store.list_projects()? {
             if project.labels.contains(&self.selector)
                 && self.caller.holds(
-                context.store,
-                READ,
-                &Object::project(project.id),
-                Some(project.id),
-                context.wall,
-            )? {
+                    context.store,
+                    READ,
+                    &Object::project(project.id),
+                    Some(project.id),
+                    context.wall,
+                )?
+            {
                 visible.push(project);
             }
         }

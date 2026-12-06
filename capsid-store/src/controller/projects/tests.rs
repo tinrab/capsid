@@ -591,10 +591,6 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     );
     store.set_suspension(team.id, None)?;
     store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?;
-    assert!(
-        store
-            .set_suspension(ProjectId::DEFAULT, None)
-            .is_err()
-    );
+    assert!(store.set_suspension(ProjectId::DEFAULT, None).is_err());
     Ok(())
 }

@@ -2,8 +2,8 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
     project::{
-        CreateRequest, MAX_BUDGETS, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Skipped,
-        Suspension, Transition, UpdateRequest,
+        CreateRequest, MAX_BUDGETS, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining,
+        Skipped, Suspension, Transition, UpdateRequest,
     },
     time::UnixMillis,
 };
@@ -214,6 +214,7 @@ impl ControllerStore {
                 }),
             }
         }
+
         self.set_suspension(project.id, Some(suspension(stopped)))?;
         Ok(Transition {
             project: find(&self.connection, project.id)?,
@@ -247,7 +248,9 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut project = lookup(&tx, target.into())?;
         if project.is_default() {
-            return Err(StoreError::invalid("the default project cannot be suspended"));
+            return Err(StoreError::invalid(
+                "the default project cannot be suspended",
+            ));
         }
 
         let previous = project.clone();

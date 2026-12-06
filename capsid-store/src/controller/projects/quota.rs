@@ -150,9 +150,7 @@ pub(crate) fn admit_launch(
         return Err(suspended(&project.name));
     }
 
-    if adds
-        && let Some(budget) = spent(connection, &project, UnixMillis::now(), Overrun::Refuse)?
-    {
+    if adds && let Some(budget) = spent(connection, &project, UnixMillis::now(), Overrun::Refuse)? {
         return Err(StoreError::quota_exceeded(budget.describe(&project.name)));
     }
 
