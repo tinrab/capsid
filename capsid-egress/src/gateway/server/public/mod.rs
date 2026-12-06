@@ -21,8 +21,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::{Error, Result},
     gateway::server::{
-        Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, rejection, request,
-        response, server,
+        Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, finish_drivers, rejection,
+        request, response, server,
     },
     resolver::Resolver,
 };
@@ -44,10 +44,7 @@ pub async fn serve_public(
         "public egress connection failed",
         move |stream| {
             let resolver = Arc::clone(&resolver);
-            async move {
-                connection(stream, resolver).await;
-                Ok::<_, Error>(())
-            }
+            async move { connection(stream, resolver).await }
         },
     )
     .await?)
@@ -56,7 +53,7 @@ pub async fn serve_public(
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     resolver: Arc<Resolver>,
-) {
+) -> Result<()> {
     let tunnel = Arc::new(Tunnel::default());
     let drivers = Arc::new(Mutex::new(JoinSet::new()));
     let service = service_fn({
@@ -78,21 +75,26 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let served = server()
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
-        .await;
-    lock(&drivers).abort_all();
+        .await
+        .map_err(|error| Error::internal("guest HTTP connection ended").with_source(error));
+    let drained = finish_drivers(&drivers).await;
     let tunnel = lock(&tunnel).take();
-    if let (Ok(()), Some((upgrade, upstream))) = (served, tunnel)
-        && let Ok(upgraded) = upgrade.await
-    {
-        let _ = net::relay_with_drain(TokioIo::new(upgraded), upstream, TUNNEL_DRAIN).await;
+    served?;
+    drained?;
+    if let Some((upgrade, upstream)) = tunnel {
+        let upgraded = upgrade
+            .await
+            .map_err(|error| Error::internal("guest CONNECT upgrade failed").with_source(error))?;
+        net::relay_with_drain(TokioIo::new(upgraded), upstream, TUNNEL_DRAIN).await?;
     }
+    Ok(())
 }
 
 async fn forward(
     mut request: Request<Incoming>,
     resolver: &Resolver,
     tunnel: &Tunnel,
-    drivers: &Mutex<JoinSet<()>>,
+    drivers: &Mutex<JoinSet<Result<()>>>,
 ) -> Result<Response<Body>> {
     if request.uri().scheme().is_none() && request.method() != Method::CONNECT {
         return Err(Error::invalid("public egress has no broker routes"));

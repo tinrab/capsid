@@ -14,7 +14,7 @@ use std::{
 use capsid_client::Attachment;
 use capsid_host::{
     lock,
-    net::{self, Activity, Tracked},
+    net::{self, Activity, ErrorLog, Tracked},
     secret::Value,
 };
 use capsid_model::{Category, RequestId};
@@ -34,7 +34,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream, UnixListener},
     sync::watch,
-    task::JoinSet,
+    task::{JoinError, JoinSet},
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -209,6 +209,7 @@ pub async fn serve<A: Authority>(
     );
     let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
     let ending = CancellationToken::new();
+    let errors = ErrorLog::new("egress connection failed");
     let mut tasks = JoinSet::new();
     tokio::pin!(monitor, collecting);
     let mut result = loop {
@@ -217,7 +218,7 @@ pub async fn serve<A: Authority>(
             result = &mut monitor => break result,
             result = &mut collecting => break result,
             Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = joined.map_err(Error::from).and_then(|result| result) {
+                if let Err(error) = finished(joined, &errors) {
                     break Err(error);
                 }
             }
@@ -228,7 +229,7 @@ pub async fn serve<A: Authority>(
                 };
                 // Reaping happens before admission even if accept and completion
                 // became ready together. Pending cleanup also retains capacity.
-                if let Err(error) = reap(&mut tasks) {
+                if let Err(error) = reap(&mut tasks, &errors) {
                     break Err(error);
                 }
 
@@ -250,7 +251,7 @@ pub async fn serve<A: Authority>(
     ending.cancel();
     drop(listeners);
     while let Some(joined) = tasks.join_next().await {
-        let finished = joined.map_err(Error::from).and_then(|result| result);
+        let finished = finished(joined, &errors);
         if finished.is_err() && result.is_ok() {
             result = finished;
         }
@@ -264,11 +265,36 @@ pub async fn serve<A: Authority>(
     result
 }
 
-fn reap(tasks: &mut JoinSet<Result<()>>) -> Result<()> {
+fn reap(tasks: &mut JoinSet<Result<()>>, errors: &ErrorLog) -> Result<()> {
     while let Some(joined) = tasks.try_join_next() {
-        joined??;
+        finished(joined, errors)?;
     }
     Ok(())
+}
+
+// A failed connection is the guest's or the upstream's problem and ends only that
+// connection; a panicked handler is a gateway bug and ends the gateway.
+fn finished(joined: std::result::Result<Result<()>, JoinError>, errors: &ErrorLog) -> Result<()> {
+    if let Err(error) = joined? {
+        errors.report(&error);
+    }
+    Ok(())
+}
+
+// Aborts the upstream connection drivers that still run and returns the first
+// error among those that had already finished.
+async fn finish_drivers(drivers: &Mutex<JoinSet<Result<()>>>) -> Result<()> {
+    let mut drivers = mem::take(&mut *lock(drivers));
+    drivers.abort_all();
+    let mut result = Ok(());
+    while let Some(joined) = drivers.join_next().await {
+        if let Ok(Err(error)) = joined
+            && result.is_ok()
+        {
+            result = Err(error);
+        }
+    }
+    result
 }
 
 async fn monitor<A: Authority>(
@@ -363,7 +389,7 @@ struct Owner<A> {
     upstreams: Arc<Upstreams>,
     alive: watch::Receiver<bool>,
     operation: Mutex<Option<Pending>>,
-    drivers: Mutex<JoinSet<()>>,
+    drivers: Mutex<JoinSet<Result<()>>>,
     tunnel: Mutex<Option<Tunnel<A>>>,
     bound: watch::Sender<Option<Bound>>,
     activity: Activity,
@@ -429,7 +455,7 @@ fn body(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
 // Sends a prepared request over `upstream` and returns the response with its
 // hop-by-hop fields removed. The connection driver runs in `drivers`.
 async fn exchange(
-    drivers: &Mutex<JoinSet<()>>,
+    drivers: &Mutex<JoinSet<Result<()>>>,
     upstream: Attachment,
     mut request: Request<Incoming>,
     prepared: request::Prepared,
@@ -441,7 +467,9 @@ async fn exchange(
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))?;
     lock(drivers).spawn(async move {
-        let _ = connection.await;
+        connection
+            .await
+            .map_err(|error| Error::internal("upstream HTTP connection failed").with_source(error))
     });
     *request.uri_mut() = prepared.origin;
     *request.headers_mut() = prepared.headers;
@@ -698,15 +726,13 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
         }
         Ok::<_, Error>(())
     };
-    tokio::select! {
-        _ = serving => {},
-        () = guard(bound_rx, activity_rx, alive) => {},
-        () = stop.cancelled() => {},
-    }
+    let served = tokio::select! {
+        result = serving => result,
+        () = guard(bound_rx, activity_rx, alive) => Ok(()),
+        () = stop.cancelled() => Ok(()),
+    };
 
-    let mut drivers = mem::take(&mut *lock(&owner.drivers));
-    drivers.abort_all();
-    while drivers.join_next().await.is_some() {}
+    let drained = finish_drivers(&owner.drivers).await;
     drop(lock(&owner.tunnel).take());
     let operation = lock(&owner.operation).take();
     if let Some(mut operation) = operation {
@@ -715,7 +741,7 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
             lock(&pending).push(operation);
         }
     }
-    Ok(())
+    served.and(drained)
 }
 
 #[cfg(test)]
