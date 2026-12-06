@@ -37,8 +37,8 @@ capsid project set team --pools 8 --workloads 32
 capsid project usage team
 ```
 
-Queues that every project shares, such as pending runs, waiting pool claims, and registry pulls, take at most a quarter of their entries from one project other than `default`.
-Registry pulls start in turns by project, so a long queue from one project does not delay another project's first pull.
+Queues that every project shares, such as pending runs, waiting pool claims, registry pulls, and image builds, take at most a quarter of their entries from one project other than `default`.
+Registry pulls and image builds start in turns by project, so a long queue from one project does not delay another project's first image.
 
 ## Request IDs
 
