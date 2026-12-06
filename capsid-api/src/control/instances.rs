@@ -520,17 +520,18 @@ fn create(
         context.worker.validate(spec)?;
     }
 
-    // A named worker still has to carry the project's placement labels, which
-    // the store checks against the candidates.
-    let candidates = match request.worker {
-        Some(_) => placement_candidates(context.store, context.root, &Labels::default())?,
-        None => Vec::new(),
-    };
     let new = NewInstance::new(request.request_id, request.spec);
-    let creation = context.store.create_instance(match request.worker {
-        Some(node) => new.targeted(node, &candidates),
-        None => new,
-    })?;
+    let creation = match request.worker {
+        // A named worker still has to carry the project's placement labels,
+        // which the store checks against the candidates.
+        Some(node) => {
+            let candidates = placement_candidates(context.store, context.root, &Labels::default())?;
+            context
+                .store
+                .create_instance(new.targeted(node, &candidates))?
+        }
+        None => context.store.create_instance(new)?,
+    };
     if let Some(transfer) = transfer {
         guard.consume(transfer)?;
     }

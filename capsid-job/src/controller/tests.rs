@@ -79,7 +79,7 @@ impl Fixture {
         }))?;
         let instance = store
             .create_instance(NewInstance {
-                placement: Placement::from_worker(node),
+                placement: node.map_or(Placement::Local, Placement::Worker),
                 ..NewInstance::new(workload.replicas[0].run_request, resolved).run(NamedCreation {
                     run,
                     manifest: capsid_protocol::ContentDigest::read(b"fixture".as_slice())?,

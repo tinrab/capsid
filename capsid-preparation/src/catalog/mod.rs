@@ -81,15 +81,8 @@ impl Controller {
         Ok(())
     }
 
-    // `uploaded` says that the caller sent the archive in its own transfer: a
-    // digest alone grants nothing.
-    pub fn import(
-        &mut self,
-        project: ProjectId,
-        request: ImportRequest,
-        uploaded: bool,
-    ) -> Result<Preparation> {
-        self.import_inner(request, Some(project), uploaded)
+    pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
+        self.import_inner(request, Some(project))
     }
 
     pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
@@ -99,7 +92,7 @@ impl Controller {
                 "registry preparation requires a normalized reference",
             ));
         }
-        self.import_inner(request, None, true)
+        self.import_inner(request, None)
     }
 
     // A local import binds its name in `alias`; a registry preparation's names
@@ -108,7 +101,6 @@ impl Controller {
         &mut self,
         request: ImportRequest,
         alias: Option<ProjectId>,
-        uploaded: bool,
     ) -> Result<Preparation> {
         if alias.is_some() {
             validate_local(&request)?;
@@ -116,12 +108,6 @@ impl Controller {
 
         if let Some(existing) = self.replay(alias, &request)? {
             return Ok(existing);
-        }
-
-        if !uploaded {
-            return Err(Error::not_found(
-                "upload the image archive in this transfer before importing it",
-            ));
         }
 
         let assets = self.assets.clone().ok_or_else(|| {

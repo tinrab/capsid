@@ -101,18 +101,13 @@ pub(crate) fn get<T: DeserializeOwned>(
     let row = connection
         .prepare_cached(SELECT)?
         .query_row(params![kind, request], |row| {
-            Ok((
-                row.get::<_, Option<ProjectId>>(0)?,
-                row.get::<_, String>(1)?,
-            ))
+            Ok((row.get::<_, ProjectId>(0)?, row.get::<_, String>(1)?))
         })
         .optional()?;
     let Some((owner, record)) = row else {
         return Ok(None);
     };
-    if let Some(project) = project
-        && owner != Some(project)
-    {
+    if project.is_some_and(|project| project != owner) {
         return Err(kind.reused());
     }
     records::decode(&record).map(Some)

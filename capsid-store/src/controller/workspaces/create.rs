@@ -46,8 +46,8 @@ impl ControllerStore {
             return find(&tx, None, workspace);
         }
 
-        // The workspace joins its storage's project, which a cluster admin
-        // who selected every project does not name.
+        // The workspace and its receipt join the storage's project, which a
+        // cluster admin who selected every project does not name.
         let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
         check_catalogue(&tx, storage.project, input.name.as_str())?;
         let volume = storage_volume(&tx, &storage)?;
@@ -67,7 +67,7 @@ impl ControllerStore {
         };
         insert_receipt(
             &tx,
-            self.scope,
+            Some(storage.project),
             input.request_id,
             &Receipt::Create {
                 input,

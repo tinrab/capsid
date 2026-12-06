@@ -155,11 +155,11 @@ pub(crate) async fn import_image(
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
 ) -> Result<Json<Preparation>> {
+    let transfer = state.transfer(&headers)?.ok_or_else(|| {
+        Error::invalid("importing an image needs the transfer that uploaded its archive")
+    })?;
     state
-        .call(control::Import {
-            request,
-            transfer: state.transfer(&headers)?,
-        })
+        .call(control::Import { request, transfer })
         .await
         .map(Json)
 }

@@ -37,15 +37,16 @@ pub(crate) struct PullStatus {
 impl Request for PullStatus {
     type Reply = PullOperation;
 
-    // Another project's pull reads as missing.
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
         let operation = context.pulls.find(self.request_id)?;
-        match context.store.scope() {
-            Some(scope) if operation.request.project.unwrap_or(ProjectId::DEFAULT) != scope => {
-                Err(Error::not_found("registry pull not found"))
-            }
-            _ => Ok(operation),
+        // Another project's pull reads as missing.
+        if let Some(project) = context.store.scope()
+            && operation.request.project.unwrap_or(ProjectId::DEFAULT) != project
+        {
+            return Err(Error::not_found("registry pull not found"));
         }
+
+        Ok(operation)
     }
 }
 
@@ -85,7 +86,7 @@ impl Request for PruneStatus {
 pub(crate) struct Import {
     pub request: ImportRequest,
 
-    pub transfer: Option<TransferId>,
+    pub transfer: TransferId,
 }
 
 impl Request for Import {
@@ -95,29 +96,34 @@ impl Request for Import {
         Some(self.request.request_id)
     }
 
+    // A digest alone grants nothing: the archive must be in the caller's own
+    // transfer, as a prepared image's artifacts must.
     fn run(self, context: Context<'_>) -> Result<Preparation> {
-        let transfer = self.transfer.ok_or_else(|| {
-            Error::invalid("an image import needs the transfer that uploaded its archive")
-        })?;
         let cache = ArtifactCache::open(context.root);
-        let uploaded =
-            match fs::metadata(context.root.artifact(&self.request.archive)).ignore_not_found()? {
-                Some(metadata) => cache.transfer_holds(
-                    transfer,
-                    &[ObjectSpec {
-                        digest: self.request.archive.clone(),
-                        bytes: metadata.len(),
-                    }],
-                )?,
-                None => false,
-            };
+        let archive = &self.request.archive;
+        let Some(metadata) = fs::metadata(context.root.artifact(archive)).ignore_not_found()?
+        else {
+            return Err(not_uploaded());
+        };
+        let object = ObjectSpec {
+            digest: archive.clone(),
+            bytes: metadata.len(),
+        };
+        if !cache.transfer_holds(self.transfer, &[object])? {
+            return Err(not_uploaded());
+        }
+
         let mut guard = cache.try_lock()?;
         let job = context
             .images
-            .import(context.store.project(), self.request, uploaded)?;
-        guard.consume(transfer)?;
+            .import(context.store.project(), self.request)?;
+        guard.consume(self.transfer)?;
         Ok(job)
     }
+}
+
+fn not_uploaded() -> Error {
+    Error::not_found("upload the image archive in this transfer before importing it")
 }
 
 pub(crate) struct RecordPrepared {

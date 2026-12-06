@@ -9,14 +9,14 @@ use capsid_egress::access::{
 use capsid_error::Error;
 use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{
-    Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, RequestId,
-    RunSpec, Runtime, RuntimeMode, Source, Valid, VolumeMount,
+    Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, ReporterId,
+    RequestId, RunSpec, Runtime, RuntimeMode, Source, TokenId, TransferId, Valid, VolumeMount,
     access::{CreateTokenRequest, Grant, Principal, Role},
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
     image::{ImportRequest, pull::PullRequest},
-    job::RetryRequest,
+    job::{RetryRequest, group},
     ledger::{self, AppendRequest, SnapshotRequest},
     logs::LogStream,
     pool::{self, ChangeRequest, ClaimRequest},
@@ -29,7 +29,7 @@ use capsid_model::{
         self, Filesystem,
         backup::{self, PolicyRequest, RestoreRequest},
     },
-    workload::{DeployRequest, RollbackRequest, ScaleRequest},
+    workload::{self, DeployRequest, RollbackRequest, ScaleRequest},
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest_assets};
@@ -162,11 +162,8 @@ fn policy() -> Result<Definition> {
 }
 
 fn host_key(root: &Path) -> Result<HostKey> {
-    let path = root.join("secret-key");
-    fs::write(&path, [7; 32])?;
-    let mut permissions = fs::metadata(&path)?.permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o600);
-    fs::set_permissions(&path, permissions)?;
+    let path = root.join("host.key");
+    HostKey::generate(&path)?;
     Ok(HostKey::load(&path)?)
 }
 
@@ -280,7 +277,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         core.store
             .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
     let deploy_request = RequestId::new();
-    let service: capsid_model::workload::Spec = serde_json::from_value(json!({
+    let service: workload::Spec = serde_json::from_value(json!({
         "name":"web","kind":"service","image":"fixture","egress":"none"
     }))?;
     let workload = core.store.deploy_workload(
@@ -289,7 +286,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         UnixMillis::now(),
     )?;
     let group_request = RequestId::new();
-    let group_spec = capsid_model::job::group::Spec {
+    let group_spec = group::Spec {
         name: valid_name("batch"),
         concurrency: 2.try_into()?,
     };
@@ -383,7 +380,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         manifest: None,
         runtime: Runtime::Firecracker,
     };
-    let preparation = core.images.import(a.id, import.clone(), true)?;
+    let preparation = core.images.import(a.id, import.clone())?;
     // The pull handler sets the request's project from the caller.
     let pull = PullRequest {
         request_id: RequestId::new(),
@@ -418,7 +415,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     core.store.set_scope(Some(b.id));
     let caller = Caller {
         principal: Principal::Token {
-            id: capsid_model::TokenId::new(),
+            id: TokenId::new(),
             name: "intruder".into(),
         },
         grant: Grant::Project {
@@ -793,7 +790,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         dispatch(
             images::Import {
                 request: import,
-                transfer: None,
+                transfer: TransferId::new(),
             },
             &mut core,
         ),
@@ -1116,7 +1113,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 target: web(),
                 mutation: serde_json::from_value(json!({
                     "request_id": RequestId::new(),
-                    "operation": {"kind": "register", "reporter": capsid_model::ReporterId::new()},
+                    "operation": {"kind": "register", "reporter": ReporterId::new()},
                 }))?,
             },
             &mut core,
@@ -1129,7 +1126,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 target: web(),
                 report: serde_json::from_value(json!({
                     "authority": {
-                        "reporter": capsid_model::ReporterId::new(),
+                        "reporter": ReporterId::new(),
                         "epoch": uuid::Uuid::new_v4(),
                         "policy_generation": 1,
                     },

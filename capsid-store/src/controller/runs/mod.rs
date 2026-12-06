@@ -109,10 +109,6 @@ pub enum Placement<'a> {
 }
 
 impl Placement<'_> {
-    pub fn from_worker(worker: Option<NodeId>) -> Self {
-        worker.map_or(Self::Local, Self::Worker)
-    }
-
     pub fn target(self) -> Option<NodeId> {
         match self {
             Self::Worker(worker) | Self::Targeted { worker, .. } => Some(worker),

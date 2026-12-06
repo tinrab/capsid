@@ -210,7 +210,7 @@ fn setup_spec(
     let resolved = testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(NewInstance {
-            placement: Placement::from_worker(worker),
+            placement: worker.map_or(Placement::Local, Placement::Worker),
             ..NewInstance::new(workload.replicas[0].run_request, resolved).run(
                 capsid_model::NamedCreation {
                     run,

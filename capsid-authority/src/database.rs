@@ -68,7 +68,7 @@ pub(crate) const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS requests (
         kind TEXT NOT NULL,
         request TEXT NOT NULL,
-        project TEXT,
+        project TEXT NOT NULL,
         record TEXT NOT NULL,
         PRIMARY KEY(kind, request)
     );
