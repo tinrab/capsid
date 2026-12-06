@@ -85,7 +85,7 @@ mod tests {
 
     fn root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
         Ok(Caller {
-            project: selected.map(|id| core.store.get_project(id)).transpose()?,
+            project: selected.map(|id| core.store.find_project(id)).transpose()?,
             ..Caller::root()
         })
     }

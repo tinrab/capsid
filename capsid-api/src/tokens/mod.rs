@@ -5,7 +5,7 @@ use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
-    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, Verb},
+    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
     api::ALL_PROJECTS,
     project::Project,
     time::UnixMillis,
@@ -66,11 +66,13 @@ impl Caller {
         action: Action,
         now: UnixMillis,
     ) -> Result<bool> {
-        let object = match self.scope() {
-            Some(project) => Object::project(project),
-            None => Object::cluster(),
-        };
-        self.holds(store, action, &object, self.scope(), now)
+        self.holds(
+            store,
+            action,
+            &Object::scope(self.scope()),
+            self.scope(),
+            now,
+        )
     }
 
     pub(crate) fn require(
@@ -98,7 +100,7 @@ pub(crate) fn secret_digest(secret: &str) -> String {
 }
 
 pub(crate) fn new_secret() -> Result<String> {
-    let mut bytes = [0_u8; capsid_model::access::TOKEN_SECRET_BYTES];
+    let mut bytes = [0_u8; TOKEN_SECRET_BYTES];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("random source failed"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -152,7 +154,7 @@ pub(crate) fn authenticate(
             }
             Some(project)
         }
-        None => Some(store.get_project(home.unwrap_or(ProjectId::DEFAULT))?),
+        None => Some(store.find_project(home.unwrap_or(ProjectId::DEFAULT))?),
     };
     Ok(Caller {
         principal,
@@ -226,11 +228,7 @@ impl Request for Authorize {
                             visible = Some(objects);
                         }
                         Reach::Objects(_) | Reach::Nothing => {
-                            let object = match project {
-                                Some(project) if !check.cluster => Object::project(project),
-                                _ => Object::cluster(),
-                            };
-                            return Err(caller.denied(check.action, &object));
+                            return Err(caller.denied(check.action, &Object::scope(project)));
                         }
                     }
                 }

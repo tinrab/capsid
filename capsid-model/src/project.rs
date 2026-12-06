@@ -6,6 +6,7 @@ use std::{
 };
 
 use capsid_protocol::{named_enum, session};
+use jiff::{Timestamp, civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -109,6 +110,17 @@ pub struct Transition {
     pub skipped: Vec<Skipped>,
 }
 
+impl Transition {
+    // A project already in the state asked for.
+    pub fn unchanged(project: Project) -> Self {
+        Self {
+            project,
+            changed: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skipped {
@@ -199,17 +211,17 @@ named_enum! {
 impl Period {
     // When the period that holds `now` began, in UTC.
     pub fn start(self, now: UnixMillis) -> UnixMillis {
-        let utc = jiff::tz::Offset::UTC;
         let started = i64::try_from(now.as_ms())
             .ok()
-            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-            .map(|time| utc.to_datetime(time).date())
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+            .map(|time| Offset::UTC.to_datetime(time).date())
             .map(|date| match self {
                 Self::Day => date,
                 Self::Month => date.first_of_month(),
             })
             .and_then(|date| {
-                utc.to_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
+                Offset::UTC
+                    .to_timestamp(date.to_datetime(Time::midnight()))
                     .ok()
             })
             .and_then(|start| u64::try_from(start.as_millisecond()).ok());
@@ -459,6 +471,15 @@ impl Quota {
             Limit::Workspaces => self.workspaces.map(u64::from),
             Limit::Tokens => self.tokens.map(u64::from),
         }
+    }
+
+    pub fn validate_budgets(&self) -> Result<()> {
+        if self.budgets.len() > MAX_BUDGETS {
+            return Err(Error::invalid(format!(
+                "a project has at most {MAX_BUDGETS} budgets"
+            )));
+        }
+        Ok(())
     }
 
     pub fn set(&mut self, limit: Limit, value: Option<u64>) -> Result<()> {
@@ -831,8 +852,8 @@ pub struct UpdateRequest {
     pub placement: Option<Labels>,
 
     // Labels to set; `None` removes one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub labels: Vec<(String, Option<String>)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, Option<String>>,
 
     // Replaces every budget.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -849,13 +870,8 @@ pub struct UpdateRequest {
 impl UpdateRequest {
     pub fn apply(&self, project: &mut Project) -> Result<()> {
         if let Some(budgets) = &self.budgets {
-            if budgets.len() > MAX_BUDGETS {
-                return Err(Error::invalid(format!(
-                    "a project has at most {MAX_BUDGETS} budgets"
-                )));
-            }
-
             project.quota.budgets.clone_from(budgets);
+            project.quota.validate_budgets()?;
         }
 
         if let Some(rate) = self.requests_per_minute {
@@ -1048,15 +1064,15 @@ mod tests {
     fn test_label_updates_set_and_remove_keys() -> Result {
         let mut team = project("team", Quota::default());
         let update = UpdateRequest {
-            labels: vec![
+            labels: BTreeMap::from([
                 ("customer".into(), Some("acme".into())),
                 ("plan".into(), Some("free".into())),
-            ],
+            ]),
             ..UpdateRequest::default()
         };
         update.apply(&mut team)?;
         let update = UpdateRequest {
-            labels: vec![("plan".into(), None)],
+            labels: BTreeMap::from([("plan".into(), None)]),
             ..UpdateRequest::default()
         };
         update.apply(&mut team)?;

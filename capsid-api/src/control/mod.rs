@@ -8,6 +8,7 @@ pub(crate) mod groups;
 pub(crate) mod images;
 pub(crate) mod instances;
 pub(crate) mod ledgers;
+pub(crate) mod metrics;
 pub(crate) mod networks;
 pub(crate) mod pools;
 pub(crate) mod projects;

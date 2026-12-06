@@ -1,7 +1,8 @@
 use capsid_controller::{Context, Request};
+use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, Instance, RequestId,
+    DesiredState, RequestId,
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
@@ -21,6 +22,11 @@ pub(crate) fn hidden(target: &str) -> Error {
     Error::not_found(format!("project not found: {target}"))
 }
 
+fn readable(context: &Context<'_>, caller: &Caller, project: &Project) -> Result<bool> {
+    let object = Object::project(project.id);
+    caller.holds(context.store, READ, &object, Some(project.id), context.wall)
+}
+
 pub(crate) struct List {
     pub caller: Caller,
 
@@ -35,13 +41,7 @@ impl Request for List {
         let mut visible = Vec::new();
         for project in context.store.list_projects()? {
             if project.labels.contains(&self.selector)
-                && self.caller.holds(
-                    context.store,
-                    READ,
-                    &Object::project(project.id),
-                    Some(project.id),
-                    context.wall,
-                )?
+                && readable(&context, &self.caller, &project)?
             {
                 visible.push(project);
             }
@@ -61,13 +61,7 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let project = context.store.find_project(&self.target)?;
-        if !self.caller.holds(
-            context.store,
-            READ,
-            &Object::project(project.id),
-            Some(project.id),
-            context.wall,
-        )? {
+        if !readable(&context, &self.caller, &project)? {
             return Err(hidden(&self.target));
         }
 
@@ -146,24 +140,31 @@ impl Request for Resume {
     fn run(self, mut context: Context<'_>) -> Result<Transition> {
         let project = context.store.find_project(&self.target)?;
         let Some(suspension) = project.suspension.clone() else {
-            return Ok(unchanged(project));
+            return Ok(Transition::unchanged(project));
         };
 
         context.store.set_suspension(project.id, None)?;
         context.store.set_scope(Some(project.id));
         let (mut changed, mut skipped) = (Vec::new(), Vec::new());
         for id in suspension.stopped {
-            let Ok(instance) = context.store.find_instance(id) else {
-                continue;
+            // An instance removed since needs nothing.
+            let instance = match context.store.find_instance(id) {
+                Ok(instance) => instance,
+                Err(StoreError::NotFound { .. }) => continue,
+                Err(error) => return Err(error.into()),
             };
             if instance.desired != DesiredState::Stopped {
                 continue;
             }
 
-            let target = instance.id.to_string();
-            let reason = match instances::start(&mut context, &target, &operator()) {
+            let name = instance.spec.name.to_string();
+            let request = InstanceRequest {
+                request_id: RequestId::new(),
+                expected_attempt: None,
+            };
+            let reason = match instances::start(&mut context, &instance.id.to_string(), &request) {
                 Ok(StartReply::Accepted { .. }) => {
-                    changed.push(label(&instance));
+                    changed.push(name);
                     continue;
                 }
                 Ok(StartReply::Waiting { .. }) => {
@@ -172,35 +173,16 @@ impl Request for Resume {
                 Err(error) => error.to_string(),
             };
             skipped.push(Skipped {
-                instance: label(&instance),
+                instance: name,
                 reason,
             });
         }
         Ok(Transition {
-            project: context.store.get_project(project.id)?,
+            project: context.store.find_project(project.id)?,
             changed,
             skipped,
         })
     }
-}
-
-fn unchanged(project: Project) -> Transition {
-    Transition {
-        project,
-        changed: Vec::new(),
-        skipped: Vec::new(),
-    }
-}
-
-fn operator() -> InstanceRequest {
-    InstanceRequest {
-        request_id: RequestId::new(),
-        expected_attempt: None,
-    }
-}
-
-fn label(instance: &Instance) -> String {
-    instance.spec.name.to_string()
 }
 
 pub(crate) struct Identify {

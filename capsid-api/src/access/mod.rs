@@ -101,10 +101,11 @@ fn collection(kind: ObjectKind) -> Entry {
     on(kind, None)
 }
 
-fn cluster() -> Entry {
+// A route checked on the cluster, whatever project the request selects.
+fn on_cluster(kind: ObjectKind) -> Entry {
     Entry {
         cluster: true,
-        ..collection(ObjectKind::Cluster)
+        ..collection(kind)
     }
 }
 
@@ -141,15 +142,12 @@ fn entry(pattern: &str) -> Option<Entry> {
         | EGRESS_GRANT
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS
-        | EGRESS_GRANT_REVOKE => cluster(),
-        PROJECT_REMOVE | PROJECT_SUSPEND | PROJECT_RESUME => Entry {
-            cluster: true,
-            ..collection(ObjectKind::Project)
-        },
-        ROLE_REMOVE => Entry {
-            cluster: true,
-            ..collection(ObjectKind::Role)
-        },
+        | EGRESS_GRANT_REVOKE => on_cluster(ObjectKind::Cluster),
+        PROJECT_REMOVE | PROJECT_SUSPEND | PROJECT_RESUME => on_cluster(ObjectKind::Project),
+        ROLE_REMOVE => on_cluster(ObjectKind::Role),
+        USAGE => collection(ObjectKind::Usage),
+        USAGE_EXPORT => on_cluster(ObjectKind::Usage),
+        METRICS => on_cluster(ObjectKind::Metrics),
         OPERATION => collection(ObjectKind::Project),
         INSTANCES | RUNS | RUN | RUN_CANCEL => collection(ObjectKind::Instance),
         INSTANCE | INSTANCE_STOP | INSTANCE_START | INSTANCE_REMOVE | INSTANCE_MOVE
@@ -231,9 +229,6 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         PROJECTS | PROJECT if !read => act(ObjectKind::Project, Verb::Write, true, None),
         CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),
         ROLES => act(ObjectKind::Role, Verb::Write, true, None),
-        USAGE => act(ObjectKind::Usage, Verb::Read, false, None),
-        USAGE_EXPORT => act(ObjectKind::Usage, Verb::Read, true, None),
-        METRICS => act(ObjectKind::Metrics, Verb::Read, true, None),
         pattern => {
             let entry = entry(pattern)?;
             let verb = match (entry.class, read) {

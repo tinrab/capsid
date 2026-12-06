@@ -45,7 +45,7 @@ pub(crate) fn caller(
             name: name.into(),
         },
         subject: Some(Subject::Token { id }),
-        project: Some(store.get_project(project)?),
+        project: Some(store.find_project(project)?),
         expires_at: None,
     })
 }

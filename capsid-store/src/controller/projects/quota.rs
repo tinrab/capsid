@@ -3,7 +3,7 @@ use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
     project::{Budget, Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
-    time::UnixMillis,
+    usage::MILLI,
 };
 use rusqlite::Connection;
 
@@ -98,26 +98,25 @@ impl ControllerStore {
     }
 }
 
-// The first budget the project has used up this period, among those that
-// refuse new work, which a budget that stops also does.
+// The first of the project's budgets used up as of the last usage sample. With
+// `Overrun::Stop`, only budgets that stop count; every budget refuses.
 pub(crate) fn spent<'a>(
     connection: &Connection,
     project: &'a Project,
-    now: UnixMillis,
     overrun: Overrun,
 ) -> Result<Option<&'a Budget>> {
+    let Some(sampled_at) = metering::sampled_at(connection)? else {
+        return Ok(None);
+    };
+
     for budget in &project.quota.budgets {
         if overrun == Overrun::Stop && budget.overrun != Overrun::Stop {
             continue;
         }
 
-        let used = metering::metered_since(
-            connection,
-            project.id,
-            budget.meter,
-            budget.period.start(now),
-        )?;
-        if used / 1000 >= budget.amount {
+        let from = budget.period.start(sampled_at);
+        let used = metering::metered_since(connection, project.id, budget.meter, from)?;
+        if used >= budget.amount.saturating_mul(MILLI) {
             return Ok(Some(budget));
         }
     }
@@ -150,7 +149,7 @@ pub(crate) fn admit_launch(
         return Err(suspended(&project.name));
     }
 
-    if adds && let Some(budget) = spent(connection, &project, UnixMillis::now(), Overrun::Refuse)? {
+    if adds && let Some(budget) = spent(connection, &project, Overrun::Refuse)? {
         return Err(StoreError::quota_exceeded(budget.describe(&project.name)));
     }
 

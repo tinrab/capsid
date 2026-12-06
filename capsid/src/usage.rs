@@ -5,7 +5,7 @@ use capsid_error::Result;
 use capsid_model::{
     api::route,
     time::UnixMillis,
-    usage::{Export, Grouping, Total},
+    usage::{Export, Grouping, MILLI, Total},
 };
 use clap::{Args, Subcommand};
 
@@ -37,7 +37,7 @@ enum UsageCommand {
 
 // Thousandths as a decimal.
 fn amount(milli: u64) -> String {
-    format!("{}.{:03}", milli / 1000, milli % 1000)
+    format!("{}.{:03}", milli / MILLI, milli % MILLI)
 }
 
 pub(crate) async fn run(args: UsageArgs, client: &Client, json: bool) -> Result<ExitCode> {

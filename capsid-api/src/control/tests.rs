@@ -406,7 +406,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             request: CreateTokenRequest {
                 request_id: RequestId::new(),
                 name: "deploy".into(),
-                role: Some(MEMBER.into()),
+                role: MEMBER.into(),
                 on: Some(ObjectTarget {
                     kind: ObjectKind::Project,
                     name: Some("team-a".into()),
@@ -1451,7 +1451,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
                     name: "stolen".into(),
-                    role: Some(ADMIN.into()),
+                    role: ADMIN.into(),
                     on: Some(ObjectTarget {
                         kind: ObjectKind::Project,
                         name: Some("team-a".into()),

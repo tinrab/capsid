@@ -174,7 +174,20 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
     }
 }
 
-// Parses `KEY=VALUE` pairs separated by commas, as label selectors are written.
+// `KEY=VALUE` pairs separated by commas, as label selectors are written.
+impl fmt::Display for Labels {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, (key, value)) in self.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(",")?;
+            }
+
+            write!(formatter, "{key}={value}")?;
+        }
+        Ok(())
+    }
+}
+
 impl FromStr for Labels {
     type Err = Error;
 

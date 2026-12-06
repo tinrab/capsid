@@ -15,6 +15,7 @@ mod health;
 mod images;
 mod instances;
 mod ledgers;
+mod metrics;
 mod networks;
 mod peer;
 mod pools;
@@ -112,7 +113,7 @@ struct ApiState {
 
     rates: Arc<rates::Rates>,
 
-    requests: Arc<usage::Requests>,
+    requests: Arc<metrics::Requests>,
 
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,

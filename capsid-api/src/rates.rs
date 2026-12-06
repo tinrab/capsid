@@ -31,7 +31,8 @@ struct Bucket {
 pub(crate) struct Rates(Mutex<HashMap<Key, Bucket>>);
 
 impl Rates {
-    // Takes one request from the caller's project and token buckets.
+    // Takes one request from the caller's project and token buckets. Root,
+    // which has no subject, and a caller across every project have no rate.
     pub(crate) fn admit(&self, caller: &Caller) -> Result<()> {
         let (Some(_), Some(project)) = (&caller.subject, &caller.project) else {
             return Ok(());
@@ -71,7 +72,7 @@ impl Rates {
         }
 
         let missing = REQUEST - bucket.held;
-        Err((missing.saturating_mul(MINUTE_MS) / REQUEST.saturating_mul(per_minute).max(1)).max(1))
+        Err(missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1)))
     }
 }
 

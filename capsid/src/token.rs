@@ -138,7 +138,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let request = CreateTokenRequest {
                 request_id: request.announce("token", json),
                 name,
-                role: Some(role),
+                role,
                 on,
                 ttl_ms: ttl.unwrap_or(DEFAULT_TOKEN_TTL_MS),
             };

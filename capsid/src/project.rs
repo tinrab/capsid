@@ -242,7 +242,7 @@ fn update(
     unset: Vec<Limit>,
     policy: PolicyArgs,
     spend: &SpendArgs,
-    labels: Vec<(String, Option<String>)>,
+    labels: BTreeMap<String, Option<String>>,
 ) -> Result<UpdateRequest> {
     let mut limits: Vec<(Limit, Option<u64>)> = quota
         .limits()
@@ -281,15 +281,6 @@ fn update(
         requests_per_minute: spend.requests_per_minute.map(|rate| rate.0),
         token_requests_per_minute: spend.token_requests_per_minute.map(|rate| rate.0),
     })
-}
-
-// A selector as the query string carries it.
-fn written(selector: &Labels) -> String {
-    selector
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 // The project named on the command line, or the selected one.
@@ -334,7 +325,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls { selector } => {
             let path = match selector {
-                Some(selector) => format!("{}?selector={}", route::PROJECTS, written(&selector)),
+                Some(selector) => format!("{}?selector={selector}", route::PROJECTS),
                 None => route::PROJECTS.to_owned(),
             };
             let projects: Vec<Project> = client.get(&path).await?;

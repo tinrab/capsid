@@ -632,7 +632,7 @@ fn require_remote_worker(
     Ok(())
 }
 
-pub(crate) fn mutate(
+fn mutate(
     context: &mut Context<'_>,
     target: &str,
     request: &InstanceRequest,

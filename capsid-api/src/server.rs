@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    egress, grants, groups, health, images, instances, ledgers, networks, pools, projects,
+    egress, grants, groups, health, images, instances, ledgers, metrics, networks, pools, projects,
     registry_logins, relocations, secrets, templates, tls, usage, volumes, workloads, workspaces,
 };
 
@@ -194,6 +194,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(projects::routes())
         .merge(grants::routes())
         .merge(usage::routes())
+        .merge(metrics::routes())
         .merge(activity::routes())
         // Inside authentication, so it sees the caller.
         .route_layer(middleware::from_fn(move |request, next| {

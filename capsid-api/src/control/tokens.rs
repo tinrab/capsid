@@ -6,7 +6,6 @@ use capsid_model::{
         Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
         Relationship, Subject, Token, Verb,
     },
-    time::UnixMillis,
 };
 
 use crate::{
@@ -17,10 +16,6 @@ use crate::{
 const READ: Action = Action::new(ObjectKind::Token, Verb::Read);
 
 const WRITE: Action = Action::new(ObjectKind::Token, Verb::Write);
-
-fn object_of(project: Option<ProjectId>) -> Object {
-    project.map_or_else(Object::cluster, Object::project)
-}
 
 pub(crate) struct Create {
     pub caller: Caller,
@@ -36,36 +31,30 @@ impl Request for Create {
         request.validate()?;
         let store = context.store;
         let now = context.wall;
-        let id = TokenId::new();
         // A token lives in the project of the object its role is granted on,
-        // in no project for a role on the cluster, and in the selected
-        // project without a role.
-        let (project, relationship) = match &request.role {
-            None => (caller.scope(), None),
-            Some(role) => {
-                let target = request
-                    .on
-                    .clone()
-                    .unwrap_or_else(ObjectTarget::selected_project);
-                let resolved = resolve(store, &caller, &target, now)?;
-                let relationship = Relationship {
-                    object: resolved.object.clone(),
-                    project: resolved.project,
-                    object_name: Some(resolved.name.clone()),
-                    role: role.clone(),
-                    subject: Subject::Token { id },
-                    subject_name: Some(request.name.clone()),
-                    created_at: now,
-                    created_by: caller.principal.clone(),
-                    expires_at: None,
-                };
-                granted(store, &caller, &resolved, role, now)?;
-                (resolved.project, Some(relationship))
-            }
+        // or in no project for a role on the cluster.
+        let target = request
+            .on
+            .clone()
+            .unwrap_or_else(ObjectTarget::selected_project);
+        let resolved = resolve(store, &caller, &target, now)?;
+        granted(store, &caller, &resolved, &request.role, now)?;
+        let project = resolved.project;
+        caller.require(store, WRITE, &Object::scope(project), project, now)?;
+        let id = TokenId::new();
+        let relationship = Relationship {
+            object: resolved.object,
+            project,
+            object_name: Some(resolved.name),
+            role: request.role.clone(),
+            subject: Subject::Token { id },
+            subject_name: Some(request.name.clone()),
+            created_at: now,
+            created_by: caller.principal.clone(),
+            expires_at: None,
         };
-        caller.require(store, WRITE, &object_of(project), project, now)?;
         let project_name = project
-            .map(|project| store.get_project(project))
+            .map(|project| store.find_project(project))
             .transpose()?
             .map(|project| project.name);
         let secret = new_secret()?;
@@ -75,7 +64,7 @@ impl Request for Create {
             project,
             project_name,
             created_at: now,
-            expires_at: UnixMillis::from_ms(now.as_ms().saturating_add(request.ttl_ms)),
+            expires_at: now.after(request.ttl_ms),
             created_by: caller.principal.clone(),
             revoked_at: None,
         };
@@ -83,7 +72,7 @@ impl Request for Create {
             request.request_id,
             &token,
             &secret_digest(&secret),
-            relationship.as_ref(),
+            Some(&relationship),
         )?;
         let bearer = Bearer { id, secret }.encode();
         Ok(Created { token, bearer })
@@ -94,7 +83,7 @@ impl Request for Create {
 // when it selected every project; both need `token.read` there.
 fn visible(context: &Context<'_>, caller: &Caller) -> Result<Option<ProjectId>> {
     if !caller.holds_here(context.store, READ, context.wall)? {
-        return Err(caller.denied(READ, &object_of(caller.scope())));
+        return Err(caller.denied(READ, &Object::scope(caller.scope())));
     }
     Ok(caller.scope())
 }
@@ -152,7 +141,7 @@ impl Request for Revoke {
         self.caller.require(
             context.store,
             WRITE,
-            &object_of(token.project),
+            &Object::scope(token.project),
             token.project,
             context.wall,
         )?;

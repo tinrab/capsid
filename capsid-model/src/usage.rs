@@ -17,9 +17,12 @@ pub const RETENTION_MS: u64 = 35 * 24 * HOUR_MS;
 // The most hours one export returns.
 pub const MAX_EXPORT_HOURS: u64 = 24;
 
+// Amounts are kept in thousandths of a meter's unit.
+pub const MILLI: u64 = 1000;
+
 named_enum! {
-    // What the controller measures. Amounts are kept in thousandths of the
-    // unit, since each sample covers a fraction of a second per resource.
+    // What the controller measures, in thousandths of the unit, since a sample
+    // covers each resource for a whole number of milliseconds.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub enum Meter {
         // Allocated vCPUs while an instance runs, with its children's budget.
@@ -32,17 +35,6 @@ named_enum! {
         // Backups, checkpoints, and templates.
         SnapshotMibSeconds = "snapshot_mib_seconds",
     }
-}
-
-impl Meter {
-    pub const ALL: [Self; 6] = [
-        Self::VcpuSeconds,
-        Self::MemoryMibSeconds,
-        Self::GpuSeconds,
-        Self::InstanceSeconds,
-        Self::DiskMibSeconds,
-        Self::SnapshotMibSeconds,
-    ];
 }
 
 impl FromStr for Meter {
@@ -160,9 +152,8 @@ mod tests {
 
     #[test]
     fn test_meters_and_groupings_parse_their_names() -> Result<()> {
-        for meter in Meter::ALL {
-            assert_eq!(meter.as_str().parse::<Meter>()?, meter);
-        }
+        assert_eq!("vcpu_seconds".parse::<Meter>()?, Meter::VcpuSeconds);
+        assert!("cpu_seconds".parse::<Meter>().is_err());
         assert_eq!("resource".parse::<Grouping>()?, Grouping::Resource);
         assert!("project".parse::<Grouping>().is_err());
         Ok(())

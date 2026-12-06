@@ -4,8 +4,8 @@ use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
     access::{
-        ActionPattern, GrantRequest, ObjectTarget, PutRoleRequest, Relationship, RevokeRequest,
-        Role, SubjectTarget,
+        ActionPattern, GrantRequest, ObjectKind, ObjectTarget, PutRoleRequest, Relationship,
+        RevokeRequest, Role, SubjectTarget,
     },
     api::route,
 };
@@ -82,11 +82,9 @@ fn show(json: bool, relationships: &[Relationship]) -> Result<()> {
     output::show(json, &relationships, |out| {
         writeln!(out, "OBJECT\tROLE\tSUBJECT\tEXPIRES")?;
         for relationship in relationships {
-            let object = match &relationship.object_name {
-                Some(name) if relationship.object.kind.grantable() => {
-                    format!("{}/{name}", relationship.object.kind)
-                }
-                _ => relationship.object.to_string(),
+            let object = match (relationship.object.kind, &relationship.object_name) {
+                (ObjectKind::Cluster, _) | (_, None) => relationship.object.to_string(),
+                (kind, Some(name)) => format!("{kind}/{name}"),
             };
             let subject = match &relationship.subject_name {
                 Some(name) => format!("{}/{name}", relationship.subject.kind()),

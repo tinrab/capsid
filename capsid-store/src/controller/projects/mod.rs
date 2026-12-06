@@ -2,8 +2,8 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
     project::{
-        CreateRequest, MAX_BUDGETS, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining,
-        Skipped, Suspension, Transition, UpdateRequest,
+        CreateRequest, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Skipped,
+        Suspension, Transition, UpdateRequest,
     },
     time::UnixMillis,
 };
@@ -78,10 +78,6 @@ impl ControllerStore {
         lookup(&self.connection, target.into())
     }
 
-    pub fn get_project(&self, id: ProjectId) -> Result<Project> {
-        find(&self.connection, id)
-    }
-
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut projects = vec![Project::default_project(UnixMillis::from_ms(0))];
         projects.extend(records::list::<Project>(&self.connection, LIST, [])?);
@@ -114,12 +110,7 @@ impl ControllerStore {
             )));
         }
 
-        if request.quota.budgets.len() > MAX_BUDGETS {
-            return Err(StoreError::invalid(format!(
-                "a project has at most {MAX_BUDGETS} budgets"
-            )));
-        }
-
+        request.quota.validate_budgets()?;
         records::ensure_capacity(
             &tx,
             COUNT,
@@ -186,11 +177,7 @@ impl ControllerStore {
     ) -> Result<Transition> {
         let project = lookup(&self.connection, target.into())?;
         if project.suspension.is_some() {
-            return Ok(Transition {
-                project,
-                changed: Vec::new(),
-                skipped: Vec::new(),
-            });
+            return Ok(Transition::unchanged(project));
         }
 
         let suspension = |stopped| Suspension {
@@ -231,7 +218,7 @@ impl ControllerStore {
                 continue;
             }
 
-            if let Some(budget) = quota::spent(&self.connection, &project, now, Overrun::Stop)? {
+            if let Some(budget) = quota::spent(&self.connection, &project, Overrun::Stop)? {
                 let reason = budget.describe(&project.name);
                 suspended.push(self.suspend_project(project.id, now, Some(reason))?);
             }

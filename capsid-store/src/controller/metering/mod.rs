@@ -235,7 +235,7 @@ impl ControllerStore {
     // hours begin; returns whether it sampled.
     pub fn sample_usage(&mut self, now: UnixMillis) -> Result<bool> {
         let tx = self.connection.write()?;
-        let last: Option<UnixMillis> = records::value(&tx, CLOCK, [])?;
+        let last = sampled_at(&tx)?;
         if last.is_some_and(|last| now < last.after(SAMPLE_MS)) {
             return Ok(false);
         }
@@ -297,8 +297,7 @@ impl ControllerStore {
 
     // Closed hours after `after`, at most a day of them.
     pub fn export_usage(&self, after: Option<UnixMillis>) -> Result<Export> {
-        let sampled: Option<UnixMillis> = records::value(&self.connection, CLOCK, [])?;
-        let closed_before = hour_of(sampled.unwrap_or_default());
+        let closed_before = hour_of(sampled_at(&self.connection)?.unwrap_or_default());
         let from = after.map_or_else(UnixMillis::default, |after| hour_of(after).after(HOUR_MS));
         let first = buckets(&self.connection, None, from, closed_before)?
             .first()
@@ -320,13 +319,14 @@ impl ControllerStore {
             next,
         })
     }
-
-    // A project's use of one meter since `from`, in thousandths.
-    pub fn metered_since(&self, project: ProjectId, meter: Meter, from: UnixMillis) -> Result<u64> {
-        metered_since(&self.connection, project, meter, from)
-    }
 }
 
+// When the leader last sampled; budgets count usage as of then.
+pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
+    records::value(connection, CLOCK, [])
+}
+
+// A project's use of one meter since `from`, in thousandths.
 pub(crate) fn metered_since(
     connection: &Connection,
     project: ProjectId,

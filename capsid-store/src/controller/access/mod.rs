@@ -58,8 +58,8 @@ const PRUNE_EXPIRED: &str = "
     DELETE FROM relationships WHERE rowid IN (
         SELECT rowid FROM relationships WHERE expires_at <= ?1 LIMIT ?2)";
 
-// Relationships on records that are gone; a record that is removed later
-// with the same name is a new object with a new ID.
+// Relationships on records that are gone; a record created later under the
+// same name is a new object with a new ID.
 const PRUNE_ORPHANS: &str = "
     DELETE FROM relationships WHERE rowid IN (
         SELECT r.rowid FROM relationships r WHERE
@@ -115,61 +115,73 @@ const CLAIM: &str = "
     SELECT p.id, p.project, p.name FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE (c.id = ?1 OR c.request = ?1) AND (?2 IS NULL OR p.project = ?2)";
 
-// Finds a live record by ID or name: its ID, project, and name.
-// An ID finds a record in any state, so that a client can follow a removal
-// to its end and retry a request that removed it; a name finds only a
+// The query that finds a record of `kind` by ID or name, with its ID, project,
+// and name. An ID finds a record in any state, so that a client can follow a
+// removal to its end and retry a request that removed it; a name finds only a
 // record that still holds it.
-fn record_query(kind: ObjectKind) -> Option<&'static str> {
+fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
     Some(match kind {
-        ObjectKind::Instance => {
+        ObjectKind::Instance => (
+            Resource::Instance,
             "SELECT id, project, name FROM instances
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Workload => {
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Workload => (
+            Resource::Workload,
             "SELECT id, project, name FROM workloads
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::JobGroup => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::JobGroup => (
+            Resource::JobGroup,
             "SELECT id, project, name FROM job_groups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Pool => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Pool => (
+            Resource::Pool,
             "SELECT id, project, name FROM sandbox_pools
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Volume => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Volume => (
+            Resource::Volume,
             "SELECT id, project, name FROM volumes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Backup => {
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Backup => (
+            Resource::Backup,
             "SELECT id, project, name FROM volume_backups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Checkpoint => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Checkpoint => (
+            Resource::Checkpoint,
             "SELECT id, project, name FROM checkpoints
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Template => {
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Template => (
+            Resource::Template,
             "SELECT id, project, name FROM templates
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Network => {
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Network => (
+            Resource::PrivateNetwork,
             "SELECT id, project, name FROM private_networks
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Ledger => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Ledger => (
+            Resource::Ledger,
             "SELECT id, project, name FROM ledgers
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
-        }
-        ObjectKind::Workspace => {
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+        ),
+        ObjectKind::Workspace => (
+            Resource::Workspace,
             "SELECT id, project, name FROM workspaces
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
-        }
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+        ),
         // A secret is named, not numbered, within its project.
-        ObjectKind::Secret => {
+        ObjectKind::Secret => (
+            Resource::Secret,
             "SELECT name, project, name FROM managed_secrets
-            WHERE name = ?1 AND (?2 IS NULL OR project = ?2)"
-        }
+            WHERE name = ?1 AND (?2 IS NULL OR project = ?2)",
+        ),
         _ => return None,
     })
 }
@@ -205,7 +217,7 @@ fn roles(connection: &Connection) -> Result<BTreeMap<String, Role>> {
 }
 
 fn find_role(connection: &Connection, name: &str) -> Result<Role> {
-    if let Some(role) = Role::built_in().into_iter().find(|role| role.name == name) {
+    if let Some(role) = Role::get_built_in(name) {
         return Ok(role);
     }
 
@@ -214,7 +226,11 @@ fn find_role(connection: &Connection, name: &str) -> Result<Role> {
 }
 
 fn held(connection: &Connection, subject: &Subject, now: UnixMillis) -> Result<Vec<Relationship>> {
-    records::list(connection, HELD, params![subject.kind(), subject.id(), now])
+    records::list(
+        connection,
+        HELD,
+        params![subject.kind().as_str(), subject.id(), now],
+    )
 }
 
 // Whether a relationship reaches `object` in `project`: it is on the object,
@@ -290,7 +306,7 @@ pub(crate) fn insert(
         relationship.object.id,
         relationship.project,
         relationship.role,
-        relationship.subject.kind(),
+        relationship.subject.kind().as_str(),
         relationship.subject.id(),
         relationship.expires_at,
         records::encode(relationship)?
@@ -301,7 +317,7 @@ pub(crate) fn insert(
 pub(crate) fn remove_subject(connection: &Connection, subject: &Subject) -> Result<()> {
     connection
         .prepare_cached(DELETE_SUBJECT)?
-        .execute(params![subject.kind(), subject.id()])?;
+        .execute(params![subject.kind().as_str(), subject.id()])?;
     Ok(())
 }
 
@@ -425,10 +441,10 @@ impl ControllerStore {
                 })
             }
             (kind, Some(name)) => {
-                let query = record_query(kind).ok_or_else(|| {
+                let (resource, query) = record_query(kind).ok_or_else(|| {
                     StoreError::invalid(format!("roles are not granted on one {kind}"))
                 })?;
-                self.resolve_record(kind, query, name)
+                self.resolve_record(kind, resource, query, name)
             }
             (kind, None) => Err(StoreError::invalid(format!("name the {kind}"))),
         }
@@ -436,10 +452,16 @@ impl ControllerStore {
 
     // The pool a claim belongs to: a claim is reached through its pool.
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
-        self.resolve_record(ObjectKind::Pool, CLAIM, target)
+        self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
     }
 
-    fn resolve_record(&self, kind: ObjectKind, query: &str, target: &str) -> Result<Resolved> {
+    fn resolve_record(
+        &self,
+        kind: ObjectKind,
+        resource: Resource,
+        query: &str,
+        target: &str,
+    ) -> Result<Resolved> {
         let mut statement = self.connection.prepare_cached(query)?;
         let found: Vec<(String, ProjectId, Option<String>)> = statement
             .query_map(params![target, self.scope], |row| {
@@ -447,7 +469,7 @@ impl ControllerStore {
             })?
             .collect::<rusqlite::Result<_>>()?;
         match found.as_slice() {
-            [] => Err(StoreError::not_found(resource(kind), target)),
+            [] => Err(StoreError::not_found(resource, target)),
             [(id, project, name)] => Ok(Resolved {
                 object: Object {
                     kind,
@@ -550,8 +572,7 @@ impl ControllerStore {
             return Ok(granted);
         }
 
-        let now = relationship.created_at;
-        insert(&tx, relationship, now)?;
+        insert(&tx, relationship, relationship.created_at)?;
         receipts::insert(&tx, self.scope, RequestKind::Access, request, relationship)?;
         tx.commit()?;
         Ok(relationship.clone())
@@ -570,7 +591,7 @@ impl ControllerStore {
             object.kind.as_str(),
             object.id,
             role,
-            subject.kind(),
+            subject.kind().as_str(),
             subject.id()
         ])?;
         if removed == 0 {
@@ -620,10 +641,7 @@ impl ControllerStore {
 
     pub fn put_role(&mut self, role: &Role) -> Result<Role> {
         let tx = self.connection.write()?;
-        if Role::built_in()
-            .iter()
-            .any(|built_in| built_in.name == role.name)
-        {
+        if Role::get_built_in(&role.name).is_some() {
             return Err(StoreError::conflict(format!(
                 "{} is a built-in role and cannot change",
                 role.name
@@ -636,7 +654,7 @@ impl ControllerStore {
                 &tx,
                 ROLE_COUNT,
                 [],
-                MAX_ROLES as u64,
+                MAX_ROLES,
                 StoreError::quota_exceeded(format!(
                     "the cluster holds its maximum of {MAX_ROLES} custom roles"
                 )),
@@ -651,7 +669,7 @@ impl ControllerStore {
 
     pub fn remove_role(&mut self, name: &str) -> Result<Role> {
         let tx = self.connection.write()?;
-        if Role::built_in().iter().any(|role| role.name == name) {
+        if Role::get_built_in(name).is_some() {
             return Err(StoreError::conflict(format!(
                 "{name} is a built-in role and cannot be removed"
             )));
@@ -668,26 +686,6 @@ impl ControllerStore {
         tx.prepare_cached(DELETE_ROLE)?.execute([name])?;
         tx.commit()?;
         Ok(role)
-    }
-}
-
-fn resource(kind: ObjectKind) -> Resource {
-    match kind {
-        ObjectKind::Instance => Resource::Instance,
-        ObjectKind::Workload => Resource::Workload,
-        ObjectKind::JobGroup => Resource::JobGroup,
-        ObjectKind::Pool => Resource::Pool,
-        ObjectKind::Volume => Resource::Volume,
-        ObjectKind::Backup => Resource::Backup,
-        ObjectKind::Checkpoint => Resource::Checkpoint,
-        ObjectKind::Template => Resource::Template,
-        ObjectKind::Network => Resource::PrivateNetwork,
-        ObjectKind::Ledger => Resource::Ledger,
-        ObjectKind::Workspace => Resource::Workspace,
-        ObjectKind::Secret => Resource::Secret,
-        ObjectKind::Project => Resource::Project,
-        ObjectKind::Token => Resource::Token,
-        _ => Resource::Relationship,
     }
 }
 

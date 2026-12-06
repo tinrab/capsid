@@ -125,10 +125,6 @@ named_enum! {
     }
 }
 
-impl Verb {
-    pub const ALL: [Self; 4] = [Self::Read, Self::Write, Self::Output, Self::Exec];
-}
-
 // What a route does, written `kind.verb`, such as `instance.exec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Action {
@@ -172,6 +168,11 @@ pub struct ActionPattern {
 }
 
 impl ActionPattern {
+    pub const ANY: Self = Self {
+        kind: None,
+        verb: None,
+    };
+
     pub const fn of(kind: ObjectKind) -> Self {
         Self {
             kind: Some(kind),
@@ -193,17 +194,8 @@ impl ActionPattern {
 
     // Whether every action `other` matches, this one matches too.
     pub fn covers(self, other: Self) -> bool {
-        let kind = match (self.kind, other.kind) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(left), Some(right)) => left == right,
-        };
-        let verb = match (self.verb, other.verb) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(left), Some(right)) => left == right,
-        };
-        kind && verb
+        self.kind.is_none_or(|kind| other.kind == Some(kind))
+            && self.verb.is_none_or(|verb| other.verb == Some(verb))
     }
 }
 
@@ -223,10 +215,7 @@ impl FromStr for ActionPattern {
 
     fn from_str(value: &str) -> Result<Self> {
         if value == "*" {
-            return Ok(Self {
-                kind: None,
-                verb: None,
-            });
+            return Ok(Self::ANY);
         }
 
         let invalid = || {
@@ -265,7 +254,7 @@ impl<'de> Deserialize<'de> for ActionPattern {
     }
 }
 
-pub const MAX_ROLES: usize = 64;
+pub const MAX_ROLES: u64 = 64;
 
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
@@ -319,17 +308,20 @@ impl Role {
 
     // The roles every cluster has; they cannot be changed or removed.
     pub fn built_in() -> Vec<Self> {
-        let reads = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
+        let project_reads = [ObjectKind::Project, ObjectKind::Usage]
             .into_iter()
-            .chain(PROJECT_KINDS)
             .map(|kind| ActionPattern::exact(kind, Verb::Read));
-        let viewer: Vec<ActionPattern> = reads.collect();
-        let member: Vec<ActionPattern> =
-            [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
-                .into_iter()
-                .map(|kind| ActionPattern::exact(kind, Verb::Read))
-                .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
-                .collect();
+        let viewer: Vec<ActionPattern> = project_reads
+            .clone()
+            .chain(
+                PROJECT_KINDS
+                    .into_iter()
+                    .map(|kind| ActionPattern::exact(kind, Verb::Read)),
+            )
+            .collect();
+        let member: Vec<ActionPattern> = project_reads
+            .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
+            .collect();
         let admin: Vec<ActionPattern> = member
             .iter()
             .copied()
@@ -348,10 +340,7 @@ impl Role {
             ActionPattern::exact(ObjectKind::Metrics, Verb::Read),
             ActionPattern::exact(ObjectKind::Role, Verb::Read),
         ];
-        let everything = vec![ActionPattern {
-            kind: None,
-            verb: None,
-        }];
+        let everything = vec![ActionPattern::ANY];
         [
             (VIEWER, viewer),
             (MEMBER, member),
@@ -366,6 +355,10 @@ impl Role {
             built_in: true,
         })
         .collect()
+    }
+
+    pub fn get_built_in(name: &str) -> Option<Self> {
+        Self::built_in().into_iter().find(|role| role.name == name)
     }
 }
 
@@ -414,6 +407,11 @@ impl Object {
             kind: ObjectKind::Project,
             id: project.to_string(),
         }
+    }
+
+    // A selected project, or the cluster when every project is selected.
+    pub fn scope(project: Option<ProjectId>) -> Self {
+        project.map_or_else(Self::cluster, Self::project)
     }
 }
 
@@ -473,8 +471,14 @@ impl FromStr for ObjectTarget {
         };
         let kind: ObjectKind = kind.parse()?;
         if !kind.grantable() {
+            let grantable: Vec<&str> = ObjectKind::ALL
+                .into_iter()
+                .filter(|kind| kind.grantable())
+                .map(ObjectKind::as_str)
+                .collect();
             return Err(Error::invalid(format!(
-                "roles are granted on the cluster, a project, or one instance, workload, job_group, pool, volume, backup, checkpoint, template, network, ledger, workspace, or secret, not on {kind}"
+                "roles are granted on one of {}, not on {kind}",
+                grantable.join(", ")
             )));
         }
 
@@ -488,6 +492,13 @@ impl FromStr for ObjectTarget {
     }
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum SubjectKind {
+        Token = "token",
+    }
+}
+
 // Who a relationship grants a role to. Capsid has no users: a provider maps
 // its own users to tokens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -497,9 +508,9 @@ pub enum Subject {
 }
 
 impl Subject {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> SubjectKind {
         match self {
-            Self::Token { .. } => "token",
+            Self::Token { .. } => SubjectKind::Token,
         }
     }
 
@@ -556,7 +567,7 @@ impl Relationship {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectTarget {
-    pub kind: String,
+    pub kind: SubjectKind,
 
     pub name: String,
 }
@@ -571,15 +582,17 @@ impl FromStr for SubjectTarget {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value.split_once('/') {
-            Some(("token", name)) if !name.is_empty() => Ok(Self {
-                kind: "token".to_owned(),
-                name: name.to_owned(),
-            }),
-            _ => Err(Error::invalid(format!(
-                "a subject is token/NAME or token/ID: {value}"
-            ))),
+        let invalid = || Error::invalid(format!("a subject is token/NAME or token/ID: {value}"));
+        let (kind, name) = value.split_once('/').ok_or_else(invalid)?;
+        let kind = SubjectKind::from_name(kind).ok_or_else(invalid)?;
+        if name.is_empty() {
+            return Err(invalid());
         }
+
+        Ok(Self {
+            kind,
+            name: name.to_owned(),
+        })
     }
 }
 
@@ -716,9 +729,8 @@ pub struct CreateTokenRequest {
 
     pub name: String,
 
-    // A role to grant the new token, on `on` or on the selected project.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
+    // The role the new token holds, on `on` or on the selected project.
+    pub role: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<ObjectTarget>,
@@ -737,13 +749,7 @@ impl Validate for CreateTokenRequest {
             ));
         }
 
-        if let Some(role) = &self.role {
-            NAME.validate(role)?;
-        } else if self.on.is_some() {
-            return Err(Error::invalid(
-                "a token's object needs a role to grant on it",
-            ));
-        }
+        NAME.validate(&self.role)?;
         Ok(())
     }
 }
@@ -812,10 +818,7 @@ mod tests {
     use super::*;
 
     fn role(name: &str) -> Result<Role> {
-        Role::built_in()
-            .into_iter()
-            .find(|role| role.name == name)
-            .ok_or_else(|| Error::invalid(format!("no role {name}")))
+        Role::get_built_in(name).ok_or_else(|| Error::invalid(format!("no role {name}")))
     }
 
     #[test]

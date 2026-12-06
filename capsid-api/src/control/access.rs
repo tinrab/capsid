@@ -4,7 +4,7 @@ use capsid_model::{
     RequestId, Validate,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
-        Relationship, RevokeRequest, Role, Subject, SubjectTarget, Verb,
+        Relationship, RevokeRequest, Role, SubjectTarget, Verb,
     },
     time::UnixMillis,
 };
@@ -32,10 +32,6 @@ pub(crate) fn granted(
         "{} may not grant {role} on {}; granting needs access.write there and every action the role grants",
         caller.principal, resolved.object
     )))
-}
-
-fn subject(store: &ControllerStore, target: &SubjectTarget) -> Result<(Subject, String)> {
-    Ok(store.resolve_subject(target)?)
 }
 
 // The object a caller names. Records resolve within the selected project; a
@@ -75,7 +71,7 @@ impl Request for Grant {
         let store = context.store;
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
-        let (subject, subject_name) = subject(store, &request.subject)?;
+        let (subject, subject_name) = store.resolve_subject(&request.subject)?;
         granted(store, &caller, &resolved, &request.role, now)?;
         let relationship = Relationship {
             object: resolved.object,
@@ -86,9 +82,7 @@ impl Request for Grant {
             subject_name: Some(subject_name),
             created_at: now,
             created_by: caller.principal.clone(),
-            expires_at: request
-                .ttl_ms
-                .map(|ttl| UnixMillis::from_ms(now.as_ms().saturating_add(ttl))),
+            expires_at: request.ttl_ms.map(|ttl| now.after(ttl)),
         };
         Ok(store.grant(request.request_id, &relationship)?)
     }
@@ -108,7 +102,7 @@ impl Request for Revoke {
         let store = context.store;
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
-        let (subject, _) = subject(store, &request.subject)?;
+        let (subject, _) = store.resolve_subject(&request.subject)?;
         granted(store, &caller, &resolved, &request.role, now)?;
         Ok(store.revoke(&resolved.object, &request.role, &subject, now)?)
     }
@@ -139,9 +133,9 @@ impl Request for List {
 
         if let Some(target) = &query.subject {
             let target: SubjectTarget = target.parse()?;
-            let (subject, _) = subject(store, &target)?;
+            let (subject, _) = store.resolve_subject(&target)?;
             if caller.subject.as_ref() != Some(&subject) && !caller.holds_here(store, READ, now)? {
-                return Err(caller.denied(READ, &here(&caller)));
+                return Err(caller.denied(READ, &Object::scope(caller.scope())));
             }
 
             let mut held = store.relationships_of(&subject, now)?;
@@ -154,14 +148,10 @@ impl Request for List {
         }
 
         if !caller.holds_here(store, READ, now)? {
-            return Err(caller.denied(READ, &here(&caller)));
+            return Err(caller.denied(READ, &Object::scope(caller.scope())));
         }
         Ok(store.relationships(caller.scope(), now)?)
     }
-}
-
-fn here(caller: &Caller) -> Object {
-    caller.scope().map_or_else(Object::cluster, Object::project)
 }
 
 pub(crate) struct Roles;

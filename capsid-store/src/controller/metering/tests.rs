@@ -126,8 +126,8 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
     let project = team(&mut store)?;
     store.set_scope(Some(project));
     running(&mut store, "app")?;
-    let now = UnixMillis::now();
-    store.sample_usage(UnixMillis::from_ms(now.as_ms() - 120_000))?;
+    let now = at(120_000);
+    store.sample_usage(at(0))?;
     store.sample_usage(now)?;
     let budget: Budget = "instance_seconds=60/day".parse()?;
     let update = UpdateRequest {
@@ -151,7 +151,7 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
     assert_eq!(suspended.len(), 1);
     assert_eq!(suspended[0].changed, ["app"]);
     let suspension = store
-        .get_project(project)?
+        .find_project(project)?
         .suspension
         .ok_or("the project is not suspended")?;
     assert!(
