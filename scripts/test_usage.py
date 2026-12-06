@@ -141,7 +141,14 @@ def main():
         report.succeed()
     finally:
         try:
-            session.execute(*metered, "rm", "-f", "app", expected=None, timeout=120)
+            if session.daemon is not None and session.daemon.poll() is None:
+                for instance in session.json("--all-projects", "ps"):
+                    session.command("--all-projects", "stop", instance["id"])
+                    session.command("--all-projects", "rm", instance["id"])
+                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
+        except Exception:
+            report.fail()
+            raise
         finally:
             session.stop_daemon()
             report.save()

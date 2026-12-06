@@ -116,27 +116,30 @@ const CLAIM: &str = "
     WHERE (c.id = ?1 OR c.request = ?1) AND (?2 IS NULL OR p.project = ?2)";
 
 // Finds a live record by ID or name: its ID, project, and name.
+// An ID finds a record in any state, so that a client can follow a removal
+// to its end and retry a request that removed it; a name finds only a
+// record that still holds it.
 fn record_query(kind: ObjectKind) -> Option<&'static str> {
     Some(match kind {
         ObjectKind::Instance => {
             "SELECT id, project, name FROM instances
-            WHERE state <> 'removed' AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Workload => {
             "SELECT id, project, name FROM workloads
-            WHERE name IS NOT NULL AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::JobGroup => {
             "SELECT id, project, name FROM job_groups
-            WHERE name IS NOT NULL AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Pool => {
             "SELECT id, project, name FROM sandbox_pools
-            WHERE name IS NOT NULL AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Volume => {
             "SELECT id, project, name FROM volumes
-            WHERE state <> 'removed' AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Backup => {
             "SELECT id, project, name FROM volume_backups
@@ -144,23 +147,23 @@ fn record_query(kind: ObjectKind) -> Option<&'static str> {
         }
         ObjectKind::Checkpoint => {
             "SELECT id, project, name FROM checkpoints
-            WHERE state <> 'deleted' AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Template => {
             "SELECT id, project, name FROM templates
-            WHERE state <> 'deleted' AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Network => {
             "SELECT id, project, name FROM private_networks
-            WHERE name IS NOT NULL AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Ledger => {
             "SELECT id, project, name FROM ledgers
-            WHERE name IS NOT NULL AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
         }
         ObjectKind::Workspace => {
             "SELECT id, project, name FROM workspaces
-            WHERE state <> 'removed' AND (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)"
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)"
         }
         // A secret is named, not numbered, within its project.
         ObjectKind::Secret => {

@@ -167,6 +167,9 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
     assert!(!store.holds(subject, NETWORK_READ, &other, project, NOW)?);
 
     store.remove_private_network(app.id, RequestId::new())?;
+    assert!(store.resolve_object(&"network/app".parse()?).is_err());
+    let by_id = format!("network/{}", app.id).parse()?;
+    assert_eq!(store.resolve_object(&by_id)?.object.id, app.id.to_string());
     // The next write prunes the relationship on the removed record.
     let outsider = token(&mut store, "outsider", None)?;
     grant(&mut store, Object::cluster(), None, VIEWER, &outsider)?;
