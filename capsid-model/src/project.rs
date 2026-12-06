@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fmt, ops::RangeInclusive, str::FromStr};
 
-use capsid_protocol::named_enum;
+use capsid_protocol::{named_enum, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -235,7 +235,7 @@ impl Limit {
     // leaves this limit unset. Sessions are counted per daemon.
     pub fn default_share(self) -> Option<u64> {
         match self {
-            Self::Sessions => Some(capsid_protocol::session::MAX_ACTIVE as u64 / 2),
+            Self::Sessions => Some(session::MAX_ACTIVE as u64 / 2),
             limit => limit.cluster_cap().map(|cap| cap.div_ceil(DEFAULT_SHARE)),
         }
     }
