@@ -412,14 +412,11 @@ async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<
 impl FromRequestParts<ApiState> for ApiState {
     type Rejection = Error;
 
+    // Open routes have no caller; a handler that needs one gets an error
+    // from `ApiState::caller`.
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self> {
-        let caller = parts
-            .extensions
-            .get::<Arc<Caller>>()
-            .cloned()
-            .ok_or_else(|| Error::denied("the request has no caller"))?;
         Ok(Self {
-            caller: Some(caller),
+            caller: parts.extensions.get::<Arc<Caller>>().cloned(),
             ..state.clone()
         })
     }
