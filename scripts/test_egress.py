@@ -50,6 +50,18 @@ def serve_udp():
             server.sendto(data, peer)
 
 
+def running(container):
+    return (
+        subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Running}}", container],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        == "true"
+    )
+
+
 def holders(root):
     """Names of the network holder containers that this state root created."""
     return subprocess.run(
@@ -563,18 +575,6 @@ def lab(args):
                 shutil.rmtree(root)
     print(f"PASS: {len(checks)} CLI egress and recovery checks")
     return 0
-
-
-def running(container):
-    return (
-        subprocess.run(
-            ["docker", "inspect", "--format", "{{.State.Running}}", container],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        == "true"
-    )
 
 
 def private_service(session, runtime, report):

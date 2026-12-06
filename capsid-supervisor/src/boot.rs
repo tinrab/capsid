@@ -550,7 +550,7 @@ impl Attempt<'_> {
     }
 
     fn start_runtime(
-        &mut self,
+        &self,
         root: &Path,
         disk: Option<&mut DiskClaims>,
         network: Option<&mut NetworkLease>,
@@ -583,9 +583,7 @@ impl Attempt<'_> {
                     network.attach_container(holder, self.config.launch().network)?;
                 }
 
-                let container = engine.start(instance, networked)?;
-                self.engine = Some(engine);
-                Ok(Process::Container(container))
+                Ok(Process::Container(engine.start(instance, networked)?))
             }
         }
     }

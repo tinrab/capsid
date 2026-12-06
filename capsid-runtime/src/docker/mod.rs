@@ -44,7 +44,7 @@ const POLL: Duration = Duration::from_millis(50);
 const GPU_KIND: &str = "nvidia.com/gpu";
 const MINIMUM_API: (u32, u32) = (1, 44);
 
-// The runtime state of an engine that closes waits this long for its threads.
+// How long closing an engine waits for its runtime's threads.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // gVisor takes over the interfaces of the namespace it starts in, so the holder
@@ -157,12 +157,15 @@ impl Engine {
         )?;
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
-        let launch_instance = launch.instance;
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
         let mut body = spec(state, launch, docker, &reference, &channel)?;
-        let holder = (launch.network != Network::Isolated)
-            .then(|| holder_spec(state, launch, docker, &reference));
+        let holder = (launch.network != Network::Isolated).then(|| {
+            (
+                holder_name(launch.instance),
+                holder_spec(state, launch, docker, &reference),
+            )
+        });
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
@@ -198,8 +201,8 @@ impl Engine {
             assign_gpus(&client, &owner, available, gpus, &mut body).await?;
         }
 
-        if let Some(holder) = holder {
-            create_holder(&client, holder_name(launch_instance), holder).await?;
+        if let Some((holder, holder_body)) = holder {
+            create_holder(&client, holder, holder_body).await?;
         }
 
         client
@@ -217,7 +220,8 @@ impl Engine {
     }
 }
 
-// A holder left by an instance container that was never created is replaced.
+// Replaces any holder that an interrupted prepare left without the instance's
+// container.
 async fn create_holder(client: &Client, name: String, body: ContainerCreateBody) -> Result<()> {
     match client
         .remove_container(
