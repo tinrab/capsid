@@ -9,24 +9,33 @@ use std::{
     time::Duration,
 };
 
+use axum::{Extension, Router, extract::ConnectInfo};
 use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
 use capsid_identity::Identity;
 use capsid_model::time::UnixMillis;
 use capsid_protocol::ErrorReport;
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio_util::sync::CancellationToken;
 
 use crate::PeerSocket;
 
 const MAX_CONNECTIONS: usize = 256;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const IDENTITY_POLL: Duration = Duration::from_secs(2);
 
@@ -71,7 +80,6 @@ impl AsyncWrite for Connection {
 // Accepts TCP connections and finishes their TLS handshakes off the accept
 // loop, so a slow client cannot hold up the others.
 pub(crate) struct Listener {
-    address: SocketAddr,
     connections: mpsc::Receiver<(Connection, SocketAddr)>,
     accepting: JoinHandle<()>,
 }
@@ -87,11 +95,9 @@ impl Listener {
         let config = capsid_identity::api_server(identity, UnixMillis::now())?;
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
         let (sender, connections) = mpsc::channel(MAX_CONNECTIONS);
         let accepting = tokio::spawn(accept(listener, acceptor, sender));
         Ok(Self {
-            address,
             connections,
             accepting,
         })
@@ -133,31 +139,45 @@ async fn accept(
     }
 }
 
-impl axum::serve::Listener for Listener {
-    type Io = Connection;
+// Serves the API over the listener's connections until `stop`, then lets the
+// open ones finish. Unlike `axum::serve`, a connection that sends no complete
+// request head within `HEADER_TIMEOUT`, including an idle kept-alive one, is
+// closed, so silent clients cannot hold every slot before authenticating.
+pub(crate) async fn serve(mut listener: Listener, app: Router, stop: CancellationToken) {
+    let mut connections = JoinSet::new();
+    loop {
+        let connection = tokio::select! {
+            () = stop.cancelled() => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.connections.recv() => match accepted {
+                Some((connection, _)) => connection,
+                None => break,
+            },
+        };
+        let socket = connection.stream.get_ref().0.as_fd().try_clone_to_owned();
+        let peer = PeerSocket(socket.ok().map(Arc::new));
+        let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
+        let stop = stop.clone();
+        connections.spawn(async move {
+            let mut builder = http1::Builder::new();
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT);
+            let serving = builder
+                .serve_connection(TokioIo::new(connection), service)
+                .with_upgrades();
+            tokio::pin!(serving);
+            tokio::select! {
+                _ = serving.as_mut() => return,
+                () = stop.cancelled() => serving.as_mut().graceful_shutdown(),
+            }
 
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Connection, SocketAddr) {
-        match self.connections.recv().await {
-            Some(accepted) => accepted,
-            // The accept task ends only when the listener drops.
-            None => std::future::pending().await,
-        }
+            let _ = serving.await;
+        });
     }
 
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.address)
-    }
-}
-
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Listener>>
-    for PeerSocket
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, Listener>) -> Self {
-        let socket = stream.io().stream.get_ref().0;
-        Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
-    }
+    drop(listener);
+    while connections.join_next().await.is_some() {}
 }
 
 // Waits until this node holds the controller identity that signs the API

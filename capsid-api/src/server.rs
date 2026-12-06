@@ -132,15 +132,7 @@ async fn serve_network(
             return;
         }
     };
-    if let Err(error) = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<PeerSocket>(),
-    )
-    .with_graceful_shutdown(stop.cancelled_owned())
-    .await
-    {
-        diagnostic::error!("network API on {address}: {}", error.report());
-    }
+    tls::serve(listener, app, stop).await;
 }
 
 // Waits for this controller's membership to name its API address; a daemon

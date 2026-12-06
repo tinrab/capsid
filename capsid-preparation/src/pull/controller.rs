@@ -467,6 +467,10 @@ fn import_request(job: &PullOperation, archive: &ObjectSpec) -> ImportRequest {
         archive: archive.digest.clone(),
         name: job.request.reference.to_string(),
         reference: None,
+        manifest: job
+            .selection
+            .as_ref()
+            .map(|selection| selection.manifest.clone()),
         runtime: job.request.runtime,
     }
 }

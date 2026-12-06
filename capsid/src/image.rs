@@ -179,6 +179,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                 archive,
                 name,
                 reference,
+                manifest: None,
                 runtime,
             };
             let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;

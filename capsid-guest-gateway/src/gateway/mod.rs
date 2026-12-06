@@ -40,6 +40,10 @@ const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + 16 * 1024;
 
 const GLOBAL_CONNECTIONS: usize = 256;
 
+// A ledger read can hold its connection for 30 seconds, so each guest gets its
+// own share of the host's connections and cannot hold all of them.
+const GUEST_CONNECTIONS: usize = 16;
+
 const MAX_LISTENERS: usize = 256;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
@@ -169,13 +173,23 @@ async fn accept(
     permits: Arc<Semaphore>,
     stop: CancellationToken,
 ) {
+    let attempt = context.instance.attempt;
     let result = net::serve_with_permits(
         listener,
-        permits,
+        Arc::new(Semaphore::new(GUEST_CONNECTIONS)),
         stop,
         "guest gateway connection failed",
-        || diagnostic::warning!("guest gateway: connection limit reached"),
-        move |stream| serve(Arc::clone(&context), stream),
+        || diagnostic::warning!("guest gateway {attempt}: guest connection limit reached"),
+        move |stream| {
+            let context = Arc::clone(&context);
+            let host = Arc::clone(&permits).try_acquire_owned();
+            async move {
+                let Ok(_host) = host else {
+                    return Err(Error::busy("guest gateway host connection limit reached"));
+                };
+                serve(context, stream).await
+            }
+        },
     )
     .await;
     if let Err(error) = result {

@@ -652,6 +652,18 @@ fn negotiate(
         ));
     }
 
+    if config
+        .request
+        .manifest
+        .as_ref()
+        .is_some_and(|pinned| *pinned != resolution.manifest)
+    {
+        return Err(Error::from(ImageFailure::new(
+            FailureCategory::ConversionFailed,
+            "builder resolved a different manifest than the registry pinned",
+        )));
+    }
+
     process_defaults(&resolution.defaults)?;
     let key = ConversionKey::create(&resolution.manifest, &config.assets.fingerprint())?;
     snapshot.resolution = Some(ResolvedSource {

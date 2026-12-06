@@ -54,6 +54,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
         archive,
         name: "first".to_owned(),
         reference: None,
+        manifest: None,
         runtime: Runtime::Firecracker,
     };
     let first = store.import(ProjectId::DEFAULT, request.clone())?;

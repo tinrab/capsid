@@ -51,6 +51,10 @@ pub struct ImportRequest {
 
     pub reference: Option<String>,
 
+    // The manifest a registry pull pinned; the builder must resolve the
+    // archive to it before its output is cached under that manifest.
+    pub manifest: Option<ContentDigest>,
+
     #[serde(default)]
     pub runtime: Runtime,
 }
