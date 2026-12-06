@@ -26,6 +26,7 @@ use capsid_model::{
     Runtime, RuntimeMode, Validate, private_network::Network,
 };
 use capsid_network as network;
+use capsid_protocol::network::PROXY_ADDRESS;
 use capsid_runtime::{Channel, Purpose};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
@@ -159,8 +160,8 @@ impl Worker {
                     environment.expose()
                 }),
         );
-        let address = gateway::proxy_address(instance.spec.runtime);
-        match gateway::proxied(instance.spec.runtime, instance.spec.egress) {
+        let address = PROXY_ADDRESS;
+        match gateway::proxied(instance.spec.egress) {
             Proxied::Everything => {
                 validation.configure_proxy(address, instance.spec.private_network.as_ref());
             }

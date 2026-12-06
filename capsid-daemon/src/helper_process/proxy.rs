@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    io,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,7 +8,7 @@ use std::{
 
 use capsid_attempt::network::{NetworkOptions, blocked_networks};
 use capsid_egress::{
-    gateway::{self, Authority as _, Listeners},
+    gateway::{self, Authority as _, Listener},
     grants::Action,
     resolver::{LiveProtection, Resolver},
 };
@@ -18,7 +18,7 @@ use capsid_model::{AttemptId, RequestId, mib};
 use capsid_network::{owned_lease, protection};
 use capsid_protocol::network;
 use rustix::process::Resource;
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::helper_process::LocalAuthority;
@@ -60,8 +60,11 @@ pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
                 None => None,
             };
             let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
-            let listeners = listeners(lease.proxy_socket.as_deref()).await?;
-            serve_until_stopped(listeners, resolver, authority, &directory).await
+            let listener = Listener {
+                tcp: TcpListener::bind(network::PROXY_ADDRESS).await?,
+                proxy: network::PROXY_ADDRESS.to_owned(),
+            };
+            serve_until_stopped(listener, resolver, authority, &directory).await
         })
 }
 
@@ -78,29 +81,8 @@ async fn renewed_authority(context: gateway::Context) -> Result<Arc<LocalAuthori
     Ok(authority)
 }
 
-async fn listeners(proxy_socket: Option<&Path>) -> Result<Listeners> {
-    let tcp = TcpListener::bind(network::PROXY_ADDRESS).await?;
-    let unix = match proxy_socket {
-        Some(path) => {
-            fs::remove_file(path).ignore_not_found()?;
-            Some(UnixListener::bind(path)?)
-        }
-        None => None,
-    };
-    let proxy = if unix.is_some() {
-        gateway::CONTAINER_PROXY_ADDRESS
-    } else {
-        network::PROXY_ADDRESS
-    };
-    Ok(Listeners {
-        tcp,
-        unix,
-        proxy: proxy.to_owned(),
-    })
-}
-
 async fn serve_until_stopped(
-    listeners: Listeners,
+    listener: Listener,
     resolver: Resolver,
     authority: Option<Arc<LocalAuthority>>,
     directory: &AttemptDir,
@@ -108,8 +90,8 @@ async fn serve_until_stopped(
     let stop = CancellationToken::new();
     let serving = async {
         match authority {
-            Some(authority) => gateway::serve(listeners, resolver, authority, stop.clone()).await,
-            None => gateway::serve_public(listeners, resolver, stop.clone()).await,
+            Some(authority) => gateway::serve(listener, resolver, authority, stop.clone()).await,
+            None => gateway::serve_public(listener, resolver, stop.clone()).await,
         }
     };
     tokio::pin!(serving);

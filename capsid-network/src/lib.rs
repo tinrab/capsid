@@ -18,7 +18,7 @@ use capsid_model::AttemptId;
 
 pub use cleanup::cleanup;
 pub use daemons::owned_lease;
-pub use lease::{LeaseRecord, NetworkLease, NetworkPlan, Uplink};
+pub use lease::{GuestLink, LeaseRecord, NetworkLease, NetworkPlan, Uplink};
 pub use policy::Budget;
 pub use preflight::{preflight, preflight_private};
 

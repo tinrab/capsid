@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use capsid_protocol::boot::Network;
 
-use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
+use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, driver_version, holder_spec, spec};
 use crate::{
     DiskSource, LaunchSpec, Purpose, RuntimeConfig,
     testing::{self, Result, valid_name},
@@ -128,6 +128,51 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
             (Some(MountType::VOLUME), None, "/.capsid/data".into(), false),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Result {
+    let docker = Docker {
+        socket: "/run/docker.sock".into(),
+        agent: "/assets/capsid-agent".into(),
+        gvisor: Some("runsc".to_owned()),
+        minimum_isolation: Isolation::Standard,
+        gvisor_gpu: None,
+        gpus: Vec::new(),
+    };
+    let mut instance = instance_spec();
+    instance.isolation = Isolation::Gvisor;
+    let runtime = RuntimeConfig::Docker(docker.clone());
+    let purpose = Purpose::Application;
+    for network in [Network::Egress, Network::Private] {
+        let mut config = launch(&instance, &runtime, &purpose);
+        config.network = network;
+        let state = Path::new("/state");
+        let body = spec(
+            state,
+            &config,
+            &docker,
+            "sha256:abc",
+            Path::new("/state/channel"),
+        )?;
+        let holder = format!("capsid-{}-net", config.instance);
+        let host = body.host_config.ok_or("missing host configuration")?;
+        assert_eq!(host.network_mode, Some(format!("container:{holder}")));
+        assert_eq!(host.runtime.as_deref(), Some("runsc"));
+
+        let body = holder_spec(state, &config, &docker, "sha256:abc");
+        assert_eq!(body.cmd, Some(vec!["hold".to_owned()]));
+        let labels = body.labels.ok_or("missing labels")?;
+        assert_eq!(labels.get(HOLDER_LABEL), Some(&config.instance.to_string()));
+        assert_eq!(labels.get(INSTANCE_LABEL), None);
+        let host = body.host_config.ok_or("missing host configuration")?;
+        assert_eq!(host.network_mode.as_deref(), Some("none"));
+        assert_eq!(host.dns, Some(vec!["172.30.0.1".to_owned()]));
+        assert_eq!(host.runtime.as_deref(), Some("runc"));
+        assert_eq!(host.cap_drop, Some(vec!["ALL".to_owned()]));
+        assert_eq!(host.readonly_rootfs, Some(true));
+    }
     Ok(())
 }
 

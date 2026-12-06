@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise real CLI egress, publications, DNS, and recovery in a disposable network."""
+"""Exercise real CLI egress, publications, DNS, and recovery in a disposable network.
+
+With `--runtime docker` the instances are containers, which needs real root and a
+Docker daemon; that mode also checks the container's namespace holder and a
+private service shared by a container and a VM.
+"""
 
 import argparse
 import base64
@@ -33,6 +38,37 @@ from acceptance_network import (
 from acceptance_report import Report
 from cli_session import CliSession
 
+UDP_ECHO = ("93.184.216.34", 18081)
+
+
+def serve_udp():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind(UDP_ECHO)
+        print("READY", flush=True)
+        while True:
+            data, peer = server.recvfrom(2048)
+            server.sendto(data, peer)
+
+
+def holders(root):
+    """Names of the network holder containers that this state root created."""
+    return subprocess.run(
+        [
+            "docker",
+            "ps",
+            "--all",
+            "--format",
+            "{{.Names}}",
+            "--filter",
+            "label=capsid.network",
+            "--filter",
+            f"label=capsid.root={root}",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
 
 def lab(args):
     original = host_namespace()
@@ -45,6 +81,8 @@ def lab(args):
     } == {"lo"}
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="capsid-er-", default_dir="/var/tmp"))
+    docker = args.runtime == "docker"
+    runtime = ["--runtime", "docker", "--isolation", args.isolation] if docker else []
     session = CliSession(
         args.capsid,
         root,
@@ -56,6 +94,12 @@ def lab(args):
             "93.184.216.53",
             "--egress-deny",
             "93.184.216.37",
+            *(["--docker-socket", args.docker_socket] if docker else []),
+            *(
+                ["--gvisor-runtime", args.gvisor_runtime]
+                if args.isolation == "gvisor"
+                else []
+            ),
         ),
         default_egress=None,
     )
@@ -64,6 +108,8 @@ def lab(args):
         capsid=session.capsid,
         guest_assets=json.loads(args.assets.read_bytes()),
         real_internet_tested=False,
+        runtime=args.runtime,
+        isolation=args.isolation,
     )
     checks, processes = report.checks, []
     world, clean = None, False
@@ -93,7 +139,7 @@ def lab(args):
         ):
             world.run("ip", "addr", "add", address + "/32", "dev", "lo")
         with contextlib.ExitStack() as files:
-            for kind in ("--serve-http", "--serve-dns"):
+            for kind in ("--serve-http", "--serve-dns", "--serve-udp"):
                 log = files.enter_context(
                     (args.report_dir / f"{kind[2:]}.log").open("wb")
                 )
@@ -140,11 +186,25 @@ def lab(args):
                 (args.report_dir / name).unlink()
             report.checked("denied_destinations_have_live_positive_controls")
             session.start()
-            session.command("image", "import", args.layout, "--name", "hello")
+            if docker:
+                session.command(
+                    "image",
+                    "import",
+                    "--runtime",
+                    "docker",
+                    args.layout.parent / f"{args.layout.name}.oci.tar",
+                    "--name",
+                    "hello",
+                    timeout=300,
+                )
+                session.command("image", "import", args.layout, "--name", "hello-vm")
+            else:
+                session.command("image", "import", args.layout, "--name", "hello")
             port = unused_port()
             request = str(uuid.uuid4())
             launch = (
                 "run",
+                *runtime,
                 "-d",
                 "--name",
                 "net",
@@ -162,12 +222,11 @@ def lab(args):
                 "/bin/busybox",
                 "hello",
                 "--",
-                "httpd",
-                "-f",
-                "-p",
-                "8080",
-                "-h",
-                "/tmp",
+                "sh",
+                "-c",
+                # Not /tmp: gVisor mounts its own tmpfs over an empty /tmp, so
+                # files there would not survive a stop and start.
+                "mkdir -p /srv; exec /bin/busybox httpd -f -p 8080 -h /srv",
             )
             session.command(*launch)
             instance = session.inspect("net")
@@ -198,6 +257,14 @@ def lab(args):
                     f"http://{address}:18080/allowed",
                 )
             report.checked("guest_http_works_by_public_address_and_managed_dns")
+            echoed = execute(
+                "/bin/busybox",
+                "sh",
+                "-c",
+                f"echo capsid-udp | /bin/busybox nc -u -w 2 {UDP_ECHO[0]} {UDP_ECHO[1]}",
+            )
+            assert "capsid-udp" in echoed, echoed
+            report.checked("guest_udp_reaches_a_public_address_directly")
             query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06public\x06capsid\x04test\x00\x00\x01\x00\x01"
             data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
             output = execute(
@@ -239,7 +306,7 @@ def lab(args):
             report.checked(
                 "private_dns_metadata_node_and_protected_destinations_and_host_dnat_are_denied"
             )
-            execute("/bin/busybox", "sh", "-c", "echo published > /tmp/index.html")
+            execute("/bin/busybox", "sh", "-c", "echo published > /srv/index.html")
             assert fetch(port) == b"published\n"
             report.checked("publication_and_exec_work_alongside_egress")
             before = json.loads(status_path.read_bytes())
@@ -269,8 +336,29 @@ def lab(args):
             report.checked(
                 "daemon_restart_and_retry_preserve_original_network_and_policy"
             )
+            session.command("stop", "net")
+            if docker:
+                session.wait(lambda: not any(running(h) for h in holders(root)))
+            session.command("start", "net")
+            session.wait(
+                lambda: session.inspect("net")["observed"]["kind"] == "running"
+            )
+            assert session.inspect("net")["attempt"] != instance["attempt"]
+            assert fetch(port) == b"published\n"
+            assert "CAPSID_PUBLIC" in execute(
+                "/bin/busybox",
+                "wget",
+                "-T",
+                "2",
+                "-q",
+                "-O",
+                "-",
+                "http://public.capsid.test:18080/restarted",
+            )
+            report.checked("stop_and_start_keep_files_and_give_a_fresh_network")
             session.command(
                 "run",
+                *runtime,
                 "-d",
                 "--name",
                 "second",
@@ -308,6 +396,7 @@ def lab(args):
             report.checked("concurrent_public_instances_reserve_distinct_uplinks")
             session.command(
                 "run",
+                *runtime,
                 "-d",
                 "--name",
                 "isolated",
@@ -325,12 +414,28 @@ def lab(args):
                 "3600",
             )
             isolated = session.inspect("isolated")
-            config = json.loads(
-                (
-                    root / "attempts" / isolated["attempt"] / "vm/config.json"
-                ).read_bytes()
-            )
-            assert "network-interfaces" not in config
+            if docker:
+                mode = subprocess.run(
+                    [
+                        "docker",
+                        "inspect",
+                        "--format",
+                        "{{.HostConfig.NetworkMode}}",
+                        f"capsid-{isolated['id']}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                assert mode == "none", mode
+                assert f"capsid-{isolated['id']}-net" not in holders(root)
+            else:
+                config = json.loads(
+                    (
+                        root / "attempts" / isolated["attempt"] / "vm/config.json"
+                    ).read_bytes()
+                )
+                assert "network-interfaces" not in config
             assert not (
                 root / "attempts" / isolated["attempt"] / "network.json"
             ).exists()
@@ -351,6 +456,7 @@ def lab(args):
             report.checked("none_policy_omits_nic_and_has_no_public_egress")
             session.command(
                 "run",
+                *runtime,
                 "-d",
                 "--name",
                 "orphan",
@@ -405,7 +511,10 @@ def lab(args):
             session.command("rm", "orphan")
             assert not alive(snapshot["runtime"]["process"])
             report.checked("worker_collects_orphan_network_only_after_vmm_termination")
-            for name in ("isolated", "second", "net"):
+            names = ["isolated", "second", "net"]
+            if docker:
+                names += private_service(session, runtime, report)
+            for name in names:
                 session.command("stop", name)
                 session.command("rm", name)
             available(port)
@@ -419,6 +528,8 @@ def lab(args):
                 for row in json.loads(command("ip", "-json", "link", "show"))
             )
             assert not (args.report_dir / "node-http.jsonl").exists()
+            if docker:
+                assert holders(root) == []
             entries = [
                 json.loads(line)
                 for line in (args.report_dir / "http.jsonl").read_text().splitlines()
@@ -454,7 +565,96 @@ def lab(args):
     return 0
 
 
+def running(container):
+    return (
+        subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Running}}", container],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        == "true"
+    )
+
+
+def private_service(session, runtime, report):
+    """A container's private service reached from a container and from a VM."""
+    network = session.json(
+        "network", "create", "app", "--service", "web:8080", timeout=300
+    )
+    vip = network["services"][0]["address"]
+
+    def run(name, image, *options, argv):
+        session.command(
+            "run",
+            *options,
+            "-d",
+            "--name",
+            name,
+            "--memory-mib",
+            "128",
+            "--writable-mib",
+            "64",
+            "--egress",
+            "none",
+            "--network",
+            "app",
+            "--entrypoint",
+            "/bin/busybox",
+            image,
+            "--",
+            *argv,
+        )
+        session.wait(lambda: session.inspect(name)["observed"]["kind"] == "running")
+
+    run(
+        "web",
+        "hello",
+        *runtime,
+        "--private-service",
+        "web:8080",
+        argv=(
+            "sh",
+            "-c",
+            "mkdir -p /srv; echo capsid-private > /srv/index.html; "
+            "exec /bin/busybox httpd -f -p 8080 -h /srv",
+        ),
+    )
+    clients = {"container-client": ("hello", runtime), "vm-client": ("hello-vm", [])}
+    for name, (image, options) in clients.items():
+        run(
+            name, image, *options, "--allow-service", "web:8080", argv=("sleep", "3600")
+        )
+
+        def fetched(name=name):
+            return (
+                "capsid-private"
+                in session.execute(
+                    "exec",
+                    name,
+                    "--",
+                    "/bin/busybox",
+                    "wget",
+                    "-T",
+                    "2",
+                    "-q",
+                    "-O",
+                    "-",
+                    f"http://{vip}:8080/",
+                    expected=None,
+                ).stdout
+            )
+
+        session.wait(fetched, timeout=60)
+    report["private_service_address"] = vip
+    report.checked("container_private_service_reaches_container_and_vm_clients")
+    return ["web", *clients]
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--serve-udp":
+        serve_udp()
+        return 0
     if len(sys.argv) > 1 and sys.argv[1] == "--serve-http":
         serve_http(sys.argv[2])
         return 0
@@ -462,9 +662,21 @@ def main():
         serve_dns("93.184.216.53")
         return 0
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
+    parser.add_argument(
+        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+    )
+    parser.add_argument(
+        "--isolation", choices=["standard", "gvisor"], default="standard"
+    )
+    parser.add_argument("--gvisor-runtime", default="runsc")
+    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
+    docker = args.runtime == "docker"
+    if docker and os.geteuid() != 0:
+        print("BLOCKED: --runtime docker needs real root, as in the test VM")
+        return 77
     if not args.inside:
         argv, env = namespaced(
             __file__,
@@ -478,7 +690,16 @@ def main():
                 args.layout.resolve(),
                 "--report-dir",
                 args.report_dir,
+                "--runtime",
+                args.runtime,
+                "--isolation",
+                args.isolation,
+                "--gvisor-runtime",
+                args.gvisor_runtime,
+                "--docker-socket",
+                args.docker_socket,
             ],
+            map_root=not docker,
         )
         return subprocess.run(argv, env=env).returncode
     return lab(args)

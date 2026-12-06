@@ -17,19 +17,20 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
 
-// The namespace a command runs in: the calling thread's, or the node namespace
-// that the supervisor left after unsharing its own.
+// The namespace a command runs in: the calling thread's, the node namespace
+// that the supervisor left after unsharing its own, or a container's.
 #[derive(Clone, Copy)]
 pub(crate) enum Namespace<'a> {
     Current,
     Node(&'a File),
+    Container(&'a File),
 }
 
 impl Namespace<'_> {
     fn prefix(self) -> Vec<String> {
         match self {
             Self::Current => Vec::new(),
-            Self::Node(file) => vec![
+            Self::Node(file) | Self::Container(file) => vec![
                 "nsenter".into(),
                 format!("--net={}", descriptor_path(file)),
                 "--".into(),

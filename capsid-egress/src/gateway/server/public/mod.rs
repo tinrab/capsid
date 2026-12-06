@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::{Error, Result},
     gateway::server::{
-        Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, finish_drivers, rejection,
+        Body, Listener, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, finish_drivers, rejection,
         request, response, server,
     },
     resolver::Resolver,
@@ -32,13 +32,13 @@ type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
 // Public egress without accounting: the same request checks and destination
 // protection as `serve`, with no grant, reservation, or byte metering.
 pub async fn serve_public(
-    listeners: Listeners,
+    listener: Listener,
     resolver: Resolver,
     stop: CancellationToken,
 ) -> Result<()> {
     let resolver = Arc::new(resolver);
     Ok(net::serve_connections(
-        listeners,
+        listener,
         MAX_CONNECTIONS,
         stop,
         "public egress connection failed",

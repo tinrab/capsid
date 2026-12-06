@@ -27,7 +27,8 @@ use capsid_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId, mib};
 use capsid_protocol::{
     ContentDigest, ErrorReport,
-    boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
+    boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
+    network::HOST_ADDRESS,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -43,11 +44,24 @@ const POLL: Duration = Duration::from_millis(50);
 const GPU_KIND: &str = "nvidia.com/gpu";
 const MINIMUM_API: (u32, u32) = (1, 44);
 
+// The runtime state of an engine that closes waits this long for its threads.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// gVisor takes over the interfaces of the namespace it starts in, so the holder
+// always runs under runc, whatever the instance's isolation.
+const HOLDER_RUNTIME: &str = "runc";
+
+const HOLDER_MEMORY_MIB: u64 = 16;
+
+const HOLDER_PIDS_LIMIT: i64 = 4;
+
 pub(crate) const INSTANCE_LABEL: &str = "capsid.instance";
 
 pub(crate) const ROOT_LABEL: &str = "capsid.root";
 
 const VOLUME_LABEL: &str = "capsid.volume";
+
+const HOLDER_LABEL: &str = "capsid.network";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +97,14 @@ fn container_name(instance: InstanceId) -> String {
     format!("capsid-{instance}")
 }
 
+// The container that holds an instance's network namespace. Docker joins a
+// container to another's namespace only at start, so the instance's container
+// keeps across attempts while the holder restarts with a fresh namespace for
+// each.
+fn holder_name(instance: InstanceId) -> String {
+    format!("capsid-{instance}-net")
+}
+
 #[derive(Clone)]
 pub struct Engine {
     client: Client,
@@ -101,6 +123,16 @@ impl Engine {
             )?)
         })?;
         Ok(Self { client, runtime })
+    }
+
+    // Ends the engine's runtime and waits for its threads, so that the caller
+    // is single-threaded again, as network creation requires.
+    pub fn close(self) -> Result<()> {
+        drop(self.client);
+        let runtime = Arc::try_unwrap(self.runtime)
+            .map_err(|_| Error::internal("docker engine is still shared"))?;
+        runtime.close();
+        Ok(())
     }
 
     fn call<T, F>(&self, exchange: impl FnOnce(Client) -> F) -> Result<T>
@@ -125,9 +157,12 @@ impl Engine {
         )?;
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
+        let launch_instance = launch.instance;
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
         let mut body = spec(state, launch, docker, &reference, &channel)?;
+        let holder = (launch.network != Network::Isolated)
+            .then(|| holder_spec(state, launch, docker, &reference));
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
@@ -163,6 +198,10 @@ impl Engine {
             assign_gpus(&client, &owner, available, gpus, &mut body).await?;
         }
 
+        if let Some(holder) = holder {
+            create_holder(&client, holder_name(launch_instance), holder).await?;
+        }
+
         client
             .create_container(
                 Some(CreateContainerOptions {
@@ -176,6 +215,35 @@ impl Engine {
         Ok(())
     })
     }
+}
+
+// A holder left by an instance container that was never created is replaced.
+async fn create_holder(client: &Client, name: String, body: ContainerCreateBody) -> Result<()> {
+    match client
+        .remove_container(
+            &name,
+            Some(RemoveContainerOptions {
+                force: true,
+                ..Default::default()
+            }),
+        )
+        .await
+    {
+        Ok(()) => {}
+        Err(error) if not_found(&error) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    client
+        .create_container(
+            Some(CreateContainerOptions {
+                name: Some(name),
+                ..Default::default()
+            }),
+            body,
+        )
+        .await?;
+    Ok(())
 }
 
 fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
@@ -287,7 +355,12 @@ pub(crate) fn spec(
                 LOCAL_SOCKET_DIRECTORY.to_owned(),
                 "mode=0755,size=64k,nodev,nosuid,noexec".to_owned(),
             )])),
-            network_mode: Some("none".to_owned()),
+            network_mode: Some(match launch.network {
+                Network::Isolated => "none".to_owned(),
+                Network::Egress | Network::Private => {
+                    format!("container:{}", holder_name(launch.instance))
+                }
+            }),
             nano_cpus: Some(i64::from(resources.vcpus) * 1_000_000_000),
             memory: Some(memory),
             memory_swap: Some(memory),
@@ -302,8 +375,67 @@ pub(crate) fn spec(
     })
 }
 
+// The holder's image is the instance's, which is already loaded; it runs only
+// the bind-mounted agent, with no capabilities and a read-only root.
+fn holder_spec(
+    state: &Path,
+    launch: &LaunchSpec<'_>,
+    docker: &Docker,
+    image: &str,
+) -> ContainerCreateBody {
+    let memory = i64::try_from(mib(HOLDER_MEMORY_MIB)).unwrap_or(i64::MAX);
+    ContainerCreateBody {
+        image: Some(image.to_owned()),
+        entrypoint: Some(vec![AGENT.to_owned()]),
+        cmd: Some(vec!["hold".to_owned()]),
+        user: Some("0:0".to_owned()),
+        working_dir: Some("/".to_owned()),
+        env: Some(Vec::new()),
+        labels: Some(HashMap::from([
+            (HOLDER_LABEL.to_owned(), launch.instance.to_string()),
+            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
+        ])),
+        host_config: Some(HostConfig {
+            mounts: Some(vec![Mount {
+                target: Some(AGENT.to_owned()),
+                source: Some(docker.agent.to_string_lossy().into_owned()),
+                typ: Some(MountType::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            }]),
+            network_mode: Some("none".to_owned()),
+            dns: Some(vec![HOST_ADDRESS.to_owned()]),
+            memory: Some(memory),
+            memory_swap: Some(memory),
+            pids_limit: Some(HOLDER_PIDS_LIMIT),
+            cap_drop: Some(vec!["ALL".to_owned()]),
+            security_opt: Some(vec!["no-new-privileges".to_owned()]),
+            readonly_rootfs: Some(true),
+            init: Some(false),
+            runtime: Some(HOLDER_RUNTIME.to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 impl Engine {
-    pub fn start(&self, instance: InstanceId) -> Result<Container> {
+    // Starts the holder with a fresh namespace for this attempt and returns its
+    // process ID. A holder that still runs from an earlier attempt is killed
+    // first: its namespace lost its interface when that attempt ended.
+    pub fn start_holder(&self, instance: InstanceId) -> Result<u32> {
+        let name = holder_name(instance);
+        kill_container(self, name.clone())?;
+        self.call(move |client| async move {
+            client.start_container(&name, None).await?;
+            match inspect(&client, &name).await? {
+                Some(state) if state.running && state.pid != 0 => Ok(state.pid),
+                _ => Err(Error::internal("network holder container did not start")),
+            }
+        })
+    }
+
+    pub fn start(&self, instance: InstanceId, networked: bool) -> Result<Container> {
         let name = container_name(instance);
         let pid = self.call(move |client| async move {
             client.start_container(&name, None).await?;
@@ -315,6 +447,7 @@ impl Engine {
         Ok(Container {
             engine: self.clone(),
             name: container_name(instance),
+            holder: networked.then(|| holder_name(instance)),
             pid,
         })
     }
@@ -325,27 +458,32 @@ impl Engine {
     }
 
     pub fn kill(&self, instance: InstanceId) -> Result<()> {
-        kill_container(self, container_name(instance))
+        kill_container(self, container_name(instance))?;
+        kill_container(self, holder_name(instance))
     }
 
+    // The holder goes after the instance's container, which joins its namespace.
     pub fn remove(&self, instance: InstanceId) -> Result<()> {
-        let name = container_name(instance);
+        let names = [container_name(instance), holder_name(instance)];
         self.call(move |client| async move {
-            match client
-                .remove_container(
-                    &name,
-                    Some(RemoveContainerOptions {
-                        force: true,
-                        v: true,
-                        ..Default::default()
-                    }),
-                )
-                .await
-            {
-                Ok(()) => Ok(()),
-                Err(error) if not_found(&error) => Ok(()),
-                Err(error) => Err(error.into()),
+            for name in names {
+                match client
+                    .remove_container(
+                        &name,
+                        Some(RemoveContainerOptions {
+                            force: true,
+                            v: true,
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if not_found(&error) => {}
+                    Err(error) => return Err(error.into()),
+                }
             }
+            Ok(())
         })
     }
 
@@ -649,6 +787,7 @@ fn volume_name(id: VolumeId) -> String {
 pub struct Container {
     engine: Engine,
     name: String,
+    holder: Option<String>,
     pid: u32,
 }
 
@@ -673,9 +812,14 @@ impl Container {
         kill_container(&self.engine, self.name.clone())
     }
 
+    // Once the container has exited, its holder has nothing left to hold.
     pub fn wait(&mut self) -> Result<Exit> {
-        capsid_host::poll_until(TIMEOUT, POLL, || self.try_wait())?
-            .ok_or_else(|| Error::timed_out("container exit timed out"))
+        let exit = capsid_host::poll_until(TIMEOUT, POLL, || self.try_wait())?
+            .ok_or_else(|| Error::timed_out("container exit timed out"))?;
+        if let Some(holder) = &self.holder {
+            kill_container(&self.engine, holder.clone())?;
+        }
+        Ok(exit)
     }
 }
 
@@ -683,6 +827,7 @@ impl fmt::Debug for Container {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Container")
             .field("name", &self.name)
+            .field("holder", &self.holder)
             .field("pid", &self.pid)
             .finish()
     }
@@ -745,6 +890,12 @@ impl ClientRuntime {
             .enable_all()
             .build()?;
         Ok(Self(Some(runtime)))
+    }
+
+    fn close(mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_timeout(CLOSE_TIMEOUT);
+        }
     }
 
     fn block_on<T: Send + 'static>(

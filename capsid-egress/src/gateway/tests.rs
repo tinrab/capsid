@@ -6,32 +6,17 @@ use uuid::Uuid;
 use super::*;
 
 #[test]
-fn test_containers_reach_public_destinations_through_the_gateway() {
+fn test_only_restricted_and_brokered_egress_go_through_the_gateway() {
     let reference = PolicyReference {
         id: Uuid::from_u128(1),
         revision: NonZeroU64::MIN,
     };
-    for (runtime, egress, expected) in [
-        (Runtime::Firecracker, EgressPolicy::None, Proxied::Nothing),
-        (Runtime::Firecracker, EgressPolicy::Public, Proxied::Nothing),
-        (
-            Runtime::Firecracker,
-            EgressPolicy::Restricted(reference),
-            Proxied::Everything,
-        ),
-        (
-            Runtime::Firecracker,
-            EgressPolicy::Brokered(reference),
-            Proxied::Brokers,
-        ),
-        (Runtime::Docker, EgressPolicy::None, Proxied::Nothing),
-        (Runtime::Docker, EgressPolicy::Public, Proxied::Everything),
-        (
-            Runtime::Docker,
-            EgressPolicy::Restricted(reference),
-            Proxied::Everything,
-        ),
+    for (egress, expected) in [
+        (EgressPolicy::None, Proxied::Nothing),
+        (EgressPolicy::Public, Proxied::Nothing),
+        (EgressPolicy::Restricted(reference), Proxied::Everything),
+        (EgressPolicy::Brokered(reference), Proxied::Brokers),
     ] {
-        assert_eq!(proxied(runtime, egress), expected, "{runtime} {egress:?}");
+        assert_eq!(proxied(egress), expected, "{egress:?}");
     }
 }

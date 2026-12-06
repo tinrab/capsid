@@ -3,7 +3,7 @@ mod public;
 use std::{
     collections::BTreeMap,
     convert::Infallible,
-    future, io, mem,
+    io, mem,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -32,7 +32,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream, UnixListener},
+    net::{TcpListener, TcpStream},
     sync::watch,
     task::{JoinError, JoinSet},
     time::Instant,
@@ -68,28 +68,17 @@ struct Upstreams {
     proxy: String,
 }
 
-pub struct Listeners {
+pub struct Listener {
     pub tcp: TcpListener,
-
-    pub unix: Option<UnixListener>,
 
     pub proxy: String,
 }
 
-impl net::Accept for Listeners {
-    type Stream = Attachment;
+impl net::Accept for Listener {
+    type Stream = TcpStream;
 
-    async fn accept(&mut self) -> io::Result<Attachment> {
-        let unix = async {
-            match &self.unix {
-                Some(listener) => listener.accept().await.map(|(stream, _)| stream),
-                None => future::pending().await,
-            }
-        };
-        tokio::select! {
-            accepted = self.tcp.accept() => Ok(Box::new(accepted?.0)),
-            accepted = unix => Ok(Box::new(accepted?)),
-        }
+    async fn accept(&mut self) -> io::Result<TcpStream> {
+        Ok(self.tcp.accept().await?.0)
     }
 }
 
@@ -174,7 +163,7 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> Result<()> {
 }
 
 pub async fn serve<A: Authority>(
-    mut listeners: Listeners,
+    mut listener: Listener,
     resolver: Resolver,
     authority: Arc<A>,
     stop: CancellationToken,
@@ -198,7 +187,7 @@ pub async fn serve<A: Authority>(
             Some(broker::connector()?)
         },
         brokers: snapshot.brokers.clone(),
-        proxy: listeners.proxy.clone(),
+        proxy: listener.proxy.clone(),
     });
     let (available, alive) = watch::channel(true);
     let monitor = monitor(
@@ -222,7 +211,7 @@ pub async fn serve<A: Authority>(
                     break Err(error);
                 }
             }
-            accepted = net::Accept::accept(&mut listeners) => {
+            accepted = net::Accept::accept(&mut listener) => {
                 let stream = match accepted {
                     Ok(stream) => stream,
                     Err(error) => break Err(error.into()),
@@ -249,7 +238,7 @@ pub async fn serve<A: Authority>(
         }
     };
     ending.cancel();
-    drop(listeners);
+    drop(listener);
     while let Some(joined) = tasks.join_next().await {
         let ended = report_connection(joined, &errors);
         if ended.is_err() && result.is_ok() {

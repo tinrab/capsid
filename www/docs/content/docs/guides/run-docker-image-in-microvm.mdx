@@ -68,3 +68,4 @@ capsid run --rm --runtime docker --isolation gvisor docker.io/library/alpine:3.2
 
 The first prints the host's kernel version.
 The second runs under gVisor, which answers system calls in a user-space kernel, and prints the version gVisor reports.
+Networking is the same as for a VM: a container gets its own interface behind the node's firewall, so `--egress`, egress policies, and private networks behave as described above and in their guides.

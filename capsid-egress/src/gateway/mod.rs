@@ -7,13 +7,12 @@ use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use capsid_client::Error as ClientError;
 use capsid_host::secret::Value;
-use capsid_model::{EgressPolicy, RequestId, Runtime};
-use capsid_protocol::{boot::CONTAINER_PROXY, network::PROXY_ADDRESS};
+use capsid_model::{EgressPolicy, RequestId};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 pub(crate) use credit::Metered;
-pub use server::{Listeners, serve, serve_public};
+pub use server::{Listener, serve, serve_public};
 
 use crate::{
     error::{Error, Result},
@@ -22,18 +21,9 @@ use crate::{
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub const CONTAINER_PROXY_ADDRESS: &str = CONTAINER_PROXY;
-
 pub const MEMORY_MIB: u64 = 256;
 
 const MAX_AUTHORITY_WINDOW: Duration = Duration::from_secs(60 * 60);
-
-pub fn proxy_address(runtime: Runtime) -> &'static str {
-    match runtime {
-        Runtime::Firecracker => PROXY_ADDRESS,
-        Runtime::Docker => CONTAINER_PROXY_ADDRESS,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proxied {
@@ -44,13 +34,11 @@ pub enum Proxied {
     Brokers,
 }
 
-pub fn proxied(runtime: Runtime, egress: EgressPolicy) -> Proxied {
-    match (egress, runtime) {
-        (EgressPolicy::Restricted(_), _) | (EgressPolicy::Public, Runtime::Docker) => {
-            Proxied::Everything
-        }
-        (EgressPolicy::Brokered(_), _) => Proxied::Brokers,
-        (EgressPolicy::None, _) | (EgressPolicy::Public, Runtime::Firecracker) => Proxied::Nothing,
+pub fn proxied(egress: EgressPolicy) -> Proxied {
+    match egress {
+        EgressPolicy::Restricted(_) => Proxied::Everything,
+        EgressPolicy::Brokered(_) => Proxied::Brokers,
+        EgressPolicy::None | EgressPolicy::Public => Proxied::Nothing,
     }
 }
 

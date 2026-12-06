@@ -127,8 +127,32 @@ HOST = [
     ("ingress", "network", "test_remote_ingress.py", [UNJAILED]),
 ]
 
+DOCKER = ["--runtime", "docker"]
+
+GVISOR = ["--isolation", "gvisor"]
+
 ROOT = [
-    ("docker-gvisor", "root", "test_docker.py", ["--isolation", "gvisor"]),
+    ("docker-gvisor", "root", "test_docker.py", GVISOR),
+    ("egress-docker", "root", "test_egress.py", DOCKER),
+    ("egress-docker-gvisor", "root", "test_egress.py", DOCKER + GVISOR),
+    (
+        "restricted-network-docker",
+        "root",
+        "test_restricted_network.py",
+        ["--vm", "--broker", *DOCKER],
+    ),
+    (
+        "restricted-network-docker-gvisor",
+        "root",
+        "test_restricted_network.py",
+        ["--vm", "--broker", *DOCKER, *GVISOR],
+    ),
+    (
+        "brokered-network-docker",
+        "root",
+        "test_restricted_network.py",
+        ["--vm", "--broker", "--brokered", *DOCKER],
+    ),
     ("gvisor", "root", "test_gvisor.py", []),
     (
         "guest-protocol",

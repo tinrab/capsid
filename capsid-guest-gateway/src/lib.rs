@@ -8,7 +8,6 @@ use capsid_attachment as attachment;
 use capsid_authority::Commits;
 use capsid_egress::{
     access::Destination,
-    gateway::proxy_address,
     grants::{Allowance, Usage},
 };
 use capsid_error::{Error, Result};
@@ -19,6 +18,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::Spec,
 };
+use capsid_protocol::network::PROXY_ADDRESS;
 use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -253,10 +253,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
         .brokers
         .into_iter()
         .map(|(name, broker)| Broker {
-            url: format!(
-                "http://{}/broker/{name}",
-                proxy_address(instance.spec.runtime)
-            ),
+            url: format!("http://{}/broker/{name}", PROXY_ADDRESS),
             name,
             upstream: broker.route.upstream,
             methods: broker.route.methods,

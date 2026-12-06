@@ -62,7 +62,6 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         options: NetworkOptions::default(),
         uplink: Uplink::Public { broker: None },
         private_context: None,
-        proxy_socket: None,
         node_addresses: Vec::new(),
         dns: None,
         gateway: None,

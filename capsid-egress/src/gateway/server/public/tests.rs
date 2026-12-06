@@ -71,9 +71,8 @@ async fn test_public_egress_refuses_protected_destinations_ip_literals_and_broke
     let proxy = tcp.local_addr()?;
     let stop = CancellationToken::new();
     let serving = tokio::spawn(serve_public(
-        Listeners {
+        Listener {
             tcp,
-            unix: None,
             proxy: proxy.to_string(),
         },
         resolver,

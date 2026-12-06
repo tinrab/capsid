@@ -15,7 +15,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use capsid_identity::private_read;
 use capsid_model::{AttemptId, ProcessIdentity, time::BootId, versions};
-use capsid_protocol::network;
+use capsid_protocol::{boot::Network, network};
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,22 @@ use crate::{
 };
 
 const PROXY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const GUEST_TAP: &str = "guest0";
+const GUEST_LINK: &str = "guest0";
+
+// The container end of a veth, which waits in the attempt namespace until the
+// container's namespace exists.
+const CONTAINER_PEER: &str = "guest1";
+
+const CONTAINER_INTERFACE: &str = "eth0";
+
+// The guest's side of the namespace: a tap that a VMM owns, or a veth whose
+// other end goes into a container's namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestLink {
+    Tap { owner: u32 },
+
+    Veth,
+}
 
 // How the namespace reaches the node. A public uplink NATs guest traffic,
 // optionally with a broker authority for credentialed routes; a restricted one
@@ -78,7 +93,7 @@ pub struct NetworkPlan {
 
     pub private: Option<private_network::Context>,
 
-    pub proxy_socket: Option<PathBuf>,
+    pub link: GuestLink,
 }
 
 impl NetworkPlan {
@@ -110,8 +125,6 @@ pub struct LeaseRecord {
     pub uplink: Uplink,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<private_network::Context>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_addresses: Vec<Ipv4Addr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,7 +169,7 @@ impl LeaseRecord {
     }
 
     pub fn proxied(&self) -> bool {
-        self.uplink.authority().is_some() || self.uplink.public() && self.proxy_socket.is_some()
+        self.uplink.authority().is_some()
     }
 
     pub(crate) fn valid(&self, attempt: AttemptId) -> bool {
@@ -191,6 +204,7 @@ pub struct NetworkLease {
     directory: AttemptDir,
     record: LeaseRecord,
     parent: File,
+    link: GuestLink,
     _reservation: UnixListener,
     daemons: Vec<Daemon>,
     before_runtime: bool,
@@ -198,7 +212,7 @@ pub struct NetworkLease {
 }
 
 impl NetworkLease {
-    pub fn start(root: &Path, attempt: AttemptId, tap_uid: u32, plan: NetworkPlan) -> Result<Self> {
+    pub fn start(root: &Path, attempt: AttemptId, plan: NetworkPlan) -> Result<Self> {
         plan.verify(attempt)?;
         plan.options.validate()?;
         protection::check_upstream(root, &plan.options)?;
@@ -222,7 +236,6 @@ impl NetworkLease {
             options: plan.options,
             uplink: plan.uplink,
             private_context: plan.private,
-            proxy_socket: plan.proxy_socket,
             node_addresses: Vec::new(),
             dns: None,
             gateway: None,
@@ -235,6 +248,7 @@ impl NetworkLease {
             directory,
             record,
             parent,
+            link: plan.link,
             _reservation: slot.reservation,
             daemons: Vec::new(),
             before_runtime: true,
@@ -243,7 +257,7 @@ impl NetworkLease {
         network.fault_point().reach("network_reserved")?;
         unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
         network.fault_point().reach("network_namespace")?;
-        network.configure(tap_uid)?;
+        network.configure()?;
         protection::refresh(
             &network.root,
             &network.record,
@@ -259,7 +273,7 @@ impl NetworkLease {
         }
     }
 
-    fn configure(&mut self, tap_uid: u32) -> Result<()> {
+    fn configure(&mut self) -> Result<()> {
         let protected = if self.record.uplink.exists() {
             let fault_point = FaultPoint {
                 root: &self.root,
@@ -269,7 +283,7 @@ impl NetworkLease {
         } else {
             BTreeSet::new()
         };
-        create_tap(tap_uid)?;
+        create_link(self.link)?;
         let policy = policy::Instance {
             public: self.record.uplink.public(),
             proxy: self.record.uplink.authority().is_some(),
@@ -279,7 +293,7 @@ impl NetworkLease {
         .render()?;
         command::nft(Namespace::Current, &policy)?;
         self.fault_point().reach("network_instance_policy")?;
-        command::ip(Namespace::Current, &["link", "set", GUEST_TAP, "up"])?;
+        command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "up"])?;
         self.start_daemon(Kind::Dns, "network_dns_ready")?;
         if self.record.private_context.is_some() {
             self.start_daemon(Kind::Gateway, "network_gateway_ready")?;
@@ -316,6 +330,61 @@ impl NetworkLease {
 
         self.check()?;
         Ok(None)
+    }
+
+    // Moves the veth's container end into the namespace of `pid`, a container
+    // that holds the namespace for the attempt's container, and configures it as
+    // `guest/init` configures a VM's interface. The container has no
+    // `NET_ADMIN`, so its interface is set up from here before it starts.
+    pub fn attach_container(&mut self, pid: u32, network: Network) -> Result<()> {
+        if self.link != GuestLink::Veth {
+            return Err(Error::internal("only a veth attaches to a container"));
+        }
+
+        let route = match network {
+            Network::Egress => "default",
+            Network::Private => network::PRIVATE_SERVICES,
+            Network::Isolated => {
+                return Err(Error::internal("an isolated container has no interface"));
+            }
+        };
+        let namespace = File::open(format!("/proc/{pid}/ns/net"))?;
+        let path = command::descriptor_path(&namespace);
+        command::ip(
+            Namespace::Current,
+            &["link", "set", CONTAINER_PEER, "netns", &path],
+        )?;
+        let container = Namespace::Container(&namespace);
+        let interface = CONTAINER_INTERFACE;
+        for args in [
+            &["link", "set", CONTAINER_PEER, "name", interface][..],
+            &["link", "set", interface, "address", network::GUEST_MAC],
+            &["addr", "add", network::GUEST_CIDR, "dev", interface],
+            &["link", "set", interface, "up"],
+            &[
+                "route",
+                "add",
+                route,
+                "via",
+                network::HOST_ADDRESS,
+                "dev",
+                interface,
+            ],
+            &[
+                "neigh",
+                "replace",
+                network::HOST_ADDRESS,
+                "lladdr",
+                network::HOST_MAC,
+                "nud",
+                "permanent",
+                "dev",
+                interface,
+            ],
+        ] {
+            command::ip(container, args)?;
+        }
+        self.fault_point().reach("network_container_attached")
     }
 
     pub fn runtime_started(&mut self) {
@@ -375,23 +444,45 @@ impl Drop for NetworkLease {
     }
 }
 
-fn create_tap(tap_uid: u32) -> Result<()> {
+fn create_link(link: GuestLink) -> Result<()> {
     let current = Namespace::Current;
-    let uid = tap_uid.to_string();
-    command::ip(
-        current,
-        &[
-            "tuntap", "add", "dev", GUEST_TAP, "mode", "tap", "user", &uid,
-        ],
-    )?;
+    match link {
+        GuestLink::Tap { owner } => command::ip(
+            current,
+            &[
+                "tuntap",
+                "add",
+                "dev",
+                GUEST_LINK,
+                "mode",
+                "tap",
+                "user",
+                &owner.to_string(),
+            ],
+        )?,
+        GuestLink::Veth => command::ip(
+            current,
+            &[
+                "link",
+                "add",
+                GUEST_LINK,
+                "type",
+                "veth",
+                "peer",
+                "name",
+                CONTAINER_PEER,
+            ],
+        )?,
+    }
+
     command::ip(current, &["link", "set", "lo", "up"])?;
     command::ip(
         current,
-        &["link", "set", GUEST_TAP, "address", network::HOST_MAC],
+        &["link", "set", GUEST_LINK, "address", network::HOST_MAC],
     )?;
     command::ip(
         current,
-        &["addr", "add", network::HOST_CIDR, "dev", GUEST_TAP],
+        &["addr", "add", network::HOST_CIDR, "dev", GUEST_LINK],
     )?;
     command::ip(
         current,
@@ -404,7 +495,7 @@ fn create_tap(tap_uid: u32) -> Result<()> {
             "nud",
             "permanent",
             "dev",
-            GUEST_TAP,
+            GUEST_LINK,
         ],
     )?;
     command::tool("sysctl", &["-q", "-w", "net.ipv4.ip_forward=1"])

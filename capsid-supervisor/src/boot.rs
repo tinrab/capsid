@@ -26,8 +26,8 @@ use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
     logs::LogStream, mib, versions,
 };
-use capsid_network::{NetworkLease, NetworkPlan, Uplink};
-use capsid_protocol::{ErrorReport, reason};
+use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
+use capsid_protocol::{ErrorReport, network::PROXY_ADDRESS, reason};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
@@ -376,6 +376,14 @@ impl Attempt<'_> {
         });
         startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
         self.status.write()?;
+        // Network creation needs a single-threaded supervisor; the engine
+        // reconnects when the runtime starts.
+        if let Some(engine) = self.engine.take() {
+            engine
+                .close()
+                .map_err(|error| Ending::PreparationFailed(error.into()))?;
+        }
+
         let mut network = self
             .start_network()
             .map_err(|error| Ending::Failed(StartupStage::Preparation, error))?;
@@ -392,7 +400,7 @@ impl Attempt<'_> {
         self.status.write()?;
         fault::point(self.state, "supervisor_runtime_starting", self.id())?;
         let process = self
-            .start_runtime(root, disk.as_mut())
+            .start_runtime(root, disk.as_mut(), network.as_mut())
             .map_err(Ending::LaunchFailed)?;
         Ok((process, network))
     }
@@ -523,24 +531,30 @@ impl Attempt<'_> {
             return Ok(None);
         }
 
-        let tap_uid = if config.mode == RuntimeMode::Jailed {
-            capsid_host::NOBODY
-        } else {
-            rustix::process::geteuid().as_raw()
+        let link = match (&config.runtime, config.mode) {
+            (RuntimeConfig::Docker(_), _) => GuestLink::Veth,
+            (RuntimeConfig::Firecracker(_), RuntimeMode::Jailed) => GuestLink::Tap {
+                owner: capsid_host::NOBODY,
+            },
+            (RuntimeConfig::Firecracker(_), _) => GuestLink::Tap {
+                owner: rustix::process::geteuid().as_raw(),
+            },
         };
-        let container = matches!(config.runtime, RuntimeConfig::Docker(_));
         let plan = NetworkPlan {
             options: config.network.clone(),
             uplink: Uplink::new(public_egress, config.restricted_context.clone()),
             private: config.private_context.clone(),
-            proxy_socket: container.then(|| {
-                Channel::of(self.state, &config.launch()).listener(capsid_protocol::ports::EGRESS)
-            }),
+            link,
         };
-        NetworkLease::start(self.state, self.id(), tap_uid, plan).map(Some)
+        NetworkLease::start(self.state, self.id(), plan).map(Some)
     }
 
-    fn start_runtime(&self, root: &Path, disk: Option<&mut DiskClaims>) -> Result<Process> {
+    fn start_runtime(
+        &mut self,
+        root: &Path,
+        disk: Option<&mut DiskClaims>,
+        network: Option<&mut NetworkLease>,
+    ) -> Result<Process> {
         match &self.config.runtime {
             RuntimeConfig::Firecracker(settings) => {
                 let Some(disk) = disk else {
@@ -560,9 +574,19 @@ impl Attempt<'_> {
                 )?;
                 Ok(Process::Child(child))
             }
-            RuntimeConfig::Docker(_) => Ok(Process::Container(
-                self.engine()?.start(self.config.instance)?,
-            )),
+            RuntimeConfig::Docker(settings) => {
+                let engine = Engine::connect(&settings.socket)?;
+                let instance = self.config.instance;
+                let networked = network.is_some();
+                if let Some(network) = network {
+                    let holder = engine.start_holder(instance)?;
+                    network.attach_container(holder, self.config.launch().network)?;
+                }
+
+                let container = engine.start(instance, networked)?;
+                self.engine = Some(engine);
+                Ok(Process::Container(container))
+            }
         }
     }
 
@@ -704,14 +728,14 @@ fn proxy_environment(
     config: &SupervisorConfig,
     mut environment: Option<LaunchEnvironment>,
 ) -> Result<Option<LaunchEnvironment>> {
-    let proxied = gateway::proxied(config.spec.runtime, config.spec.egress);
+    let proxied = gateway::proxied(config.spec.egress);
     if proxied == Proxied::Nothing {
         return Ok(environment);
     }
 
     let launch =
         environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.environment));
-    let address = gateway::proxy_address(config.spec.runtime);
+    let address = PROXY_ADDRESS;
     if proxied == Proxied::Brokers {
         launch.configure_broker(address);
     } else {

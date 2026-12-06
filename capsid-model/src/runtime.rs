@@ -4,7 +4,7 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, InstanceSpec,
+    InstanceSpec,
     error::{Error, Result},
     is_default,
 };
@@ -35,10 +35,6 @@ impl Runtime {
         let missing = match self {
             Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),
             Self::Firecracker => None,
-            Self::Docker if matches!(spec.egress, EgressPolicy::Brokered(_)) => {
-                Some("brokered egress")
-            }
-            Self::Docker if spec.private_network.is_some() => Some("private networks"),
             Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
             Self::Docker => None,
         };

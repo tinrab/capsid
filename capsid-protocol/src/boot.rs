@@ -11,8 +11,6 @@ pub const CONTAINER_CHANNEL: &str = "/.capsid/channel";
 
 pub const CONTAINER_DATA: &str = "/.capsid/data";
 
-pub const CONTAINER_PROXY: &str = "127.0.0.1:3128";
-
 pub const BOOT_FILE: &str = "boot.json";
 
 const MAX_CONFIG_BYTES: usize = 4096;

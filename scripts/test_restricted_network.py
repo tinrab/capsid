@@ -224,8 +224,7 @@ def native_guest(root, report, options):
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
     docker = options.runtime == "docker"
     mode = "jailed" if options.jailed else "diagnostic"
-    # The proxy address an application uses, by runtime.
-    proxy = "127.0.0.1:3128" if docker else "172.30.0.1:3128"
+    proxy = "172.30.0.1:3128"
     state = root / "s"
     state.mkdir(mode=0o700)
     key_path = root / "authority.key"
@@ -1713,11 +1712,16 @@ def main():
     else:
         if args.report_dir is None:
             parser.error("--report-dir is required")
-        if args.jailed and os.geteuid() != 0:
-            parser.error("--jailed needs real root, as in the test VM")
+        if (args.jailed or args.runtime == "docker") and os.geteuid() != 0:
+            parser.error(
+                "--jailed and --runtime docker need real root, as in the test VM"
+            )
         # Jailed supervisors are systemd units: they share the host's PID and
-        # mount namespaces, so a jailed run keeps only the network private.
-        private = [] if args.jailed else ["--user", "--map-root-user", "--mount"]
+        # mount namespaces, so a jailed run keeps only the network private. A
+        # container's namespace belongs to the host's user namespace, which must
+        # own the interface the supervisor moves into it.
+        host_user = args.jailed or args.runtime == "docker"
+        private = [] if host_user else ["--user", "--map-root-user", "--mount"]
         separate_pids = not args.jailed and args.runtime != "docker"
         subprocess.run(
             [

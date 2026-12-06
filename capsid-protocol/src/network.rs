@@ -10,6 +10,10 @@ pub const HOST_CIDR: &str = host!("/30");
 
 pub const GUEST_ADDRESS: &str = "172.30.0.2";
 
+pub const GUEST_CIDR: &str = "172.30.0.2/30";
+
+pub const PRIVATE_SERVICES: &str = "198.19.0.0/16";
+
 pub const HOST_MAC: &str = "02:fc:00:00:00:01";
 
 pub const GUEST_MAC: &str = "02:fc:00:00:00:02";

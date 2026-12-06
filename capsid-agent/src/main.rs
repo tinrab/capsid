@@ -40,6 +40,9 @@ enum Mode {
     BootNetwork,
 
     #[command(hide = true)]
+    Hold,
+
+    #[command(hide = true)]
     ContainerProbe {
         #[arg(long)]
         gpu: bool,
@@ -76,9 +79,6 @@ fn run() -> Result<()> {
     }
 
     guest::start(&transport)?;
-    if boot.platform == Platform::Container && boot.network == Network::Egress {
-        guest::start_proxy(&transport)?;
-    }
 
     let mut agent = Agent::create(&boot, root)?;
     Control::start(&boot, &transport, &mut agent)?.serve()?;
@@ -86,6 +86,14 @@ fn run() -> Result<()> {
     sync();
     agent.unmount_volumes()?;
     platform::shutdown()
+}
+
+// The process of a container that only holds a network namespace for another;
+// Capsid ends it with SIGKILL.
+fn hold() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 fn report(context: &str, result: Result<()>) -> ExitCode {
@@ -106,6 +114,7 @@ fn main() -> ExitCode {
             "boot network failed",
             capsid_guest::boot::load().map(|boot| println!("{}", boot.network)),
         ),
+        Some(Mode::Hold) => hold(),
         Some(Mode::ContainerProbe { gpu }) => report("container probe failed", probe::run(gpu)),
         Some(Mode::WorkspaceClient(arguments)) => report(
             "workspace client failed",

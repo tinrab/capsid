@@ -19,7 +19,7 @@ use capsid_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
     time::UnixMillis,
 };
-use capsid_network::{NetworkLease, NetworkPlan, Uplink};
+use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_store::{ControllerStore, NewInstance};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
@@ -57,14 +57,15 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     let mut lease = NetworkLease::start(
         &config.root,
         attempt,
-        rustix::process::geteuid().as_raw(),
         NetworkPlan {
             options: config.network,
             uplink: Uplink::Restricted {
                 authority: config.context,
             },
             private: None,
-            proxy_socket: None,
+            link: GuestLink::Tap {
+                owner: rustix::process::geteuid().as_raw(),
+            },
         },
     )
     .map_err(Error::into_io)?;
@@ -255,15 +256,14 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                 .await
         })
     } else {
-        let listeners = gateway::Listeners {
+        let listener = gateway::Listener {
             tcp: tokio::net::TcpListener::bind(config.listen).await?,
-            unix: None,
             proxy: capsid_protocol::network::PROXY_ADDRESS.to_owned(),
         };
         let authority = Arc::clone(&authority);
         let stop = stop.clone();
         Box::pin(async move {
-            gateway::serve(listeners, resolver, authority, stop)
+            gateway::serve(listener, resolver, authority, stop)
                 .await
                 .map_err(capsid_egress::Error::into_io)
         })

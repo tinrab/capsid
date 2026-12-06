@@ -16,6 +16,4 @@ pub const WORKSPACE_CLIENT: u32 = 1032;
 
 pub const GUEST_API: u32 = 1033;
 
-pub const EGRESS: u32 = 1035;
-
 pub const PROBE: u32 = 1037;

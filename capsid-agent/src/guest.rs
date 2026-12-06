@@ -15,7 +15,7 @@ use std::{
 
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    boot::{CONTAINER_PROXY, Platform},
+    boot::Platform,
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
 };
@@ -50,14 +50,6 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
     thread::spawn(move || serve(unix.incoming(), &shared, &host, ports::GUEST_API));
     let host = transport.clone();
     thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::GUEST_API));
-    Ok(())
-}
-
-pub(crate) fn start_proxy(transport: &Transport) -> Result<()> {
-    let tcp = TcpListener::bind(CONTAINER_PROXY)?;
-    let active = Arc::new(AtomicUsize::new(0));
-    let host = transport.clone();
-    thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::EGRESS));
     Ok(())
 }
 
