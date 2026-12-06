@@ -429,7 +429,25 @@ pub(crate) const CONTROLLER: &str = "
         secret_sha256 TEXT NOT NULL,
         record TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS api_tokens_project ON api_tokens(project);";
+    CREATE INDEX IF NOT EXISTS api_tokens_project ON api_tokens(project);
+    CREATE TABLE IF NOT EXISTS relationships (
+        object_kind TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        project TEXT,
+        role TEXT NOT NULL,
+        subject_kind TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        expires_at INTEGER,
+        record TEXT NOT NULL,
+        PRIMARY KEY(object_kind, object_id, role, subject_kind, subject_id)
+    );
+    CREATE INDEX IF NOT EXISTS relationships_subject ON relationships(subject_kind, subject_id);
+    CREATE INDEX IF NOT EXISTS relationships_project ON relationships(project);
+    CREATE INDEX IF NOT EXISTS relationships_role ON relationships(role);
+    CREATE TABLE IF NOT EXISTS roles (
+        name TEXT PRIMARY KEY,
+        record TEXT NOT NULL
+    );";
 
 pub(crate) const REGISTRY: &str = "
     CREATE TABLE IF NOT EXISTS identity (

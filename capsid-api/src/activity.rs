@@ -12,14 +12,18 @@ use capsid_error::Result;
 use capsid_host::diagnostic;
 use capsid_model::{
     Category, RequestId,
-    access::Permission,
     activity::{self, Entry},
     api::route,
     time::UnixMillis,
 };
 use capsid_protocol::ErrorReport;
 
-use crate::{ApiState, access, control::activity as control, tokens::Caller};
+use crate::{
+    ApiState,
+    access::{self, Rule},
+    control::activity as control,
+    tokens::Caller,
+};
 
 tokio::task_local! {
     // The ID of the control request a handler sent, which the entry for its
@@ -45,8 +49,8 @@ fn recorded(method: &Method, pattern: &str) -> bool {
     method != Method::GET
         && method != Method::HEAD
         && matches!(
-            access::required(method, pattern),
-            Ok(Some(permission)) if permission != Permission::Internal
+            access::rule(method, pattern),
+            Some(Rule::Authenticated | Rule::Act(_))
         )
 }
 

@@ -1,7 +1,10 @@
 use capsid_error::Error;
 use capsid_model::{
     ProjectId, RequestId, TokenId,
-    access::{Bearer, Grant, Permission, Principal, Role, Token},
+    access::{
+        Action, Bearer, CLUSTER_ADMIN, MEMBER, Object, ObjectKind, Principal, Relationship,
+        Subject, Token, Verb,
+    },
     project::{CreateRequest, Quota},
     time::UnixMillis,
 };
@@ -22,7 +25,13 @@ fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
     Ok(store.create_project(&request, NOW)?.id)
 }
 
-fn issue(store: &mut ControllerStore, grant: Grant, expires_at: u64) -> Result<Bearer> {
+// A token holding `role` on `project`, or on the cluster without one.
+fn issue(
+    store: &mut ControllerStore,
+    project: Option<ProjectId>,
+    role: &str,
+    expires_at: u64,
+) -> Result<Bearer> {
     let bearer = Bearer {
         id: TokenId::new(),
         secret: "s3cret".into(),
@@ -30,14 +39,30 @@ fn issue(store: &mut ControllerStore, grant: Grant, expires_at: u64) -> Result<B
     let token = Token {
         id: bearer.id,
         name: "ci".into(),
-        grant,
+        project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),
         expires_at: UnixMillis::from_ms(expires_at),
         created_by: Principal::Root,
         revoked_at: None,
     };
-    store.create_token(RequestId::new(), &token, &secret_digest(&bearer.secret))?;
+    let relationship = Relationship {
+        object: project.map_or_else(Object::cluster, Object::project),
+        project,
+        object_name: None,
+        role: role.into(),
+        subject: Subject::Token { id: bearer.id },
+        subject_name: None,
+        created_at: UnixMillis::from_ms(0),
+        created_by: Principal::Root,
+        expires_at: None,
+    };
+    store.create_token(
+        RequestId::new(),
+        &token,
+        &secret_digest(&bearer.secret),
+        Some(&relationship),
+    )?;
     Ok(bearer)
 }
 
@@ -62,24 +87,17 @@ fn test_the_socket_owner_is_root_in_the_default_project_unless_it_selects_anothe
 }
 
 #[test]
-fn test_a_project_token_is_held_to_its_project_and_role() -> Result {
+fn test_a_token_selects_only_projects_it_holds_a_role_in() -> Result {
     let mut store = capsid_store::testing::store()?;
     let team = project(&mut store, "team-a")?;
     project(&mut store, "team-b")?;
-    let bearer = issue(
-        &mut store,
-        Grant::Project {
-            project: team,
-            role: Role::Member,
-        },
-        5_000,
-    )?;
+    let bearer = issue(&mut store, Some(team), MEMBER, 5_000)?;
     let caller = authenticate(&store, Some(&bearer), None, NOW)?;
     assert_eq!(caller.scope(), Some(team));
-    assert!(caller.allows(Permission::Write));
-    assert!(!caller.allows(Permission::ProjectAdmin));
-    assert!(!caller.allows(Permission::Internal));
-    assert!(caller.require(Permission::ClusterAdmin).is_err());
+    let write = Action::new(ObjectKind::Instance, Verb::Write);
+    assert!(caller.holds_here(&store, write, NOW)?);
+    let grant = Action::new(ObjectKind::Access, Verb::Write);
+    assert!(!caller.holds_here(&store, grant, NOW)?);
     assert_eq!(
         authenticate(&store, Some(&bearer), Some("team-a"), NOW)?.scope(),
         Some(team)
@@ -97,11 +115,9 @@ fn test_a_project_token_is_held_to_its_project_and_role() -> Result {
 #[test]
 fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
     let mut store = capsid_store::testing::store()?;
-    let bearer = issue(&mut store, Grant::Cluster, 5_000)?;
+    let bearer = issue(&mut store, None, CLUSTER_ADMIN, 5_000)?;
     let cluster = authenticate(&store, Some(&bearer), Some("*"), NOW)?;
     assert_eq!(cluster.scope(), None);
-    assert!(cluster.allows(Permission::ClusterAdmin));
-    assert!(!cluster.allows(Permission::Internal));
     let wrong = Bearer {
         secret: "other".into(),
         ..bearer.clone()

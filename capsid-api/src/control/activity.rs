@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    access::{Grant, Role},
+    access::{Action, ObjectKind, Verb},
     activity::{DEFAULT_LIMIT, Entry, MAX_LIMIT, Query},
 };
 use capsid_store::Filter;
@@ -34,13 +34,11 @@ pub(crate) struct List {
 impl Request for List {
     type Reply = Vec<Entry>;
 
-    // The caller's project, or every project for a cluster admin who selects
-    // all of them. Below a project admin, only the caller's own requests.
+    // The caller's project, or every project for a caller who selects all of
+    // them. Without `activity.read` there, only the caller's own requests.
     fn run(self, context: Context<'_>) -> Result<Vec<Entry>> {
-        let own = matches!(
-            self.caller.grant,
-            Grant::Project { role, .. } if role < Role::Admin
-        );
+        let read = Action::new(ObjectKind::Activity, Verb::Read);
+        let own = !self.caller.holds_here(context.store, read, context.wall)?;
         let filter = Filter {
             project: self.caller.scope(),
             token: self.query.token,
@@ -56,15 +54,18 @@ impl Request for List {
 mod tests {
     use capsid_controller::{Core, execute};
     use capsid_model::{
-        ProjectId, RequestId, TokenId,
-        access::{Grant, Principal, Role},
+        ProjectId, RequestId,
+        access::{ADMIN, MEMBER, Principal},
         activity::{Entry, Query},
         project::{CreateRequest, Quota},
         time::UnixMillis,
     };
 
     use super::List;
-    use crate::{testing::Result, tokens::Caller};
+    use crate::{
+        testing::{Result, caller},
+        tokens::Caller,
+    };
 
     fn entry(principal: &Principal, project: ProjectId) -> Entry {
         Entry {
@@ -82,21 +83,10 @@ mod tests {
         }
     }
 
-    fn caller(
-        core: &Core,
-        principal: &Principal,
-        grant: Grant,
-        selected: Option<ProjectId>,
-    ) -> Result<Caller> {
-        let project = match grant {
-            Grant::Project { project, .. } => Some(core.store.get_project(project)?),
-            Grant::Cluster => selected.map(|id| core.store.get_project(id)).transpose()?,
-        };
+    fn root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
         Ok(Caller {
-            principal: principal.clone(),
-            grant,
-            project,
-            expires_at: None,
+            project: selected.map(|id| core.store.get_project(id)).transpose()?,
+            ..Caller::root()
         })
     }
 
@@ -106,9 +96,9 @@ mod tests {
     }
 
     #[test]
-    fn test_activity_shows_cluster_admins_everything_and_others_their_share() -> Result {
-        let root = tempfile::tempdir()?;
-        let mut core = capsid_controller::testing::core(&root.path().join("node"))?;
+    fn test_activity_shows_readers_everything_and_others_their_own() -> Result {
+        let root_directory = tempfile::tempdir()?;
+        let mut core = capsid_controller::testing::core(&root_directory.path().join("node"))?;
         let team = core
             .store
             .create_project(
@@ -121,34 +111,18 @@ mod tests {
                 UnixMillis::from_ms(1),
             )?
             .id;
-        let member = Principal::Token {
-            id: TokenId::new(),
-            name: "member".into(),
-        };
-        let admin = Principal::Token {
-            id: TokenId::new(),
-            name: "admin".into(),
-        };
+        let member = caller(&mut core.store, "member", team, MEMBER)?;
+        let admin = caller(&mut core.store, "admin", team, ADMIN)?;
         core.store
             .record_activity(&entry(&Principal::Root, ProjectId::DEFAULT))?;
-        core.store.record_activity(&entry(&member, team))?;
-        core.store.record_activity(&entry(&admin, team))?;
+        core.store.record_activity(&entry(&member.principal, team))?;
+        core.store.record_activity(&entry(&admin.principal, team))?;
 
-        let every = caller(&core, &Principal::Root, Grant::Cluster, None)?;
+        let every = root(&core, None)?;
         assert_eq!(list(&mut core, every)?, 3);
-        let selected = caller(&core, &Principal::Root, Grant::Cluster, Some(team))?;
+        let selected = root(&core, Some(team))?;
         assert_eq!(list(&mut core, selected)?, 2);
-        let project_admin = Grant::Project {
-            project: team,
-            role: Role::Admin,
-        };
-        let project_admin = caller(&core, &admin, project_admin, None)?;
-        assert_eq!(list(&mut core, project_admin)?, 2);
-        let member_grant = Grant::Project {
-            project: team,
-            role: Role::Member,
-        };
-        let member = caller(&core, &member, member_grant, None)?;
+        assert_eq!(list(&mut core, admin)?, 2);
         assert_eq!(list(&mut core, member)?, 1);
         Ok(())
     }

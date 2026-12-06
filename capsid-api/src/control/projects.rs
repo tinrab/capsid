@@ -1,21 +1,17 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    access::{Grant, Permission, Whoami},
+    RequestId,
+    access::{Action, Object, ObjectKind, Verb, Whoami},
     project::{CreateRequest, Inspection, Project, UpdateRequest},
 };
 
 use crate::tokens::Caller;
 
-// A project token sees only its own project.
-pub(crate) fn visible(caller: &Caller, project: &Project) -> bool {
-    match caller.grant {
-        Grant::Project { project: owned, .. } => owned == project.id,
-        Grant::Cluster => true,
-    }
-}
+const READ: Action = Action::new(ObjectKind::Project, Verb::Read);
 
-// What a missing project's lookup says, so another project reads the same.
+// What a missing project's lookup says, so a project the caller may not read
+// looks the same.
 pub(crate) fn hidden(target: &str) -> Error {
     Error::not_found(format!("project not found: {target}"))
 }
@@ -27,10 +23,21 @@ pub(crate) struct List {
 impl Request for List {
     type Reply = Vec<Project>;
 
+    // The projects the caller may read.
     fn run(self, context: Context<'_>) -> Result<Vec<Project>> {
-        let mut projects = context.store.list_projects()?;
-        projects.retain(|project| visible(&self.caller, project));
-        Ok(projects)
+        let mut visible = Vec::new();
+        for project in context.store.list_projects()? {
+            if self.caller.holds(
+                context.store,
+                READ,
+                &Object::project(project.id),
+                Some(project.id),
+                context.wall,
+            )? {
+                visible.push(project);
+            }
+        }
+        Ok(visible)
     }
 }
 
@@ -45,7 +52,13 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let project = context.store.find_project(&self.target)?;
-        if !visible(&self.caller, &project) {
+        if !self.caller.holds(
+            context.store,
+            READ,
+            &Object::project(project.id),
+            Some(project.id),
+            context.wall,
+        )? {
             return Err(hidden(&self.target));
         }
 
@@ -63,7 +76,7 @@ pub(crate) struct Create {
 impl Request for Create {
     type Reply = Project;
 
-    fn request_id(&self) -> Option<capsid_model::RequestId> {
+    fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
@@ -105,22 +118,21 @@ pub(crate) struct Identify {
 impl Request for Identify {
     type Reply = Whoami;
 
-    fn run(self, _context: Context<'_>) -> Result<Whoami> {
+    fn run(self, context: Context<'_>) -> Result<Whoami> {
         let Caller {
             principal,
-            grant,
+            subject,
             project,
             expires_at,
         } = self.caller;
-        let role = match grant {
-            Grant::Project { role, .. } => Some(role),
-            Grant::Cluster => None,
+        let roles = match &subject {
+            Some(subject) => context.store.relationships_of(subject, context.wall)?,
+            None => Vec::new(),
         };
         Ok(Whoami {
             principal,
             project: project.map(|project| project.name),
-            role,
-            cluster_admin: grant.allows(Permission::ClusterAdmin),
+            roles,
             expires_at,
             controller: None,
             api_endpoints: Vec::new(),

@@ -7,7 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, tokens},
+    controller::{ControllerStore, access, tokens},
     receipts::{self, RequestKind},
 };
 
@@ -182,6 +182,7 @@ impl ControllerStore {
         }
 
         tokens::remove_project_tokens(&tx, project.id)?;
+        access::remove_project(&tx, project.id)?;
         tx.execute(DELETE, [project.id])?;
         tx.commit()?;
         Ok(project)

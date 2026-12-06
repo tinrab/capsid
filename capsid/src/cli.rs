@@ -5,7 +5,7 @@ use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance,
+    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance,
     job_group, ledger, node, output, peer, pool, private_network, project, proxy, recovery,
     registry, secret, service, ssh, template, token, volume, workload, workspace,
 };
@@ -107,6 +107,13 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Token(token::Command),
 
+    // Grants and revokes roles on objects, and lists who holds them.
+    #[command(subcommand)]
+    Access(access::Command),
+
+    #[command(subcommand)]
+    Role(access::RoleCommand),
+
     Whoami,
 
     // Mutating API requests in the selected project, or with --all-projects
@@ -196,6 +203,8 @@ impl Commands {
             | Self::Workspace(_)
             | Self::Project(_)
             | Self::Token(_)
+            | Self::Access(_)
+            | Self::Role(_)
             | Self::Whoami
             | Self::Activity(_)
             | Self::Cluster(_) => Scope::Daemon,

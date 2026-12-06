@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
-    extract::{FromRequestParts, MatchedPath, Request},
+    extract::{FromRequestParts, MatchedPath, RawPathParams, Request},
     http::{HeaderMap, Method, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -9,13 +9,13 @@ use axum::{
 use capsid_authority::Leadership;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    access::{Bearer, Permission},
+    access::{Action, Bearer, ObjectKind, Verb},
     api::{PROJECT_HEADER, route},
 };
 
 use crate::{
     ApiState,
-    tokens::{Authenticate, Caller},
+    tokens::{Authorize, Authorized, Caller},
 };
 
 // How a request reached the daemon: the owner of the Unix socket is root,
@@ -27,38 +27,96 @@ pub(crate) enum Transport {
     Network,
 }
 
-// What a route needs. Routes missing from this table are refused.
+// How a route's action is chosen from its method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    Open,
+enum Class {
+    // `read` for GET, `write` otherwise.
+    Plain,
 
-    Project,
-
-    // Application output, which often carries secrets: members read it,
-    // viewers do not.
+    // Application output, which often carries secrets.
     Output,
 
-    // Streams into a guest opened with an upgraded GET, such as forwarded TCP
-    // and exec session attachment: they change the guest, whatever the method.
-    Interactive,
-
-    // Any member reads it, and only cluster admins change it.
-    Shared,
-
-    Tokens,
-
-    Cluster,
-
-    Internal,
+    // Interactive access into a guest, whatever the method: exec, files,
+    // and forwarded TCP opened with an upgraded GET.
+    Exec,
 }
 
-pub(crate) fn class(pattern: &str) -> Option<Class> {
+// The record a route's `{target}` or `{name}` parameter names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Param {
+    Record(ObjectKind),
+
+    // A pool claim, reached through its pool.
+    Claim,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub action: Action,
+
+    // Checked on the cluster, whatever project the request selects.
+    pub cluster: bool,
+
+    pub object: Option<Param>,
+}
+
+// What a route needs. Routes missing from the table are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    Open,
+
+    // Daemons on this host only; never served on the network.
+    Internal,
+
+    // Any caller with a credential; the handler decides what it shows.
+    Authenticated,
+
+    Act(Check),
+}
+
+struct Entry {
+    kind: ObjectKind,
+
+    class: Class,
+
+    object: Option<Param>,
+
+    cluster: bool,
+}
+
+fn on(kind: ObjectKind, object: Option<Param>) -> Entry {
+    Entry {
+        kind,
+        class: Class::Plain,
+        object,
+        cluster: false,
+    }
+}
+
+fn record(kind: ObjectKind) -> Entry {
+    on(kind, Some(Param::Record(kind)))
+}
+
+fn collection(kind: ObjectKind) -> Entry {
+    on(kind, None)
+}
+
+fn cluster() -> Entry {
+    Entry {
+        cluster: true,
+        ..collection(ObjectKind::Cluster)
+    }
+}
+
+fn class(entry: Entry, class: Class) -> Entry {
+    Entry { class, ..entry }
+}
+
+fn entry(pattern: &str) -> Option<Entry> {
     use route::*;
 
+    let instance = || record(ObjectKind::Instance);
     Some(match pattern {
-        HEALTH => Class::Open,
-        GUEST | NODE | EGRESS_LOCAL | EGRESS_CREDENTIAL | PRIVATE_CONNECT | WORKSPACE_DATA
-        | TRANSFER_RELEASE | CLUSTER_RECOVER | PEER_DATA => Class::Internal,
         CLUSTER_CONTROLLERS
         | CLUSTER_CONTROLLER_REMOVE
         | CLUSTER_NETWORKING
@@ -83,73 +141,46 @@ pub(crate) fn class(pattern: &str) -> Option<Class> {
         | EGRESS_GRANT
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS
-        | EGRESS_GRANT_REVOKE => Class::Cluster,
-        CLUSTER | PROJECTS | PROJECT | PROJECT_REMOVE => Class::Shared,
-        TOKENS | TOKEN | TOKEN_REVOKE => Class::Tokens,
+        | EGRESS_GRANT_REVOKE => cluster(),
+        PROJECT_REMOVE => Entry {
+            cluster: true,
+            ..collection(ObjectKind::Project)
+        },
+        ROLE_REMOVE => Entry {
+            cluster: true,
+            ..collection(ObjectKind::Role)
+        },
+        OPERATION => collection(ObjectKind::Project),
+        INSTANCES | RUNS | RUN | RUN_CANCEL => collection(ObjectKind::Instance),
+        INSTANCE | INSTANCE_STOP | INSTANCE_START | INSTANCE_REMOVE | INSTANCE_MOVE
+        | INSTANCE_ATTEMPTS | INSTANCE_ATTEMPT | INSTANCE_EGRESS => instance(),
         INSTANCE_EXEC_STATUS | INSTANCE_EXEC_SESSIONS | INSTANCE_LOGS | INSTANCE_RESULT => {
-            Class::Output
+            class(instance(), Class::Output)
         }
-        INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH => Class::Interactive,
-        WHOAMI
-        | ACTIVITY
-        | RUNS
-        | RUN
-        | RUN_CANCEL
-        | OPERATION
-        | INSTANCES
-        | INSTANCE
-        | INSTANCE_STOP
-        | INSTANCE_START
-        | INSTANCE_REMOVE
-        | INSTANCE_MOVE
-        | INSTANCE_ATTEMPTS
-        | INSTANCE_ATTEMPT
-        | INSTANCE_EXEC
-        | INSTANCE_FILES
-        | INSTANCE_EGRESS
-        | VOLUMES
-        | VOLUME
-        | VOLUME_REMOVE
-        | VOLUME_MOVE
-        | VOLUME_BACKUPS
-        | VOLUME_RESTORE
-        | VOLUME_BACKUP_POLICY
-        | BACKUPS
-        | BACKUP
-        | BACKUP_REMOVE
-        | NETWORKS
-        | NETWORK
-        | NETWORK_STATUS
-        | NETWORK_REMOVE
-        | IMAGE_CATALOG
-        | IMAGE
-        | IMAGE_PULLS
-        | IMAGE_PULL
-        | IMAGE_IMPORTS
-        | IMAGE_PREPARATION
-        | ARTIFACT
-        | BUNDLES
-        | BUNDLE
-        | BUNDLE_REMOVE
-        | PREPARED_IMAGE
-        | CHECKPOINTS
-        | CHECKPOINT
-        | CHECKPOINT_RESTORE
-        | CHECKPOINT_FORK
-        | CHECKPOINT_REMOVE
-        | CHECKPOINT_EXPORT
-        | TEMPLATES
-        | TEMPLATE
-        | TEMPLATE_REMOVE
-        | POOLS
-        | POOL
-        | POOL_MUTATE
-        | POOL_CLAIM
-        | CLAIM
-        | CLAIM_CANCEL
-        | CLAIM_RELEASE
-        | WORKLOADS
-        | WORKLOAD
+        INSTANCE_EXEC | INSTANCE_FILES | INSTANCE_TCP | INSTANCE_EXEC_SESSION_ATTACH => {
+            class(instance(), Class::Exec)
+        }
+        VOLUMES => collection(ObjectKind::Volume),
+        VOLUME | VOLUME_REMOVE | VOLUME_MOVE | VOLUME_BACKUPS | VOLUME_RESTORE
+        | VOLUME_BACKUP_POLICY => record(ObjectKind::Volume),
+        BACKUPS => collection(ObjectKind::Backup),
+        BACKUP | BACKUP_REMOVE => record(ObjectKind::Backup),
+        NETWORKS => collection(ObjectKind::Network),
+        NETWORK | NETWORK_STATUS | NETWORK_REMOVE => record(ObjectKind::Network),
+        IMAGE_CATALOG | IMAGE | IMAGE_PULLS | IMAGE_PULL | IMAGE_IMPORTS | IMAGE_PREPARATION
+        | PREPARED_IMAGE => collection(ObjectKind::Image),
+        ARTIFACT => collection(ObjectKind::Artifact),
+        BUNDLES | BUNDLE | BUNDLE_REMOVE => collection(ObjectKind::Bundle),
+        CHECKPOINTS => collection(ObjectKind::Checkpoint),
+        CHECKPOINT | CHECKPOINT_RESTORE | CHECKPOINT_FORK | CHECKPOINT_REMOVE
+        | CHECKPOINT_EXPORT => record(ObjectKind::Checkpoint),
+        TEMPLATES => collection(ObjectKind::Template),
+        TEMPLATE | TEMPLATE_REMOVE => record(ObjectKind::Template),
+        POOLS => collection(ObjectKind::Pool),
+        POOL | POOL_MUTATE | POOL_CLAIM => record(ObjectKind::Pool),
+        CLAIM | CLAIM_CANCEL | CLAIM_RELEASE => on(ObjectKind::Pool, Some(Param::Claim)),
+        WORKLOADS => collection(ObjectKind::Workload),
+        WORKLOAD
         | WORKLOAD_REVISIONS
         | WORKLOAD_RUNS
         | WORKLOAD_RUN
@@ -160,48 +191,58 @@ pub(crate) fn class(pattern: &str) -> Option<Class> {
         | WORKLOAD_QUEUE
         | WORKLOAD_QUEUE_REPORT
         | WORKLOAD_REMOVE
-        | WORKLOAD_MOVE
-        | JOB_GROUPS
-        | JOB_GROUP
-        | JOB_GROUP_SUBMIT
-        | JOB_GROUP_CANCEL
-        | JOB_GROUP_REMOVE
-        | WORKSPACES
-        | WORKSPACE
-        | WORKSPACE_ATTACH
-        | WORKSPACE_REMOVE
-        | WORKSPACE_ATTACHMENT
-        | WORKSPACE_DETACH
-        | SECRETS
-        | SECRET
-        | REGISTRY_LOGINS
-        | REGISTRY_LOGOUT
-        | LEDGERS
-        | LEDGER
-        | LEDGER_REMOVE
-        | LEDGER_SNAPSHOT
-        | LEDGER_ENTRIES
-        | EGRESS
-        | EGRESS_REMOVE
-        | EGRESS_NAME
-        | EGRESS_REVISION => Class::Project,
+        | WORKLOAD_MOVE => record(ObjectKind::Workload),
+        JOB_GROUPS => collection(ObjectKind::JobGroup),
+        JOB_GROUP | JOB_GROUP_SUBMIT | JOB_GROUP_CANCEL | JOB_GROUP_REMOVE => {
+            record(ObjectKind::JobGroup)
+        }
+        WORKSPACES | WORKSPACE_ATTACHMENT | WORKSPACE_DETACH => {
+            collection(ObjectKind::Workspace)
+        }
+        WORKSPACE | WORKSPACE_ATTACH | WORKSPACE_REMOVE => record(ObjectKind::Workspace),
+        SECRETS | REGISTRY_LOGINS | REGISTRY_LOGOUT => collection(ObjectKind::Secret),
+        SECRET => record(ObjectKind::Secret),
+        LEDGERS => collection(ObjectKind::Ledger),
+        LEDGER | LEDGER_REMOVE | LEDGER_SNAPSHOT | LEDGER_ENTRIES => record(ObjectKind::Ledger),
+        EGRESS | EGRESS_REMOVE | EGRESS_NAME | EGRESS_REVISION => collection(ObjectKind::Egress),
         _ => return None,
     })
 }
 
-// The permission a route and method need, or `None` for a route anyone may call.
-pub(crate) fn required(method: &Method, pattern: &str) -> Result<Option<Permission>> {
+pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
+    use route::*;
+
     let read = method == Method::GET || method == Method::HEAD;
-    let class = class(pattern).ok_or_else(|| Error::denied("this route has no access rule"))?;
-    Ok(match (class, read) {
-        (Class::Open, _) => None,
-        (Class::Internal, _) => Some(Permission::Internal),
-        (Class::Cluster, _) | (Class::Shared, false) => Some(Permission::ClusterAdmin),
-        // The token routes check the grant they mint, list, or revoke themselves.
-        (Class::Tokens, _) | (Class::Project | Class::Shared, true) => Some(Permission::Read),
-        (Class::Project, false) => Some(Permission::Write),
-        (Class::Output, _) => Some(Permission::Output),
-        (Class::Interactive, _) => Some(Permission::Write),
+    let act = |kind, verb, cluster, object| {
+        Rule::Act(Check {
+            action: Action::new(kind, verb),
+            cluster,
+            object,
+        })
+    };
+    Some(match pattern {
+        HEALTH => Rule::Open,
+        GUEST | NODE | EGRESS_LOCAL | EGRESS_CREDENTIAL | PRIVATE_CONNECT | WORKSPACE_DATA
+        | TRANSFER_RELEASE | CLUSTER_RECOVER | PEER_DATA => Rule::Internal,
+        // Grants, tokens, and the activity log check the objects they touch
+        // themselves; project and role lists show what the caller can see.
+        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLE | TOKENS | TOKEN | TOKEN_REVOKE => {
+            Rule::Authenticated
+        }
+        PROJECTS | PROJECT | CLUSTER | ROLES if read => Rule::Authenticated,
+        PROJECTS | PROJECT if !read => act(ObjectKind::Project, Verb::Write, true, None),
+        CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),
+        ROLES => act(ObjectKind::Role, Verb::Write, true, None),
+        pattern => {
+            let entry = entry(pattern)?;
+            let verb = match (entry.class, read) {
+                (Class::Plain, true) => Verb::Read,
+                (Class::Plain, false) => Verb::Write,
+                (Class::Output, _) => Verb::Output,
+                (Class::Exec, _) => Verb::Exec,
+            };
+            act(entry.kind, verb, entry.cluster, entry.object)
+        }
     })
 }
 
@@ -231,20 +272,27 @@ fn selected_project(headers: &HeaderMap) -> Result<Option<String>> {
         .transpose()
 }
 
-async fn caller(
+// The record a route names: its `{target}` or `{name}` parameter.
+fn target(params: &RawPathParams) -> Option<String> {
+    params
+        .iter()
+        .find(|(name, _)| matches!(*name, "target" | "name"))
+        .map(|(_, value)| value.to_owned())
+}
+
+async fn authorize(
     state: &ApiState,
     leadership: &Leadership,
     transport: Transport,
     headers: &HeaderMap,
-) -> Result<Caller> {
+    rule: Rule,
+    target: Option<String>,
+    list: bool,
+) -> Result<Authorized> {
     let bearer = bearer(headers)?;
     let project = selected_project(headers)?;
-    match (transport, &bearer, &project) {
-        (Transport::Unix, None, None) => return Ok(Caller::root()),
-        (Transport::Network, None, _) => {
-            return Err(Error::unauthenticated());
-        }
-        _ => {}
+    if transport == Transport::Network && bearer.is_none() {
+        return Err(Error::unauthenticated());
     }
 
     // A follower may not have applied a revocation the leader committed yet;
@@ -255,7 +303,13 @@ async fn caller(
 
     state
         .controller
-        .call(Authenticate { bearer, project })
+        .call(Authorize {
+            bearer,
+            project,
+            rule,
+            target,
+            list,
+        })
         .await
 }
 
@@ -263,43 +317,88 @@ pub(crate) async fn authenticate(
     state: ApiState,
     leadership: Leadership,
     transport: Transport,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
-    // The request body is not `Sync`, so nothing borrowed from the request
-    // may be held across an await.
-    let permission = request
-        .extensions()
+    let (mut parts, body) = request.into_parts();
+    let rule = parts
+        .extensions
         .get::<MatchedPath>()
         .ok_or_else(|| Error::not_found("no route matches this path"))
-        .and_then(|path| required(request.method(), path.as_str()));
-    let headers = request.headers().clone();
+        .and_then(|path| {
+            rule(&parts.method, path.as_str())
+                .ok_or_else(|| Error::denied("this route has no access rule"))
+        });
+    let target = RawPathParams::from_request_parts(&mut parts, &state)
+        .await
+        .ok()
+        .and_then(|params| target(&params));
+    let list = parts.method == Method::GET;
+    let headers = parts.headers.clone();
     let admitted = async {
-        let permission = permission?;
+        let rule = rule?;
         // The daemon's internal routes exist only on the Unix socket; the
         // network listener answers them as it answers any unknown path.
-        if transport == Transport::Network && permission == Some(Permission::Internal) {
+        if transport == Transport::Network && rule == Rule::Internal {
             return Err(Error::not_found("no route matches this path"));
         }
 
-        let mut caller = caller(&state, &leadership, transport, &headers).await?;
-        if let Some(permission) = permission {
-            caller.require(permission)?;
+        if rule == Rule::Open {
+            return Ok(None);
         }
 
-        // Guests and the daemon's helpers name records by ID in any project.
-        if permission == Some(Permission::Internal) {
-            caller.project = None;
-        }
-        Ok::<_, Error>(caller)
+        authorize(&state, &leadership, transport, &headers, rule, target, list)
+            .await
+            .map(Some)
     };
-    match admitted.await {
-        Ok(caller) => {
-            request.extensions_mut().insert(Arc::new(caller));
-            next.run(request).await
+    let filter = match admitted.await {
+        Ok(None) => None,
+        Ok(Some(Authorized { caller, visible })) => {
+            parts.extensions.insert(Arc::new(caller));
+            visible
         }
-        Err(error) => error.into_response(),
+        Err(error) => return error.into_response(),
+    };
+    let response = next.run(Request::from_parts(parts, body)).await;
+    match filter {
+        None => response,
+        Some(visible) => only_visible(response, &visible)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
     }
+}
+
+// The largest list a caller with access to some records of a kind reads.
+const MAX_FILTERED_BYTES: usize = 64 * 1024 * 1024;
+
+// Keeps the items of a listed kind that the caller holds the action on, by
+// their ID or name. A reply that is not a list is refused.
+async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<Response> {
+    if !response.status().is_success() {
+        return Ok(response);
+    }
+
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_FILTERED_BYTES)
+        .await
+        .map_err(|_| Error::busy("the list is too large to filter"))?;
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| {
+        Error::denied("this route needs its action on the whole project, not on some records")
+    })?;
+    let kept: Vec<serde_json::Value> = items
+        .into_iter()
+        .filter(|item| {
+            ["id", "name"].iter().any(|field| {
+                item.get(field)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|value| visible.contains(value))
+            })
+        })
+        .collect();
+    let body = serde_json::to_vec(&kept).map_err(|_| Error::internal("a list did not encode"))?;
+    let mut response = Response::from_parts(parts, axum::body::Body::from(body));
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    Ok(response)
 }
 
 impl FromRequestParts<ApiState> for ApiState {

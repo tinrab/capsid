@@ -1,0 +1,261 @@
+use capsid_model::{
+    Valid,
+    access::{ADMIN, CLUSTER_ADMIN, MEMBER, OPERATOR, Principal, Token, VIEWER},
+    private_network::{Network, NetworkSpec},
+    project::CreateRequest,
+};
+
+use super::*;
+use crate::testing::{self, Result};
+
+const NOW: UnixMillis = UnixMillis::from_ms(10);
+
+fn team(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        name: name.into(),
+        quota: Default::default(),
+        policy: None,
+    };
+    Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
+}
+
+fn token(store: &mut ControllerStore, name: &str, project: Option<ProjectId>) -> Result<Subject> {
+    let token = Token {
+        id: TokenId::new(),
+        name: name.into(),
+        project,
+        project_name: None,
+        created_at: UnixMillis::from_ms(0),
+        expires_at: UnixMillis::from_ms(1_000_000),
+        created_by: Principal::Root,
+        revoked_at: None,
+    };
+    store.create_token(RequestId::new(), &token, name, None)?;
+    Ok(Subject::Token { id: token.id })
+}
+
+fn relationship(
+    object: Object,
+    project: Option<ProjectId>,
+    role: &str,
+    subject: &Subject,
+) -> Relationship {
+    Relationship {
+        object,
+        project,
+        object_name: None,
+        role: role.into(),
+        subject: subject.clone(),
+        subject_name: None,
+        created_at: NOW,
+        created_by: Principal::Root,
+        expires_at: None,
+    }
+}
+
+fn grant(
+    store: &mut ControllerStore,
+    object: Object,
+    project: Option<ProjectId>,
+    role: &str,
+    subject: &Subject,
+) -> Result<()> {
+    store.grant(
+        RequestId::new(),
+        &relationship(object, project, role, subject),
+    )?;
+    Ok(())
+}
+
+const INSTANCE_READ: Action = Action::new(ObjectKind::Instance, Verb::Read);
+
+const INSTANCE_WRITE: Action = Action::new(ObjectKind::Instance, Verb::Write);
+
+#[test]
+fn test_a_role_on_a_project_reaches_its_records_and_no_other_project() -> Result {
+    let mut store = testing::store()?;
+    let a = team(&mut store, "team-a")?;
+    let b = team(&mut store, "team-b")?;
+    let member = token(&mut store, "member", Some(a))?;
+    grant(&mut store, Object::project(a), Some(a), MEMBER, &member)?;
+    let subject = Some(&member);
+    assert_eq!(
+        store.reach(subject, INSTANCE_WRITE, Some(a), NOW)?,
+        Reach::Everything
+    );
+    assert_eq!(
+        store.reach(subject, INSTANCE_WRITE, Some(b), NOW)?,
+        Reach::Nothing
+    );
+    assert_eq!(
+        store.reach(subject, INSTANCE_WRITE, None, NOW)?,
+        Reach::Nothing
+    );
+    let token_write = Action::new(ObjectKind::Token, Verb::Write);
+    assert_eq!(
+        store.reach(subject, token_write, Some(a), NOW)?,
+        Reach::Nothing
+    );
+    assert_eq!(store.reached_projects(subject, NOW)?, Some([a].into()));
+
+    let operator = token(&mut store, "operator", None)?;
+    grant(&mut store, Object::cluster(), None, CLUSTER_ADMIN, &operator)?;
+    assert_eq!(
+        store.reach(Some(&operator), INSTANCE_WRITE, Some(b), NOW)?,
+        Reach::Everything
+    );
+    assert_eq!(store.reached_projects(Some(&operator), NOW)?, None);
+    assert_eq!(
+        store.reach(None, INSTANCE_WRITE, None, NOW)?,
+        Reach::Everything
+    );
+    Ok(())
+}
+
+fn network(store: &mut ControllerStore, name: &str) -> Result<Network> {
+    Ok(store.create_private_network(
+        RequestId::new(),
+        Valid::create(NetworkSpec {
+            name: name.parse()?,
+            services: vec!["db:5432".parse()?],
+        })?,
+    )?)
+}
+
+const NETWORK_READ: Action = Action::new(ObjectKind::Network, Verb::Read);
+
+const NETWORK_WRITE: Action = Action::new(ObjectKind::Network, Verb::Write);
+
+#[test]
+fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Result {
+    let mut store = testing::store()?;
+    let app = network(&mut store, "app")?;
+    let other = network(&mut store, "other")?;
+    let viewer = token(&mut store, "viewer", Some(ProjectId::DEFAULT))?;
+    let resolved = store.resolve_object(&"network/app".parse()?)?;
+    assert_eq!(resolved.object.id, app.id.to_string());
+    grant(
+        &mut store,
+        resolved.object.clone(),
+        resolved.project,
+        VIEWER,
+        &viewer,
+    )?;
+    let subject = Some(&viewer);
+    let project = Some(ProjectId::DEFAULT);
+    assert_eq!(
+        store.reach(subject, NETWORK_READ, project, NOW)?,
+        Reach::Objects([app.id.to_string()].into())
+    );
+    assert_eq!(
+        store.reach(subject, NETWORK_WRITE, project, NOW)?,
+        Reach::Nothing
+    );
+    assert!(store.holds(subject, NETWORK_READ, &resolved.object, project, NOW)?);
+    let other = Object {
+        kind: ObjectKind::Network,
+        id: other.id.to_string(),
+    };
+    assert!(!store.holds(subject, NETWORK_READ, &other, project, NOW)?);
+
+    store.remove_private_network(app.id, RequestId::new())?;
+    // The next write prunes the relationship on the removed record.
+    let outsider = token(&mut store, "outsider", None)?;
+    grant(&mut store, Object::cluster(), None, VIEWER, &outsider)?;
+    assert!(store.relationships_of(&viewer, NOW)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
+    let mut store = testing::store()?;
+    let a = team(&mut store, "team-a")?;
+    let admin = token(&mut store, "admin", Some(a))?;
+    let member = token(&mut store, "member", Some(a))?;
+    grant(&mut store, Object::project(a), Some(a), ADMIN, &admin)?;
+    grant(&mut store, Object::project(a), Some(a), MEMBER, &member)?;
+    let project = Resolved {
+        object: Object::project(a),
+        project: Some(a),
+        name: "team-a".into(),
+    };
+    let cluster = Resolved {
+        object: Object::cluster(),
+        project: None,
+        name: "cluster".into(),
+    };
+    assert!(store.may_grant(Some(&admin), MEMBER, &project, NOW)?);
+    assert!(store.may_grant(Some(&admin), ADMIN, &project, NOW)?);
+    assert!(!store.may_grant(Some(&admin), OPERATOR, &project, NOW)?);
+    assert!(!store.may_grant(Some(&admin), VIEWER, &cluster, NOW)?);
+    assert!(!store.may_grant(Some(&member), VIEWER, &project, NOW)?);
+    assert!(store.may_grant(None, CLUSTER_ADMIN, &cluster, NOW)?);
+
+    let operator = token(&mut store, "operator", None)?;
+    grant(&mut store, Object::cluster(), None, OPERATOR, &operator)?;
+    assert!(store.may_grant(Some(&operator), MEMBER, &project, NOW)?);
+    assert!(store.may_grant(Some(&operator), CLUSTER_ADMIN, &cluster, NOW)?);
+    Ok(())
+}
+
+#[test]
+fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result {
+    let mut store = testing::store()?;
+    let a = team(&mut store, "team-a")?;
+    let brief = token(&mut store, "brief", Some(a))?;
+    let lasting = token(&mut store, "lasting", Some(a))?;
+    let mut expiring = relationship(Object::project(a), Some(a), MEMBER, &brief);
+    expiring.expires_at = Some(UnixMillis::from_ms(20));
+    store.grant(RequestId::new(), &expiring)?;
+    grant(&mut store, Object::project(a), Some(a), VIEWER, &lasting)?;
+    assert_eq!(store.relationships_of(&brief, NOW)?.len(), 1);
+    assert!(
+        store
+            .relationships_of(&brief, UnixMillis::from_ms(20))?
+            .is_empty()
+    );
+
+    let Subject::Token { id } = lasting;
+    store.revoke_token(id, Some(a), NOW)?;
+    assert!(store.relationships_of(&lasting, NOW)?.is_empty());
+
+    let other = token(&mut store, "other", Some(a))?;
+    grant(&mut store, Object::project(a), Some(a), VIEWER, &other)?;
+    store.remove_project("team-a")?;
+    assert!(store.relationships(None, NOW)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
+    let mut store = testing::store()?;
+    let reader = Role {
+        name: "reader".into(),
+        actions: vec!["instance.read".parse()?, "*.output".parse()?],
+        built_in: false,
+    };
+    store.put_role(&reader)?;
+    assert!(store.find_role("reader")?.allows(INSTANCE_READ));
+    assert!(matches!(
+        store.put_role(&Role {
+            name: MEMBER.into(),
+            ..reader.clone()
+        }),
+        Err(StoreError::Conflict(_))
+    ));
+    let subject = token(&mut store, "ci", None)?;
+    grant(&mut store, Object::cluster(), None, "reader", &subject)?;
+    assert!(matches!(
+        store.remove_role("reader"),
+        Err(StoreError::Conflict(_))
+    ));
+    store.revoke(&Object::cluster(), "reader", &subject, NOW)?;
+    store.remove_role("reader")?;
+    assert!(store.find_role("reader").is_err());
+    assert!(
+        grant(&mut store, Object::cluster(), None, "reader", &subject).is_err(),
+        "a missing role was granted"
+    );
+    Ok(())
+}

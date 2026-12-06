@@ -253,7 +253,16 @@ def main():
             servers += ["--server", f"{node}={controller.api}"]
         credentials = root / "ha-credentials.json"
         current.command(
-            "token", "create", "ha", "--cluster", "--credentials", credentials, *servers
+            "token",
+            "create",
+            "ha",
+            "--role",
+            "cluster-admin",
+            "--on",
+            "cluster",
+            "--credentials",
+            credentials,
+            *servers,
         )
 
         with_token = current.with_credentials(credentials).command
@@ -272,7 +281,10 @@ def main():
             "token",
             "create",
             "single",
-            "--cluster",
+            "--role",
+            "cluster-admin",
+            "--on",
+            "cluster",
             "--credentials",
             single,
             *servers[:2],

@@ -1,3 +1,4 @@
+mod access;
 mod activity;
 mod bundle;
 mod checkpoint;
@@ -156,6 +157,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Token(command) => connected(target, async |client| {
             token::run(command, client, json).await
+        }),
+        Commands::Access(command) => connected(target, async |client| {
+            access::run(command, client, json).await
+        }),
+        Commands::Role(command) => connected(target, async |client| {
+            access::run_role(command, client, json).await
         }),
         Commands::Whoami => {
             let kept = context::kept_credentials(target.context, target.socket);

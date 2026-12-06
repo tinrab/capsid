@@ -463,6 +463,50 @@ def main():
             "viewers_read_records_but_not_output_or_changes_and_members_cannot_mint_tokens"
         )
 
+        # A role on one record reaches that record and nothing else; the
+        # project admin grants more, up to what it holds itself.
+        web_only = token("alpha", "alpha-web", "viewer", "--on", "instance/web")
+        assert [entry["id"] for entry in web_only.json("ps")] == [alpha_web["id"]]
+        web_only.refused("volume", "ls", contains="may not")
+        web_only.refused("volume", "inspect", "data", contains="may not")
+        web_only.refused("logs", "web", contains="may not")
+        alpha.command(
+            "access", "grant", "member", "--on", "instance/web", "--to", "token/alpha-web"
+        )
+        web_only.command("logs", "web")
+        held = {
+            (entry["object_name"], entry["role"])
+            for entry in web_only.json("access", "ls", "--subject", "token/alpha-web")
+        }
+        assert held == {("web", "viewer"), ("web", "member")}, held
+        alpha.refused(
+            "access",
+            "grant",
+            "operator",
+            "--to",
+            "token/alpha-web",
+            contains="may not grant",
+        )
+        session.command(
+            "role",
+            "create",
+            "log-reader",
+            "--action",
+            "instance.read",
+            "--action",
+            "instance.output",
+        )
+        alpha.command(
+            "access", "grant", "log-reader", "--to", "token/alpha-viewer"
+        )
+        alpha_viewer.command("logs", "web")
+        session.refused("role", "rm", "log-reader", contains="still granted")
+        alpha.command(
+            "access", "revoke", "log-reader", "--from", "token/alpha-viewer"
+        )
+        session.command("role", "rm", "log-reader")
+        checked("roles_on_one_record_and_custom_roles_reach_only_what_they_name")
+
         session.command("--project", "alpha", "token", "revoke", "alpha-viewer")
         alpha_viewer.refused("ps", contains="invalid or expired token")
         time.sleep(max(0, brief_expires + 2 - time.monotonic()))

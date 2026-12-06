@@ -1,60 +1,90 @@
 use std::{fs, path::Path};
 
 use axum::http::Method;
-use capsid_model::{access::Permission, api::route};
+use capsid_model::{
+    access::{Action, ObjectKind, Verb},
+    api::route,
+};
 
-use super::required;
+use super::{Check, Param, Rule, rule};
 use crate::testing::Result;
 
-#[test]
-fn test_routes_need_the_permission_their_method_implies() -> Result {
-    let read = Some(Permission::Read);
-    assert_eq!(required(&Method::GET, route::INSTANCE)?, read);
-    assert_eq!(
-        required(&Method::POST, route::INSTANCES)?,
-        Some(Permission::Write)
-    );
-    assert_eq!(required(&Method::GET, route::PROJECTS)?, read);
-    assert_eq!(
-        required(&Method::POST, route::PROJECTS)?,
-        Some(Permission::ClusterAdmin)
-    );
-    assert_eq!(
-        required(&Method::GET, route::CLUSTER_NODES)?,
-        Some(Permission::ClusterAdmin)
-    );
-    assert_eq!(
-        required(&Method::POST, route::GUEST)?,
-        Some(Permission::Internal)
-    );
-    assert_eq!(required(&Method::GET, route::HEALTH)?, None);
-    assert!(required(&Method::GET, "/v1/unlisted").is_err());
-    Ok(())
+fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Option<Rule> {
+    Some(Rule::Act(Check {
+        action: Action::new(kind, verb),
+        cluster: false,
+        object,
+    }))
+}
+
+fn on_cluster(kind: ObjectKind, verb: Verb) -> Option<Rule> {
+    Some(Rule::Act(Check {
+        action: Action::new(kind, verb),
+        cluster: true,
+        object: None,
+    }))
 }
 
 #[test]
-fn test_application_output_needs_a_member() -> Result {
+fn test_routes_need_the_action_their_method_implies() {
+    let instance = Some(Param::Record(ObjectKind::Instance));
+    assert_eq!(
+        rule(&Method::GET, route::INSTANCE),
+        act(ObjectKind::Instance, Verb::Read, instance)
+    );
+    assert_eq!(
+        rule(&Method::POST, route::INSTANCES),
+        act(ObjectKind::Instance, Verb::Write, None)
+    );
+    assert_eq!(
+        rule(&Method::GET, route::PROJECTS),
+        Some(Rule::Authenticated)
+    );
+    assert_eq!(
+        rule(&Method::POST, route::PROJECTS),
+        on_cluster(ObjectKind::Project, Verb::Write)
+    );
+    assert_eq!(
+        rule(&Method::GET, route::CLUSTER_NODES),
+        on_cluster(ObjectKind::Cluster, Verb::Read)
+    );
+    assert_eq!(
+        rule(&Method::POST, route::CLAIM_RELEASE),
+        act(ObjectKind::Pool, Verb::Write, Some(Param::Claim))
+    );
+    assert_eq!(rule(&Method::POST, route::GUEST), Some(Rule::Internal));
+    assert_eq!(rule(&Method::GET, route::HEALTH), Some(Rule::Open));
+    assert_eq!(rule(&Method::GET, "/v1/unlisted"), None);
+}
+
+#[test]
+fn test_application_output_and_guest_streams_need_their_own_verbs() {
+    let instance = Some(Param::Record(ObjectKind::Instance));
     for pattern in [
         route::INSTANCE_LOGS,
         route::INSTANCE_RESULT,
         route::INSTANCE_EXEC_STATUS,
         route::INSTANCE_EXEC_SESSIONS,
     ] {
-        assert_eq!(required(&Method::GET, pattern)?, Some(Permission::Output));
+        assert_eq!(
+            rule(&Method::GET, pattern),
+            act(ObjectKind::Instance, Verb::Output, instance)
+        );
+    }
+    for pattern in [route::INSTANCE_TCP, route::INSTANCE_EXEC_SESSION_ATTACH] {
+        assert_eq!(
+            rule(&Method::GET, pattern),
+            act(ObjectKind::Instance, Verb::Exec, instance)
+        );
     }
     assert_eq!(
-        required(&Method::GET, route::LEDGER_ENTRIES)?,
-        Some(Permission::Read)
+        rule(&Method::GET, route::LEDGER_ENTRIES),
+        act(
+            ObjectKind::Ledger,
+            Verb::Read,
+            Some(Param::Record(ObjectKind::Ledger))
+        )
     );
-    Ok(())
-}
-
-#[test]
-fn test_streams_into_a_guest_need_write_on_an_upgraded_get() -> Result {
-    for pattern in [route::INSTANCE_TCP, route::INSTANCE_EXEC_SESSION_ATTACH] {
-        assert_eq!(required(&Method::GET, pattern)?, Some(Permission::Write));
-    }
-    Ok(())
 }
 
 // Every pattern an API module mounts must have an access rule; a mounted route
@@ -90,7 +120,7 @@ fn test_every_mounted_route_has_an_access_rule() -> Result {
                 pattern(table, &name).ok_or(format!("route::{name} is not in the table"))?;
             for method in [Method::GET, Method::POST, Method::DELETE] {
                 assert!(
-                    required(&method, pattern).is_ok(),
+                    rule(&method, pattern).is_some(),
                     "{method} {pattern} has no access rule"
                 );
             }

@@ -1,22 +1,28 @@
+use std::collections::BTreeSet;
+
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId,
-    access::{Bearer, Grant, Permission, Principal},
+    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject},
     api::ALL_PROJECTS,
     project::Project,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Reach};
 
-// Who sent a request and the project it acts in; `project` is `None` when a
-// cluster admin selected every project.
+use crate::access::{Param, Rule};
+
+// Who sent a request and the project it acts in; `project` is `None` when the
+// caller selected every project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Caller {
     pub principal: Principal,
 
-    pub grant: Grant,
+    // `None` for root, the owner of the daemon's Unix socket, which may do
+    // everything.
+    pub subject: Option<Subject>,
 
     pub project: Option<Project>,
 
@@ -25,10 +31,11 @@ pub(crate) struct Caller {
 
 impl Caller {
     // The owner of the daemon's Unix socket, acting in the default project.
+    #[cfg(test)]
     pub(crate) fn root() -> Self {
         Self {
             principal: Principal::Root,
-            grant: Grant::Cluster,
+            subject: None,
             project: Some(Project::default_project(UnixMillis::from_ms(0))),
             expires_at: None,
         }
@@ -38,30 +45,50 @@ impl Caller {
         self.project.as_ref().map(|project| project.id)
     }
 
-    pub(crate) fn allows(&self, permission: Permission) -> bool {
-        match permission {
-            Permission::Internal => self.principal == Principal::Root,
-            _ => self.grant.allows(permission),
-        }
+    // Whether the caller holds `action` on `object` in `project`.
+    pub(crate) fn holds(
+        &self,
+        store: &ControllerStore,
+        action: Action,
+        object: &Object,
+        project: Option<ProjectId>,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        Ok(store.holds(self.subject.as_ref(), action, object, project, now)?)
     }
 
-    pub(crate) fn require(&self, permission: Permission) -> Result<()> {
-        if self.allows(permission) {
+    // Whether the caller holds `action` on its selected project, or on the
+    // cluster when it selected every project.
+    pub(crate) fn holds_here(
+        &self,
+        store: &ControllerStore,
+        action: Action,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        let object = match self.scope() {
+            Some(project) => Object::project(project),
+            None => Object::cluster(),
+        };
+        self.holds(store, action, &object, self.scope(), now)
+    }
+
+    pub(crate) fn require(
+        &self,
+        store: &ControllerStore,
+        action: Action,
+        object: &Object,
+        project: Option<ProjectId>,
+        now: UnixMillis,
+    ) -> Result<()> {
+        if self.holds(store, action, object, project, now)? {
             return Ok(());
         }
 
-        let action = match permission {
-            Permission::Read => "read this project",
-            Permission::Output => "read application output in this project",
-            Permission::Write => "change resources in this project",
-            Permission::ProjectAdmin => "administer this project",
-            Permission::ClusterAdmin => "administer the cluster",
-            Permission::Internal => "use an internal route",
-        };
-        Err(Error::denied(format!(
-            "{} may not {action}",
-            self.principal
-        )))
+        Err(self.denied(action, object))
+    }
+
+    pub(crate) fn denied(&self, action: Action, object: &Object) -> Error {
+        Error::denied(format!("{} may not {action} on {object}", self.principal))
     }
 }
 
@@ -75,14 +102,17 @@ pub(crate) fn new_secret() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+// The caller a bearer names, acting in the project it selects: by default a
+// token's own project, or `default`. A token selects only projects it holds a
+// role in, unless it holds one on the cluster.
 pub(crate) fn authenticate(
     store: &ControllerStore,
     bearer: Option<&Bearer>,
     selected: Option<&str>,
     now: UnixMillis,
 ) -> Result<Caller> {
-    let (principal, grant, expires_at) = match bearer {
-        None => (Principal::Root, Grant::Cluster, None),
+    let (principal, subject, home, expires_at) = match bearer {
+        None => (Principal::Root, None, None, None),
         Some(bearer) => {
             let token = store
                 .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
@@ -92,51 +122,131 @@ pub(crate) fn authenticate(
                     id: token.id,
                     name: token.name,
                 },
-                token.grant,
+                Some(Subject::Token { id: token.id }),
+                token.project,
                 Some(token.expires_at),
             )
         }
     };
-    let project = match (grant, selected) {
-        (Grant::Cluster, Some(ALL_PROJECTS)) => None,
-        (Grant::Cluster, None) => Some(store.get_project(ProjectId::DEFAULT)?),
-        (Grant::Cluster, Some(target)) => Some(store.find_project(target)?),
-        (Grant::Project { project, .. }, selected) => {
-            let owned = store.get_project(project)?;
-            if selected.is_some_and(|target| target != owned.name && target != owned.id.to_string())
-            {
+    let reached = store.reached_projects(subject.as_ref(), now)?;
+    let project = match selected {
+        Some(ALL_PROJECTS) => {
+            if reached.is_some() {
                 return Err(Error::denied(format!(
-                    "this token is limited to project {}",
-                    owned.name
+                    "{principal} holds no role on the cluster, so it cannot select every project"
                 )));
             }
-            Some(owned)
+            None
         }
+        Some(target) => {
+            let project = store.find_project(target)?;
+            if reached
+                .as_ref()
+                .is_some_and(|reached| !reached.contains(&project.id))
+            {
+                return Err(Error::denied(format!(
+                    "{principal} holds no role in project {}",
+                    project.name
+                )));
+            }
+            Some(project)
+        }
+        None => Some(store.get_project(home.unwrap_or(ProjectId::DEFAULT))?),
     };
     Ok(Caller {
         principal,
-        grant,
+        subject,
         project,
         expires_at,
     })
 }
 
-pub(crate) struct Authenticate {
+// An admitted caller, with the records of a listed kind it may see when it
+// holds the route's action on some of them only.
+#[derive(Debug, Clone)]
+pub(crate) struct Authorized {
+    pub caller: Caller,
+
+    pub visible: Option<BTreeSet<String>>,
+}
+
+pub(crate) struct Authorize {
     pub bearer: Option<Bearer>,
 
     pub project: Option<String>,
+
+    pub rule: Rule,
+
+    pub target: Option<String>,
+
+    // A GET of a collection, whose reply can be narrowed to some records.
+    pub list: bool,
 }
 
-impl Request for Authenticate {
-    type Reply = Caller;
+impl Request for Authorize {
+    type Reply = Authorized;
 
-    fn run(self, context: Context<'_>) -> Result<Caller> {
-        authenticate(
-            context.store,
+    fn run(self, context: Context<'_>) -> Result<Authorized> {
+        let store = context.store;
+        let now = context.wall;
+        let mut caller = authenticate(
+            store,
             self.bearer.as_ref(),
             self.project.as_deref(),
-            context.wall,
-        )
+            now,
+        )?;
+        store.set_scope(caller.scope());
+        let mut visible = None;
+        match self.rule {
+            Rule::Open | Rule::Authenticated => {}
+            Rule::Internal => {
+                if caller.subject.is_some() {
+                    return Err(Error::denied(format!(
+                        "{} may not use an internal route",
+                        caller.principal
+                    )));
+                }
+
+                // Guests and the daemon's helpers name records by ID in any
+                // project.
+                caller.project = None;
+            }
+            Rule::Act(check) => match (check.object, &self.target) {
+                (Some(param), Some(target)) => {
+                    let resolved = match param {
+                        Param::Record(kind) => store.resolve_object(&ObjectTarget {
+                            kind,
+                            name: Some(target.clone()),
+                        })?,
+                        Param::Claim => store.resolve_claim(target)?,
+                    };
+                    caller.require(
+                        store,
+                        check.action,
+                        &resolved.object,
+                        resolved.project,
+                        now,
+                    )?;
+                }
+                _ => {
+                    let project = if check.cluster { None } else { caller.scope() };
+                    match store.reach(caller.subject.as_ref(), check.action, project, now)? {
+                        Reach::Everything => {}
+                        Reach::Objects(objects) if self.list && check.object.is_none() => {
+                            visible = Some(objects);
+                        }
+                        Reach::Objects(_) | Reach::Nothing => {
+                            let object = match project {
+                                Some(project) if !check.cluster => Object::project(project),
+                                _ => Object::cluster(),
+                            };
+                            return Err(caller.denied(check.action, &object));
+                        }
+                    }
+                }
+            },
+        }
+        Ok(Authorized { caller, visible })
     }
 }
 

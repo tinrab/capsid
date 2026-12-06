@@ -1,3 +1,4 @@
+mod access;
 mod activity;
 mod autoscale;
 mod autoscale_queue;
@@ -39,6 +40,7 @@ use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnectio
 use capsid_database::{AuthorityEpoch, Result};
 use capsid_model::{ProjectId, access::Principal};
 
+pub use access::{Reach, Resolved};
 pub use activity::Filter;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;

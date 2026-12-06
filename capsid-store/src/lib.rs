@@ -7,7 +7,7 @@ pub mod testing;
 
 pub use controller::{
     Backend, Backends, Child, ChildDefinition, ControllerStore, Filter, GrantReport,
-    ManagementLease, Membership, NewInstance, Observation, Placement, PoolAccess,
-    RecoveryOwnership, VolumeReferences, WorkerPresence,
+    ManagementLease, Membership, NewInstance, Observation, Placement, PoolAccess, Reach,
+    RecoveryOwnership, Resolved, VolumeReferences, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;

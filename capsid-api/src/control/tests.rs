@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fs, num::NonZeroU16, path::Path};
 
+use axum::http::Method;
 use capsid_attachment::selection::Purpose;
 use capsid_controller::{Core, Request, execute};
 use capsid_egress::access::{
@@ -10,8 +11,11 @@ use capsid_error::Error;
 use capsid_host::{StateLayout, secret::HostKey};
 use capsid_model::{
     Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, ReporterId,
-    RequestId, RunSpec, Runtime, RuntimeMode, Source, TokenId, TransferId, Valid, VolumeMount,
-    access::{CreateTokenRequest, Grant, Principal, Role},
+    RequestId, RunSpec, Runtime, RuntimeMode, Source, TransferId, Valid, VolumeMount,
+    access::{
+        ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
+        RevokeRequest, SubjectTarget,
+    },
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
@@ -42,20 +46,20 @@ use capsid_store::{
 use serde_json::json;
 
 use crate::{
-    access::{Class, class},
+    access::{Rule, rule},
     control::{
-        bundles, checkpoints, egress, groups, images, instances, ledgers, networks, pools,
+        access, bundles, checkpoints, egress, groups, images, instances, ledgers, networks, pools,
         projects, registry_logins, relocations, secrets, templates as template_requests, tokens,
         volumes, workloads, workspaces,
     },
-    testing::Result,
+    testing::{self, Result},
     tokens::Caller,
 };
 
 // Routes that the cross-project test does not call, with where their scoping
 // is checked instead.
 const EXEMPT: &[(&str, &str)] = &[
-    (route::WHOAMI, "reports the caller's own grant"),
+    (route::WHOAMI, "reports the caller's own relationships"),
     (
         route::ACTIVITY,
         "lists with the caller's project as its filter; capsid-store activity tests",
@@ -65,9 +69,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "cluster status holds no project's records, and changing it needs a cluster admin",
     ),
     (
-        route::PROJECT_REMOVE,
-        "only a cluster admin, who sees every project, removes one",
+        route::ROLES,
+        "roles are cluster-wide definitions that grant nothing until a relationship names them",
     ),
+    (route::ROLE, "reads one role definition, as `ROLES` lists them"),
     (
         route::ARTIFACT,
         "content-addressed bytes, not a record; using them needs the transfer that carried them",
@@ -195,16 +200,13 @@ fn scoped_routes() -> Vec<&'static str> {
         })
         .filter(|pattern| pattern.starts_with('/'))
         .filter(|pattern| {
-            matches!(
-                class(pattern),
-                Some(
-                    Class::Project
-                        | Class::Output
-                        | Class::Interactive
-                        | Class::Shared
-                        | Class::Tokens
-                )
-            )
+            [Method::GET, Method::POST]
+                .iter()
+                .any(|method| match rule(method, pattern) {
+                    Some(Rule::Authenticated) => true,
+                    Some(Rule::Act(check)) => !check.cluster,
+                    _ => false,
+                })
         })
         .collect()
 }
@@ -400,8 +402,11 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             request: CreateTokenRequest {
                 request_id: RequestId::new(),
                 name: "deploy".into(),
-                project: Some("team-a".into()),
-                role: Some(Role::Member),
+                role: Some(MEMBER.into()),
+                on: Some(ObjectTarget {
+                    kind: ObjectKind::Project,
+                    name: Some("team-a".into()),
+                }),
                 ttl_ms: 60_000,
             },
         },
@@ -413,18 +418,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
 
     // Project B's admin.
     core.store.set_scope(Some(b.id));
-    let caller = Caller {
-        principal: Principal::Token {
-            id: TokenId::new(),
-            name: "intruder".into(),
-        },
-        grant: Grant::Project {
-            project: b.id,
-            role: Role::Admin,
-        },
-        project: Some(b.clone()),
-        expires_at: None,
-    };
+    let caller = testing::caller(&mut core.store, "intruder", b.id, ADMIN)?;
     core.store.set_actor(Some(caller.principal.clone()));
     let mut cases = Coverage::default();
 
@@ -1443,23 +1437,27 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
                     name: "stolen".into(),
-                    project: Some("team-a".into()),
-                    role: Some(Role::Admin),
+                    role: Some(ADMIN.into()),
+                    on: Some(ObjectTarget {
+                        kind: ObjectKind::Project,
+                        name: Some("team-a".into()),
+                    }),
                     ttl_ms: 60_000,
                 },
             },
             &mut core,
         ),
     );
-    cases.empty(
-        &[route::TOKENS],
-        dispatch(
-            tokens::List {
-                caller: caller.clone(),
-            },
-            &mut core,
-        ),
+    let listed = dispatch(
+        tokens::List {
+            caller: caller.clone(),
+        },
+        &mut core,
     )?;
+    assert!(
+        listed.iter().all(|token| token.project == Some(b.id)),
+        "{listed:?}"
+    );
     cases.hidden(
         &[route::TOKEN],
         dispatch(
@@ -1474,11 +1472,72 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         &[route::TOKEN_REVOKE],
         dispatch(
             tokens::Revoke {
-                caller,
+                caller: caller.clone(),
                 target: token.id.to_string(),
             },
             &mut core,
         ),
+    );
+
+    // Relationships on project A and its records.
+    let deploy: SubjectTarget = format!("token/{}", token.id).parse()?;
+    for object in ["project/team-a", "instance/app", "volume/data"] {
+        cases.hidden(
+            &[route::ACCESS],
+            dispatch(
+                access::List {
+                    caller: caller.clone(),
+                    query: AccessQuery {
+                        object: Some(object.into()),
+                        subject: None,
+                    },
+                },
+                &mut core,
+            ),
+        );
+        cases.hidden(
+            &[route::ACCESS],
+            dispatch(
+                access::Grant {
+                    caller: caller.clone(),
+                    request: GrantRequest {
+                        request_id: RequestId::new(),
+                        role: MEMBER.into(),
+                        object: object.parse()?,
+                        subject: deploy.clone(),
+                        ttl_ms: None,
+                    },
+                },
+                &mut core,
+            ),
+        );
+        cases.hidden(
+            &[route::ACCESS_REVOKE],
+            dispatch(
+                access::Revoke {
+                    caller: caller.clone(),
+                    request: RevokeRequest {
+                        role: MEMBER.into(),
+                        object: object.parse()?,
+                        subject: deploy.clone(),
+                    },
+                },
+                &mut core,
+            ),
+        );
+    }
+    let listed = dispatch(
+        access::List {
+            caller,
+            query: AccessQuery::default(),
+        },
+        &mut core,
+    )?;
+    assert!(
+        listed
+            .iter()
+            .all(|relationship| relationship.project == Some(b.id)),
+        "{listed:?}"
     );
 
     // Nothing of project A changed.

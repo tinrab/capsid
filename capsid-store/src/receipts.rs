@@ -32,6 +32,7 @@ const PRUNE: &str = "
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestKind {
+    Access,
     Checkpoint,
     Egress,
     EgressGrant,
@@ -52,6 +53,7 @@ pub(crate) enum RequestKind {
 impl RequestKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Access => "access",
             Self::Checkpoint => "checkpoint",
             Self::Egress => "egress",
             Self::EgressGrant => "egress_grant",
@@ -72,6 +74,7 @@ impl RequestKind {
 
     fn noun(self) -> &'static str {
         match self {
+            Self::Access => "grant",
             Self::Checkpoint => "checkpoint",
             Self::Egress => "network",
             Self::EgressGrant => "network grant",

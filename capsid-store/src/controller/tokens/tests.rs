@@ -1,7 +1,4 @@
-use capsid_model::{
-    access::{Principal, Role},
-    project::CreateRequest,
-};
+use capsid_model::{access::Principal, project::CreateRequest};
 
 use super::*;
 use crate::testing::{self, Result};
@@ -20,10 +17,7 @@ fn token(project: Option<ProjectId>, name: &str, expires_at: u64) -> Token {
     Token {
         id: TokenId::new(),
         name: name.into(),
-        grant: project.map_or(Grant::Cluster, |project| Grant::Project {
-            project,
-            role: Role::Member,
-        }),
+        project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),
         expires_at: UnixMillis::from_ms(expires_at),
@@ -37,7 +31,7 @@ fn test_a_token_authenticates_only_with_its_digest_until_expiry_or_revocation() 
     let mut store = testing::store()?;
     let project = team(&mut store)?;
     let issued = token(Some(project), "ci", 1000);
-    store.create_token(RequestId::new(), &issued, "aa")?;
+    store.create_token(RequestId::new(), &issued, "aa", None)?;
     let now = UnixMillis::from_ms(10);
     assert_eq!(
         store.authenticate_token(issued.id, "aa", now)?,
@@ -58,9 +52,9 @@ fn test_a_token_authenticates_only_with_its_digest_until_expiry_or_revocation() 
 fn test_a_replayed_token_request_never_returns_a_second_secret() -> Result {
     let mut store = testing::store()?;
     let request = RequestId::new();
-    store.create_token(request, &token(None, "admin", 1000), "aa")?;
+    store.create_token(request, &token(None, "admin", 1000), "aa", None)?;
     assert!(matches!(
-        store.create_token(request, &token(None, "admin", 1000), "bb"),
+        store.create_token(request, &token(None, "admin", 1000), "bb", None),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.list_cluster_tokens()?.len(), 1);

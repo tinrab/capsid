@@ -1,14 +1,14 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     ProjectId, RequestId, TokenId,
-    access::{Grant, Token},
+    access::{Relationship, Subject, Token},
     project::Limit,
     time::UnixMillis,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    controller::{ControllerStore, projects::quota},
+    controller::{ControllerStore, access, projects::quota},
     receipts::{self, RequestKind},
 };
 
@@ -31,13 +31,6 @@ const UPDATE: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
 
 const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
-fn project_of(grant: Grant) -> Option<ProjectId> {
-    match grant {
-        Grant::Project { project, .. } => Some(project),
-        Grant::Cluster => None,
-    }
-}
-
 pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId) -> Result<()> {
     connection.execute(DELETE_PROJECT, [project])?;
     Ok(())
@@ -55,11 +48,13 @@ fn same_digest(left: &str, right: &str) -> bool {
 }
 
 impl ControllerStore {
+    // Creates a token and, when given, the relationship that grants it a role.
     pub fn create_token(
         &mut self,
         request: RequestId,
         token: &Token,
         secret_sha256: &str,
+        relationship: Option<&Relationship>,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         if let Some(id) = receipts::replay(
@@ -74,7 +69,7 @@ impl ControllerStore {
             )));
         }
 
-        match project_of(token.grant) {
+        match token.project {
             Some(project) => quota::admit_record(&tx, project, Limit::Tokens)?,
             None => quota::admit_cluster_record(&tx, Limit::Tokens)?,
         }
@@ -83,12 +78,16 @@ impl ControllerStore {
             INSERT,
             params![
                 token.id,
-                project_of(token.grant),
+                token.project,
                 token.name,
                 secret_sha256,
                 records::encode(token)?
             ],
         )?;
+        if let Some(relationship) = relationship {
+            access::insert(&tx, relationship, token.created_at)?;
+        }
+
         receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;
         tx.commit()?;
         Ok(())
@@ -154,6 +153,7 @@ impl ControllerStore {
             )?;
         }
 
+        access::remove_subject(&tx, &Subject::Token { id: token.id })?;
         tx.commit()?;
         Ok(token)
     }
@@ -178,7 +178,7 @@ fn find(
         }
     }
     .ok_or_else(not_found)?;
-    if project.is_some_and(|project| project_of(token.grant) != Some(project)) {
+    if project.is_some_and(|project| token.project != Some(project)) {
         return Err(not_found());
     }
     Ok(token)

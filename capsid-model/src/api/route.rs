@@ -112,6 +112,12 @@ pub const TOKENS: &str = "/v1/tokens";
 
 pub const WHOAMI: &str = "/v1/whoami";
 
+pub const ACCESS: &str = "/v1/access";
+
+pub const ACCESS_REVOKE: &str = "/v1/access/revoke";
+
+pub const ROLES: &str = "/v1/roles";
+
 pub const ACTIVITY: &str = "/v1/activity";
 
 routes! {
@@ -119,6 +125,8 @@ routes! {
     PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
     TOKEN, token = "/v1/tokens/{target}" (target);
     TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
+    ROLE, role = "/v1/roles/{name}" (name);
+    ROLE_REMOVE, role_remove = "/v1/roles/{name}/remove" (name);
 
     RUN, run = "/v1/runs/{id}" (id);
     RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);

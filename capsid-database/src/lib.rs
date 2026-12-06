@@ -223,6 +223,12 @@ pub enum Resource {
     Project,
 
     Token,
+
+    Secret,
+
+    Role,
+
+    Relationship,
 }
 
 impl fmt::Display for Resource {
@@ -251,6 +257,9 @@ impl fmt::Display for Resource {
             Self::ManagementIntent => "management intent",
             Self::Project => "project",
             Self::Token => "token",
+            Self::Secret => "secret",
+            Self::Role => "role",
+            Self::Relationship => "relationship",
         })
     }
 }

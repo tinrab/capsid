@@ -4,7 +4,7 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
+    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate, is_default,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -20,83 +20,614 @@ pub const MAX_TOKENS: u64 = 4096;
 pub const TOKEN_SECRET_BYTES: usize = 32;
 
 named_enum! {
+    // The kinds of objects that actions name, and that relationships bind
+    // roles on. Some kinds, such as `access` and `activity`, only name actions.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    pub enum Role {
-        Viewer = "viewer",
-        Member = "member",
-        Admin = "admin",
+    pub enum ObjectKind {
+        Cluster = "cluster",
+        Project = "project",
+        Instance = "instance",
+        Workload = "workload",
+        JobGroup = "job_group",
+        Pool = "pool",
+        Volume = "volume",
+        Backup = "backup",
+        Checkpoint = "checkpoint",
+        Template = "template",
+        Image = "image",
+        Artifact = "artifact",
+        Bundle = "bundle",
+        Network = "network",
+        Ledger = "ledger",
+        Workspace = "workspace",
+        Secret = "secret",
+        Egress = "egress",
+        Token = "token",
+        Access = "access",
+        Role = "role",
+        Activity = "activity",
+        Usage = "usage",
+        Metrics = "metrics",
     }
 }
 
-impl FromStr for Role {
+impl ObjectKind {
+    pub const ALL: [Self; 24] = [
+        Self::Cluster,
+        Self::Project,
+        Self::Instance,
+        Self::Workload,
+        Self::JobGroup,
+        Self::Pool,
+        Self::Volume,
+        Self::Backup,
+        Self::Checkpoint,
+        Self::Template,
+        Self::Image,
+        Self::Artifact,
+        Self::Bundle,
+        Self::Network,
+        Self::Ledger,
+        Self::Workspace,
+        Self::Secret,
+        Self::Egress,
+        Self::Token,
+        Self::Access,
+        Self::Role,
+        Self::Activity,
+        Self::Usage,
+        Self::Metrics,
+    ];
+
+    // Kinds a role can be granted on one object of, besides the cluster and
+    // a project: each has routes that name one record.
+    pub fn grantable(self) -> bool {
+        matches!(
+            self,
+            Self::Cluster
+                | Self::Project
+                | Self::Instance
+                | Self::Workload
+                | Self::JobGroup
+                | Self::Pool
+                | Self::Volume
+                | Self::Backup
+                | Self::Checkpoint
+                | Self::Template
+                | Self::Network
+                | Self::Ledger
+                | Self::Workspace
+                | Self::Secret
+        )
+    }
+}
+
+impl FromStr for ObjectKind {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        Self::from_name(value).ok_or_else(|| Error::invalid("a role is viewer, member, or admin"))
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid(format!("unknown object kind: {value}")))
     }
 }
 
-// What a route needs from its caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    // Reads within the caller's project.
-    Read,
-
-    // Application output in the caller's project: logs, results, and exec
-    // output, which often carry secrets.
-    Output,
-
-    // Changes within the caller's project.
-    Write,
-
-    // The project's tokens and activity.
-    ProjectAdmin,
-
-    // Projects, nodes, and everything outside projects.
-    ClusterAdmin,
-
-    // Daemons on this host only; never served on the network.
-    Internal,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Verb {
+        Read = "read",
+        Write = "write",
+        // Application output, such as logs, results, and exec output, which
+        // often carries secrets.
+        Output = "output",
+        // Interactive access into a guest: exec, files, and forwarded TCP.
+        Exec = "exec",
+    }
 }
 
-// A token's reach: one project with a role, or the whole cluster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Grant {
-    Project { project: ProjectId, role: Role },
-
-    Cluster,
+impl Verb {
+    pub const ALL: [Self; 4] = [Self::Read, Self::Write, Self::Output, Self::Exec];
 }
 
-impl Grant {
-    pub fn allows(self, permission: Permission) -> bool {
-        match (self, permission) {
-            (_, Permission::Internal) => false,
-            (Self::Cluster, _) => true,
-            (Self::Project { .. }, Permission::ClusterAdmin) => false,
-            (Self::Project { role, .. }, Permission::Read) => role >= Role::Viewer,
-            (Self::Project { role, .. }, Permission::Output | Permission::Write) => {
-                role >= Role::Member
+// What a route does, written `kind.verb`, such as `instance.exec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Action {
+    pub kind: ObjectKind,
+
+    pub verb: Verb,
+}
+
+impl Action {
+    pub const fn new(kind: ObjectKind, verb: Verb) -> Self {
+        Self { kind, verb }
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}.{}", self.kind, self.verb)
+    }
+}
+
+impl FromStr for Action {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let pattern: ActionPattern = value.parse()?;
+        match (pattern.kind, pattern.verb) {
+            (Some(kind), Some(verb)) => Ok(Self { kind, verb }),
+            _ => Err(Error::invalid(format!(
+                "an action names a kind and a verb, such as instance.read: {value}"
+            ))),
+        }
+    }
+}
+
+// Actions a role grants: `kind.verb`, `kind.*`, `*.verb`, or `*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ActionPattern {
+    pub kind: Option<ObjectKind>,
+
+    pub verb: Option<Verb>,
+}
+
+impl ActionPattern {
+    pub const fn of(kind: ObjectKind) -> Self {
+        Self {
+            kind: Some(kind),
+            verb: None,
+        }
+    }
+
+    pub const fn exact(kind: ObjectKind, verb: Verb) -> Self {
+        Self {
+            kind: Some(kind),
+            verb: Some(verb),
+        }
+    }
+
+    pub fn matches(self, action: Action) -> bool {
+        self.kind.is_none_or(|kind| kind == action.kind)
+            && self.verb.is_none_or(|verb| verb == action.verb)
+    }
+
+    // Whether every action `other` matches, this one matches too.
+    pub fn covers(self, other: Self) -> bool {
+        let kind = match (self.kind, other.kind) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(left), Some(right)) => left == right,
+        };
+        let verb = match (self.verb, other.verb) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(left), Some(right)) => left == right,
+        };
+        kind && verb
+    }
+}
+
+impl fmt::Display for ActionPattern {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.kind, self.verb) {
+            (None, None) => formatter.write_str("*"),
+            (Some(kind), None) => write!(formatter, "{kind}.*"),
+            (None, Some(verb)) => write!(formatter, "*.{verb}"),
+            (Some(kind), Some(verb)) => write!(formatter, "{kind}.{verb}"),
+        }
+    }
+}
+
+impl FromStr for ActionPattern {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == "*" {
+            return Ok(Self {
+                kind: None,
+                verb: None,
+            });
+        }
+
+        let invalid = || {
+            Error::invalid(format!(
+                "an action is kind.verb, kind.*, *.verb, or *, such as instance.read: {value}"
+            ))
+        };
+        let (kind, verb) = value.split_once('.').ok_or_else(invalid)?;
+        let kind = match kind {
+            "*" => None,
+            kind => Some(ObjectKind::from_name(kind).ok_or_else(invalid)?),
+        };
+        let verb = match verb {
+            "*" => None,
+            verb => Some(Verb::from_name(verb).ok_or_else(invalid)?),
+        };
+        Ok(Self { kind, verb })
+    }
+}
+
+impl Serialize for ActionPattern {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ActionPattern {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        value.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+pub const MAX_ROLES: usize = 64;
+
+pub const MAX_ROLE_ACTIONS: usize = 64;
+
+// The kinds a project role reaches, each with every verb.
+const PROJECT_KINDS: [ObjectKind; 15] = [
+    ObjectKind::Instance,
+    ObjectKind::Workload,
+    ObjectKind::JobGroup,
+    ObjectKind::Pool,
+    ObjectKind::Volume,
+    ObjectKind::Backup,
+    ObjectKind::Checkpoint,
+    ObjectKind::Template,
+    ObjectKind::Image,
+    ObjectKind::Artifact,
+    ObjectKind::Bundle,
+    ObjectKind::Network,
+    ObjectKind::Ledger,
+    ObjectKind::Workspace,
+    ObjectKind::Secret,
+];
+
+pub const VIEWER: &str = "viewer";
+
+pub const MEMBER: &str = "member";
+
+pub const ADMIN: &str = "admin";
+
+pub const OPERATOR: &str = "operator";
+
+pub const CLUSTER_ADMIN: &str = "cluster-admin";
+
+// A named set of actions. A relationship grants a role on an object, and the
+// role's actions then apply to the object and everything inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub name: String,
+
+    pub actions: Vec<ActionPattern>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub built_in: bool,
+}
+
+impl Role {
+    pub fn allows(&self, action: Action) -> bool {
+        self.actions.iter().any(|pattern| pattern.matches(action))
+    }
+
+    // The roles every cluster has; they cannot be changed or removed.
+    pub fn built_in() -> Vec<Self> {
+        let reads = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
+            .into_iter()
+            .chain(PROJECT_KINDS)
+            .map(|kind| ActionPattern::exact(kind, Verb::Read));
+        let viewer: Vec<ActionPattern> = reads.collect();
+        let member: Vec<ActionPattern> = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Metrics]
+            .into_iter()
+            .map(|kind| ActionPattern::exact(kind, Verb::Read))
+            .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
+            .collect();
+        let admin: Vec<ActionPattern> = member
+            .iter()
+            .copied()
+            .chain([
+                ActionPattern::of(ObjectKind::Token),
+                ActionPattern::of(ObjectKind::Access),
+                ActionPattern::exact(ObjectKind::Activity, Verb::Read),
+            ])
+            .collect();
+        let operator = vec![
+            ActionPattern::of(ObjectKind::Project),
+            ActionPattern::of(ObjectKind::Token),
+            ActionPattern::of(ObjectKind::Access),
+            ActionPattern::exact(ObjectKind::Activity, Verb::Read),
+            ActionPattern::exact(ObjectKind::Usage, Verb::Read),
+            ActionPattern::exact(ObjectKind::Metrics, Verb::Read),
+            ActionPattern::exact(ObjectKind::Role, Verb::Read),
+        ];
+        let everything = vec![ActionPattern {
+            kind: None,
+            verb: None,
+        }];
+        [
+            (VIEWER, viewer),
+            (MEMBER, member),
+            (ADMIN, admin),
+            (OPERATOR, operator),
+            (CLUSTER_ADMIN, everything),
+        ]
+        .into_iter()
+        .map(|(name, actions)| Self {
+            name: name.to_owned(),
+            actions,
+            built_in: true,
+        })
+        .collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutRoleRequest {
+    pub name: String,
+
+    pub actions: Vec<ActionPattern>,
+}
+
+impl Validate for PutRoleRequest {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        NAME.validate(&self.name)?;
+        if self.actions.is_empty() || self.actions.len() > MAX_ROLE_ACTIONS {
+            return Err(Error::invalid(format!(
+                "a role grants between 1 and {MAX_ROLE_ACTIONS} actions"
+            )));
+        }
+        Ok(())
+    }
+}
+
+// One object: the cluster, a project, or a record in a project.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Object {
+    pub kind: ObjectKind,
+
+    // The record's ID; a secret's name; empty for the cluster.
+    pub id: String,
+}
+
+impl Object {
+    pub fn cluster() -> Self {
+        Self {
+            kind: ObjectKind::Cluster,
+            id: String::new(),
+        }
+    }
+
+    pub fn project(project: ProjectId) -> Self {
+        Self {
+            kind: ObjectKind::Project,
+            id: project.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Object {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            ObjectKind::Cluster => formatter.write_str("cluster"),
+            kind => write!(formatter, "{kind}/{}", self.id),
+        }
+    }
+}
+
+// An object as a caller names it: `cluster`, `project` for the selected
+// project, `project/NAME`, or `KIND/NAME` for a record in the selected
+// project, where NAME may also be an ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectTarget {
+    pub kind: ObjectKind,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ObjectTarget {
+    pub fn cluster() -> Self {
+        Self {
+            kind: ObjectKind::Cluster,
+            name: None,
+        }
+    }
+
+    pub fn selected_project() -> Self {
+        Self {
+            kind: ObjectKind::Project,
+            name: None,
+        }
+    }
+}
+
+impl fmt::Display for ObjectTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.name {
+            Some(name) => write!(formatter, "{}/{name}", self.kind),
+            None => write!(formatter, "{}", self.kind),
+        }
+    }
+}
+
+impl FromStr for ObjectTarget {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (kind, name) = match value.split_once('/') {
+            Some((kind, name)) => (kind, Some(name.to_owned())),
+            None => (value, None),
+        };
+        let kind: ObjectKind = kind.parse()?;
+        if !kind.grantable() {
+            return Err(Error::invalid(format!(
+                "roles are granted on the cluster, a project, or one instance, workload, job_group, pool, volume, backup, checkpoint, template, network, ledger, workspace, or secret, not on {kind}"
+            )));
+        }
+
+        match (kind, &name) {
+            (ObjectKind::Cluster, Some(_)) => {
+                Err(Error::invalid("the cluster object has no name"))
             }
-            (Self::Project { role, .. }, Permission::ProjectAdmin) => role >= Role::Admin,
+            (ObjectKind::Cluster | ObjectKind::Project, _) | (_, Some(_)) => {
+                Ok(Self { kind, name })
+            }
+            (kind, None) => Err(Error::invalid(format!("name the {kind}, as {kind}/NAME"))),
+        }
+    }
+}
+
+// Who a relationship grants a role to. Capsid has no users: a provider maps
+// its own users to tokens.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Subject {
+    Token { id: TokenId },
+}
+
+impl Subject {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Token { .. } => "token",
         }
     }
 
-    // A token minted with another never reaches further than it.
-    pub fn within(self, parent: Self) -> bool {
-        match (self, parent) {
-            (_, Self::Cluster) => true,
-            (Self::Cluster, Self::Project { .. }) => false,
-            (
-                Self::Project { project, role },
-                Self::Project {
-                    project: parent_project,
-                    role: parent_role,
-                },
-            ) => project == parent_project && role <= parent_role,
+    pub fn id(&self) -> String {
+        match self {
+            Self::Token { id } => id.to_string(),
         }
     }
+}
+
+impl fmt::Display for Subject {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.kind(), self.id())
+    }
+}
+
+// `object#role@subject`: the subject holds the role's actions on the object
+// and on everything inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relationship {
+    pub object: Object,
+
+    // The project the object is in, or is; `None` for the cluster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+
+    // How the object was named when the role was granted, for reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_name: Option<String>,
+
+    pub role: String,
+
+    pub subject: Subject,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_name: Option<String>,
+
+    pub created_at: UnixMillis,
+
+    pub created_by: Principal,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<UnixMillis>,
+}
+
+impl Relationship {
+    pub fn current(&self, now: UnixMillis) -> bool {
+        self.expires_at.is_none_or(|expires_at| now < expires_at)
+    }
+}
+
+// A subject as a caller names it: `token/NAME` or `token/ID`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectTarget {
+    pub kind: String,
+
+    pub name: String,
+}
+
+impl fmt::Display for SubjectTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.kind, self.name)
+    }
+}
+
+impl FromStr for SubjectTarget {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.split_once('/') {
+            Some(("token", name)) if !name.is_empty() => Ok(Self {
+                kind: "token".to_owned(),
+                name: name.to_owned(),
+            }),
+            _ => Err(Error::invalid(format!(
+                "a subject is token/NAME or token/ID: {value}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRequest {
+    pub request_id: RequestId,
+
+    pub role: String,
+
+    pub object: ObjectTarget,
+
+    pub subject: SubjectTarget,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
+}
+
+impl Validate for GrantRequest {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        NAME.validate(&self.role)?;
+        if self
+            .ttl_ms
+            .is_some_and(|ttl| ttl == 0 || ttl > MAX_TOKEN_TTL_MS)
+        {
+            return Err(Error::invalid(
+                "a grant lives between 1 millisecond and 365 days",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevokeRequest {
+    pub role: String,
+
+    pub object: ObjectTarget,
+
+    pub subject: SubjectTarget,
+}
+
+// Relationships on one object, or held by one subject.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 // The bearer form `capsid_<id>_<secret>` split into its parts.
@@ -148,7 +679,10 @@ pub struct Token {
 
     pub name: String,
 
-    pub grant: Grant,
+    // The project the token belongs to and counts against; `None` for a
+    // cluster token. What it may do is in its relationships.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
@@ -176,11 +710,12 @@ pub struct CreateTokenRequest {
 
     pub name: String,
 
+    // A role to grant the new token, on `on` or on the selected project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
+    pub role: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
+    pub on: Option<ObjectTarget>,
 
     pub ttl_ms: u64,
 }
@@ -196,10 +731,10 @@ impl Validate for CreateTokenRequest {
             ));
         }
 
-        if self.project.is_some() != self.role.is_some() {
-            return Err(Error::invalid(
-                "a project token needs both a project and a role; a cluster admin token has neither",
-            ));
+        if let Some(role) = &self.role {
+            NAME.validate(role)?;
+        } else if self.on.is_some() {
+            return Err(Error::invalid("a token's object needs a role to grant on it"));
         }
         Ok(())
     }
@@ -242,10 +777,9 @@ pub struct Whoami {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
-
-    pub cluster_admin: bool,
+    // The caller's roles; root holds every action and lists none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<Relationship>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<UnixMillis>,
@@ -269,39 +803,63 @@ pub struct ApiEndpoint {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_roles_grant_in_order_and_never_internal_routes() {
-        let viewer = Grant::Project {
-            project: ProjectId::new(),
-            role: Role::Viewer,
-        };
-        assert!(viewer.allows(Permission::Read));
-        assert!(!viewer.allows(Permission::Write));
-        assert!(!viewer.allows(Permission::ClusterAdmin));
-        assert!(Grant::Cluster.allows(Permission::ClusterAdmin));
-        assert!(!Grant::Cluster.allows(Permission::Internal));
+    fn role(name: &str) -> Result<Role> {
+        Role::built_in()
+            .into_iter()
+            .find(|role| role.name == name)
+            .ok_or_else(|| Error::invalid(format!("no role {name}")))
     }
 
     #[test]
-    fn test_a_minted_token_stays_within_its_parent() {
-        let project = ProjectId::new();
-        let admin = Grant::Project {
-            project,
-            role: Role::Admin,
-        };
-        let member = Grant::Project {
-            project,
-            role: Role::Member,
-        };
-        let other = Grant::Project {
-            project: ProjectId::new(),
-            role: Role::Viewer,
-        };
-        assert!(member.within(admin));
-        assert!(!admin.within(member));
-        assert!(!other.within(admin));
-        assert!(!Grant::Cluster.within(admin));
-        assert!(admin.within(Grant::Cluster));
+    fn test_built_in_roles_grant_in_order() -> Result<()> {
+        let read: Action = "instance.read".parse()?;
+        let output: Action = "instance.output".parse()?;
+        let tokens: Action = "token.write".parse()?;
+        let quota: Action = "project.write".parse()?;
+        let viewer = role(VIEWER)?;
+        let member = role(MEMBER)?;
+        let admin = role(ADMIN)?;
+        let operator = role(OPERATOR)?;
+        assert!(viewer.allows(read) && !viewer.allows(output));
+        assert!(member.allows(output) && !member.allows(tokens));
+        assert!(admin.allows(tokens) && !admin.allows(quota));
+        assert!(operator.allows(quota) && !operator.allows(read));
+        assert!(role(CLUSTER_ADMIN)?.allows("cluster.write".parse()?));
+        Ok(())
+    }
+
+    #[test]
+    fn test_action_patterns_parse_match_and_cover() -> Result<()> {
+        let every: ActionPattern = "*".parse()?;
+        let instances: ActionPattern = "instance.*".parse()?;
+        let reads: ActionPattern = "*.read".parse()?;
+        let exact: ActionPattern = "instance.read".parse()?;
+        assert!(instances.matches("instance.exec".parse()?));
+        assert!(!instances.matches("volume.read".parse()?));
+        assert!(reads.matches("volume.read".parse()?));
+        assert!(every.covers(instances) && instances.covers(exact) && reads.covers(exact));
+        assert!(!exact.covers(instances) && !instances.covers(reads));
+        assert_eq!(instances.to_string(), "instance.*");
+        assert!("instance".parse::<ActionPattern>().is_err());
+        assert!("instance.fly".parse::<ActionPattern>().is_err());
+        assert!("instance.*".parse::<Action>().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_object_targets_name_grantable_objects() -> Result<()> {
+        assert_eq!("cluster".parse::<ObjectTarget>()?, ObjectTarget::cluster());
+        assert_eq!(
+            "project".parse::<ObjectTarget>()?,
+            ObjectTarget::selected_project()
+        );
+        let workload: ObjectTarget = "workload/web".parse()?;
+        assert_eq!(workload.kind, ObjectKind::Workload);
+        assert_eq!(workload.to_string(), "workload/web");
+        assert!("workload".parse::<ObjectTarget>().is_err());
+        assert!("cluster/x".parse::<ObjectTarget>().is_err());
+        assert!("activity/x".parse::<ObjectTarget>().is_err());
+        Ok(())
     }
 
     #[test]

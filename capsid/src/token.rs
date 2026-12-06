@@ -10,12 +10,14 @@ use capsid_client::{Client, Credentials, Server};
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
-    access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Role, Token, Whoami},
+    access::{
+        CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, MEMBER, ObjectTarget, Token, Whoami,
+    },
     api::route,
 };
 use clap::Subcommand;
 
-use crate::{cli::RequestArgs, output, project};
+use crate::{cli::RequestArgs, output};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -25,15 +27,16 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    // Creates a token for the selected project, or a cluster admin token.
+    // Creates a token that holds a role on an object: the selected project
+    // by default, or `cluster`, `project/NAME`, or `KIND/NAME`.
     Create {
         name: String,
 
-        #[arg(long, default_value = "member", conflicts_with = "cluster")]
-        role: Role,
+        #[arg(long, default_value = MEMBER)]
+        role: String,
 
         #[arg(long)]
-        cluster: bool,
+        on: Option<ObjectTarget>,
 
         // Lifetime such as 30d, 12h, or 90m.
         #[arg(long, value_parser = parse_ttl)]
@@ -126,26 +129,21 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Create {
             name,
             role,
-            cluster,
+            on,
             ttl,
             credentials,
             servers: given,
             request,
         } => {
-            let (project, role) = if cluster {
-                (None, None)
-            } else {
-                (Some(project::current(client, None).await?), Some(role))
-            };
             let request = CreateTokenRequest {
                 request_id: request.announce("token", json),
                 name,
-                project,
-                role,
+                role: Some(role),
+                on,
                 ttl_ms: ttl.unwrap_or(DEFAULT_TOKEN_TTL_MS),
             };
-            let project = request.project.clone();
             let created: Created = client.post(route::TOKENS, &request).await?;
+            let project = created.token.project_name.clone();
             if let Some(path) = credentials {
                 let info: serde_json::Value = client.get(route::CLUSTER).await?;
                 let ca = info
@@ -275,8 +273,7 @@ mod tests {
         let whoami = Whoami {
             principal: Principal::Root,
             project: None,
-            role: None,
-            cluster_admin: true,
+            roles: Vec::new(),
             expires_at: None,
             controller: None,
             api_endpoints: endpoints.clone(),
