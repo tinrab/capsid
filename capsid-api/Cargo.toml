@@ -71,6 +71,8 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 [dev-dependencies]
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-preparation = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker-journal.workspace = true
 tempfile.workspace = true

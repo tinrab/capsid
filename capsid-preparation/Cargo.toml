@@ -12,6 +12,9 @@ keywords = ["capsid", "oci", "image", "builder", "microvm"]
 categories = ["virtualization"]
 include.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true

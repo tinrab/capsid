@@ -18,3 +18,6 @@ pub(crate) mod tokens;
 pub(crate) mod volumes;
 pub(crate) mod workloads;
 pub(crate) mod workspaces;
+
+#[cfg(test)]
+mod tests;

@@ -1,11 +1,10 @@
 use std::fs;
 
-use capsid_model::{ARCHITECTURE, RequestId, image::PreparedRecord};
-use capsid_protocol::{builder, image::ImageDefaults};
-use capsid_runtime::firecracker;
+use capsid_model::{RequestId, image::PreparedRecord};
+use capsid_protocol::image::ImageDefaults;
 
 use super::*;
-use crate::testing::Result;
+use crate::testing::{Result, guest_assets};
 
 #[test]
 fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
@@ -13,32 +12,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     let root = temporary.path().join("owned");
     capsid_host::private_directory(&root)?;
     capsid_host::private_directory(&root.artifacts())?;
-    let assets = root.join("bundle");
-    capsid_host::private_directory(&assets)?;
-    let mut artifacts = serde_json::Map::new();
-    for name in ["vmlinux", "builder.ext4", "runtime.ext4", "capsid-agent"] {
-        let bytes = name.as_bytes();
-        fs::write(assets.join(name), bytes)?;
-        artifacts.insert(
-            name.to_owned(),
-            serde_json::json!({
-                "path": name,
-                "size_bytes": bytes.len(),
-                "digest": ContentDigest::of(bytes),
-            }),
-        );
-    }
-    let path = assets.join("builder.json");
-    let manifest = serde_json::json!({
-        "schema_version": builder::BUNDLE_SCHEMA_VERSION,
-        "preparer": builder::PREPARER,
-        "builder_protocol_version": builder::VERSION,
-        "guest_protocol_version": capsid_protocol::VERSION,
-        "architecture": ARCHITECTURE,
-        "firecracker_version": firecracker::VERSION,
-        "artifacts": artifacts,
-    });
-    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    let path = guest_assets(&root.join("bundle"))?;
     let archive = ContentDigest::read(&b"opaque archive"[..])?;
     fs::write(root.artifact(&archive), b"opaque archive")?;
     let drivers = capsid_runtime::testing::drivers;

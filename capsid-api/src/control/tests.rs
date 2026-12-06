@@ -1,0 +1,1508 @@
+use std::{collections::BTreeSet, fs, num::NonZeroU16, path::Path};
+
+use capsid_attachment::selection::Purpose;
+use capsid_controller::{Core, Request, execute};
+use capsid_egress::access::{
+    Definition, Destination, Limits, Operation, Permission as EgressPermission, Policy,
+    RemoveRequest,
+};
+use capsid_error::Error;
+use capsid_host::{StateLayout, secret::HostKey};
+use capsid_model::{
+    Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, RequestId,
+    RunSpec, Runtime, RuntimeMode, Source, Valid, VolumeMount,
+    access::{CreateTokenRequest, Grant, Principal, Role},
+    api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
+    bundle::{Bundle, Mount},
+    checkpoint::{self, ForkRequest},
+    image::ImportRequest,
+    job::RetryRequest,
+    ledger::{self, AppendRequest, SnapshotRequest},
+    logs::LogStream,
+    pool::{self, ChangeRequest, ClaimRequest},
+    private_network::NetworkSpec,
+    project,
+    relocation::MoveRequest,
+    template,
+    time::UnixMillis,
+    volume::{
+        self, Filesystem,
+        backup::{self, PolicyRequest, RestoreRequest},
+    },
+    workload::{DeployRequest, RollbackRequest, ScaleRequest},
+    workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
+};
+use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest_assets};
+use capsid_protocol::{ContentDigest, copy};
+use capsid_runtime::testing::drivers;
+use capsid_store::{
+    NewInstance,
+    testing::{boot, spec, templates, valid_name},
+};
+use serde_json::json;
+
+use crate::{
+    access::{Class, class},
+    control::{
+        bundles, checkpoints, egress, groups, images, instances, ledgers, networks, pools,
+        projects, registry_logins, relocations, secrets, templates as template_requests, tokens,
+        volumes, workloads, workspaces,
+    },
+    testing::Result,
+    tokens::Caller,
+};
+
+// Routes that the cross-project test does not call, with where their scoping
+// is checked instead.
+const EXEMPT: &[(&str, &str)] = &[
+    (route::WHOAMI, "reports the caller's own grant"),
+    (
+        route::ACTIVITY,
+        "lists with the caller's project as its filter; capsid-store activity tests",
+    ),
+    (
+        route::CLUSTER,
+        "cluster status holds no project's records, and changing it needs a cluster admin",
+    ),
+    (
+        route::PROJECT_REMOVE,
+        "only a cluster admin, who sees every project, removes one",
+    ),
+    (
+        route::ARTIFACT,
+        "content-addressed bytes, not a record; using them needs the transfer that carried them",
+    ),
+    (
+        route::PREPARED_IMAGE,
+        "publishes an image in the caller's project only after the transfer holds its artifacts",
+    ),
+    (
+        route::BUNDLE,
+        "a push carries the bytes, which capsid-bundle checks against the digest",
+    ),
+    (
+        route::IMAGE_PULLS,
+        "a pull records the caller's project; a replay from another project differs",
+    ),
+    (
+        route::IMAGE_PULL,
+        "PullStatus compares the pull's project; starting a pull needs builder assets",
+    ),
+];
+
+#[derive(Default)]
+struct Coverage {
+    covered: BTreeSet<&'static str>,
+}
+
+impl Coverage {
+    fn hidden<T>(&mut self, routes: &[&'static str], result: Result<T, Error>) {
+        let error = result.err();
+        let category = error.as_ref().map(Error::category);
+        assert_eq!(category, Some(Category::NotFound), "{routes:?}: {error:?}");
+        self.covered.extend(routes);
+    }
+
+    fn empty<T>(&mut self, routes: &[&'static str], result: Result<Vec<T>, Error>) -> Result {
+        assert_eq!(result?.len(), 0, "{routes:?}");
+        self.covered.extend(routes);
+        Ok(())
+    }
+
+    // A replay of another project's request ID fails without its reply.
+    fn refused<T>(&mut self, routes: &[&'static str], result: Result<T, Error>) {
+        assert!(result.is_err(), "{routes:?}");
+        self.covered.extend(routes);
+    }
+}
+
+fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
+    execute(request, core.context()?)
+}
+
+fn project(core: &mut Core, name: &str) -> Result<project::Project> {
+    Ok(core.store.create_project(
+        &project::CreateRequest {
+            request_id: RequestId::new(),
+            name: name.into(),
+            quota: Default::default(),
+            policy: None,
+        },
+        UnixMillis::from_ms(1),
+    )?)
+}
+
+fn idempotent() -> IdempotentRequest {
+    IdempotentRequest {
+        request_id: RequestId::new(),
+    }
+}
+
+fn moving() -> MoveRequest {
+    MoveRequest {
+        request_id: RequestId::new(),
+        node: None,
+    }
+}
+
+fn instance_request() -> InstanceRequest {
+    InstanceRequest {
+        request_id: RequestId::new(),
+        expected_attempt: None,
+    }
+}
+
+fn policy() -> Result<Definition> {
+    Ok(Definition::Policy(Policy {
+        brokers: Default::default(),
+        permissions: vec![EgressPermission {
+            destination: Destination::authority("example.com:443", None)?,
+            operation: Operation::Connect,
+        }],
+        limits: Limits {
+            concurrent: 2,
+            requests: 10,
+            bytes: 1024,
+            lifetime_seconds: 60,
+            idle_seconds: 10,
+        },
+    }))
+}
+
+fn host_key(root: &Path) -> Result<HostKey> {
+    let path = root.join("secret-key");
+    fs::write(&path, [7; 32])?;
+    let mut permissions = fs::metadata(&path)?.permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o600);
+    fs::set_permissions(&path, permissions)?;
+    Ok(HostKey::load(&path)?)
+}
+
+fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
+    volume::Spec {
+        runtime: Default::default(),
+        filesystem,
+        name: valid_name(name),
+        size_mib: 128,
+        uid: 0,
+        gid: 0,
+    }
+}
+
+// Every route a project token reaches, as its pattern in `route.rs`.
+fn scoped_routes() -> Vec<&'static str> {
+    include_str!("../../../capsid-model/src/api/route.rs")
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let named = line.split_once([':', ',']).is_some_and(|(name, _)| {
+                let name = name.strip_prefix("pub const ").unwrap_or(name);
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|character| character.is_ascii_uppercase() || character == '_')
+            });
+            named.then(|| line.split('"').nth(1)).flatten()
+        })
+        .filter(|pattern| pattern.starts_with('/'))
+        .filter(|pattern| {
+            matches!(
+                class(pattern),
+                Some(
+                    Class::Project
+                        | Class::Output
+                        | Class::Interactive
+                        | Class::Shared
+                        | Class::Tokens
+                )
+            )
+        })
+        .collect()
+}
+
+// Project B's member calls every scoped route against records of project A,
+// and each one answers as if A's record did not exist. The test fails when a
+// route a project token reaches has neither a case here nor an exemption.
+#[test]
+fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("node");
+    let mut core = capsid_controller::testing::core(&root)?;
+    let key = host_key(temporary.path())?;
+    let assets = guest_assets(&temporary.path().join("assets"))?;
+    core.images = preparation::Controller::open(
+        &root,
+        RuntimeMode::DiagnosticUnjailed,
+        drivers(),
+        Some(&assets),
+        BuilderConcurrency::default(),
+    )?;
+    let a = project(&mut core, "team-a")?;
+    let b = project(&mut core, "team-b")?;
+
+    // Project A's records.
+    core.store.set_scope(Some(a.id));
+    let creation_request = RequestId::new();
+    let created = core
+        .store
+        .create_instance(NewInstance::new(creation_request, spec("app")))?;
+    core.store.observe_instance(
+        created.instance.id,
+        created.instance.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let instance = core.store.find_instance(created.instance.id)?;
+    let data_request = RequestId::new();
+    let data = core.store.create_volume(
+        data_request,
+        Valid::create(volume_spec("data", Filesystem::Ext4))?,
+    )?;
+    core.store.observe_volume(data.id, volume::State::Ready)?;
+    let data = core.store.find_volume(data.id)?;
+    let backup = core.store.create_backup(
+        data.id,
+        &backup::CreateRequest {
+            request_id: RequestId::new(),
+            name: Some("nightly".into()),
+        },
+        UnixMillis::now(),
+    )?;
+    let network = core.store.create_private_network(
+        RequestId::new(),
+        Valid::create(NetworkSpec {
+            name: "app".parse()?,
+            services: vec!["db:5432".parse()?],
+        })?,
+    )?;
+    let ledger = core.store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: valid_name("tasks"),
+            limits: Default::default(),
+        })?,
+    )?;
+    let entry =
+        core.store
+            .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
+    let deploy_request = RequestId::new();
+    let service: capsid_model::workload::Spec = serde_json::from_value(json!({
+        "name":"web","kind":"service","image":"fixture","egress":"none"
+    }))?;
+    let workload = core.store.deploy_workload(
+        deploy_request,
+        Valid::create(service.clone())?,
+        UnixMillis::now(),
+    )?;
+    let group_request = RequestId::new();
+    let group_spec = capsid_model::job::group::Spec {
+        name: valid_name("batch"),
+        concurrency: 2.try_into()?,
+    };
+    let group = core
+        .store
+        .create_job_group(group_request, Valid::create(group_spec.clone())?)?;
+    let checkpoint = core.store.create_checkpoint(&checkpoint::CreateRequest {
+        request_id: RequestId::new(),
+        instance: "app".into(),
+        name: Some("snap".into()),
+    })?;
+    let (_, captured) = templates::capture(&mut core.store)?;
+    let template = templates::ready(&mut core.store, &captured)?;
+    let pool_spec: pool::Spec = serde_json::from_value(json!({
+        "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+    }))?;
+    core.store.create_pool(
+        RequestId::new(),
+        Valid::create(pool_spec.clone())?,
+        template.id,
+        format!("sha256:{}", "c".repeat(64)).parse()?,
+        core.store.find_instance("source")?.spec,
+    )?;
+    let claim_request = ClaimRequest {
+        request_id: RequestId::new(),
+        lease_ms: None,
+        wait_ms: 5000,
+    };
+    let claim =
+        core.store
+            .claim_pool("agents", claim_request.clone(), &boot(), UnixMillis::now())?;
+    let shared = core.store.create_volume(
+        RequestId::new(),
+        Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,
+    )?;
+    core.store.observe_volume(shared.id, volume::State::Ready)?;
+    let mut storage_spec = spec("storage");
+    storage_spec.mounts.push(VolumeMount {
+        volume: shared.id,
+        target: workspace::STORAGE_TARGET.into(),
+        read_only: false,
+    });
+    let storage = core
+        .store
+        .create_instance(NewInstance::new(RequestId::new(), storage_spec))?
+        .instance;
+    let workspace = core.store.create_workspace(workspace::CreateRequest {
+        request_id: RequestId::new(),
+        name: valid_name("files"),
+        storage: storage.id.to_string(),
+        quota: Quota {
+            bytes: 64 * 1024,
+            inodes: 32,
+        },
+    })?;
+    core.store
+        .observe_workspace_ready(workspace.id, storage.attempt)?;
+    let client = core
+        .store
+        .create_instance(NewInstance::new(RequestId::new(), spec("client")))?
+        .instance;
+    let attachment = core.store.attach_workspace(
+        "files",
+        AttachRequest {
+            request_id: RequestId::new(),
+            instance: client.id.to_string(),
+            expected_attempt: client.attempt,
+            target: "/workspaces/result".into(),
+            access: Access::ReadWrite,
+        },
+    )?;
+    core.store
+        .put_secret(RequestId::new(), &key, "token", None, b"private")?;
+    core.store.put_registry_login(&RegistryLogin {
+        registry: "registry.example".into(),
+        username: "operator".into(),
+        secret: "token".into(),
+    })?;
+    let bundle = Bundle {
+        id: ContentDigest::of(b"code"),
+        size_bytes: 4,
+    };
+    core.store.record_bundle(&bundle)?;
+    let archive = ContentDigest::read(&b"opaque archive"[..])?;
+    fs::write(root.artifact(&archive), b"opaque archive")?;
+    let import = ImportRequest {
+        request_id: RequestId::new(),
+        archive,
+        name: "local".into(),
+        reference: None,
+        manifest: None,
+        runtime: Runtime::Firecracker,
+    };
+    let preparation = core.images.import(a.id, import.clone(), true)?;
+    let token = dispatch(
+        tokens::Create {
+            caller: Caller::root(),
+            request: CreateTokenRequest {
+                request_id: RequestId::new(),
+                name: "deploy".into(),
+                project: Some("team-a".into()),
+                role: Some(Role::Member),
+                ttl_ms: 60_000,
+            },
+        },
+        &mut core,
+    )?
+    .token;
+
+    let before = core.store.find_instance("app")?;
+
+    // Project B's admin.
+    core.store.set_scope(Some(b.id));
+    let caller = Caller {
+        principal: Principal::Token {
+            id: capsid_model::TokenId::new(),
+            name: "intruder".into(),
+        },
+        grant: Grant::Project {
+            project: b.id,
+            role: Role::Admin,
+        },
+        project: Some(b.clone()),
+        expires_at: None,
+    };
+    core.store.set_actor(Some(caller.principal.clone()));
+    let mut cases = Coverage::default();
+
+    // Instances, runs, and their streams.
+    cases.empty(&[route::INSTANCES], dispatch(instances::List, &mut core))?;
+    cases.refused(
+        &[route::INSTANCES],
+        dispatch(
+            instances::Create {
+                request: CreateRequest {
+                    worker: None,
+                    request_id: creation_request,
+                    spec: spec("app"),
+                },
+                transfer: None,
+            },
+            &mut core,
+        ),
+    );
+    let target = || instance.id.to_string();
+    cases.hidden(
+        &[route::INSTANCE],
+        dispatch(instances::Get { target: target() }, &mut core),
+    );
+    cases.hidden(
+        &[route::INSTANCE],
+        dispatch(
+            instances::Get {
+                target: "app".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::OPERATION],
+        dispatch(
+            instances::GetOperation {
+                id: created.operation.id,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::RUN],
+        dispatch(
+            instances::RunStatus {
+                request_id: creation_request,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::RUN_CANCEL],
+        dispatch(
+            instances::CancelRun {
+                request_id: creation_request,
+            },
+            &mut core,
+        ),
+    );
+    cases.refused(
+        &[route::RUNS],
+        dispatch(
+            instances::Run {
+                request: RunRequest {
+                    worker: None,
+                    request_id: creation_request,
+                    run: RunSpec {
+                        name: valid_name("app"),
+                        auto_remove: false,
+                        launch: Launch::new(Source::Image("local".to_owned())),
+                    },
+                },
+            },
+            &mut core,
+        ),
+    );
+    for (route, kind) in [
+        (route::INSTANCE_STOP, OperationKind::Stop),
+        (route::INSTANCE_REMOVE, OperationKind::Remove),
+    ] {
+        cases.hidden(
+            &[route],
+            dispatch(
+                instances::Mutate {
+                    target: target(),
+                    request: instance_request(),
+                    kind,
+                },
+                &mut core,
+            ),
+        );
+    }
+    cases.hidden(
+        &[route::INSTANCE_START],
+        dispatch(
+            instances::Start {
+                target: target(),
+                request: instance_request(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_ATTEMPTS],
+        dispatch(instances::Attempts { target: target() }, &mut core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_ATTEMPT],
+        dispatch(
+            instances::GetAttempt {
+                target: target(),
+                attempt: instance.attempt,
+            },
+            &mut core,
+        ),
+    );
+    for (routes, purpose) in [
+        (
+            &[
+                route::INSTANCE_EXEC,
+                route::INSTANCE_EXEC_SESSIONS,
+                route::INSTANCE_EXEC_SESSION_ATTACH,
+                route::INSTANCE_EXEC_STATUS,
+            ][..],
+            Purpose::Command,
+        ),
+        (
+            &[route::INSTANCE_LOGS][..],
+            Purpose::Logs {
+                offset: 0,
+                stream: LogStream::Application,
+            },
+        ),
+        (&[route::INSTANCE_RESULT][..], Purpose::Result),
+    ] {
+        cases.hidden(
+            routes,
+            dispatch(
+                instances::Select {
+                    target: target(),
+                    attempt: None,
+                    purpose,
+                },
+                &mut core,
+            ),
+        );
+    }
+    cases.hidden(
+        &[route::INSTANCE_EXEC],
+        dispatch(
+            bundles::Check {
+                mounts: vec![Mount {
+                    bundle: bundle.id.clone(),
+                    target: "/app".into(),
+                }],
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_FILES],
+        dispatch(
+            instances::CopyEndpoint {
+                target: target(),
+                request: CopyRequest {
+                    expected_attempt: None,
+                    request_id: RequestId::new(),
+                    action: copy::Action::Download {
+                        path: b"/etc/hostname".to_vec(),
+                    },
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_TCP],
+        dispatch(
+            instances::TcpAttach {
+                target: target(),
+                port: NonZeroU16::MIN,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_EGRESS],
+        dispatch(egress::Status { target: target() }, &mut core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_MOVE],
+        dispatch(
+            relocations::Move {
+                target: target(),
+                request: moving(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Volumes and backups.
+    cases.empty(&[route::VOLUMES], dispatch(volumes::List, &mut core))?;
+    cases.refused(
+        &[route::VOLUMES],
+        dispatch(
+            volumes::Create {
+                request: serde_json::from_value(json!({
+                    "request_id": data_request,
+                    "spec": volume_spec("data", Filesystem::Ext4),
+                }))?,
+            },
+            &mut core,
+        ),
+    );
+    let volume = || data.id.to_string();
+    cases.hidden(
+        &[route::VOLUME],
+        dispatch(volumes::Get { target: volume() }, &mut core),
+    );
+    cases.hidden(
+        &[route::VOLUME_REMOVE],
+        dispatch(
+            volumes::Remove {
+                target: volume(),
+                request_id: RequestId::new(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::VOLUME_MOVE],
+        dispatch(
+            volumes::Move {
+                target: volume(),
+                request: moving(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::VOLUME_BACKUPS],
+        dispatch(
+            volumes::CreateBackup {
+                target: volume(),
+                request: backup::CreateRequest {
+                    request_id: RequestId::new(),
+                    name: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::VOLUME_BACKUPS],
+        dispatch(
+            volumes::ListBackups {
+                volume: Some(volume()),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::VOLUME_BACKUP_POLICY],
+        dispatch(
+            volumes::SetPolicy {
+                target: volume(),
+                request: PolicyRequest {
+                    request_id: RequestId::new(),
+                    policy: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::VOLUME_RESTORE],
+        dispatch(
+            volumes::Restore {
+                target: volume(),
+                request: RestoreRequest {
+                    request_id: RequestId::new(),
+                    backup: backup.id.to_string(),
+                    node: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(
+        &[route::BACKUPS],
+        dispatch(volumes::ListBackups { volume: None }, &mut core),
+    )?;
+    cases.hidden(
+        &[route::BACKUP],
+        dispatch(
+            volumes::GetBackup {
+                target: backup.id.to_string(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::BACKUP_REMOVE],
+        dispatch(
+            volumes::RemoveBackup {
+                target: backup.id.to_string(),
+                request_id: RequestId::new(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Private networks.
+    cases.empty(&[route::NETWORKS], dispatch(networks::List, &mut core))?;
+    let network_target = || network.id.to_string();
+    cases.hidden(
+        &[route::NETWORK],
+        dispatch(
+            networks::Get {
+                target: network_target(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::NETWORK_STATUS],
+        dispatch(
+            networks::Status {
+                target: network_target(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::NETWORK_REMOVE],
+        dispatch(
+            networks::Remove {
+                target: network_target(),
+                request_id: RequestId::new(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Images and bundles.
+    cases.empty(&[route::IMAGE_CATALOG], dispatch(images::List, &mut core))?;
+    cases.hidden(
+        &[route::IMAGE],
+        dispatch(
+            images::Get {
+                name: "local".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_PREPARATION],
+        dispatch(images::GetPreparation { id: preparation.id }, &mut core),
+    );
+    cases.refused(
+        &[route::IMAGE_IMPORTS],
+        dispatch(
+            images::Import {
+                request: import,
+                transfer: None,
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(&[route::BUNDLES], dispatch(bundles::List, &mut core))?;
+    cases.hidden(
+        &[route::BUNDLE_REMOVE],
+        dispatch(
+            bundles::Remove {
+                id: bundle.id.clone(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Checkpoints.
+    cases.empty(
+        &[route::CHECKPOINTS],
+        dispatch(checkpoints::List, &mut core),
+    )?;
+    cases.hidden(
+        &[route::CHECKPOINTS],
+        dispatch(
+            checkpoints::Create {
+                request: checkpoint::CreateRequest {
+                    request_id: RequestId::new(),
+                    instance: target(),
+                    name: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    let snapshot = || checkpoint.id.to_string();
+    cases.hidden(
+        &[route::CHECKPOINT],
+        dispatch(checkpoints::Get { target: snapshot() }, &mut core),
+    );
+    cases.hidden(
+        &[route::CHECKPOINT_RESTORE],
+        dispatch(
+            checkpoints::Restore {
+                target: snapshot(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::CHECKPOINT_FORK],
+        dispatch(
+            checkpoints::Fork {
+                target: snapshot(),
+                request: ForkRequest {
+                    request_id: RequestId::new(),
+                    name: valid_name("fork"),
+                    node: None,
+                    labels: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::CHECKPOINT_EXPORT],
+        dispatch(checkpoints::Export { target: snapshot() }, &mut core),
+    );
+    cases.hidden(
+        &[route::CHECKPOINT_REMOVE],
+        dispatch(
+            checkpoints::Remove {
+                target: snapshot(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Templates, pools, and claims.
+    cases.empty(
+        &[route::TEMPLATES],
+        dispatch(template_requests::List, &mut core),
+    )?;
+    cases.hidden(
+        &[route::TEMPLATES],
+        dispatch(
+            template_requests::Create {
+                request: template::CreateRequest {
+                    request_id: RequestId::new(),
+                    instance: target(),
+                    name: Some("copy".into()),
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::TEMPLATE],
+        dispatch(
+            template_requests::Get {
+                target: "python".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::TEMPLATE_REMOVE],
+        dispatch(
+            template_requests::Remove {
+                target: template.id.to_string(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(&[route::POOLS], dispatch(pools::List, &mut core))?;
+    cases.hidden(
+        &[route::POOLS],
+        dispatch(
+            pools::Create {
+                request: pool::CreateRequest {
+                    request_id: RequestId::new(),
+                    spec: pool_spec,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::POOL],
+        dispatch(
+            pools::Get {
+                target: "agents".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::POOL_MUTATE],
+        dispatch(
+            pools::Change {
+                target: "agents".into(),
+                request: ChangeRequest {
+                    request_id: RequestId::new(),
+                    change: pool::Change::Pause,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::POOL_CLAIM],
+        dispatch(
+            pools::Claim {
+                target: "agents".into(),
+                request: ClaimRequest {
+                    request_id: RequestId::new(),
+                    ..claim_request.clone()
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.refused(
+        &[route::POOL_CLAIM],
+        dispatch(
+            pools::Claim {
+                target: "agents".into(),
+                request: claim_request,
+            },
+            &mut core,
+        ),
+    );
+    let claimed = || claim.id.to_string();
+    cases.hidden(
+        &[route::CLAIM],
+        dispatch(pools::ClaimStatus { target: claimed() }, &mut core),
+    );
+    cases.hidden(
+        &[route::CLAIM_CANCEL],
+        dispatch(pools::ClaimCancel { target: claimed() }, &mut core),
+    );
+    cases.hidden(
+        &[route::CLAIM_RELEASE],
+        dispatch(
+            pools::Release {
+                target: claimed(),
+                attempt: instance.attempt,
+            },
+            &mut core,
+        ),
+    );
+
+    // Workloads.
+    cases.empty(&[route::WORKLOADS], dispatch(workloads::List, &mut core))?;
+    cases.refused(
+        &[route::WORKLOADS],
+        dispatch(
+            workloads::Deploy {
+                request: DeployRequest {
+                    request_id: deploy_request,
+                    spec: service,
+                },
+            },
+            &mut core,
+        ),
+    );
+    let web = || "web".to_owned();
+    cases.hidden(
+        &[route::WORKLOAD],
+        dispatch(workloads::Get { target: web() }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKLOAD],
+        dispatch(
+            workloads::Get {
+                target: workload.id.to_string(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_REVISIONS],
+        dispatch(workloads::Revisions { target: web() }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_RUNS],
+        dispatch(workloads::JobRuns { target: web() }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_RUN],
+        dispatch(
+            workloads::JobRun {
+                target: web(),
+                run: JobRunId::new(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_RETRY],
+        dispatch(
+            workloads::JobRetry {
+                target: web(),
+                request: RetryRequest {
+                    request_id: RequestId::new(),
+                    allow_unknown: false,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_ROLLBACK],
+        dispatch(
+            workloads::Rollback {
+                target: web(),
+                request: RollbackRequest {
+                    request_id: RequestId::new(),
+                    revision: workload.revision,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_SCALE],
+        dispatch(
+            workloads::Scale {
+                target: web(),
+                request: ScaleRequest {
+                    request_id: RequestId::new(),
+                    replicas: 3,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_AUTOSCALE],
+        dispatch(
+            workloads::Autoscale {
+                target: web(),
+                mutation: serde_json::from_value(json!({
+                    "request_id": RequestId::new(), "action": "pause"
+                }))?,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_QUEUE],
+        dispatch(workloads::Queue { target: web() }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_QUEUE],
+        dispatch(
+            workloads::QueueMutate {
+                target: web(),
+                mutation: serde_json::from_value(json!({
+                    "request_id": RequestId::new(),
+                    "operation": {"kind": "register", "reporter": capsid_model::ReporterId::new()},
+                }))?,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_QUEUE_REPORT],
+        dispatch(
+            workloads::QueueReport {
+                target: web(),
+                report: serde_json::from_value(json!({
+                    "authority": {
+                        "reporter": capsid_model::ReporterId::new(),
+                        "epoch": uuid::Uuid::new_v4(),
+                        "policy_generation": 1,
+                    },
+                    "sequence": 1, "queued": 0, "active": 0,
+                    "oldest_waiting_ms": null, "workers": [],
+                }))?,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_REMOVE],
+        dispatch(
+            workloads::Remove {
+                target: web(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_MOVE],
+        dispatch(
+            relocations::MoveService {
+                target: web(),
+                request: moving(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Job groups.
+    cases.empty(&[route::JOB_GROUPS], dispatch(groups::List, &mut core))?;
+    cases.refused(
+        &[route::JOB_GROUPS],
+        dispatch(
+            groups::Create {
+                request_id: group_request,
+                spec: Valid::create(group_spec)?,
+            },
+            &mut core,
+        ),
+    );
+    let batch = || group.id.to_string();
+    cases.hidden(
+        &[route::JOB_GROUP],
+        dispatch(groups::Get { target: batch() }, &mut core),
+    );
+    cases.hidden(
+        &[route::JOB_GROUP_SUBMIT],
+        dispatch(
+            groups::Submit {
+                target: batch(),
+                request_id: RequestId::new(),
+                spec: Valid::create(serde_json::from_value(json!({
+                    "name":"batch-1","kind":"job","image":"local","egress":"none"
+                }))?)?,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::JOB_GROUP_CANCEL],
+        dispatch(
+            groups::Cancel {
+                target: batch(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::JOB_GROUP_REMOVE],
+        dispatch(
+            groups::Remove {
+                target: batch(),
+                request: idempotent(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Workspaces.
+    cases.empty(&[route::WORKSPACES], dispatch(workspaces::List, &mut core))?;
+    cases.hidden(
+        &[route::WORKSPACES],
+        dispatch(
+            workspaces::Create {
+                request: workspace::CreateRequest {
+                    request_id: RequestId::new(),
+                    name: valid_name("copy"),
+                    storage: storage.id.to_string(),
+                    quota: Quota {
+                        bytes: 64 * 1024,
+                        inodes: 32,
+                    },
+                },
+            },
+            &mut core,
+        ),
+    );
+    let files = || workspace.id.to_string();
+    cases.hidden(
+        &[route::WORKSPACE],
+        dispatch(workspaces::Get { target: files() }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKSPACE_ATTACH],
+        dispatch(
+            workspaces::Attach {
+                target: files(),
+                request: AttachRequest {
+                    request_id: RequestId::new(),
+                    instance: target(),
+                    expected_attempt: instance.attempt,
+                    target: "/workspaces/other".into(),
+                    access: Access::ReadOnly,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKSPACE_ATTACHMENT],
+        dispatch(workspaces::GetAttachment { id: attachment.id }, &mut core),
+    );
+    cases.hidden(
+        &[route::WORKSPACE_DETACH],
+        dispatch(
+            workspaces::Detach {
+                id: attachment.id,
+                request: DetachRequest {
+                    request_id: RequestId::new(),
+                    mode: DetachMode::Revoke,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKSPACE_REMOVE],
+        dispatch(
+            workspaces::Remove {
+                target: files(),
+                request_id: RequestId::new(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Secrets, registry logins, ledgers, and egress policies.
+    cases.empty(&[route::SECRETS], dispatch(secrets::List, &mut core))?;
+    cases.hidden(
+        &[route::SECRET],
+        dispatch(
+            secrets::Get {
+                name: "token".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(
+        &[route::REGISTRY_LOGINS],
+        dispatch(registry_logins::List, &mut core),
+    )?;
+    let logout = dispatch(
+        registry_logins::Remove {
+            registry: "registry.example".into(),
+        },
+        &mut core,
+    )?;
+    assert!(!logout.removed);
+    cases.covered.insert(route::REGISTRY_LOGOUT);
+    cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut core))?;
+    let tasks = || ledger.id.to_string();
+    cases.hidden(
+        &[route::LEDGER],
+        dispatch(ledgers::Get { target: tasks() }, &mut core),
+    );
+    cases.hidden(
+        &[route::LEDGER_REMOVE],
+        dispatch(
+            ledgers::Remove {
+                target: tasks(),
+                request_id: RequestId::new(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_ENTRIES],
+        dispatch(
+            ledgers::Append {
+                target: tasks(),
+                request: AppendRequest {
+                    request_id: RequestId::new(),
+                    data: json!({}),
+                    expected_next: None,
+                    lease: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_ENTRIES],
+        dispatch(
+            ledgers::Read {
+                target: tasks(),
+                query: Default::default(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::LEDGER_SNAPSHOT],
+        dispatch(
+            ledgers::Snapshot {
+                target: tasks(),
+                request: SnapshotRequest {
+                    request_id: RequestId::new(),
+                    index: 0,
+                    data: json!({}),
+                    lease: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(
+        &[route::EGRESS],
+        dispatch(egress::List { after: None }, &mut core),
+    )?;
+    cases.hidden(
+        &[route::EGRESS_NAME],
+        dispatch(
+            egress::Named {
+                name: "agent".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::EGRESS_REVISION],
+        dispatch(
+            egress::Revision {
+                reference: entry.reference,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::EGRESS_REMOVE],
+        dispatch(
+            egress::Remove {
+                request: RemoveRequest {
+                    request_id: RequestId::new(),
+                    reference: entry.reference,
+                },
+            },
+            &mut core,
+        ),
+    );
+
+    // Projects and tokens.
+    let listed = dispatch(
+        projects::List {
+            caller: caller.clone(),
+        },
+        &mut core,
+    )?;
+    assert_eq!(
+        listed.iter().map(|project| project.id).collect::<Vec<_>>(),
+        [b.id]
+    );
+    cases.covered.insert(route::PROJECTS);
+    cases.hidden(
+        &[route::PROJECT],
+        dispatch(
+            projects::Get {
+                caller: caller.clone(),
+                target: "team-a".into(),
+            },
+            &mut core,
+        ),
+    );
+    let missing = dispatch(
+        projects::Get {
+            caller: caller.clone(),
+            target: "team-z".into(),
+        },
+        &mut core,
+    )
+    .err()
+    .ok_or("a missing project was found")?;
+    let hidden = dispatch(
+        projects::Get {
+            caller: caller.clone(),
+            target: a.id.to_string(),
+        },
+        &mut core,
+    )
+    .err()
+    .ok_or("another project was found")?;
+    assert_eq!(
+        hidden.to_string().replace(&a.id.to_string(), "team-z"),
+        missing.to_string()
+    );
+    cases.hidden(
+        &[route::TOKENS],
+        dispatch(
+            tokens::Create {
+                caller: caller.clone(),
+                request: CreateTokenRequest {
+                    request_id: RequestId::new(),
+                    name: "stolen".into(),
+                    project: Some("team-a".into()),
+                    role: Some(Role::Admin),
+                    ttl_ms: 60_000,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.empty(
+        &[route::TOKENS],
+        dispatch(
+            tokens::List {
+                caller: caller.clone(),
+            },
+            &mut core,
+        ),
+    )?;
+    cases.hidden(
+        &[route::TOKEN],
+        dispatch(
+            tokens::Get {
+                caller: caller.clone(),
+                target: token.id.to_string(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::TOKEN_REVOKE],
+        dispatch(
+            tokens::Revoke {
+                caller,
+                target: token.id.to_string(),
+            },
+            &mut core,
+        ),
+    );
+
+    // Nothing of project A changed.
+    core.store.set_scope(Some(a.id));
+    let unchanged = core.store.find_instance("app")?;
+    assert_eq!(unchanged.desired, before.desired);
+    assert_eq!(unchanged.attempt, before.attempt);
+    assert_eq!(core.store.find_volume("data")?.state, data.state);
+    assert!(core.store.find_backup(backup.id).is_ok());
+    assert!(core.store.find_private_network("app").is_ok());
+    assert!(core.store.find_ledger("tasks").is_ok());
+    assert_eq!(core.store.find_workload("web")?.revision, workload.revision);
+    assert!(core.store.find_job_group("batch").is_ok());
+    assert!(core.store.find_checkpoint(checkpoint.id).is_ok());
+    assert!(core.store.find_template("python").is_ok());
+    assert!(core.store.find_pool("agents").is_ok());
+    assert!(core.store.find_workspace("files").is_ok());
+    assert!(core.store.get_secret("token")?.is_some());
+    assert_eq!(core.store.list_registry_logins()?.len(), 1);
+    assert_eq!(core.store.list_bundles()?, vec![bundle]);
+    assert!(
+        core.store
+            .find_token(token.id.to_string(), Some(a.id))
+            .is_ok()
+    );
+
+    for (route, _) in EXEMPT {
+        assert!(
+            !cases.covered.contains(route),
+            "{route} is exempt and covered"
+        );
+    }
+    let routes = scoped_routes();
+    assert!(
+        routes.len() > 100,
+        "only {} scoped routes found",
+        routes.len()
+    );
+    let uncovered: Vec<_> = routes
+        .into_iter()
+        .filter(|route| {
+            !cases.covered.contains(route) && !EXEMPT.iter().any(|(exempt, _)| exempt == route)
+        })
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "routes without a cross-project case: {uncovered:?}"
+    );
+    Ok(())
+}

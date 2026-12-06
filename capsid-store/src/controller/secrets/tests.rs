@@ -415,7 +415,14 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
     let value = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     let bindings = BTreeMap::from([("TOKEN".to_owned(), value.reference)]);
     assert!(matches!(
-        store.resolve_secret_environment(None, ProjectId::DEFAULT, &bindings, &ordinary, &argv, &Default::default()),
+        store.resolve_secret_environment(
+            None,
+            ProjectId::DEFAULT,
+            &bindings,
+            &ordinary,
+            &argv,
+            &Default::default()
+        ),
         Err(StoreError::Busy(_))
     ));
     let wrong = self::key(root.path(), 8)?;

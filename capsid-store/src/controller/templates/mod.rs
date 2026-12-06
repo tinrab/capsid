@@ -310,7 +310,10 @@ impl ControllerStore {
                 if shared.shared {
                     Ok(shared)
                 } else {
-                    Err(StoreError::not_found(Resource::Template, target.to_string()))
+                    Err(StoreError::not_found(
+                        Resource::Template,
+                        target.to_string(),
+                    ))
                 }
             }
             found => found,

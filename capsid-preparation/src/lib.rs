@@ -8,8 +8,8 @@ mod guard;
 mod inspection;
 pub mod pruning;
 pub mod pull;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use assets::guest_agent;
 pub use builds::BuilderConcurrency;

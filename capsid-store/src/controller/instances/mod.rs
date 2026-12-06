@@ -2,8 +2,8 @@ use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
-    ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId, RunSpec,
-    StartupStage,
+    ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
+    RunSpec, StartupStage,
     api::Creation,
     execution::HISTORY_CAPACITY,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
@@ -280,7 +280,11 @@ impl ControllerStore {
     // Every project's live instances, for capacity and reference checks that a
     // request must not narrow to its own project.
     pub fn all_instances(&self) -> Result<Vec<Instance>> {
-        records::list(&self.connection, LIVE_INSTANCES, [Option::<ProjectId>::None])
+        records::list(
+            &self.connection,
+            LIVE_INSTANCES,
+            [Option::<ProjectId>::None],
+        )
     }
 
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {

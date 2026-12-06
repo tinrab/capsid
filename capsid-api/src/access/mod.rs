@@ -29,7 +29,7 @@ pub(crate) enum Transport {
 
 // What a route needs. Routes missing from this table are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Open,
 
     Project,
@@ -52,7 +52,7 @@ enum Class {
     Internal,
 }
 
-fn class(pattern: &str) -> Option<Class> {
+pub(crate) fn class(pattern: &str) -> Option<Class> {
     use route::*;
 
     Some(match pattern {

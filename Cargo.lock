@@ -689,6 +689,7 @@ dependencies = [
  "capsid-network",
  "capsid-p2p",
  "capsid-placement",
+ "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
  "capsid-relocation",

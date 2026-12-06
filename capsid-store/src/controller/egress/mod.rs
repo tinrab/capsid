@@ -2,7 +2,7 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
@@ -92,6 +92,22 @@ fn resolve(
         ));
     }
     Ok(entry)
+}
+
+// A request that names a revision reads a missing one, or another project's,
+// as not found; specs that pin one see it as unavailable.
+fn named(
+    connection: &Connection,
+    project: Option<ProjectId>,
+    reference: PolicyReference,
+) -> Result<Entry> {
+    match resolve(connection, project, reference) {
+        Err(StoreError::Conflict(_)) => Err(StoreError::not_found(
+            Resource::EgressRevision,
+            reference.to_string(),
+        )),
+        result => result,
+    }
 }
 
 pub(crate) fn validate_selection(
@@ -251,7 +267,7 @@ impl ControllerStore {
     }
 
     pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry> {
-        resolve(&self.connection, self.scope, reference)
+        named(&self.connection, self.scope, reference)
     }
 
     pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>> {
@@ -269,7 +285,7 @@ impl ControllerStore {
             return Ok(result);
         }
 
-        let entry = resolve(&tx, self.scope, reference)?;
+        let entry = named(&tx, self.scope, reference)?;
         let changed = tx.prepare_cached(RELEASE_NAME)?.execute(params![
             reference.id.to_string(),
             records::signed(reference.revision.get())?

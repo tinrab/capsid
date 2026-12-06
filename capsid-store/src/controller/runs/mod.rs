@@ -326,7 +326,12 @@ impl ControllerStore {
         request: RequestId,
         spec: &InstanceSpec,
     ) -> Result<Option<Creation>> {
-        get_creation(&self.connection, self.scope, request, CreationLookup::Resolved(spec))
+        get_creation(
+            &self.connection,
+            self.scope,
+            request,
+            CreationLookup::Resolved(spec),
+        )
     }
 
     pub fn replay_create_run(
@@ -334,7 +339,12 @@ impl ControllerStore {
         request: RequestId,
         input: &RunSpec,
     ) -> Result<Option<Creation>> {
-        get_creation(&self.connection, self.scope, request, CreationLookup::Named(input))
+        get_creation(
+            &self.connection,
+            self.scope,
+            request,
+            CreationLookup::Named(input),
+        )
     }
 
     pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation> {

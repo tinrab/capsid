@@ -188,6 +188,14 @@ def main():
         beta.refused("inspect", alpha_web["id"], contains="not found")
         beta.refused("volume", "inspect", alpha_data["id"], contains="not found")
         beta.refused("exec", alpha_web["id"], "--", "true", contains="not found")
+        beta.refused("logs", alpha_web["id"], contains="not found")
+        beta.refused(
+            "cp",
+            f"{alpha_web['id']}:/etc/hostname",
+            root / "taken",
+            contains="not found",
+        )
+        beta.refused("project", "usage", "alpha", contains="not found")
         beta.refused("rm", alpha_web["id"], contains="not found")
         mount = f"volume={alpha_data['id']},target=/data,mode=rw"
         beta.refused(

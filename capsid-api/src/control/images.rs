@@ -100,18 +100,17 @@ impl Request for Import {
             Error::invalid("an image import needs the transfer that uploaded its archive")
         })?;
         let cache = ArtifactCache::open(context.root);
-        let uploaded = match fs::metadata(context.root.artifact(&self.request.archive))
-            .ignore_not_found()?
-        {
-            Some(metadata) => cache.transfer_holds(
-                transfer,
-                &[ObjectSpec {
-                    digest: self.request.archive.clone(),
-                    bytes: metadata.len(),
-                }],
-            )?,
-            None => false,
-        };
+        let uploaded =
+            match fs::metadata(context.root.artifact(&self.request.archive)).ignore_not_found()? {
+                Some(metadata) => cache.transfer_holds(
+                    transfer,
+                    &[ObjectSpec {
+                        digest: self.request.archive.clone(),
+                        bytes: metadata.len(),
+                    }],
+                )?,
+                None => false,
+            };
         let mut guard = cache.try_lock()?;
         let job = context
             .images

@@ -216,6 +216,8 @@ pub enum Resource {
 
     EgressGrant,
 
+    EgressRevision,
+
     ManagementIntent,
 
     Project,
@@ -245,6 +247,7 @@ impl fmt::Display for Resource {
             Self::Pool => "pool or claim",
             Self::PrivateNetwork => "private network",
             Self::EgressGrant => "network grant",
+            Self::EgressRevision => "network policy revision",
             Self::ManagementIntent => "management intent",
             Self::Project => "project",
             Self::Token => "token",
