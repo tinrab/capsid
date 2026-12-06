@@ -351,7 +351,7 @@ impl Request for ConfigurePeer {
 
     fn run(self, mut context: Context<'_>) -> Result<()> {
         context.refresh_admission()?;
-        let all = context.store.list_instances()?;
+        let all = context.store.all_instances()?;
         context.worker.configure_peer_profile(&self.0, &all)
     }
 }
@@ -404,6 +404,7 @@ fn secret_environment(
         )?;
         let environment = store.resolve_secret_environment(
             secret_key,
+            instance.project,
             &instance.spec.secret_environment,
             &instance.spec.environment,
             &instance.spec.argv,

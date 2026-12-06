@@ -170,7 +170,6 @@ fn class(pattern: &str) -> Option<Class> {
         | WORKSPACE
         | WORKSPACE_ATTACH
         | WORKSPACE_REMOVE
-        | WORKSPACE_ATTACHMENTS
         | WORKSPACE_ATTACHMENT
         | WORKSPACE_DETACH
         | SECRETS

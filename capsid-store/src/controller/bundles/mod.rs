@@ -30,6 +30,15 @@ pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount
 }
 
 impl ControllerStore {
+    // Bundles a request names outside a spec, such as an exec's, follow the
+    // same rule; a caller that selected every project names any it holds.
+    pub fn check_bundles(&self, mounts: &[Mount]) -> Result<()> {
+        match self.scope {
+            Some(project) => check(&self.connection, project, mounts),
+            None => Ok(()),
+        }
+    }
+
     // A recorded bundle stays on every controller until it is removed, so a
     // bundle pushed just before a failover still reaches the next leader.
     pub fn record_bundle(&mut self, bundle: &Bundle) -> Result<()> {
@@ -83,7 +92,7 @@ impl ControllerStore {
             .into_iter()
             .map(|bundle| bundle.id)
             .collect();
-        for instance in self.list_instances()? {
+        for instance in self.all_instances()? {
             referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
         }
 

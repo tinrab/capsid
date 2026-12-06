@@ -16,7 +16,7 @@ use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    let instances = context.store.list_instances()?;
+    let instances = context.store.all_instances()?;
     for instance in &instances {
         if instance.spec.restart.is_never() || instance.desired == DesiredState::Absent {
             continue;
@@ -55,7 +55,7 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
         None => {
             context
                 .worker
-                .admit_restart(instance, &store.list_instances()?)?;
+                .admit_restart(instance, &store.all_instances()?)?;
             Ok(Vec::new())
         }
     }

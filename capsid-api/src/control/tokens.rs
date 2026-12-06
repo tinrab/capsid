@@ -6,7 +6,10 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::tokens::{Caller, new_secret, secret_digest};
+use crate::{
+    control::projects,
+    tokens::{Caller, new_secret, secret_digest},
+};
 
 pub(crate) struct Create {
     pub caller: Caller,
@@ -23,7 +26,12 @@ impl Request for Create {
         let store = context.store;
         let (grant, project_name) = match (&request.project, request.role) {
             (Some(target), Some(role)) => {
+                caller.require(Permission::ProjectAdmin)?;
                 let project = store.find_project(target)?;
+                if !projects::visible(&caller, &project) {
+                    return Err(projects::hidden(target));
+                }
+
                 (
                     Grant::Project {
                         project: project.id,

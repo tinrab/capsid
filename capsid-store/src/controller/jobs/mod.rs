@@ -316,8 +316,9 @@ impl ControllerStore {
     pub fn find_job_run(&self, target: impl Into<Target<WorkloadId>>, id: JobRunId) -> Result<Run> {
         let workload = workloads::find(&self.connection, self.scope, target)?;
         let run = find(&self.connection, id)?;
+        // A run of another workload, perhaps another project's, reads as missing.
         if run.workload != workload.id {
-            return Err(StoreError::conflict("job run belongs to another workload"));
+            return Err(StoreError::not_found(Resource::JobRun, id.to_string()));
         }
         Ok(run)
     }

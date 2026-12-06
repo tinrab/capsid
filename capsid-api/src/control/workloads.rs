@@ -94,7 +94,7 @@ impl Request for Deploy {
                         .worker
                         .reserve_publications(context.store.publication_memory_mib()?);
                     context.worker.admit_publication(
-                        &context.store.list_instances()?,
+                        &context.store.all_instances()?,
                         template.http.as_ref().map_or(0, Http::memory_mib),
                     )?;
                 }

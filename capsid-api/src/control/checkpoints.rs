@@ -128,7 +128,7 @@ impl Request for Restore {
             quota::reserve(context.root, manifest.stored_bytes())?;
             context
                 .worker
-                .admit_restart(&instance, &context.store.list_instances()?)?;
+                .admit_restart(&instance, &context.store.all_instances()?)?;
         }
 
         let checkpoint = context.store.restore_checkpoint(&target, request)?;
@@ -272,7 +272,7 @@ impl Request for Remove {
         // A restore or fork clones the checkpoint's files while it starts; once
         // its VMM runs from the clones, the checkpoint can go.
         if !matches!(record.state, State::Deleted) {
-            for instance in context.store.list_instances()? {
+            for instance in context.store.all_instances()? {
                 if record.restores.contains(&instance.attempt)
                     && matches!(instance.observed, ObservedState::Pending { .. })
                     && !context.instance_terminated(&instance)?

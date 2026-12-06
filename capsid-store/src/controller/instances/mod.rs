@@ -2,7 +2,7 @@ use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
-    ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
+    ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId, RunSpec,
     StartupStage,
     api::Creation,
     execution::HISTORY_CAPACITY,
@@ -23,6 +23,10 @@ use crate::{
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
+
+const LIVE_INSTANCES: &str = "
+    SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    ORDER BY name";
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
 
@@ -186,20 +190,23 @@ pub(crate) enum CreationLookup<'a> {
     Named(&'a RunSpec),
 }
 
+// A creation another project made under the request ID is reported as a
+// different input, so a replay never returns or confirms another project's
+// instance.
 pub(crate) fn get_creation(
     connection: &Connection,
+    scope: Option<ProjectId>,
     request: RequestId,
     input: CreationLookup<'_>,
 ) -> Result<Option<Creation>> {
+    let visible = |project: ProjectId| scope.is_none_or(|scope| scope == project);
     if let Some(intent) = get_intent(connection, request)? {
         let matches = match &input {
             CreationLookup::Named(run) => *run == &intent.run,
             CreationLookup::Resolved(_) => false,
         };
-        if !matches {
-            return Err(StoreError::conflict(
-                "request ID was already used with different creation input",
-            ));
+        if !matches || !visible(intent.project) {
+            return Err(reused_creation());
         }
     }
 
@@ -211,16 +218,18 @@ pub(crate) fn get_creation(
         (Some(original), CreationLookup::Named(input)) => &original.run == input,
         (None, CreationLookup::Named(_)) | (Some(_), CreationLookup::Resolved(_)) => false,
     };
-    if !matches {
-        return Err(StoreError::conflict(
-            "request ID was already used with different creation input",
-        ));
+    if !matches || !visible(old.project) {
+        return Err(reused_creation());
     }
 
     Ok(Some(Creation {
         instance: old,
         operation: find_operation_for_request(connection, request)?,
     }))
+}
+
+fn reused_creation() -> StoreError {
+    StoreError::conflict("request ID was already used with different creation input")
 }
 
 pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<Option<RunIntent>> {
@@ -265,12 +274,13 @@ impl ControllerStore {
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>> {
-        records::list(
-            &self.connection,
-            "SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
-             ORDER BY name",
-            [self.scope],
-        )
+        records::list(&self.connection, LIVE_INSTANCES, [self.scope])
+    }
+
+    // Every project's live instances, for capacity and reference checks that a
+    // request must not narrow to its own project.
+    pub fn all_instances(&self) -> Result<Vec<Instance>> {
+        records::list(&self.connection, LIVE_INSTANCES, [Option::<ProjectId>::None])
     }
 
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {

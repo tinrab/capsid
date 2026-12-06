@@ -153,6 +153,7 @@ impl IntentStore for ControllerStore {
         }
         self.resolve_secret_environment(
             key,
+            accepted.project,
             &accepted.spec.secret_environment,
             &accepted.spec.environment,
             &accepted.spec.argv,
@@ -163,7 +164,7 @@ impl IntentStore for ControllerStore {
     }
 
     fn instances(&self) -> Result<Vec<Instance>> {
-        self.list_instances()
+        self.all_instances()
             .map(|all| all.into_iter().filter(|i| i.worker.is_none()).collect())
             .map_err(Error::from)
     }

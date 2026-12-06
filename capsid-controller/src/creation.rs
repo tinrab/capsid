@@ -34,7 +34,7 @@ impl Context<'_> {
                 self.worker.validate(&instance.spec)?;
                 self.worker.admit_replacement(
                     Footprint::from(&instance.spec),
-                    &self.store.list_instances()?,
+                    &self.store.all_instances()?,
                 )?;
                 let creation = self.store.create_instance(instance)?;
                 self.reserve_committed(&creation.instance);

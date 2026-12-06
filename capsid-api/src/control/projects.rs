@@ -8,13 +8,16 @@ use capsid_model::{
 use crate::tokens::Caller;
 
 // A project token sees only its own project.
-fn visible(caller: &Caller, project: &Project) -> Result<()> {
+pub(crate) fn visible(caller: &Caller, project: &Project) -> bool {
     match caller.grant {
-        Grant::Project { project: owned, .. } if owned != project.id => Err(Error::not_found(
-            format!("project {} not found", project.name),
-        )),
-        _ => Ok(()),
+        Grant::Project { project: owned, .. } => owned == project.id,
+        Grant::Cluster => true,
     }
+}
+
+// What a missing project's lookup says, so another project reads the same.
+pub(crate) fn hidden(target: &str) -> Error {
+    Error::not_found(format!("project not found: {target}"))
 }
 
 pub(crate) struct List {
@@ -26,7 +29,7 @@ impl Request for List {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Project>> {
         let mut projects = context.store.list_projects()?;
-        projects.retain(|project| visible(&self.caller, project).is_ok());
+        projects.retain(|project| visible(&self.caller, project));
         Ok(projects)
     }
 }
@@ -42,7 +45,10 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let project = context.store.find_project(&self.target)?;
-        visible(&self.caller, &project)?;
+        if !visible(&self.caller, &project) {
+            return Err(hidden(&self.target));
+        }
+
         Ok(Inspection {
             usage: context.store.project_usage(project.id)?,
             tokens: context.store.count_tokens(project.id)?,

@@ -1,7 +1,8 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
+    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, ProjectId, RelocationId,
+    RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
@@ -153,6 +154,24 @@ fn first_step(
     Ok((None, volumes, State::Stopping))
 }
 
+// The move made under a request ID, if its sandbox is in `scope`; another
+// project's move reads as a request ID already used.
+fn replayed(
+    connection: &Connection,
+    scope: Option<ProjectId>,
+    request: RequestId,
+) -> Result<Option<Relocation>> {
+    let Some(record) = records::get::<Relocation>(connection, BY_REQUEST, [request])? else {
+        return Ok(None);
+    };
+    if named::get_named::<Instance>(connection, scope, &Target::Id(record.instance))?.is_none() {
+        return Err(StoreError::conflict(
+            "request ID was already used for another move",
+        ));
+    }
+    Ok(Some(record))
+}
+
 impl ControllerStore {
     // The standalone sandboxes that draining workers still have to move,
     // with the drain that moves each.
@@ -186,7 +205,7 @@ impl ControllerStore {
     ) -> Result<Relocation> {
         let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(record) = records::get::<Relocation>(&tx, BY_REQUEST, [request.request_id])? {
+        if let Some(record) = replayed(&tx, self.scope, request.request_id)? {
             return Ok(record);
         }
 
@@ -286,7 +305,7 @@ impl ControllerStore {
     }
 
     pub fn get_relocation_request(&self, request: RequestId) -> Result<Option<Relocation>> {
-        records::get(&self.connection, BY_REQUEST, [request])
+        replayed(&self.connection, self.scope, request)
     }
 
     pub fn find_relocation(&self, id: RelocationId) -> Result<Relocation> {

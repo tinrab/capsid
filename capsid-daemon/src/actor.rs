@@ -177,7 +177,7 @@ impl Actor {
                 "image reconciliation",
                 context
                     .store
-                    .list_instances()
+                    .all_instances()
                     .map_err(Error::from)
                     .and_then(|instances| context.worker.reservations(&instances, None))
                     .and_then(|applications| {
@@ -229,7 +229,7 @@ fn reconcile_pools(context: &mut Context<'_>) {
 }
 
 fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
-    let instances = context.store.list_instances();
+    let instances = context.store.all_instances();
     if let Err(error) = &instances {
         diagnostic::error!("registry admission: {}", error.report());
     }

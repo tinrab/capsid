@@ -317,9 +317,12 @@ fn rollback_template(
     workload: &Workload,
     prior: &Revision,
 ) -> Result<Template> {
+    // A revision of another workload, perhaps another project's, reads as
+    // missing.
     if prior.workload != workload.id {
-        return Err(StoreError::conflict(
-            "rollback revision belongs to another workload",
+        return Err(StoreError::not_found(
+            Resource::Revision,
+            prior.id.to_string(),
         ));
     }
 

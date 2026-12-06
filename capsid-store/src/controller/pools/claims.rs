@@ -207,7 +207,11 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(old) = get_claim(&tx, request.request_id)? {
             let owner = find_by_id(&tx, old.pool)?;
-            if old.request != request || !target.matches(&owner.id, owner.spec.name.as_ref()) {
+            // Another project's claim reads the same as different input.
+            if old.request != request
+                || !target.matches(&owner.id, owner.spec.name.as_ref())
+                || self.scope.is_some_and(|scope| scope != owner.project)
+            {
                 return Err(StoreError::conflict(
                     "claim request ID already has different input or owner",
                 ));

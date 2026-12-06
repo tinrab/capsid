@@ -19,7 +19,9 @@ pub use self::claims::PoolAccess;
 pub(crate) use self::{claims::access, members::launch_source};
 
 const TEMPLATE_CONSUMERS: &str = "
-    SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";
+    SELECT id FROM sandbox_pools
+    WHERE template = ?1 AND name IS NOT NULL AND (?2 IS NULL OR project = ?2)
+    ORDER BY id";
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -102,9 +104,10 @@ fn previous(
 
 pub(crate) fn template_consumers(
     connection: &Connection,
+    scope: Option<ProjectId>,
     template: TemplateId,
 ) -> Result<Vec<PoolId>> {
-    records::values(connection, TEMPLATE_CONSUMERS, [template])
+    records::values(connection, TEMPLATE_CONSUMERS, params![template, scope])
 }
 
 #[cfg(test)]

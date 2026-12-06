@@ -538,7 +538,7 @@ fn retry_blocker(
     }
 
     if instance.worker.is_none() {
-        let instances = context.store.list_instances()?;
+        let instances = context.store.all_instances()?;
         if let Err(error) = context.worker.admit_restart(instance, &instances) {
             return Ok(Some(reason::of(&error)));
         }

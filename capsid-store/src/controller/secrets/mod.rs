@@ -120,15 +120,17 @@ fn resolve(
 }
 
 impl ControllerStore {
+    // Secrets resolve in the instance's project, whoever asks.
     pub fn resolve_secret_environment(
         &self,
         key: Option<&HostKey>,
+        project: ProjectId,
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
         argv: &[String],
         settings: &ProcessSettings,
     ) -> Result<LaunchEnvironment> {
-        let environment = self.secret_values(key, bindings, ordinary)?;
+        let environment = self.secret_values(key, project, bindings, ordinary)?;
         environment.validate_launch(argv, settings, &[])?;
         Ok(environment)
     }
@@ -139,12 +141,15 @@ impl ControllerStore {
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<()> {
-        self.secret_values(key, bindings, ordinary).map(drop)
+        // A request's records go to `project()`, so its secrets must be there.
+        self.secret_values(key, self.project(), bindings, ordinary)
+            .map(drop)
     }
 
     fn secret_values(
         &self,
         key: Option<&HostKey>,
+        project: ProjectId,
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<LaunchEnvironment> {
@@ -159,7 +164,7 @@ impl ControllerStore {
                 ));
             }
             for (name, reference) in bindings {
-                let value = resolve(&self.connection, key, authority, self.scope, *reference)?;
+                let value = resolve(&self.connection, key, authority, Some(project), *reference)?;
                 environment.insert_secret(name, value.expose())?;
             }
         }

@@ -272,7 +272,7 @@ fn prepare(
     }
 
     if matches!(revision.spec.placement, Placement::Local) {
-        let instances = context.store.list_instances()?;
+        let instances = context.store.all_instances()?;
         context
             .worker
             .admit_replacement(Footprint::from(&revision.spec.launch), &instances)?;

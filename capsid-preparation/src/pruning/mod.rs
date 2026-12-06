@@ -266,7 +266,7 @@ fn roots(root: &Path, store: &ControllerStore, images: &Controller, all: bool) -
 
     roots.images.extend(store.list_management_images()?);
     roots.images.extend(store.list_workload_images()?);
-    for instance in store.list_instances()? {
+    for instance in store.all_instances()? {
         roots.images.insert(instance.spec.image);
     }
 

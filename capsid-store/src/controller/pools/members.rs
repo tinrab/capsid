@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    Name, PoolId, RequestId, RunSpec, Source,
+    Name, PoolId, ProjectId, RequestId, RunSpec, Source,
     pool::{self, Member, MemberState, State},
     run::RunSource,
     time::BootTime,
@@ -57,7 +57,10 @@ pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Memb
 }
 
 pub(crate) struct MemberLaunch {
+    pub project: ProjectId,
+
     pub run: RunSpec,
+
     pub source: RunSource,
 }
 
@@ -75,6 +78,7 @@ pub(crate) fn launch_source(
     let mut spec = record.sandbox;
     spec.name = run.name.clone();
     Ok(Some(MemberLaunch {
+        project: record.project,
         run,
         source: RunSource::Template {
             template: record.template,
@@ -147,7 +151,7 @@ impl ControllerStore {
     }
 
     pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
-        let MemberLaunch { run, source } = launch_source(&self.connection, member.run_request)?
+        let MemberLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, member.run_request.to_string()))?;
         self.begin_run(member.run_request, run, source)?;
         Ok(())

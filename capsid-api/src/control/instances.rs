@@ -18,13 +18,14 @@ use capsid_model::{
     Attempt, AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, NodeId, ObservedState,
     Operation, OperationId, OperationKind, PublishedPort, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
+    cluster::Labels,
     management as remote,
     run::{RunIntent, RunResponse},
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
 use capsid_runtime::Channel;
-use capsid_store::{NewInstance, Placement};
+use capsid_store::NewInstance;
 use capsid_worker::{
     self as worker, UploadAllocation,
     management::{self, Disposal, staging},
@@ -94,7 +95,7 @@ impl Request for ReserveUpload {
 
     // Dropping a disconnected receiver also drops its reservation.
     fn run(self, context: Context<'_>) -> Result<UploadAllocation> {
-        let instances = context.store.list_instances()?;
+        let instances = context.store.all_instances()?;
         context.worker.reserve_upload(self.bytes, &instances)
     }
 }
@@ -519,9 +520,16 @@ fn create(
         context.worker.validate(spec)?;
     }
 
-    let creation = context.store.create_instance(NewInstance {
-        placement: Placement::from_worker(request.worker),
-        ..NewInstance::new(request.request_id, request.spec)
+    // A named worker still has to carry the project's placement labels, which
+    // the store checks against the candidates.
+    let candidates = match request.worker {
+        Some(_) => placement_candidates(context.store, context.root, &Labels::default())?,
+        None => Vec::new(),
+    };
+    let new = NewInstance::new(request.request_id, request.spec);
+    let creation = context.store.create_instance(match request.worker {
+        Some(node) => new.targeted(node, &candidates),
+        None => new,
     })?;
     if let Some(transfer) = transfer {
         guard.consume(transfer)?;
@@ -780,7 +788,7 @@ fn local_copy_target(
             });
         }
 
-        let instances = context.store.list_instances()?;
+        let instances = context.store.all_instances()?;
         let attempt = context
             .management
             .start(instance, id, context.worker, &instances)?;

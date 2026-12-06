@@ -57,7 +57,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
         manifest: None,
         runtime: Runtime::Firecracker,
     };
-    let first = store.import(ProjectId::DEFAULT, request.clone())?;
+    let first = store.import(ProjectId::DEFAULT, request.clone(), true)?;
     let alias = store.import(
         ProjectId::DEFAULT,
         ImportRequest {
@@ -65,6 +65,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
             name: "alias".to_owned(),
             ..request.clone()
         },
+        true,
     )?;
     assert_eq!(first.id, alias.id);
     assert_eq!(first.attempt, alias.attempt);
@@ -85,6 +86,17 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert!(store.share("missing", true).is_err());
     store.share("first", false)?;
     assert!(store.lookup(team, "first", None).is_err());
+
+    // A digest grants nothing: another project must upload the archive, then
+    // gets its own preparation, and cannot replay the first request.
+    let named = ImportRequest {
+        request_id: RequestId::new(),
+        ..request.clone()
+    };
+    assert!(store.import(team, named.clone(), false).is_err());
+    let own = store.import(team, named, true)?;
+    assert_ne!(own.id, first.id);
+    assert!(store.import(team, request.clone(), true).is_err());
     drop(store);
     let mut reopened = Controller::open(
         &root,
@@ -93,7 +105,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
         Some(&path),
         BuilderConcurrency::default(),
     )?;
-    let retry = reopened.import(ProjectId::DEFAULT, request.clone())?;
+    let retry = reopened.import(ProjectId::DEFAULT, request.clone(), true)?;
     assert_eq!(retry.id, first.id);
     assert_eq!(retry.attempt, first.attempt);
     let mut completed = retry.clone();
@@ -130,6 +142,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
             name: "team-only".to_owned(),
             ..request.clone()
         },
+        true,
     )?;
     let State::Ready { image, .. } = &completed.state else {
         return Err("the fixture preparation is not ready".into());
@@ -148,9 +161,9 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert!(roots.images.contains(&ContentDigest::of(b"prepared")));
     reopened.evict(&[team_image.id])?;
 
-    reopened.evict(&[completed.id])?;
+    reopened.evict(&[completed.id, own.id])?;
     assert!(reopened.list(None)?.is_empty());
-    let historical = reopened.import(ProjectId::DEFAULT, request.clone())?;
+    let historical = reopened.import(ProjectId::DEFAULT, request.clone(), true)?;
     assert_eq!(historical.id, first.id);
     assert_eq!(historical.availability, Availability::Evicted);
     assert!(matches!(historical.state, State::Ready { .. }));
@@ -160,6 +173,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
             request_id: RequestId::new(),
             ..request.clone()
         },
+        true,
     )?;
     assert_ne!(replacement.id, first.id);
     assert_eq!(replacement.availability, Availability::Available);
@@ -170,7 +184,8 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
                 ImportRequest {
                     name: "changed".to_owned(),
                     ..request
-                }
+                },
+                true,
             )
             .is_err()
     );

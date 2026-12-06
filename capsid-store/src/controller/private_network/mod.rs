@@ -380,6 +380,11 @@ impl ControllerStore {
         records::list(&self.connection, LIST, [self.scope])
     }
 
+    // Every project's networks, for the worker's catalogue.
+    pub fn all_private_networks(&self) -> Result<Vec<Network>> {
+        records::list(&self.connection, LIST, [Option::<ProjectId>::None])
+    }
+
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
         validate_attachment(&self.connection, self.project(), attachment)
     }

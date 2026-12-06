@@ -91,8 +91,9 @@ impl ToSql for RequestKind {
 
 // A request ID that another project used is reported as reused, the same way
 // a different request under that ID is, so the reply says nothing about it.
-// A receipt the controller wrote on its own, or a lookup outside any project,
-// carries no project and matches any.
+// A receipt written outside any project, by the controller or a caller that
+// selected every project, matches only a lookup outside any project too; a
+// lookup outside any project matches every receipt.
 pub(crate) fn get<T: DeserializeOwned>(
     connection: &Connection,
     project: Option<ProjectId>,
@@ -111,8 +112,8 @@ pub(crate) fn get<T: DeserializeOwned>(
     let Some((owner, record)) = row else {
         return Ok(None);
     };
-    if let (Some(owner), Some(project)) = (owner, project)
-        && owner != project
+    if let Some(project) = project
+        && owner != Some(project)
     {
         return Err(kind.reused());
     }

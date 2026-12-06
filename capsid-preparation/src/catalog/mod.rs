@@ -81,8 +81,15 @@ impl Controller {
         Ok(())
     }
 
-    pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
-        self.import_inner(request, Some(project))
+    // `uploaded` says that the caller sent the archive in its own transfer: a
+    // digest alone grants nothing.
+    pub fn import(
+        &mut self,
+        project: ProjectId,
+        request: ImportRequest,
+        uploaded: bool,
+    ) -> Result<Preparation> {
+        self.import_inner(request, Some(project), uploaded)
     }
 
     pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
@@ -92,7 +99,7 @@ impl Controller {
                 "registry preparation requires a normalized reference",
             ));
         }
-        self.import_inner(request, None)
+        self.import_inner(request, None, true)
     }
 
     // A local import binds its name in `alias`; a registry preparation's names
@@ -101,13 +108,20 @@ impl Controller {
         &mut self,
         request: ImportRequest,
         alias: Option<ProjectId>,
+        uploaded: bool,
     ) -> Result<Preparation> {
         if alias.is_some() {
             validate_local(&request)?;
         }
 
-        if let Some(existing) = self.replay(&request)? {
+        if let Some(existing) = self.replay(alias, &request)? {
             return Ok(existing);
+        }
+
+        if !uploaded {
+            return Err(Error::not_found(
+                "upload the image archive in this transfer before importing it",
+            ));
         }
 
         let assets = self.assets.clone().ok_or_else(|| {
@@ -118,12 +132,15 @@ impl Controller {
         check_source(&self.root.artifact(&request.archive))?;
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.
+        // A local import's preparation carries the project's name and reference,
+        // so only registry preparations are shared between projects.
         let cache_key = ContentDigest::of(
             serde_json::to_string(&(
                 request.archive.clone(),
                 request.reference.clone(),
                 assets.fingerprint(),
                 request.runtime,
+                alias,
             ))?
             .as_bytes(),
         );
@@ -162,7 +179,7 @@ impl Controller {
             transaction.insert_preparation(job.id, &cache_key, &job)?;
         }
 
-        transaction.insert_import(request.request_id, &request, job.id)?;
+        transaction.insert_import(request.request_id, &(alias, &request), job.id)?;
         if let Some(project) = alias {
             transaction.put_name(project, &request.name, request.runtime, job.id)?;
         }
@@ -171,11 +188,20 @@ impl Controller {
         Ok(job)
     }
 
-    fn replay(&self, request: &ImportRequest) -> Result<Option<Preparation>> {
-        let Some((spec, id)) = self.catalog.import::<ImportRequest>(request.request_id)? else {
+    // An import another project made under the request ID is reported as
+    // different input.
+    fn replay(
+        &self,
+        alias: Option<ProjectId>,
+        request: &ImportRequest,
+    ) -> Result<Option<Preparation>> {
+        let Some(((project, spec), id)) = self
+            .catalog
+            .import::<(Option<ProjectId>, ImportRequest)>(request.request_id)?
+        else {
             return Ok(None);
         };
-        if spec != *request {
+        if project != alias || spec != *request {
             return Err(Error::conflict(
                 "image import request ID was already used with different input",
             ));

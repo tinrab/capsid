@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, pa
 
 use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
-use capsid_model::SecretReference;
+use capsid_model::{ProjectId, SecretReference};
 
 use crate::{
     controller::secrets::*,
@@ -368,6 +368,7 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
     let ordinary = BTreeMap::from([("LANG".to_owned(), "C".to_owned())]);
     let environment = store.resolve_secret_environment(
         Some(&key),
+        ProjectId::DEFAULT,
         &bindings,
         &ordinary,
         &["/bin/true".to_owned()],
@@ -402,6 +403,7 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
         store
             .resolve_secret_environment(
                 None,
+                ProjectId::DEFAULT,
                 &BTreeMap::new(),
                 &ordinary,
                 &argv,
@@ -413,7 +415,7 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
     let value = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     let bindings = BTreeMap::from([("TOKEN".to_owned(), value.reference)]);
     assert!(matches!(
-        store.resolve_secret_environment(None, &bindings, &ordinary, &argv, &Default::default()),
+        store.resolve_secret_environment(None, ProjectId::DEFAULT, &bindings, &ordinary, &argv, &Default::default()),
         Err(StoreError::Busy(_))
     ));
     let wrong = self::key(root.path(), 8)?;
@@ -421,6 +423,7 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
         store
             .resolve_secret_environment(
                 Some(&wrong),
+                ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
                 &argv,
@@ -444,6 +447,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
         store
             .resolve_secret_environment(
                 Some(&key),
+                ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
                 &argv,
@@ -458,6 +462,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
             store
                 .resolve_secret_environment(
                     Some(&key),
+                    ProjectId::DEFAULT,
                     &bindings,
                     &BTreeMap::new(),
                     &argv,
@@ -478,6 +483,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
         store
             .resolve_secret_environment(
                 Some(&key),
+                ProjectId::DEFAULT,
                 &bindings,
                 &BTreeMap::new(),
                 &argv,
@@ -504,6 +510,7 @@ fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoin
         let error = store
             .resolve_secret_environment(
                 Some(&key),
+                ProjectId::DEFAULT,
                 &bindings,
                 &BTreeMap::new(),
                 &argv,
@@ -541,6 +548,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
         store
             .resolve_secret_environment(
                 Some(&key),
+                ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
                 &argv,
@@ -556,6 +564,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
         store
             .resolve_secret_environment(
                 Some(&key),
+                ProjectId::DEFAULT,
                 &bindings,
                 &too_many,
                 &argv,
@@ -571,6 +580,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
     let error = store
         .resolve_secret_environment(
             Some(&key),
+            ProjectId::DEFAULT,
             &expanded,
             &BTreeMap::new(),
             &argv,
@@ -590,6 +600,7 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
             store
                 .resolve_secret_environment(
                     None,
+                    ProjectId::DEFAULT,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
                     &argv,
@@ -606,6 +617,7 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
         store
             .resolve_secret_environment(
                 None,
+                ProjectId::DEFAULT,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &["/bin/true".to_owned()],

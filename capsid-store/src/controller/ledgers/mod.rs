@@ -75,12 +75,14 @@ const BINDINGS: &str = "
             WHERE json_extract(json_each.value, '$.ledger') = ?1
                 AND instances.state <> 'removed')
         + (SELECT COUNT(*) FROM run_intents, json_each(run_intents.record, '$.run.ledgers')
-            WHERE json_extract(json_each.value, '$.name') = ?2
+            WHERE run_intents.project = ?3
+                AND json_extract(json_each.value, '$.name') = ?2
                 AND json_extract(run_intents.record, '$.state.kind') = 'pending')
         + (SELECT COUNT(*) FROM workload_revisions r
             JOIN workloads w ON w.id = r.workload,
             json_each(r.record, '$.spec.ledgers')
-            WHERE w.name IS NOT NULL AND json_extract(json_each.value, '$.name') = ?2)";
+            WHERE w.project = ?3 AND w.name IS NOT NULL
+                AND json_extract(json_each.value, '$.name') = ?2)";
 
 impl Named for Ledger {
     type Id = LedgerId;
@@ -724,7 +726,11 @@ pub(crate) fn check(
 }
 
 fn bound(connection: &Connection, ledger: &Ledger) -> Result<bool> {
-    Ok(records::count(connection, BINDINGS, params![ledger.id, ledger.name])? != 0)
+    Ok(records::count(
+        connection,
+        BINDINGS,
+        params![ledger.id, ledger.name, ledger.project],
+    )? != 0)
 }
 
 #[cfg(test)]

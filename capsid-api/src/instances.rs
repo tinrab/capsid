@@ -34,7 +34,10 @@ use serde::Deserialize;
 use crate::{
     ApiState, PeerSocket,
     attachments::{self, Client},
-    control::instances::{self as control, StartReply},
+    control::{
+        bundles::Check,
+        instances::{self as control, StartReply},
+    },
     tcp,
 };
 
@@ -216,6 +219,11 @@ async fn deliver_bundles(
     mounts: Vec<Mount>,
 ) -> Result<()> {
     Mount::validate_all(&mounts)?;
+    state
+        .call(Check {
+            mounts: mounts.clone(),
+        })
+        .await?;
     let Selection::Local {
         channel: Some(channel),
         attempt,

@@ -183,13 +183,21 @@ pub fn execute(
             "guest call does not belong to the current running attempt",
         ));
     }
-    match &call.operation {
-        GuestOperation::Ledger { ledger, operation } => Ok(GuestReply::Ledger(
-            store.ledger_guest(&instance, *ledger, operation, now)?,
-        )),
+    // A guest acts in its instance's project: the templates, receipts, and
+    // records its calls name resolve there. Guest calls arrive unscoped, and
+    // the worker's dispatch reuses the store, so the scope is put back.
+    let previous = store.scope();
+    store.set_scope(Some(instance.project));
+    let reply = match &call.operation {
+        GuestOperation::Ledger { ledger, operation } => store
+            .ledger_guest(&instance, *ledger, operation, now)
+            .map(GuestReply::Ledger)
+            .map_err(Error::from),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
-    }
+    };
+    store.set_scope(previous);
+    reply
 }
 
 pub async fn decide_waiting<E, F, D>(

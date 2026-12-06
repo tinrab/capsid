@@ -37,19 +37,21 @@ pub fn store(root: &Path, id: &ContentDigest, input: &mut impl Read) -> Result<B
     let directory = root.bundles();
     capsid_host::private_directory(&directory)?;
     let path = root.bundle(id);
+    // The content is checked even when the bundle is stored already: a push is
+    // what grants a project the bundle, so knowing its digest is not enough.
+    let snapshot = Snapshot::receive(input, &directory)?;
+    if snapshot.tree().identity()? != *id {
+        return Err(Error::invalid("bundle content differs from its identity"));
+    }
+
+    if snapshot.size_bytes() > MAX_BYTES || snapshot.tree().entries.len() > MAX_ENTRIES {
+        return Err(Error::quota(format!(
+            "a bundle holds at most {} MiB in {MAX_ENTRIES} entries; put data in a volume",
+            MAX_BYTES / MIB
+        )));
+    }
+
     if !path.is_file() {
-        let snapshot = Snapshot::receive(input, &directory)?;
-        if snapshot.tree().identity()? != *id {
-            return Err(Error::invalid("bundle content differs from its identity"));
-        }
-
-        if snapshot.size_bytes() > MAX_BYTES || snapshot.tree().entries.len() > MAX_ENTRIES {
-            return Err(Error::quota(format!(
-                "a bundle holds at most {} MiB in {MAX_ENTRIES} entries; put data in a volume",
-                MAX_BYTES / MIB
-            )));
-        }
-
         let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
         snapshot.send(staged.as_file_mut())?;
         staged.as_file().sync_all()?;

@@ -46,6 +46,7 @@ const CONSUMERS: &str = "
         AND json_extract(r.record, '$.source.template') = ?1
         AND (json_extract(r.record, '$.state.kind') = 'pending'
             OR (i.id IS NOT NULL AND i.state <> 'removed'))
+        AND (?2 IS NULL OR r.project = ?2)
     ORDER BY r.request";
 
 const REVISION_CONSUMERS: &str = "
@@ -53,6 +54,7 @@ const REVISION_CONSUMERS: &str = "
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE json_extract(s.record, '$.state.template') = ?1
+        AND (?2 IS NULL OR w.project = ?2)
         AND (w.name IS NOT NULL OR EXISTS(
             SELECT 1 FROM workload_launches l
             JOIN instances i ON i.creation_request = l.request
@@ -152,17 +154,24 @@ fn reserved(connection: &Connection) -> Result<u64> {
     records::unsigned(connection.query_row(RESERVED_BYTES, [], |row| row.get(0))?)
 }
 
-fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<RequestId>> {
-    records::values(connection, CONSUMERS, [template])
+// A shared template's consumers in other projects are theirs to see; the
+// controller's own work, which removes a template, sees them all.
+fn consumers(
+    connection: &Connection,
+    scope: Option<ProjectId>,
+    template: TemplateId,
+) -> Result<Vec<RequestId>> {
+    records::values(connection, CONSUMERS, params![template, scope])
 }
 
 fn revision_consumers(
     connection: &Connection,
+    scope: Option<ProjectId>,
     template: TemplateId,
 ) -> Result<Vec<RevisionConsumer>> {
     connection
         .prepare(REVISION_CONSUMERS)?
-        .query_map([template], |row| {
+        .query_map(params![template, scope], |row| {
             Ok((row.get::<_, RevisionId>(0)?, row.get::<_, WorkloadId>(1)?))
         })?
         .map(|row| {
@@ -297,14 +306,11 @@ impl ControllerStore {
         match named::find_named(&self.connection, self.scope, target.clone()) {
             Err(StoreError::NotFound { .. }) if self.scope.is_some() => {
                 let shared: Template =
-                    named::find_named(&self.connection, Some(ProjectId::DEFAULT), target)?;
+                    named::find_named(&self.connection, Some(ProjectId::DEFAULT), target.clone())?;
                 if shared.shared {
                     Ok(shared)
                 } else {
-                    Err(StoreError::not_found(
-                        Resource::Template,
-                        shared.id.to_string(),
-                    ))
+                    Err(StoreError::not_found(Resource::Template, target.to_string()))
                 }
             }
             found => found,
@@ -332,7 +338,7 @@ impl ControllerStore {
     pub fn inspect_template(&self, target: impl Into<Target<TemplateId>>) -> Result<Inspection> {
         let record = self.find_template(target)?;
         let tx = self.connection.snapshot()?;
-        let revision_consumers = revision_consumers(&tx, record.id)?;
+        let revision_consumers = revision_consumers(&tx, self.scope, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
             .iter()
             .map(|owner| owner.workload)
@@ -340,8 +346,8 @@ impl ControllerStore {
         workload_consumers.sort_unstable();
         workload_consumers.dedup();
         Ok(Inspection {
-            pool_consumers: pools::template_consumers(&tx, record.id)?,
-            consumers: consumers(&tx, record.id)?,
+            pool_consumers: pools::template_consumers(&tx, self.scope, record.id)?,
+            consumers: consumers(&tx, self.scope, record.id)?,
             workload_consumers,
             revision_consumers,
             record,

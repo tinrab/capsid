@@ -62,7 +62,7 @@ impl Request for Create {
             .create_private_network(self.request_id, self.spec)?;
         context
             .worker
-            .update_private_networks(context.store.list_private_networks()?);
+            .update_private_networks(context.store.all_private_networks()?);
         Ok(network)
     }
 }
@@ -120,7 +120,7 @@ impl Request for Remove {
             .remove_private_network(&self.target, self.request_id)?;
         context
             .worker
-            .update_private_networks(context.store.list_private_networks()?);
+            .update_private_networks(context.store.all_private_networks()?);
         Ok(network)
     }
 }

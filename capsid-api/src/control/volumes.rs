@@ -1,4 +1,5 @@
 use capsid_controller::{Context, Request};
+use capsid_database::StoreError;
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -92,7 +93,7 @@ impl Request for Create {
 
         context
             .worker
-            .admit_volume(spec.size_mib, &context.store.list_instances()?)?;
+            .admit_volume(spec.size_mib, &context.store.all_instances()?)?;
         Ok(context
             .store
             .create_volume_with(request.request_id, spec, None, backup, policy)?)
@@ -120,7 +121,12 @@ impl Request for Get {
         let volume = context.store.find_volume(&self.target)?;
         let references = context.store.volume_references(volume.id)?;
         let restored_from = match volume.source {
-            Some(Source::Backup { id }) => Some(context.store.find_backup(id)?),
+            // The backup may be removed once the volume exists.
+            Some(Source::Backup { id }) => match context.store.find_backup(id) {
+                Ok(backup) => Some(backup),
+                Err(StoreError::NotFound { .. }) => None,
+                Err(error) => return Err(error.into()),
+            },
             _ => None,
         };
         Ok(Inspection {
@@ -335,7 +341,7 @@ impl Request for Restore {
                 volume::check_backend(context.root)?;
                 context
                     .worker
-                    .admit_volume(old.spec.size_mib, &context.store.list_instances()?)?;
+                    .admit_volume(old.spec.size_mib, &context.store.all_instances()?)?;
                 None
             }
         };

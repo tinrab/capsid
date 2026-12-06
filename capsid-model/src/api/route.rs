@@ -70,8 +70,6 @@ pub const JOB_GROUPS: &str = "/v1/job-groups";
 
 pub const WORKSPACES: &str = "/v1/workspaces";
 
-pub const WORKSPACE_ATTACHMENTS: &str = "/v1/workspace-attachments";
-
 pub const WORKSPACE_DATA: &str = "/v1/workspace-data";
 
 pub const SECRETS: &str = "/v1/secrets";

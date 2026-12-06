@@ -65,7 +65,7 @@ impl Request for Create {
         let reservation = files::reservation(context.root, &instance.spec)?;
         let reserved = context
             .worker
-            .reservations(&context.store.list_instances()?, None)?
+            .reservations(&context.store.all_instances()?, None)?
             + context.worker.auxiliary().ok_or_else(|| {
                 Error::busy("template capture is waiting for shared storage reservations")
             })?;

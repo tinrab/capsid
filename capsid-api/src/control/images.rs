@@ -1,10 +1,13 @@
+use std::fs;
+
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,
     image::{
-        CatalogEntry, ImageInspection, ImportRequest, Preparation,
+        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
@@ -34,8 +37,15 @@ pub(crate) struct PullStatus {
 impl Request for PullStatus {
     type Reply = PullOperation;
 
+    // Another project's pull reads as missing.
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        context.pulls.find(self.request_id)
+        let operation = context.pulls.find(self.request_id)?;
+        match context.store.scope() {
+            Some(scope) if operation.request.project.unwrap_or(ProjectId::DEFAULT) != scope => {
+                Err(Error::not_found("registry pull not found"))
+            }
+            _ => Ok(operation),
+        }
     }
 }
 
@@ -50,7 +60,10 @@ impl Request for Prune {
         Some(self.request.request_id)
     }
 
+    // The cache is shared, so a prune protects what every project uses,
+    // whichever project the cluster admin selected.
     fn run(self, context: Context<'_>) -> Result<PruneOperation> {
+        context.store.set_scope(None);
         context
             .pruner
             .start(self.request, context.store, context.images)
@@ -83,13 +96,27 @@ impl Request for Import {
     }
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
-        let mut guard = ArtifactCache::open(context.root).try_lock()?;
+        let transfer = self.transfer.ok_or_else(|| {
+            Error::invalid("an image import needs the transfer that uploaded its archive")
+        })?;
+        let cache = ArtifactCache::open(context.root);
+        let uploaded = match fs::metadata(context.root.artifact(&self.request.archive))
+            .ignore_not_found()?
+        {
+            Some(metadata) => cache.transfer_holds(
+                transfer,
+                &[ObjectSpec {
+                    digest: self.request.archive.clone(),
+                    bytes: metadata.len(),
+                }],
+            )?,
+            None => false,
+        };
+        let mut guard = cache.try_lock()?;
         let job = context
             .images
-            .import(context.store.project(), self.request)?;
-        if let Some(transfer) = self.transfer {
-            guard.consume(transfer)?;
-        }
+            .import(context.store.project(), self.request, uploaded)?;
+        guard.consume(transfer)?;
         Ok(job)
     }
 }

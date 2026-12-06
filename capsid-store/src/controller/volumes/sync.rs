@@ -37,7 +37,7 @@ impl ControllerStore {
         resources.disk_bytes = resources.disk_bytes.saturating_add(management.disk_bytes);
         let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
         for instance in self
-            .list_instances()?
+            .all_instances()?
             .into_iter()
             .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
         {

@@ -192,8 +192,12 @@ impl ControllerStore {
         source: RunSource,
         worker: Option<NodeId>,
     ) -> Result<RunIntent> {
-        let project = self.project();
+        let own = self.project();
         let tx = self.connection.write()?;
+        // A pool member runs in its pool's project; the controller loop that
+        // starts it has no project of its own.
+        let pool_launch = pools::launch_source(&tx, request)?;
+        let project = pool_launch.as_ref().map_or(own, |launch| launch.project);
         if let Some(old) = get_intent(&tx, request)? {
             if old.project != project {
                 return Err(StoreError::conflict(
@@ -210,7 +214,7 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, project, run.launch.egress)?;
-        if let Some(accepted) = pools::launch_source(&tx, request)? {
+        if let Some(accepted) = pool_launch {
             if run != accepted.run || source != accepted.source {
                 return Err(StoreError::conflict(
                     "pool launch does not match its pinned environment",
@@ -322,7 +326,7 @@ impl ControllerStore {
         request: RequestId,
         spec: &InstanceSpec,
     ) -> Result<Option<Creation>> {
-        get_creation(&self.connection, request, CreationLookup::Resolved(spec))
+        get_creation(&self.connection, self.scope, request, CreationLookup::Resolved(spec))
     }
 
     pub fn replay_create_run(
@@ -330,7 +334,7 @@ impl ControllerStore {
         request: RequestId,
         input: &RunSpec,
     ) -> Result<Option<Creation>> {
-        get_creation(&self.connection, request, CreationLookup::Named(input))
+        get_creation(&self.connection, self.scope, request, CreationLookup::Named(input))
     }
 
     pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation> {
@@ -353,7 +357,7 @@ impl ControllerStore {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),
         };
-        if let Some(creation) = get_creation(&tx, request, lookup)? {
+        if let Some(creation) = get_creation(&tx, scope, request, lookup)? {
             let target = placement.target();
             if (placement.candidates().is_none() || target.is_some())
                 && creation.instance.worker != target

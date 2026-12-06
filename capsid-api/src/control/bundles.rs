@@ -1,6 +1,6 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::bundle::Bundle;
+use capsid_model::bundle::{Bundle, Mount};
 use capsid_protocol::ContentDigest;
 
 pub(crate) struct Record {
@@ -13,6 +13,18 @@ impl Request for Record {
     fn run(self, context: Context<'_>) -> Result<Bundle> {
         context.store.record_bundle(&self.bundle)?;
         Ok(self.bundle)
+    }
+}
+
+pub(crate) struct Check {
+    pub mounts: Vec<Mount>,
+}
+
+impl Request for Check {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.check_bundles(&self.mounts)?)
     }
 }
 
