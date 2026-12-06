@@ -16,6 +16,9 @@ pub enum Error {
     #[error(transparent)]
     Io(io::Error),
 
+    #[error(transparent)]
+    Host(#[from] capsid_host::Error),
+
     #[error("invalid credential file")]
     Credential(#[source] serde_json::Error),
 
@@ -70,6 +73,7 @@ impl Error {
         match self {
             Self::Rejected { category, .. } => *category,
             Self::Io(error) => Category::from_io_kind(error.kind()),
+            Self::Host(error) => error.category(),
             Self::Credential(_) | Self::Digest(_) | Self::Request => Category::InvalidInput,
             Self::Invalid(_) | Self::Noncanonical(_) => Category::PermissionDenied,
             Self::Issue(_)

@@ -1,11 +1,12 @@
 mod launch;
+mod private;
 mod value;
 
 use std::{
     ffi::OsString,
     fmt,
     fs::File,
-    io::{Read, Write},
+    io::Write,
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::Path,
 };
@@ -19,6 +20,7 @@ pub use launch::{
     LaunchEnvironment, decode_launch_environment, encode_launch_environment,
     receive_launch_environment, send_launch_environment,
 };
+pub use private::{read_private, read_private_at};
 pub use value::{MAX_SECRET_BYTES, Value};
 
 use crate::error::{Error, Result};
@@ -26,6 +28,7 @@ use crate::error::{Error, Result};
 const HEADER: &[u8; 8] = b"CAPSIDS1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
+const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
@@ -75,7 +78,7 @@ impl HostKey {
             Mode::RUSR | Mode::WUSR,
         )?);
         let result = (|| {
-            let mut bytes = Zeroizing::new([0; 32]);
+            let mut bytes = Zeroizing::new([0; KEY_BYTES]);
             aws_lc_rs::rand::fill(bytes.as_mut())
                 .map_err(|_| Error::internal("host key generation failed"))?;
             file.write_all(bytes.as_ref())?;
@@ -98,32 +101,11 @@ impl HostKey {
 
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
-        let uid = rustix::process::geteuid().as_raw();
-        let mut file = File::from(openat(
-            &directory,
-            &name,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )?);
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.uid() != uid
-            || metadata.mode() & 0o7077 != 0
-            || metadata.nlink() != 1
-            || metadata.len() != 32
-        {
-            return Err(Error::invalid(
-                "secret key must be a protected 32-byte regular file",
-            ));
+        let bytes = read_private_at(&directory, Path::new(&name), KEY_BYTES as u64)?;
+        if bytes.len() != KEY_BYTES {
+            return Err(Error::invalid("secret key must be 32 bytes"));
         }
-
-        let mut bytes = Zeroizing::new([0; 32]);
-        file.read_exact(bytes.as_mut())?;
-        let mut extra = [0];
-        if file.read(&mut extra)? != 0 {
-            return Err(Error::invalid("secret key changed while reading"));
-        }
-        Self::from_bytes(bytes.as_ref())
+        Self::from_bytes(&bytes)
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self> {

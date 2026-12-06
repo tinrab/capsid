@@ -37,7 +37,8 @@ pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
 
         if let Some(identity) = error.downcast_ref::<capsid_identity::Error>() {
             return match identity {
-                capsid_identity::Error::Io(_) => None,
+                capsid_identity::Error::Io(_)
+                | capsid_identity::Error::Host(capsid_host::Error::Io(_)) => None,
                 identity => Some(identity.category()),
             };
         }
@@ -51,7 +52,8 @@ pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
 
         if let Some(client) = error.downcast_ref::<capsid_client::Error>() {
             return match client {
-                capsid_client::Error::Io(_) => None,
+                capsid_client::Error::Io(_)
+                | capsid_client::Error::Host(capsid_host::Error::Io(_)) => None,
                 client => Some(client.category()),
             };
         }
@@ -78,8 +80,14 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
         return Some(io);
     }
 
-    if let Some(capsid_identity::Error::Io(io)) = error.downcast_ref::<capsid_identity::Error>() {
-        return Some(io);
+    match error.downcast_ref::<capsid_identity::Error>() {
+        Some(capsid_identity::Error::Io(io)) => return Some(io),
+        Some(capsid_identity::Error::Host(host)) => return Some(host),
+        _ => {}
+    }
+
+    if let Some(capsid_client::Error::Host(host)) = error.downcast_ref::<capsid_client::Error>() {
+        return Some(host);
     }
 
     if let Some(egress) = error.downcast_ref::<capsid_egress::Error>() {

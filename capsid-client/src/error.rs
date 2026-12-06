@@ -31,6 +31,9 @@ pub enum Error {
     Io(io::Error),
 
     #[error(transparent)]
+    Host(#[from] capsid_host::Error),
+
+    #[error(transparent)]
     Model(#[from] capsid_model::Error),
 
     #[error(transparent)]
@@ -110,6 +113,7 @@ impl Error {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::NotLeader => Category::Busy,
             Self::Io(error) => io_category(error),
+            Self::Host(error) => error.category(),
             Self::Model(error) => error.category(),
             Self::Protocol(error) => Category::from_protocol(error),
             Self::Digest(_) => Category::InvalidInput,

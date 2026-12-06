@@ -150,7 +150,8 @@ pub fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
 
         if let Some(client) = error.downcast_ref::<capsid_client::Error>() {
             return match client {
-                capsid_client::Error::Io(_) => None,
+                capsid_client::Error::Io(_)
+                | capsid_client::Error::Host(capsid_host::Error::Io(_)) => None,
                 client => Some(client.category()),
             };
         }
@@ -175,6 +176,10 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
 
     if let Some(capsid_host::Error::Io(io)) = error.downcast_ref::<capsid_host::Error>() {
         return Some(io);
+    }
+
+    if let Some(capsid_client::Error::Host(host)) = error.downcast_ref::<capsid_client::Error>() {
+        return Some(host);
     }
 
     match error.downcast_ref::<Error>() {

@@ -32,7 +32,7 @@ impl IdentityStore {
         let lock = File::from(descriptor);
         let metadata = lock.metadata()?;
         if !metadata.is_file()
-            || metadata.uid() != rustix::process::getuid().as_raw()
+            || metadata.uid() != rustix::process::geteuid().as_raw()
             || metadata.mode() & 0o777 != 0o600
             || metadata.nlink() != 1
         {
@@ -147,18 +147,19 @@ impl Identity {
         check_directory(directory)?;
         let fd = rustix::fs::open(
             directory.join("identity.json"),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
         )?;
         let file = File::from(fd);
         let metadata = file.metadata()?;
         if !metadata.is_file()
-            || metadata.permissions().mode() & 0o777 != 0o600
-            || metadata.uid() != rustix::process::getuid().as_raw()
+            || metadata.permissions().mode() & 0o7777 != 0o600
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.nlink() != 1
             || metadata.len() > 8192
         {
             return Err(Error::Identity(
-                "peer identity must be an owned regular file with mode 0600 and at most 8192 bytes",
+                "peer identity must be an owned regular file with one link, mode 0600, and at most 8192 bytes",
             ));
         }
 
@@ -205,7 +206,7 @@ fn check_directory(directory: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir()
         || metadata.permissions().mode() & 0o077 != 0
-        || metadata.uid() != rustix::process::getuid().as_raw()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
     {
         return Err(Error::Identity(
             "peer identity directory must be private and owned by this user",

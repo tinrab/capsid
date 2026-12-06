@@ -383,3 +383,30 @@ fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Resul
     assert!(Value::read_from(vec![0xff; MAX_SECRET_BYTES + 1].as_slice()).is_err());
     Ok(())
 }
+
+#[test]
+fn test_private_read_accepts_an_owned_file_and_rejects_links_modes_and_oversize() -> testing::Result
+{
+    let (directory, path) = key_file()?;
+    assert_eq!(read_private(&path, 32)?.as_slice(), &[7; 32]);
+    assert_eq!(
+        read_private(&path, 31)
+            .map_err(|error| error.category())
+            .err(),
+        Some(capsid_model::Category::PermissionDenied)
+    );
+
+    let alias = directory.path().join("alias");
+    symlink(&path, &alias)?;
+    assert!(read_private(&alias, 32).is_err());
+    fs::remove_file(&alias)?;
+    fs::hard_link(&path, &alias)?;
+    assert!(read_private(&path, 32).is_err());
+    fs::remove_file(&alias)?;
+
+    for mode in [0o640, 0o604, 0o4600] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        assert!(read_private(&path, 32).is_err(), "mode {mode:o}");
+    }
+    Ok(())
+}

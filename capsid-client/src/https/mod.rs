@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::with_deadline;
+use capsid_host::{secret::read_private, with_deadline};
 use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
@@ -95,9 +95,8 @@ impl Credentials {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        let file = fs::File::open(path)
-            .map_err(|error| Error::from(error).context(format!("open {}", path.display())))?;
-        let bytes = Zeroizing::new(capsid_protocol::read_bounded(file, MAX_CREDENTIALS_BYTES)?);
+        let bytes = read_private(path, MAX_CREDENTIALS_BYTES)
+            .map_err(|error| Error::from(error).context(format!("read {}", path.display())))?;
         let credentials: Self = serde_json::from_slice(&bytes)?;
         credentials.validate()?;
         Ok(credentials)
