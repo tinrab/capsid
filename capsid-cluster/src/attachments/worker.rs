@@ -594,9 +594,78 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::Category;
+    use capsid_attachment::Target;
+    use capsid_model::{Category, NodeId, execution::Delivery, logs::LogStream};
+    use capsid_store::{NewInstance, testing};
 
     use super::*;
+    use crate::testing::Result as TestResult;
+
+    // The worker trusts a ticket only for an attempt its own journal accepted
+    // for that instance, on its own node.
+    #[test]
+    fn test_a_ticket_for_an_attempt_of_another_instance_or_node_is_refused() -> TestResult {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path();
+        let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
+        let mut source = testing::store()?;
+        let mut accepted = Vec::new();
+        for name in ["owned", "foreign"] {
+            accepted.push(
+                source
+                    .create_instance(
+                        NewInstance::new(RequestId::new(), testing::small_spec(name))
+                            .on(session.node),
+                    )?
+                    .instance,
+            );
+        }
+        let mut receipt = None;
+        while let Some(command) = source.worker_command(session.node, receipt.as_ref())? {
+            receipt = Some(journal.accept_execution(&Delivery { session, command })?);
+        }
+        let ticket = |target: Target| Ticket {
+            id: TicketId::new(),
+            target,
+            operation: Operation::Logs {
+                offset: 0,
+                stream: LogStream::Application,
+            },
+        };
+        let crossed = ticket(Target {
+            node: session.node,
+            instance: accepted[0].id,
+            attempt: accepted[1].attempt,
+        });
+        let refused = prepare(root, session, &crossed)
+            .err()
+            .ok_or("a crossed attempt was prepared")?;
+        assert!(
+            refused
+                .to_string()
+                .contains("not in accepted worker intent"),
+            "{refused}"
+        );
+        let elsewhere = ticket(Target {
+            node: NodeId::new(),
+            instance: accepted[0].id,
+            attempt: accepted[0].attempt,
+        });
+        let refused = prepare(root, session, &elsewhere)
+            .err()
+            .ok_or("another node's ticket was prepared")?;
+        assert!(refused.to_string().contains("another node"), "{refused}");
+        prepare(
+            root,
+            session,
+            &ticket(Target {
+                node: session.node,
+                instance: accepted[0].id,
+                attempt: accepted[0].attempt,
+            }),
+        )?;
+        Ok(())
+    }
 
     #[test]
     fn test_workspace_channel_cannot_execute_or_stop_an_application() {

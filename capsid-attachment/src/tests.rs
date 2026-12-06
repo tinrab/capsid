@@ -443,6 +443,39 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
     Ok(())
 }
 
+// A ticket target is built from a selection, but the check must still refuse
+// an attempt that ran in a different instance, whichever project owns it.
+#[test]
+fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
+    use capsid_model::{ObservedState, RequestId};
+    let mut store = store()?;
+    let node = NodeId::new();
+    let mut running = Vec::new();
+    for name in ["owned", "foreign"] {
+        let instance = store
+            .create_instance(NewInstance::new(RequestId::new(), small_spec(name)).on(node))?
+            .instance;
+        store.observe_instance(
+            instance.id,
+            instance.attempt,
+            ObservedState::Running {
+                application_ready: true,
+                readiness: None,
+            },
+        )?;
+        running.push(instance);
+    }
+    let crossed = Target {
+        node,
+        instance: running[0].id,
+        attempt: running[1].attempt,
+    };
+    for access in [Access::Application, Access::Logs] {
+        assert!(check(&store, &crossed, access, UnixMillis::now()).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn test_workspace_startup_admits_workspace_control_without_application_access() -> Result {
     use capsid_model::{ObservedState, RequestId, StartupStage};
