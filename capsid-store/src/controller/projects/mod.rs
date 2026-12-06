@@ -2,7 +2,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
     project::{
-        CreateRequest, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Skipped,
+        CreateRequest, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Removal, Skipped,
         Suspension, Transition, UpdateRequest,
     },
     time::UnixMillis,
@@ -33,23 +33,86 @@ const RUNNING: &str = "
     WHERE project = ?1 AND state <> 'removed'
         AND json_extract(record, '$.desired') = 'running'";
 
-// The tables whose named rows keep a project from being removed.
+// What a project still holds, by kind: a query for up to ten live records,
+// by name or, for a record without one, by ID.
 const CONTENTS: [(&str, &str); 14] = [
-    ("instances", "instances"),
-    ("workloads", "workloads"),
-    ("volumes", "volumes"),
-    ("volume backups", "volume_backups"),
-    ("checkpoints", "checkpoints"),
-    ("templates", "templates"),
-    ("pools", "sandbox_pools"),
-    ("job groups", "job_groups"),
-    ("workspaces", "workspaces"),
-    ("ledgers", "ledgers"),
-    ("private networks", "private_networks"),
-    ("egress policies", "egress_catalog"),
-    ("secrets", "managed_secrets"),
-    ("runs", "run_intents"),
+    (
+        "instances",
+        "SELECT COALESCE(name, id) FROM instances
+        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "workloads",
+        "SELECT COALESCE(name, id) FROM workloads
+        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "volumes",
+        "SELECT COALESCE(name, id) FROM volumes
+        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "volume backups",
+        "SELECT COALESCE(name, id) FROM volume_backups WHERE project = ?1 ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "checkpoints",
+        "SELECT COALESCE(name, id) FROM checkpoints
+        WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "templates",
+        "SELECT COALESCE(name, id) FROM templates
+        WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "pools",
+        "SELECT name FROM sandbox_pools
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "job groups",
+        "SELECT name FROM job_groups WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "workspaces",
+        "SELECT COALESCE(name, id) FROM workspaces
+        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "ledgers",
+        "SELECT name FROM ledgers WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "private networks",
+        "SELECT name FROM private_networks
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "egress policies",
+        "SELECT name FROM egress_catalog
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "secrets",
+        "SELECT name FROM managed_secrets WHERE project = ?1 ORDER BY 1 LIMIT 10",
+    ),
+    // A run keeps its name only while it is pending.
+    (
+        "runs",
+        "SELECT name FROM run_intents WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
 ];
+
+// What a project keeps that is not a record of its own, deleted with it.
+const LEFTOVERS: [&str; 3] = [
+    "DELETE FROM registry_logins WHERE project = ?1",
+    "DELETE FROM bundles WHERE project = ?1",
+    "DELETE FROM prepared_images WHERE project = ?1",
+];
+
+const REMOVING: &str =
+    "SELECT record FROM projects WHERE json_extract(record, '$.removal') IS NOT NULL ORDER BY name";
 
 pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>> {
     if id == ProjectId::DEFAULT {
@@ -125,6 +188,7 @@ impl ControllerStore {
             policy: request.policy.clone().unwrap_or_default(),
             labels: request.labels.clone(),
             suspension: None,
+            removal: None,
             created_at: now,
         };
         tx.execute(
@@ -214,7 +278,7 @@ impl ControllerStore {
     pub fn enforce_budgets(&mut self, now: UnixMillis) -> Result<Vec<Transition>> {
         let mut suspended = Vec::new();
         for project in self.list_projects()? {
-            if project.suspension.is_some() {
+            if project.suspension.is_some() || project.removal.is_some() {
                 continue;
             }
 
@@ -240,6 +304,13 @@ impl ControllerStore {
             ));
         }
 
+        if project.removal.is_some() {
+            return Err(StoreError::conflict(format!(
+                "project {} is being purged",
+                project.name
+            )));
+        }
+
         let previous = project.clone();
         project.suspension = suspension;
         records::update(
@@ -261,37 +332,94 @@ impl ControllerStore {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
 
-        let remaining = remaining(&tx, project.id)?;
-        if !remaining.is_empty() {
-            let summary = remaining
-                .iter()
-                .map(|entry| format!("{} {}", entry.kind, entry.names.join(", ")))
-                .collect::<Vec<_>>()
-                .join("; ");
+        if project.removal.is_some() {
             return Err(StoreError::conflict(format!(
-                "project {} still holds {summary}",
+                "project {} is being purged",
                 project.name
             )));
         }
 
-        tokens::remove_project_tokens(&tx, project.id)?;
-        access::remove_project(&tx, project.id)?;
-        tx.execute(DELETE, [project.id])?;
+        let remaining = remaining(&tx, project.id)?;
+        if !remaining.is_empty() {
+            return Err(StoreError::conflict(format!(
+                "project {} still holds {}; remove them or purge the project",
+                project.name,
+                describe(&remaining)
+            )));
+        }
+
+        delete(&tx, project.id)?;
         tx.commit()?;
         Ok(project)
     }
+
+    // Starts removing the project and everything in it. The controller
+    // leader finishes it with `advance_project_removals`.
+    pub fn begin_project_removal(
+        &mut self,
+        target: impl Into<Target<ProjectId>>,
+        request_id: RequestId,
+        now: UnixMillis,
+    ) -> Result<Project> {
+        let tx = self.connection.write()?;
+        let mut project = lookup(&tx, target.into())?;
+        if project.is_default() {
+            return Err(StoreError::invalid("the default project cannot be removed"));
+        }
+
+        if project.removal.is_some() {
+            return Ok(project);
+        }
+
+        project.removal = Some(Removal {
+            request_id,
+            started_at: now,
+            blocked: None,
+        });
+        save(&tx, &project)?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    pub fn list_removing_projects(&self) -> Result<Vec<Project>> {
+        records::list(&self.connection, REMOVING, [])
+    }
+}
+
+fn save(connection: &Connection, project: &Project) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE,
+        params![project.id, records::encode(project)?],
+        Resource::Project,
+        project.id,
+    )
+}
+
+// Deletes an empty project with its tokens, relationships, and leftovers.
+fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
+    tokens::remove_project_tokens(connection, project)?;
+    access::remove_project(connection, project)?;
+    for sql in LEFTOVERS {
+        connection.prepare_cached(sql)?.execute([project])?;
+    }
+
+    connection.execute(DELETE, [project])?;
+    Ok(())
+}
+
+fn describe(remaining: &[Remaining]) -> String {
+    remaining
+        .iter()
+        .map(|entry| format!("{} {}", entry.kind, entry.names.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remaining>> {
     let mut found = Vec::new();
-    for (kind, table) in CONTENTS {
-        let names: Vec<String> = records::values(
-            connection,
-            &format!(
-                "SELECT name FROM {table} WHERE project = ?1 AND name IS NOT NULL ORDER BY name LIMIT 10"
-            ),
-            [project],
-        )?;
+    for (kind, query) in CONTENTS {
+        let names: Vec<String> = records::values(connection, query, [project])?;
         if !names.is_empty() {
             found.push(Remaining {
                 kind: kind.to_owned(),
@@ -303,6 +431,7 @@ fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remainin
 }
 
 pub(crate) mod policy;
+mod purge;
 pub(crate) mod quota;
 pub(crate) mod usage;
 

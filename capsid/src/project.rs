@@ -1,21 +1,25 @@
-use std::{collections::BTreeMap, process::ExitCode};
+use std::{collections::BTreeMap, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ProjectId,
+    Category, ProjectId,
     access::Whoami,
     api::route,
     cluster::Labels,
     project::{
         Budget, CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota,
-        RuntimeChoice, Transition, UpdateRequest, parse_mib,
+        RemoveRequest, RuntimeChoice, Transition, UpdateRequest, parse_mib,
     },
 };
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use crate::{cli::RequestArgs, daemon, output};
+
+// How often `project rm --purge --wait` checks the project; the controller
+// advances a purge once a second.
+const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default, Args)]
 pub(crate) struct QuotaArgs {
@@ -232,8 +236,21 @@ pub(crate) enum Command {
         target: String,
     },
 
+    // Removes an empty project. With `--purge`, removes everything in it
+    // first: the controller stops and removes its instances and its other
+    // records, then the project.
     Rm {
         target: String,
+
+        #[arg(long)]
+        purge: bool,
+
+        // Waits until the purge has removed the project.
+        #[arg(long, requires = "purge")]
+        wait: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 }
 
@@ -371,14 +388,55 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .await?;
             output::describe(json, &transition)?;
         }
-        Command::Rm { target } => {
+        Command::Rm {
+            target,
+            purge,
+            wait,
+            request,
+        } => {
+            let request = RemoveRequest {
+                request_id: request.resolve(),
+                purge,
+            };
             let project: Project = client
-                .post(&route::project_remove(target), &serde_json::json!({}))
+                .post(&route::project_remove(target), &request)
                 .await?;
+            if wait {
+                purged(client, &project, json).await?;
+            }
+
             output::describe(json, &project)?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// Waits until the controller has removed a project being purged, printing
+// what holds it up whenever that changes.
+async fn purged(client: &Client, project: &Project, json: bool) -> Result<()> {
+    let path = route::project(project.id.to_string());
+    let mut shown = None;
+    loop {
+        let inspection: Inspection = match client.get(&path).await {
+            Ok(inspection) => inspection,
+            Err(error) if error.category() == Category::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let blocked = inspection
+            .project
+            .removal
+            .and_then(|removal| removal.blocked);
+        if blocked != shown {
+            if let Some(reason) = &blocked
+                && !json
+            {
+                eprintln!("waiting: {reason}");
+            }
+            shown = blocked;
+        }
+
+        tokio::time::sleep(PURGE_INTERVAL).await;
+    }
 }
 
 #[derive(Serialize)]

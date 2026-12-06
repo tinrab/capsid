@@ -51,6 +51,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspension: Option<Suspension>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<Removal>,
+
     pub created_at: UnixMillis,
 }
 
@@ -63,6 +66,7 @@ impl Project {
             policy: Policy::unrestricted(),
             labels: Labels::default(),
             suspension: None,
+            removal: None,
             created_at,
         }
     }
@@ -97,6 +101,31 @@ pub struct Suspension {
     pub reason: Option<String>,
 
     pub stopped: Vec<InstanceId>,
+}
+
+// A project being purged admits nothing new while the controller removes
+// everything in it, then the project itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    pub request_id: RequestId,
+
+    pub started_at: UnixMillis,
+
+    // Why the last pass could not remove something; it tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRequest {
+    pub request_id: RequestId,
+
+    // Removes everything in the project first, instead of refusing while it
+    // holds anything.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub purge: bool,
 }
 
 // What suspend or resume did, with the instances it could not stop or start.
@@ -964,6 +993,7 @@ mod tests {
             policy: Policy::unrestricted(),
             labels: Labels::default(),
             suspension: None,
+            removal: None,
             created_at: UnixMillis::from_ms(1),
         }
     }

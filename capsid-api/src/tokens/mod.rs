@@ -209,6 +209,13 @@ impl Request for Authorize {
                 // project.
                 caller.project = None;
             }
+            Rule::Act(check) if changes_purged(&caller, check) => {
+                let name = caller.project.as_ref().map(|project| project.name.as_str());
+                return Err(Error::conflict(format!(
+                    "project {} is being purged",
+                    name.unwrap_or_default()
+                )));
+            }
             Rule::Act(check) => match (check.object, &self.target) {
                 (Some(param), Some(target)) if !creates(store, check, param, target) => {
                     let resolved = match param {
@@ -236,6 +243,16 @@ impl Request for Authorize {
         }
         Ok(Authorized { caller, visible })
     }
+}
+
+// A project being purged only shrinks, so nothing may write or run in it.
+fn changes_purged(caller: &Caller, check: Check) -> bool {
+    !check.cluster
+        && matches!(check.action.verb, Verb::Write | Verb::Exec)
+        && caller
+            .project
+            .as_ref()
+            .is_some_and(|project| project.removal.is_some())
 }
 
 // A write that names a record the project does not hold yet, such as `secret

@@ -129,6 +129,17 @@ fn suspended(project: &str) -> StoreError {
     ))
 }
 
+// A project being purged admits nothing, so that its contents only shrink.
+fn check_removal(project: &Project) -> Result<()> {
+    if project.removal.is_some() {
+        return Err(StoreError::conflict(format!(
+            "project {} is being purged",
+            project.name
+        )));
+    }
+    Ok(())
+}
+
 // Refuses a change that would take the project past a limit. Only the limits
 // the change adds to are checked, so a lowered quota stops nothing that runs.
 pub(crate) fn admit(connection: &Connection, project: ProjectId, needed: &Usage) -> Result<()> {
@@ -144,6 +155,7 @@ pub(crate) fn admit_launch(
     needed: &Usage,
 ) -> Result<()> {
     let project = find(connection, project)?;
+    check_removal(&project)?;
     let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
     if adds && project.suspension.is_some() {
         return Err(suspended(&project.name));
@@ -177,6 +189,7 @@ pub(crate) fn admit_record(
     limit: Limit,
 ) -> Result<()> {
     let record = find(connection, project)?;
+    check_removal(&record)?;
     if let Some(maximum) = record.limit(limit) {
         let used = count(connection, Some(project), limit)?;
         if used >= maximum {
@@ -216,6 +229,7 @@ pub(crate) fn admit_queued(
     queue: &str,
 ) -> Result<()> {
     let record = find(connection, project)?;
+    check_removal(&record)?;
     if record.suspension.is_some() {
         return Err(suspended(&record.name));
     }

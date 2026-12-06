@@ -157,6 +157,15 @@ pub(crate) fn replay<R: DeserializeOwned, T>(
     }
 }
 
+// Deletes a batch of receipts whose window ended before `now`.
+pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
+    let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
+    connection
+        .prepare_cached(PRUNE)?
+        .execute(params![horizon, PRUNE_BATCH])?;
+    Ok(())
+}
+
 pub(crate) fn insert<T: Serialize + ?Sized>(
     connection: &Connection,
     project: Option<ProjectId>,

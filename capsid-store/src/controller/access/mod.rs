@@ -275,7 +275,7 @@ fn holds(
         .any(|pattern| pattern.matches(action)))
 }
 
-fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
+pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
     connection
         .prepare_cached(PRUNE_EXPIRED)?
         .execute(params![now, PRUNE_BATCH])?;

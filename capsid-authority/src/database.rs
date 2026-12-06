@@ -52,8 +52,10 @@ pub(crate) const CONTROLLER: &str = "
         attempt TEXT NOT NULL,
         state TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS instances_removed ON instances(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS instances_project ON instances(project);
     CREATE INDEX IF NOT EXISTS instances_attempt ON instances(attempt);
     CREATE INDEX IF NOT EXISTS instances_worker ON instances(worker, state);
@@ -62,8 +64,10 @@ pub(crate) const CONTROLLER: &str = "
         request TEXT UNIQUE NOT NULL,
         instance TEXT NOT NULL,
         state TEXT NOT NULL,
-        record TEXT NOT NULL
+        record TEXT NOT NULL,
+        removed_at INTEGER
     );
+    CREATE INDEX IF NOT EXISTS operations_removed ON operations(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS operations_instance ON operations(instance, state);
     CREATE TABLE IF NOT EXISTS requests (
         kind TEXT NOT NULL,
@@ -80,8 +84,10 @@ pub(crate) const CONTROLLER: &str = "
         project TEXT NOT NULL,
         name TEXT,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS run_intents_removed ON run_intents(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS run_intents_project ON run_intents(project);
     CREATE TABLE IF NOT EXISTS copy_requests (
         request TEXT PRIMARY KEY,
@@ -102,8 +108,10 @@ pub(crate) const CONTROLLER: &str = "
         worker TEXT,
         state TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS volumes_removed ON volumes(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS volumes_project ON volumes(project);
     CREATE INDEX IF NOT EXISTS volumes_worker ON volumes(worker, state);
     CREATE TABLE IF NOT EXISTS volume_backups (
@@ -130,8 +138,10 @@ pub(crate) const CONTROLLER: &str = "
         revision TEXT NOT NULL,
         job TEXT,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS workloads_removed ON workloads(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS workloads_project ON workloads(project);
     CREATE TABLE IF NOT EXISTS workload_revisions (
         id TEXT PRIMARY KEY,
@@ -161,11 +171,13 @@ pub(crate) const CONTROLLER: &str = "
         project TEXT NOT NULL,
         name TEXT,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS private_networks_removed ON private_networks(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS private_networks_project ON private_networks(project);
     CREATE TABLE IF NOT EXISTS private_service_addresses (
-        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        number INTEGER PRIMARY KEY,
         service TEXT NOT NULL UNIQUE
     );
     CREATE TABLE IF NOT EXISTS execution_channels (node TEXT PRIMARY KEY, record TEXT NOT NULL);
@@ -196,8 +208,10 @@ pub(crate) const CONTROLLER: &str = "
         instance TEXT NOT NULL REFERENCES instances(id),
         state TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS checkpoints_removed ON checkpoints(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS checkpoints_project ON checkpoints(project);
     CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance, state);
     CREATE INDEX IF NOT EXISTS checkpoints_state ON checkpoints(state);
@@ -216,8 +230,10 @@ pub(crate) const CONTROLLER: &str = "
         instance TEXT NOT NULL REFERENCES instances(id),
         state TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS templates_removed ON templates(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS templates_project ON templates(project);
     CREATE INDEX IF NOT EXISTS templates_source ON templates(instance, state);
     CREATE INDEX IF NOT EXISTS templates_state ON templates(state);
@@ -227,8 +243,10 @@ pub(crate) const CONTROLLER: &str = "
         name TEXT,
         template TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS sandbox_pools_removed ON sandbox_pools(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS sandbox_pools_project ON sandbox_pools(project);
     CREATE INDEX IF NOT EXISTS sandbox_pools_template ON sandbox_pools(template);
     CREATE TABLE IF NOT EXISTS pool_members (
@@ -260,8 +278,10 @@ pub(crate) const CONTROLLER: &str = "
         project TEXT NOT NULL,
         name TEXT,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS job_groups_removed ON job_groups(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS job_groups_project ON job_groups(project);
     CREATE TABLE IF NOT EXISTS job_group_members (
         workload TEXT PRIMARY KEY REFERENCES workloads(id),
@@ -284,8 +304,10 @@ pub(crate) const CONTROLLER: &str = "
         volume TEXT NOT NULL,
         state TEXT NOT NULL,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS workspaces_removed ON workspaces(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project);
     CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
     CREATE INDEX IF NOT EXISTS workspace_volume ON workspaces(volume) WHERE state <> 'removed';
@@ -346,8 +368,10 @@ pub(crate) const CONTROLLER: &str = "
         project TEXT NOT NULL,
         name TEXT,
         revision INTEGER NOT NULL CHECK(revision > 0),
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS egress_catalog_removed ON egress_catalog(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS egress_catalog_project ON egress_catalog(project);
     CREATE TABLE IF NOT EXISTS egress_revisions (
         id TEXT NOT NULL REFERENCES egress_catalog(id),
@@ -381,8 +405,10 @@ pub(crate) const CONTROLLER: &str = "
         project TEXT NOT NULL,
         name TEXT,
         record TEXT NOT NULL,
+        removed_at INTEGER,
         UNIQUE(project, name)
     );
+    CREATE INDEX IF NOT EXISTS ledgers_removed ON ledgers(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS ledgers_project ON ledgers(project);
     CREATE TABLE IF NOT EXISTS ledger_entries (
         ledger TEXT NOT NULL REFERENCES ledgers(id),

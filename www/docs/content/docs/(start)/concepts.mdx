@@ -76,6 +76,15 @@ A command on the daemon's Unix socket, which only root can open, holds every act
 Reads still work, so a tenant can see and copy out what it holds.
 Resume starts the instances that suspension stopped and leaves the ones that were already stopped alone.
 
+## Removing a project
+
+`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, job group, workspace, ledger, private network, egress policy, secret, or pending run, named or not.
+`capsid project rm --purge` removes everything in the project first.
+From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
+When nothing is left, it deletes the project with its tokens, role grants, registry logins, and bundles.
+A removal that cannot happen yet, such as a template another project still launches from, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
+The project's usage stays exportable for its 35 days.
+
 ## Usage
 
 The controller adds up what each project holds once a minute:
@@ -131,4 +140,5 @@ Labels name projects but never individual records, so the number of series grows
 
 Commands that change state print a request ID, and `--request-id` retries a command under that ID: the retry returns the first result instead of acting twice.
 Capsid keeps each request ID for 24 hours; after that, the same ID starts a new request.
+A removed record stays for the same 24 hours after its removal finished, so a retried removal, `run --rm`, and the logs of a finished run still find it; then the controller deletes it.
 A project can make a bounded number of some requests, such as pool claims and template captures, within those 24 hours.

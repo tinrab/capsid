@@ -21,6 +21,7 @@ mod prepared_images;
 mod private_network;
 mod projects;
 mod publications;
+mod reaper;
 mod registry_logins;
 mod relocations;
 mod remote_logs;

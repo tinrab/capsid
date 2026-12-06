@@ -1,0 +1,266 @@
+use capsid_database::Result;
+use capsid_model::time::UnixMillis;
+use rusqlite::{Connection, params};
+
+use crate::{
+    controller::{ControllerStore, access},
+    receipts,
+};
+
+// How long a record stays after its removal finished, so that a client
+// retrying a request, following a removal, or reading the logs of a finished
+// run still finds it. It matches request receipts: after it, the request IDs
+// that made and removed the record are new again.
+pub(crate) const REMOVED_RETENTION_MS: u64 = receipts::RETENTION_MS;
+
+// The most records of each kind one pass deletes, so that no pass holds the
+// controller database for long after a large removal.
+const REAP_BATCH: u32 = 64;
+
+// Marks when each record's removal finished. The reaper sees a removal within
+// one pass of it, so the time is that close.
+const STAMPS: [&str; 13] = [
+    "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE checkpoints SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
+    "UPDATE templates SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
+    "UPDATE workspaces SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE sandbox_pools SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE job_groups SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE ledgers SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE private_networks SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE egress_catalog SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    // A run keeps its name only while it is pending.
+    "UPDATE run_intents SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE operations SET removed_at = ?1 WHERE removed_at IS NULL AND state <> 'pending'",
+];
+
+// One kind of record the reaper deletes: the IDs whose retention ended and
+// that nothing live refers to, the rows that hang off one of them, and the
+// record's own row. Each statement after `expired` takes the record's ID.
+struct Kind {
+    expired: &'static str,
+
+    children: &'static [&'static str],
+
+    parent: &'static str,
+}
+
+// In an order where a record goes before the records it refers to: a job
+// group before its member workloads, a workspace before its storage instance
+// and volume, a checkpoint and a template before their source instance.
+const KINDS: [Kind; 14] = [
+    Kind {
+        expired: "SELECT id FROM job_groups WHERE removed_at <= ?1 LIMIT ?2",
+        children: &["DELETE FROM job_group_members WHERE group_id = ?1"],
+        parent: "DELETE FROM job_groups WHERE id = ?1",
+    },
+    Kind {
+        expired: "
+            SELECT id FROM workloads w
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM job_group_members m WHERE m.workload = w.id)
+            LIMIT ?2",
+        children: &[
+            "DELETE FROM autoscale_policies WHERE workload = ?1",
+            "DELETE FROM autoscale_queues WHERE workload = ?1",
+            "DELETE FROM publication_routes WHERE workload = ?1",
+            "DELETE FROM guest_children WHERE workload = ?1",
+            "DELETE FROM workload_launches WHERE workload = ?1",
+            "DELETE FROM job_runs WHERE workload = ?1",
+            "DELETE FROM workload_sources
+            WHERE revision IN (SELECT id FROM workload_revisions WHERE workload = ?1)",
+            "DELETE FROM workload_revisions WHERE workload = ?1",
+        ],
+        parent: "DELETE FROM workloads WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM sandbox_pools WHERE removed_at <= ?1 LIMIT ?2",
+        children: &[
+            "DELETE FROM pool_claims WHERE pool = ?1",
+            "DELETE FROM pool_members WHERE pool = ?1",
+        ],
+        parent: "DELETE FROM sandbox_pools WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM workspaces WHERE removed_at <= ?1 LIMIT ?2",
+        children: &["DELETE FROM workspace_attachments WHERE workspace = ?1"],
+        parent: "DELETE FROM workspaces WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM checkpoints WHERE removed_at <= ?1 LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM checkpoints WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM templates WHERE removed_at <= ?1 LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM templates WHERE id = ?1",
+    },
+    // A backup outlives its volume, and finding it needs the volume's row.
+    Kind {
+        expired: "
+            SELECT id FROM volumes v
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM volume_backups b WHERE b.volume = v.id)
+                AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.volume = v.id)
+            LIMIT ?2",
+        children: &["DELETE FROM workspace_storage_uids WHERE volume = ?1"],
+        parent: "DELETE FROM volumes WHERE id = ?1",
+    },
+    Kind {
+        expired: "
+            SELECT id FROM instances i
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM checkpoints c WHERE c.instance = i.id)
+                AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.instance = i.id)
+                AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.storage = i.id)
+                AND NOT EXISTS (
+                    SELECT 1 FROM relocations r
+                    WHERE r.instance = i.id AND r.state NOT IN ('moved', 'failed'))
+            LIMIT ?2",
+        children: &[
+            "DELETE FROM copy_requests WHERE instance = ?1",
+            "DELETE FROM attempt_history WHERE instance = ?1",
+            "DELETE FROM completion_logs WHERE instance = ?1",
+            "DELETE FROM remote_attempt_logs WHERE instance = ?1",
+            "DELETE FROM remote_management WHERE instance = ?1",
+            "DELETE FROM relocations WHERE instance = ?1",
+            "DELETE FROM workspace_attachments WHERE instance = ?1",
+            "DELETE FROM workspace_storage_uids WHERE storage = ?1",
+            "DELETE FROM egress_operations
+            WHERE grant_id IN (SELECT id FROM egress_grants WHERE instance = ?1)",
+            "DELETE FROM egress_grants WHERE instance = ?1",
+            "DELETE FROM egress_terminated WHERE instance = ?1",
+            "DELETE FROM operations WHERE instance = ?1",
+            "DELETE FROM execution_assignments WHERE instance = ?1",
+            // A pool forgets a removed member once its instance is gone.
+            "DELETE FROM pool_members
+            WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
+                AND json_extract(record, '$.state.kind') = 'removed'",
+            // A workload forgets a launch once no replica names it.
+            "DELETE FROM workload_launches
+            WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
+                AND NOT EXISTS (
+                    SELECT 1 FROM workloads w, json_each(w.record, '$.replicas') r
+                    WHERE w.id = workload_launches.workload
+                        AND json_extract(r.value, '$.run_request') = workload_launches.request)",
+        ],
+        parent: "DELETE FROM instances WHERE id = ?1",
+    },
+    // A run is the receipt of the instance it made, so it stays while that
+    // instance does.
+    Kind {
+        expired: "
+            SELECT request FROM run_intents r
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.creation_request = r.request)
+            LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM run_intents WHERE request = ?1",
+    },
+    // An instance names its latest operation, which stays with it.
+    Kind {
+        expired: "
+            SELECT id FROM operations o
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (
+                    SELECT 1 FROM instances i
+                    WHERE i.id = o.instance AND json_extract(i.record, '$.operation') = o.id)
+            LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM operations WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM ledgers WHERE removed_at <= ?1 LIMIT ?2",
+        children: &[
+            "DELETE FROM ledger_entries WHERE ledger = ?1",
+            "DELETE FROM ledger_snapshots WHERE ledger = ?1",
+        ],
+        parent: "DELETE FROM ledgers WHERE id = ?1",
+    },
+    // Its service addresses are free again once the network is gone.
+    Kind {
+        expired: "SELECT id FROM private_networks WHERE removed_at <= ?1 LIMIT ?2",
+        children: &["
+            DELETE FROM private_service_addresses
+            WHERE service IN (
+                SELECT json_extract(s.value, '$.id')
+                FROM private_networks n, json_each(n.record, '$.services') s
+                WHERE n.id = ?1)"],
+        parent: "DELETE FROM private_networks WHERE id = ?1",
+    },
+    // A removed policy's revisions stay while anything still resolves them.
+    Kind {
+        expired: "
+            SELECT id FROM egress_catalog e
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (
+                    SELECT 1 FROM instances i
+                    WHERE i.state <> 'removed' AND instr(i.record, e.id) > 0)
+                AND NOT EXISTS (
+                    SELECT 1 FROM run_intents r
+                    WHERE r.name IS NOT NULL AND instr(r.record, e.id) > 0)
+                AND NOT EXISTS (
+                    SELECT 1 FROM workload_revisions v JOIN workloads w ON w.id = v.workload
+                    WHERE w.state <> 'removed' AND instr(v.record, e.id) > 0)
+                AND NOT EXISTS (SELECT 1 FROM egress_grants g WHERE instr(g.record, e.id) > 0)
+            LIMIT ?2",
+        children: &["DELETE FROM egress_revisions WHERE id = ?1"],
+        parent: "DELETE FROM egress_catalog WHERE id = ?1",
+    },
+    // Members of a live pool whose run never made an instance. They wait for
+    // nothing, so the query leaves out the horizon.
+    Kind {
+        expired: "
+            SELECT request FROM pool_members m
+            WHERE json_extract(record, '$.state.kind') = 'removed'
+                AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.creation_request = m.request)
+                AND NOT EXISTS (SELECT 1 FROM run_intents r WHERE r.request = m.request)
+            LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM pool_members WHERE request = ?1",
+    },
+];
+
+impl ControllerStore {
+    // Deletes the records whose removal finished more than a retention ago,
+    // with the rows that hang off them, and the expired request receipts and
+    // relationships. Returns how many records it deleted.
+    pub fn reap_removed(&mut self, now: UnixMillis) -> Result<u64> {
+        let tx = self.connection.write()?;
+        for stamp in STAMPS {
+            tx.prepare_cached(stamp)?.execute([now])?;
+        }
+
+        let horizon = UnixMillis::from_ms(now.as_ms().saturating_sub(REMOVED_RETENTION_MS));
+        let mut reaped = 0;
+        for kind in &KINDS {
+            reaped += reap(&tx, kind, horizon)?;
+        }
+
+        receipts::prune(&tx, now)?;
+        access::prune(&tx, now)?;
+        tx.commit()?;
+        Ok(reaped)
+    }
+}
+
+fn reap(connection: &Connection, kind: &Kind, horizon: UnixMillis) -> Result<u64> {
+    let ids: Vec<String> = connection
+        .prepare_cached(kind.expired)?
+        .query_map(params![horizon, REAP_BATCH], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &ids {
+        for child in kind.children {
+            connection.prepare_cached(child)?.execute([id])?;
+        }
+
+        connection.prepare_cached(kind.parent)?.execute([id])?;
+    }
+    Ok(ids.len() as u64)
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,7 +8,9 @@ use capsid_identity::Identity;
 use capsid_model::{
     access::{CreateTokenRequest, Created, Token, Whoami},
     api::route,
-    project::{CreateRequest, Inspection, ListQuery, Project, Transition, UpdateRequest},
+    project::{
+        CreateRequest, Inspection, ListQuery, Project, RemoveRequest, Transition, UpdateRequest,
+    },
 };
 
 use crate::{
@@ -48,8 +50,15 @@ async fn update(
         .map(Json)
 }
 
-async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Project>> {
-    state.call(control::Remove { target }).await.map(Json)
+async fn remove(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<RemoveRequest>,
+) -> Result<Json<Project>> {
+    state
+        .call(control::Remove { target, request })
+        .await
+        .map(Json)
 }
 
 async fn suspend(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {

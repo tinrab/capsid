@@ -22,6 +22,8 @@ const WORKER_VOLUME: &str = "SELECT record FROM worker_volumes WHERE id = ?1";
 
 const WORKER_VOLUMES: &str = "SELECT record FROM worker_volumes ORDER BY id";
 
+const DELETE_WORKER_VOLUME: &str = "DELETE FROM worker_volumes WHERE id = ?1";
+
 const UPDATE_WORKER_VOLUME: &str = "UPDATE worker_volumes SET record = ?1 WHERE id = ?2";
 
 const HEAD: &str = "SELECT record FROM volume_head WHERE id = 1";
@@ -131,13 +133,31 @@ impl WorkerJournal {
 
         if let Some(previous) = head(&tx)? {
             for intent in previous.volumes {
-                if !snapshot.volumes.iter().any(|next| {
+                let kept = snapshot.volumes.iter().any(|next| {
                     protocol::same_allocation(&intent, next) && advances(&intent.state, &next.state)
-                }) {
+                });
+                if kept {
+                    continue;
+                }
+
+                // The controller deletes a removed volume's record a day after
+                // its removal, and the worker forgets it with it.
+                let forgotten = intent.state == State::Removed
+                    && !snapshot.volumes.iter().any(|next| next.id == intent.id);
+                if !forgotten {
                     return Err(StoreError::invalid(
                         "volume catalogue loses or rewinds accepted storage identity",
                     ));
                 }
+
+                let held: Option<Volume> = records::get(&tx, WORKER_VOLUME, [intent.id])?;
+                if held.is_some_and(|held| held.state != State::Removed) {
+                    return Err(StoreError::invalid(
+                        "volume catalogue drops storage the worker still holds",
+                    ));
+                }
+
+                tx.execute(DELETE_WORKER_VOLUME, [intent.id])?;
             }
         }
 

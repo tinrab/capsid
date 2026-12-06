@@ -4,6 +4,7 @@ use capsid_model::{
     RunSpec, Valid, VolumeMount, ledger, pool, private_network,
     project::{CreateRequest, Limit, Project, Quota, Suspension, UpdateRequest},
     run::RunSource,
+    template,
     time::UnixMillis,
     volume, workload,
 };
@@ -592,5 +593,156 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     store.set_suspension(team.id, None)?;
     store.create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?;
     assert!(store.set_suspension(ProjectId::DEFAULT, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(team.id));
+    testing::templates::stopped(&mut store)?;
+    let template = template::CreateRequest {
+        request_id: RequestId::new(),
+        instance: "source".into(),
+        name: None,
+    };
+    let template = store.create_template(&template, 1024 * 1024)?;
+    // The source instance is stopped and keeps its name, so only the
+    // template is unnamed.
+    let refused = store.remove_project(team.id);
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains(&template.id.to_string())),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+fn purge_pass(store: &mut ControllerStore, at: u64) -> Result<Vec<Project>> {
+    Ok(store.advance_project_removals(UnixMillis::from_ms(at), &testing::boot(), |_| false)?)
+}
+
+#[test]
+fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(team.id));
+    let app = store
+        .create_instance(NewInstance::new(RequestId::new(), testing::spec("app")))?
+        .instance;
+    store.observe_instance(
+        app.id,
+        app.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let ledger = store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: testing::valid_name("tasks"),
+            limits: ledger::Limits::default(),
+        })?,
+    )?;
+    store.create_private_network(
+        RequestId::new(),
+        Valid::create(private_network::NetworkSpec {
+            name: "app".parse()?,
+            services: vec!["db:5432".parse()?],
+        })?,
+    )?;
+    store.set_scope(None);
+
+    let purge = RequestId::new();
+    let removing = store.begin_project_removal(team.id, purge, UnixMillis::from_ms(2))?;
+    assert_eq!(
+        removing.removal.as_ref().map(|removal| removal.request_id),
+        Some(purge)
+    );
+    assert_eq!(
+        store.begin_project_removal("team", RequestId::new(), UnixMillis::from_ms(3))?,
+        removing
+    );
+    assert!(store.remove_project(team.id).is_err());
+    store.set_scope(Some(team.id));
+    let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("new")));
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict(message)) if message.contains("purged")),
+        "{refused:?}"
+    );
+    store.set_scope(None);
+
+    // The first pass asks the running instance to stop; the ledger and the
+    // network go at once.
+    assert!(purge_pass(&mut store, 10)?.is_empty());
+    let stopping = store.find_instance(app.id)?;
+    assert_eq!(stopping.desired, DesiredState::Stopped);
+    assert!(store.find_ledger(ledger.id).is_err());
+    store.observe_instance(
+        app.id,
+        app.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    // A second pass by a new leader repeats the same requests.
+    assert!(purge_pass(&mut store, 20)?.is_empty());
+    assert!(purge_pass(&mut store, 21)?.is_empty());
+    assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Absent);
+    store.observe_instance(app.id, app.attempt, ObservedState::Removed)?;
+    let removed = purge_pass(&mut store, 30)?;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].id, team.id);
+    assert!(store.find_project(team.id).is_err());
+    assert!(store.list_removing_projects()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_purge_records_what_holds_it_up() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(team.id));
+    let ledger = store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: testing::valid_name("tasks"),
+            limits: ledger::Limits::default(),
+        })?,
+    )?;
+    let bound = InstanceSpec {
+        ledgers: vec![ledger::Binding {
+            name: testing::valid_name("tasks"),
+            access: ledger::Access::Read,
+            ledger: Some(ledger.id),
+        }],
+        ..testing::spec("reader")
+    };
+    let reader = store
+        .create_instance(NewInstance::new(RequestId::new(), bound))?
+        .instance;
+    store.set_scope(None);
+    store.begin_project_removal(team.id, RequestId::new(), UnixMillis::from_ms(2))?;
+    // The instance is still starting, so its ledger cannot go yet.
+    purge_pass(&mut store, 10)?;
+    let blocked = store
+        .find_project(team.id)?
+        .removal
+        .and_then(|removal| removal.blocked);
+    assert!(
+        blocked
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("ledger")),
+        "{blocked:?}"
+    );
+    store.observe_instance(
+        reader.id,
+        reader.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    purge_pass(&mut store, 20)?;
+    store.observe_instance(reader.id, reader.attempt, ObservedState::Removed)?;
+    // The ledger goes, and with it the last record, so the project goes too.
+    assert_eq!(purge_pass(&mut store, 30)?.len(), 1);
+    assert!(store.find_project(team.id).is_err());
     Ok(())
 }

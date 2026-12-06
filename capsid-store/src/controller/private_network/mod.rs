@@ -55,7 +55,21 @@ const INSERT: &str = "
 
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
 
-const ALLOCATE_ADDRESS: &str = "INSERT INTO private_service_addresses (service) VALUES (?1)";
+// The lowest number no service holds. A number frees only when the reaper
+// deletes its network, a day after removal, so no guest still uses it.
+const FREE_ADDRESS: &str = "
+    SELECT CASE
+        WHEN NOT EXISTS (SELECT 1 FROM private_service_addresses WHERE number = 1) THEN 1
+        ELSE (
+            SELECT MIN(a.number) + 1 FROM private_service_addresses a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM private_service_addresses b WHERE b.number = a.number + 1))
+    END";
+
+const ALLOCATE_ADDRESS: &str =
+    "INSERT INTO private_service_addresses (number, service) VALUES (?1, ?2)";
+
+const ADDRESSES: u32 = 65534;
 
 impl Named for Network {
     type Id = NetworkId;
@@ -505,13 +519,16 @@ fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<
     let mut services = Vec::new();
     for (name, mut ports) in ports {
         let id = ServiceId::new();
-        connection.prepare_cached(ALLOCATE_ADDRESS)?.execute([id])?;
-        let number = connection.last_insert_rowid();
-        if !(1..=65534).contains(&number) {
+        let number: u32 = records::value(connection, FREE_ADDRESS, [])?.unwrap_or(1);
+        if !(1..=ADDRESSES).contains(&number) {
             return Err(StoreError::quota_exceeded(
                 "private service address space is exhausted",
             ));
         }
+
+        connection
+            .prepare_cached(ALLOCATE_ADDRESS)?
+            .execute(params![number, id])?;
 
         ports.sort();
         services.push(Service {

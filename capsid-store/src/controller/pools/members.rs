@@ -20,7 +20,8 @@ const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request =
 const COMPARE_MEMBER: &str =
     "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3";
 
-const HISTORY: &str = "SELECT COUNT(*) FROM pool_members";
+const LIVE_MEMBERS: &str =
+    "SELECT COUNT(*) FROM pool_members WHERE json_extract(record, '$.state.kind') <> 'removed'";
 
 const INSERT_MEMBER: &str = "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)";
 
@@ -127,10 +128,10 @@ impl ControllerStore {
 
         records::ensure_capacity(
             &tx,
-            HISTORY,
+            LIVE_MEMBERS,
             [],
-            u64::from(pool::MAX_HISTORY),
-            StoreError::quota_exceeded("pool member history is full"),
+            u64::from(pool::MAX_LIVE_MEMBERS),
+            StoreError::quota_exceeded("the cluster holds its maximum of pool members"),
         )?;
 
         let member = Member {

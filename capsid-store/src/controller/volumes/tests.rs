@@ -464,3 +464,35 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
     assert_eq!(f.source.list_backups(Some(new.id))?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Result {
+    let mut f = Fixture::create()?;
+    let creating = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &creating)?;
+    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
+    f.source
+        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+    let ready = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &ready)?;
+    f.source.remove_volume("data", RequestId::new())?;
+    let deleting = f.snapshot()?;
+    f.worker.accept_volumes(f.session, &deleting)?;
+    // A live volume cannot be dropped.
+    let mut dropped = deleting.clone();
+    dropped.volumes.clear();
+    assert!(f.worker.accept_volumes(f.session, &dropped).is_err());
+    f.worker
+        .observe_worker_volume(f.volume.id, State::Removed)?;
+    f.source
+        .observe_volumes(&deleting, &f.worker.volume_report()?)?;
+    f.worker.accept_volumes(f.session, &f.snapshot()?)?;
+    f.source.reap_removed(UnixMillis::from_ms(1))?;
+    f.source
+        .reap_removed(UnixMillis::from_ms(2 * 24 * 60 * 60 * 1000))?;
+    let reaped = f.snapshot()?;
+    assert!(reaped.volumes.is_empty());
+    f.worker.accept_volumes(f.session, &reaped)?;
+    assert!(f.worker.list_worker_volumes()?.is_empty());
+    Ok(())
+}

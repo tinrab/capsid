@@ -6,7 +6,9 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
-    project::{CreateRequest, Inspection, Project, Skipped, Transition, UpdateRequest},
+    project::{
+        CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
+    },
 };
 
 use crate::{
@@ -102,14 +104,30 @@ impl Request for Update {
     }
 }
 
+// Removes an empty project, or, with `purge`, starts removing everything in
+// it; the controller leader removes the project once it is empty.
 pub(crate) struct Remove {
     pub target: String,
+
+    pub request: RemoveRequest,
 }
 
 impl Request for Remove {
     type Reply = Project;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Project> {
+        if self.request.purge {
+            return Ok(context.store.begin_project_removal(
+                &self.target,
+                self.request.request_id,
+                context.wall,
+            )?);
+        }
+
         Ok(context.store.remove_project(&self.target)?)
     }
 }

@@ -21,6 +21,13 @@ use capsid_workspace_host as workspace;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
+// How often the leader deletes records whose removal finished a day ago.
+const REAP_INTERVAL: Duration = Duration::from_secs(60);
+
+// How often the leader asks again for the removals a purge needs; each pass
+// opens a write for every record left, so it does not run every tick.
+const PURGE_INTERVAL: Duration = Duration::from_secs(1);
+
 pub(crate) struct Actor {
     pub core: Core,
     pub publishers: workload::publishers::Publishers,
@@ -31,6 +38,18 @@ pub(crate) struct Actor {
     pub key_checked: bool,
     pub leading: bool,
     pub bundles_swept: Option<Instant>,
+    pub reaped: Option<Instant>,
+    pub purged: Option<Instant>,
+}
+
+// Whether `interval` passed since `last`, which it then resets.
+fn due(last: &mut Option<Instant>, interval: Duration) -> bool {
+    if last.is_some_and(|last| last.elapsed() < interval) {
+        return false;
+    }
+
+    *last = Some(Instant::now());
+    true
 }
 
 fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
@@ -53,6 +72,22 @@ fn meter(context: &mut Context<'_>) -> Result<()> {
             .and_then(|suspension| suspension.reason.as_deref())
             .unwrap_or_default();
         diagnostic::warning!("suspended project {}: {reason}", project.name);
+    }
+    Ok(())
+}
+
+// Advances each project being purged, with the instances a file-management
+// operation holds left for the next pass.
+fn purge(context: &mut Context<'_>) -> Result<()> {
+    let management = &context.management;
+    let removed =
+        context
+            .store
+            .advance_project_removals(context.wall, &context.boot, |instance| {
+                management.busy(instance)
+            })?;
+    for project in removed {
+        diagnostic::info!("purged project {}", project.name);
     }
     Ok(())
 }
@@ -134,6 +169,8 @@ impl Actor {
             autoscale,
             templates,
             bundles_swept,
+            reaped,
+            purged,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -158,8 +195,7 @@ impl Actor {
             children::reap(context.store, context.wall, &context.boot),
         );
         report("cache pruning", context.pruner.poll(context.images));
-        if bundles_swept.is_none_or(|swept| swept.elapsed() >= bundle::SWEEP_INTERVAL) {
-            *bundles_swept = Some(Instant::now());
+        if due(bundles_swept, bundle::SWEEP_INTERVAL) {
             report("unused bundles and snapshots", sweep(&context));
         }
 
@@ -187,6 +223,13 @@ impl Actor {
         report("autoscale reconciliation", autoscale.poll(&mut context));
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
+        if due(purged, PURGE_INTERVAL) {
+            report("project purge", purge(&mut context));
+        }
+
+        if due(reaped, REAP_INTERVAL) {
+            report("removed records", context.store.reap_removed(context.wall));
+        }
         if let Ok(helpers) = helpers {
             let reserved = Reservations {
                 memory_mib: publication_memory,

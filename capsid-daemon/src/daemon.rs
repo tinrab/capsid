@@ -282,6 +282,8 @@ impl Controllers {
             key_checked,
             leading: false,
             bundles_swept: None,
+            reaped: None,
+            purged: None,
         }
     }
 }

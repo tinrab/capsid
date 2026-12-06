@@ -312,6 +312,14 @@ mod tests {
     }
 
     #[test]
+    fn test_project_rm_waits_only_for_a_purge() -> Result {
+        Cli::try_parse_from(["capsid", "project", "rm", "team"])?;
+        Cli::try_parse_from(["capsid", "project", "rm", "team", "--purge", "--wait"])?;
+        assert!(Cli::try_parse_from(["capsid", "project", "rm", "team", "--wait"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_host_commands_refuse_a_daemon_selection() -> Result {
         let cli = Cli::try_parse_from(["capsid", "--socket", "/run/api.sock", "version"])?;
         assert!(cli.validate_target().is_err());

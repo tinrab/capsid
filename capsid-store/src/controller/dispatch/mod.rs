@@ -288,7 +288,16 @@ impl ControllerStore {
         let id = observation.instance.id;
         check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
-        let current = find_instance(&self.connection, id)?;
+        let current = match find_instance(&self.connection, id) {
+            // The reaper deleted the instance a day after its removal; a
+            // worker repeating that removal tells nothing new.
+            Err(StoreError::NotFound { .. })
+                if observation.instance.observed == ObservedState::Removed =>
+            {
+                return Ok(());
+            }
+            current => current?,
+        };
         if current.worker != Some(node) {
             return Err(StoreError::conflict(
                 "worker observation belongs to another node",

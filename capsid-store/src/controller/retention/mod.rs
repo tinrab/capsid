@@ -141,8 +141,8 @@ impl ControllerStore {
                 params![attempt.instance, attempt.id],
             )?;
             for operation in operations {
-                // Operator request IDs cannot be recognized after deletion. Keep
-                // their receipts so reusing one never becomes a new action.
+                // An operator's operation is the receipt of its request ID, so
+                // it stays until the reaper ends the receipt window.
                 if operation.request.is_internal() {
                     tx.execute("DELETE FROM operations WHERE id = ?1", [operation.id])?;
                 }
