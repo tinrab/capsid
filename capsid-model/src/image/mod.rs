@@ -10,7 +10,8 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, PreparationId, RequestId, Result, Runtime, is_default, worker::CleanupState,
+    AttemptId, PreparationId, ProjectId, RequestId, Result, Runtime, is_default,
+    worker::CleanupState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +127,11 @@ pub struct Preparation {
     pub id: PreparationId,
 
     pub attempt: AttemptId,
+
+    // The project that first asked for the preparation; queued builds start
+    // in turns by it. A registry preparation serves every project that pulls
+    // the same image.
+    pub project: ProjectId,
 
     pub request: ImportRequest,
 

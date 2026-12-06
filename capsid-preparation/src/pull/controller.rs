@@ -30,27 +30,11 @@ use crate::{
         ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED,
         acquire::acquire, find, registry_login,
     },
+    turns::in_turns,
 };
 
 fn owner(request: &PullRequest) -> ProjectId {
     request.project.unwrap_or(ProjectId::DEFAULT)
-}
-
-// Orders queued pulls so that projects take turns: each project's first pull,
-// then each one's second, and so on, in queue order within a turn. One
-// project's long queue then does not hold back another project's first pull.
-pub(crate) fn in_turns(jobs: Vec<PullOperation>) -> Vec<PullOperation> {
-    let mut turns: HashMap<ProjectId, usize> = HashMap::new();
-    let mut ranked: Vec<(usize, PullOperation)> = jobs
-        .into_iter()
-        .map(|job| {
-            let turn = turns.entry(owner(&job.request)).or_default();
-            *turn += 1;
-            (*turn, job)
-        })
-        .collect();
-    ranked.sort_by_key(|(turn, _)| *turn);
-    ranked.into_iter().map(|(_, job)| job).collect()
 }
 
 // The worker's admission as an acquisition sees it: it records what running
@@ -206,7 +190,7 @@ impl Puller {
     }
 
     pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
-        for job in in_turns(self.queued()?) {
+        for job in in_turns(self.queued()?, |job| owner(&job.request)) {
             let id = job.request.request_id;
             if let Some(preparation) = job.preparation {
                 self.observe_preparation(images, job, preparation)?;
@@ -369,7 +353,7 @@ impl Puller {
                 // The archive pointer precedes the independently durable import.
                 job.archive = Some(archive.clone());
                 self.save(&job)?;
-                match images.import_registry(import_request(&job, &archive)) {
+                match images.import_registry(import_request(&job, &archive), owner(&job.request)) {
                     Ok(prepared) => {
                         job.preparation = Some(prepared.id);
                         job.state = State::Preparing;
@@ -401,7 +385,8 @@ impl Puller {
         let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
             return Ok(());
         };
-        let prepared = images.import_registry(import_request(&job, archive))?;
+        let prepared =
+            images.import_registry(import_request(&job, archive), owner(&job.request))?;
         job.preparation = Some(prepared.id);
         job.state = State::Preparing;
         self.save(&job)

@@ -46,7 +46,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
             "defaults":{"entrypoint":["/app"],"command":[],"environment":{},"working_directory":"/","user":"0:0","stop_signal":"SIGTERM"}}
     });
     let mut preparation = serde_json::json!({
-        "id":id,"attempt":capsid_model::AttemptId::new(),
+        "id":id,"attempt":capsid_model::AttemptId::new(),"project":ProjectId::DEFAULT,
         "request":{"request_id":RequestId::new(),"archive":format!("sha256:{}", "c".repeat(64)),"name":"cached","reference":null},
         "state":if cached { prepared.clone() } else { serde_json::json!({"kind":"queued"}) },
         "cleanup":"resources_removed","availability":"available"

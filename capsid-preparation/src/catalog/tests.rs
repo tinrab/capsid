@@ -162,3 +162,59 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("owned");
+    capsid_host::private_directory(&root)?;
+    capsid_host::private_directory(&root.artifacts())?;
+    let path = guest_assets(&root.join("bundle"))?;
+    let mut store = Controller::open(
+        &root,
+        RuntimeMode::DiagnosticUnjailed,
+        capsid_runtime::testing::drivers(),
+        Some(&path),
+        BuilderConcurrency::default(),
+    )?;
+    let mut archives = 0;
+    let mut import = |store: &mut Controller, project| -> Result<Result<Preparation, Error>> {
+        archives += 1;
+        let bytes = format!("archive {archives}");
+        let archive = ContentDigest::read(bytes.as_bytes())?;
+        fs::write(root.artifact(&archive), bytes)?;
+        Ok(store.import(
+            project,
+            ImportRequest {
+                request_id: RequestId::new(),
+                archive,
+                name: format!("image-{archives}"),
+                reference: None,
+                manifest: None,
+                runtime: Runtime::Firecracker,
+            },
+        ))
+    };
+
+    let (team, other) = (ProjectId::new(), ProjectId::new());
+    let share = queue_share(MAX_QUEUED_BUILDS as u64);
+    let mut queued = Vec::new();
+    for _ in 0..share {
+        queued.push(import(&mut store, team)??.id);
+    }
+    let refused = import(&mut store, team)?
+        .err()
+        .ok_or("a build past the project's share was queued")?;
+    assert!(refused.to_string().contains("its share"), "{refused}");
+    let first_other = import(&mut store, other)??.id;
+    let first_default = import(&mut store, ProjectId::DEFAULT)??.id;
+
+    // Each project's first build comes before any project's second, so the
+    // later projects do not wait behind every build of the first.
+    let order: Vec<_> = store.jobs()?.into_iter().map(|job| job.id).collect();
+    assert_eq!(
+        &order[..4],
+        &[queued[0], first_other, first_default, queued[1]]
+    );
+    Ok(())
+}

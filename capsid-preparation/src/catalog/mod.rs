@@ -14,6 +14,7 @@ use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
+    project::queue_share,
     time::BootId,
     versions,
     worker::CleanupState,
@@ -24,9 +25,14 @@ use capsid_protocol::{
 };
 use capsid_runtime::{Drivers, ManagementRuntime};
 
-use crate::{assets::Assets, builds::BuilderConcurrency, executor::Config, inspection, pull};
+use crate::{
+    assets::Assets, builds::BuilderConcurrency, executor::Config, inspection, pull, turns::in_turns,
+};
 
 const MAX_REFERENCE_BYTES: usize = 128;
+
+// Local imports waiting for a builder on this host.
+const MAX_QUEUED_BUILDS: usize = 64;
 
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
@@ -82,17 +88,22 @@ impl Controller {
     }
 
     pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
-        self.import_inner(request, Some(project))
+        self.import_inner(request, Some(project), project)
     }
 
-    pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
+    // `project` is the project whose pull asked for the preparation.
+    pub(crate) fn import_registry(
+        &mut self,
+        request: ImportRequest,
+        project: ProjectId,
+    ) -> Result<Preparation> {
         let reference = request.name.parse::<RegistryReference>()?;
         if reference.to_string() != request.name {
             return Err(Error::internal(
                 "registry preparation requires a normalized reference",
             ));
         }
-        self.import_inner(request, None)
+        self.import_inner(request, None, project)
     }
 
     // A local import binds its name in `alias`; a registry preparation's names
@@ -101,6 +112,7 @@ impl Controller {
         &mut self,
         request: ImportRequest,
         alias: Option<ProjectId>,
+        project: ProjectId,
     ) -> Result<Preparation> {
         if alias.is_some() {
             validate_local(&request)?;
@@ -132,9 +144,15 @@ impl Controller {
         );
         let reusable = self.catalog.reusable(&cache_key)?;
         let created = reusable.is_none();
+        // Registry preparations are already bounded by the pull queue.
+        if created && alias.is_some() {
+            self.admit_build(project)?;
+        }
+
         let job = reusable.unwrap_or_else(|| Preparation {
             id: PreparationId::new(),
             attempt: AttemptId::new(),
+            project,
             request: request.clone(),
             state: State::Queued,
             cleanup: CleanupState::Pending,
@@ -375,8 +393,37 @@ impl Controller {
         Ok(transaction.commit()?)
     }
 
+    // Queued builds start in turns by project, so one project's imports do
+    // not hold every builder while another project waits.
     pub(crate) fn jobs(&self) -> Result<Vec<Preparation>> {
-        Ok(self.catalog.preparations()?)
+        Ok(in_turns(
+            self.catalog.preparations::<Preparation>()?,
+            |job| job.project,
+        ))
+    }
+
+    // A local import queues a build; a project other than `default` holds at
+    // most its share of the queue, as with the controller's shared queues.
+    fn admit_build(&self, project: ProjectId) -> Result<()> {
+        let queued: Vec<Preparation> = self
+            .catalog
+            .preparations::<Preparation>()?
+            .into_iter()
+            .filter(|job| matches!(job.state, State::Queued))
+            .collect();
+        let share = queue_share(MAX_QUEUED_BUILDS as u64);
+        if project != ProjectId::DEFAULT
+            && queued.iter().filter(|job| job.project == project).count() as u64 >= share
+        {
+            return Err(Error::busy(format!(
+                "the project holds {share} entries of the image build queue, its share"
+            )));
+        }
+
+        if queued.len() >= MAX_QUEUED_BUILDS {
+            return Err(Error::busy("the image build queue is full"));
+        }
+        Ok(())
     }
 
     pub(crate) fn save(&self, job: &Preparation) -> Result<()> {

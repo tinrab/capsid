@@ -163,38 +163,3 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
     );
     Ok(())
 }
-
-#[test]
-fn test_queued_pulls_start_in_turns_by_project() -> Result {
-    use capsid_model::{
-        ProjectId, RequestId, Runtime,
-        image::pull::{PullOperation, PullRequest, State},
-    };
-
-    let (team, other) = (ProjectId::new(), ProjectId::new());
-    let pull = |project| -> Result<PullOperation> {
-        Ok(PullOperation {
-            request: PullRequest {
-                request_id: RequestId::new(),
-                reference: "registry.example/app:1".parse()?,
-                runtime: Runtime::Firecracker,
-                project: Some(project),
-            },
-            state: State::Queued { reason: None },
-            selection: None,
-            archive: None,
-            preparation: None,
-        })
-    };
-    let queue = vec![pull(team)?, pull(team)?, pull(team)?, pull(other)?];
-    let order: Vec<_> = controller::in_turns(queue.clone())
-        .into_iter()
-        .map(|job| job.request.request_id)
-        .collect();
-    let expected: Vec<_> = [0, 3, 1, 2]
-        .into_iter()
-        .map(|index| queue[index].request.request_id)
-        .collect();
-    assert_eq!(order, expected);
-    Ok(())
-}
