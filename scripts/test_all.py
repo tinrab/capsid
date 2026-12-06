@@ -89,6 +89,40 @@ HOST = [
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
+    (
+        "restricted-workloads",
+        "network",
+        "test_restricted_network.py",
+        ["--vm", "--broker", "--workloads"],
+    ),
+    (
+        "restricted-enrolled",
+        "network",
+        "test_restricted_network.py",
+        ["--vm", "--broker", "--workloads", "--enrolled"],
+    ),
+    (
+        "restricted-admission-busy",
+        "network",
+        "test_restricted_network.py",
+        ["--vm", "--broker", "--workloads", "--admission-busy"],
+    ),
+    *(
+        (
+            f"restricted-preparation-{category.replace('_', '-')}",
+            "network",
+            "test_restricted_network.py",
+            [
+                "--vm",
+                "--broker",
+                "--workloads",
+                "--enrolled",
+                "--preparation-rejected",
+                category,
+            ],
+        )
+        for category in ("permission_denied", "quota_exceeded")
+    ),
     ("ssh", "network", "test_remote.py", [UNJAILED]),
     ("ingress", "network", "test_remote_ingress.py", [UNJAILED]),
 ]
