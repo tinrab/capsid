@@ -672,6 +672,24 @@ def main():
         session.command("project", "set", "beta", "--token-requests-per-minute", "none")
         checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
 
+        # alpha now holds a record of nearly every kind. A plain removal names
+        # what is left, even an unnamed record; a purge removes it all, then
+        # the project, its tokens, and its role grants, and leaves beta alone.
+        unnamed = record_id(
+            alpha.json("volume", "backup", "create", "data", timeout=300)
+        )
+        held = session.refused("project", "rm", "alpha", contains="still holds")
+        assert unnamed in held, held
+        session.command("project", "rm", "alpha", "--purge", "--wait", timeout=900)
+        session.refused("project", "inspect", "alpha", contains="not found")
+        alpha_member.refused("ps", contains="invalid or expired token")
+        assert record_id(beta.json("inspect", "web")) == beta_web["id"]
+        session.command("project", "create", "alpha")
+        assert session.json("--project", "alpha", "ps") == []
+        totals = session.json("--all-projects", "usage")
+        assert alpha_id in {total["project"] for total in totals}, totals
+        checked("a_purge_removes_every_record_then_the_project_and_its_tokens")
+
         report.succeed()
     except Exception:
         traceback.print_exc()
@@ -679,7 +697,11 @@ def main():
         try:
             if session.daemon is not None and session.daemon.poll() is None:
                 # Records that hold an instance or a template go first.
+                present = {project["name"] for project in session.json("project", "ls")}
                 for project in ("alpha", "beta"):
+                    if project not in present:
+                        continue
+
                     for kind in ("pool", "workload", "template", "checkpoint"):
                         # Removing a template can remove its checkpoint first.
                         for item in session.json("--project", project, kind, "ls"):

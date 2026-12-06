@@ -653,6 +653,54 @@ def main():
         rejoin(old, current)
         checked("a_volume_backup_restores_from_the_new_leader")
 
+        # A purge one leader started finishes on the next.
+        current = leader()
+        tenant = ("--project", "before-failover")
+        current.command(
+            *tenant,
+            "run",
+            "-d",
+            "--node",
+            node,
+            "--name",
+            "doomed",
+            "--memory-mib",
+            128,
+            "--writable-mib",
+            32,
+            "--egress",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "--",
+            "-c",
+            "sleep 600",
+            timeout=300,
+        )
+        current.wait(
+            lambda: (
+                current.json(*tenant, "inspect", "doomed")["observed"]["kind"]
+                == "running"
+                or None
+            ),
+            120,
+        )
+        current.command(*tenant, "ledger", "create", "doomed-events")
+        current.command("project", "rm", "before-failover", "--purge")
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        current.wait(lambda: "before-failover" not in projects(current) or None, 300)
+        leftover = [
+            entry
+            for entry in current.json("--all-projects", "ps")
+            if "doomed" in json.dumps(entry)
+        ]
+        assert not leftover, leftover
+        rejoin(old, current)
+        checked("a_purge_one_leader_started_finishes_on_the_next")
+
         port, public = unused_port(), unused_port()
 
         def web(body):

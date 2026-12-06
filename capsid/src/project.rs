@@ -432,6 +432,7 @@ async fn purged(client: &Client, project: &Project, json: bool) -> Result<()> {
             {
                 eprintln!("waiting: {reason}");
             }
+
             shown = blocked;
         }
 
