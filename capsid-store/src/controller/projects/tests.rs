@@ -1,12 +1,15 @@
 use capsid_database::{StoreError, records};
 use capsid_model::{
-    DesiredState, ObservedState, OperationKind, ProjectId, RequestId, Valid,
-    project::{CreateRequest, Limit, Quota, UpdateRequest},
+    DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
+    RunSpec, Valid, VolumeMount, ledger, pool, private_network,
+    project::{CreateRequest, Limit, Project, Quota, UpdateRequest},
+    run::RunSource,
     time::UnixMillis,
+    volume, workload,
 };
 
 use crate::{
-    NewInstance,
+    ControllerStore, NewInstance,
     controller::projects::quota,
     receipts::{self, RequestKind},
     testing::{self, Result},
@@ -82,9 +85,9 @@ fn test_quota_updates_and_removal_of_an_empty_project() -> Result {
 fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
-    let spec = capsid_model::volume::Spec {
+    let spec = volume::Spec {
         runtime: Default::default(),
-        filesystem: capsid_model::volume::Filesystem::Ext4,
+        filesystem: volume::Filesystem::Ext4,
         name: testing::valid_name("data"),
         size_mib: 32,
         uid: 0,
@@ -116,9 +119,9 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
 fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
-    let spec = capsid_model::volume::Spec {
+    let spec = volume::Spec {
         runtime: Default::default(),
-        filesystem: capsid_model::volume::Filesystem::Ext4,
+        filesystem: volume::Filesystem::Ext4,
         name: testing::valid_name("data"),
         size_mib: 32,
         uid: 0,
@@ -157,9 +160,9 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
     store.set_scope(Some(ProjectId::DEFAULT));
     let volume = store.create_volume(
         RequestId::new(),
-        Valid::create(capsid_model::volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
-            filesystem: capsid_model::volume::Filesystem::Ext4,
+            filesystem: volume::Filesystem::Ext4,
             name: testing::valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -168,23 +171,23 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
     )?;
     let network = store.create_private_network(
         RequestId::new(),
-        Valid::create(capsid_model::private_network::NetworkSpec {
+        Valid::create(private_network::NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
         })?,
     )?;
 
     store.set_scope(Some(team.id));
-    let mounted = capsid_model::InstanceSpec {
-        mounts: vec![capsid_model::VolumeMount {
+    let mounted = InstanceSpec {
+        mounts: vec![VolumeMount {
             volume: volume.id,
             target: "/data".into(),
             read_only: false,
         }],
         ..testing::spec("mounted")
     };
-    let attached = capsid_model::InstanceSpec {
-        private_network: Some(capsid_model::private_network::Attachment {
+    let attached = InstanceSpec {
+        private_network: Some(private_network::Attachment {
             network: network.id,
             provide: Vec::new(),
             allow: vec!["db:5432".parse()?],
@@ -202,10 +205,10 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
 }
 
 fn limited(
-    store: &mut crate::ControllerStore,
+    store: &mut ControllerStore,
     name: &str,
     limits: Vec<(Limit, Option<u64>)>,
-) -> Result<capsid_model::project::Project> {
+) -> Result<Project> {
     store.create_project(&request(name), UnixMillis::from_ms(1))?;
     Ok(store.update_project(
         name,
@@ -280,9 +283,9 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
         vec![(Limit::DiskMib, Some(100)), (Limit::SnapshotMib, Some(60))],
     )?;
     store.set_scope(Some(team.id));
-    let spec = |name: &str, size_mib| capsid_model::volume::Spec {
+    let spec = |name: &str, size_mib| volume::Spec {
         runtime: Default::default(),
-        filesystem: capsid_model::volume::Filesystem::Ext4,
+        filesystem: volume::Filesystem::Ext4,
         name: testing::valid_name(name),
         size_mib,
         uid: 0,
@@ -293,8 +296,8 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
     store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?)?;
     assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
 
-    store.observe_volume(volume.id, capsid_model::volume::State::Ready)?;
-    let backup = capsid_model::volume::backup::CreateRequest {
+    store.observe_volume(volume.id, volume::State::Ready)?;
+    let backup = volume::backup::CreateRequest {
         request_id: RequestId::new(),
         name: None,
     };
@@ -308,7 +311,7 @@ fn test_deploys_and_scales_count_their_added_replicas() -> Result {
     let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(2))])?;
     store.set_scope(Some(team.id));
     let mut spec = testing::children::child("crawl")?;
-    spec.template.kind = capsid_model::workload::Kind::Service;
+    spec.template.kind = workload::Kind::Service;
     spec.replicas = 3;
     refused(store.deploy_workload(
         RequestId::new(),
@@ -327,15 +330,15 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
     let mut store = testing::store()?;
     let team = limited(&mut store, "team-a", vec![(Limit::Instances, Some(1))])?;
     store.set_scope(Some(team.id));
-    let run = |name: &str| -> Result<capsid_model::RunSpec> {
+    let run = |name: &str| -> Result<RunSpec> {
         let mut run = testing::children::child(name)?
             .template
-            .run(capsid_model::RevisionId::new());
+            .run(RevisionId::new());
         run.name = testing::valid_name(name);
         Ok(run)
     };
-    let source = |name: &str| -> Result<capsid_model::run::RunSource> {
-        Ok(capsid_model::run::RunSource::Registry {
+    let source = |name: &str| -> Result<RunSource> {
+        Ok(RunSource::Registry {
             reference: format!("{name}:1").parse()?,
             pull_request: RequestId::new(),
         })
@@ -353,7 +356,7 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
 fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
-    let spec = || capsid_model::ledger::Spec {
+    let spec = || ledger::Spec {
         name: testing::valid_name("tasks"),
         limits: Default::default(),
     };
@@ -415,7 +418,7 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     store.set_scope(Some(team.id));
     let (_, captured) = testing::templates::capture(&mut store)?;
     let template = testing::templates::ready(&mut store, &captured)?;
-    let spec: capsid_model::pool::Spec = serde_json::from_value(serde_json::json!({
+    let spec: pool::Spec = serde_json::from_value(serde_json::json!({
         "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let sandbox = store.find_instance("source")?.spec;
@@ -440,8 +443,8 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     Ok(())
 }
 
-fn ledger(name: &str) -> Result<Valid<capsid_model::ledger::Spec>> {
-    Ok(Valid::create(capsid_model::ledger::Spec {
+fn ledger(name: &str) -> Result<Valid<ledger::Spec>> {
+    Ok(Valid::create(ledger::Spec {
         name: testing::valid_name(name),
         limits: Default::default(),
     })?)
@@ -516,7 +519,7 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     // A queue of four ledgers, so each project other than `default` holds one.
     let queued =
         "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)";
-    let admit = |store: &crate::ControllerStore, project| {
+    let admit = |store: &ControllerStore, project| {
         quota::admit_queued(&store.connection, project, queued, 4, "test queue")
     };
     store.set_scope(Some(team.id));
@@ -546,7 +549,7 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     let reused = RequestId::new();
     let first = store.create_ledger(reused, ledger("first")?)?;
     assert!(store.create_ledger(reused, ledger("second")?).is_err());
-    let count = |store: &crate::ControllerStore, project| {
+    let count = |store: &ControllerStore, project| {
         receipts::count(&store.connection, RequestKind::Ledger, Some(project))
     };
     assert_eq!(count(&store, team.id)?, 1);

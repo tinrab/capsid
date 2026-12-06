@@ -1,10 +1,13 @@
-use capsid_model::access::{Principal, Role};
+use capsid_model::{
+    access::{Principal, Role},
+    project::CreateRequest,
+};
 
 use super::*;
 use crate::testing::{self, Result};
 
 fn team(store: &mut ControllerStore) -> Result<ProjectId> {
-    let request = capsid_model::project::CreateRequest {
+    let request = CreateRequest {
         request_id: RequestId::new(),
         name: "team".into(),
         quota: Default::default(),

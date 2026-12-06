@@ -210,7 +210,7 @@ fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Remainin
 
 pub(crate) mod policy;
 pub(crate) mod quota;
-mod usage;
+pub(crate) mod usage;
 
 #[cfg(test)]
 mod tests;

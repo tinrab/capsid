@@ -140,8 +140,7 @@ fn insert_receipt(
     // removal. The caller changes group intent in this same transaction before
     // writing its receipt, so those operations consume their reserved room.
     // Repeated new mutation IDs cannot spend another group's cleanup budget.
-    let owner = project.unwrap_or(ProjectId::DEFAULT);
-    let reserved = records::count(connection, RESERVED_RECEIPTS, [owner])?;
+    let reserved = records::count(connection, RESERVED_RECEIPTS, [receipts::owner(project)])?;
     receipts::ensure_capacity(
         connection,
         RequestKind::JobGroup,

@@ -113,7 +113,7 @@ pub(crate) fn horizon() -> UnixMillis {
 
 // Without a scope a record goes to `default`, as `ControllerStore::project`
 // says, so its receipt belongs there too.
-fn owner(project: Option<ProjectId>) -> ProjectId {
+pub(crate) fn owner(project: Option<ProjectId>) -> ProjectId {
     project.unwrap_or(ProjectId::DEFAULT)
 }
 

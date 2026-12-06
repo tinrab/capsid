@@ -1,28 +1,38 @@
 use std::fs;
 
-use capsid_model::{RequestId, image::PreparedRecord};
+use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
+use tempfile::TempDir;
 
 use super::*;
 use crate::testing::{Result, guest_assets};
 
-#[test]
-fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
-    let temporary = tempfile::tempdir()?;
+// A catalog root with its artifact directory, and the guest asset bundle.
+fn catalog_root(temporary: &TempDir) -> Result<(PathBuf, PathBuf)> {
     let root = temporary.path().join("owned");
     capsid_host::private_directory(&root)?;
     capsid_host::private_directory(&root.artifacts())?;
-    let path = guest_assets(&root.join("bundle"))?;
+    let assets = guest_assets(&root.join("bundle"))?;
+    Ok((root, assets))
+}
+
+fn open(root: &Path, assets: &Path) -> Result<Controller> {
+    Ok(Controller::open(
+        root,
+        RuntimeMode::DiagnosticUnjailed,
+        capsid_runtime::testing::drivers(),
+        Some(assets),
+        BuilderConcurrency::default(),
+    )?)
+}
+
+#[test]
+fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
     let archive = ContentDigest::read(&b"opaque archive"[..])?;
     fs::write(root.artifact(&archive), b"opaque archive")?;
-    let drivers = capsid_runtime::testing::drivers;
-    let mut store = Controller::open(
-        &root,
-        RuntimeMode::DiagnosticUnjailed,
-        drivers(),
-        Some(&path),
-        BuilderConcurrency::default(),
-    )?;
+    let mut store = open(&root, &assets)?;
     let request = ImportRequest {
         request_id: RequestId::new(),
         archive,
@@ -72,13 +82,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert_ne!(own.id, first.id);
     assert!(store.import(team, request.clone()).is_err());
     drop(store);
-    let mut reopened = Controller::open(
-        &root,
-        RuntimeMode::DiagnosticUnjailed,
-        drivers(),
-        Some(&path),
-        BuilderConcurrency::default(),
-    )?;
+    let mut reopened = open(&root, &assets)?;
     let retry = reopened.import(ProjectId::DEFAULT, request.clone())?;
     assert_eq!(retry.id, first.id);
     assert_eq!(retry.attempt, first.attempt);
@@ -166,17 +170,8 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
 #[test]
 fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
     let temporary = tempfile::tempdir()?;
-    let root = temporary.path().join("owned");
-    capsid_host::private_directory(&root)?;
-    capsid_host::private_directory(&root.artifacts())?;
-    let path = guest_assets(&root.join("bundle"))?;
-    let mut store = Controller::open(
-        &root,
-        RuntimeMode::DiagnosticUnjailed,
-        capsid_runtime::testing::drivers(),
-        Some(&path),
-        BuilderConcurrency::default(),
-    )?;
+    let (root, assets) = catalog_root(&temporary)?;
+    let mut store = open(&root, &assets)?;
     let mut archives = 0;
     let mut import = |store: &mut Controller, project| -> Result<Result<Preparation, Error>> {
         archives += 1;
@@ -197,7 +192,7 @@ fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
     };
 
     let (team, other) = (ProjectId::new(), ProjectId::new());
-    let share = queue_share(MAX_QUEUED_BUILDS as u64);
+    let share = queue_share(MAX_QUEUED_BUILDS);
     let mut queued = Vec::new();
     for _ in 0..share {
         queued.push(import(&mut store, team)??.id);

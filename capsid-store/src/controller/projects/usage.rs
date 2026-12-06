@@ -47,17 +47,20 @@ fn counted(limit: Limit) -> Option<&'static str> {
             WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         Limit::Ledgers => {
-            "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            "SELECT COUNT(*) FROM ledgers
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         Limit::Pools => {
             "SELECT COUNT(*) FROM sandbox_pools
             WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         Limit::Workloads => {
-            "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            "SELECT COUNT(*) FROM workloads
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         Limit::JobGroups => {
-            "SELECT COUNT(*) FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            "SELECT COUNT(*) FROM job_groups
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         // A template's name is optional, so its state tells a live one.
         Limit::Templates => {
@@ -65,10 +68,14 @@ fn counted(limit: Limit) -> Option<&'static str> {
             WHERE state <> 'deleted' AND (?1 IS NULL OR project = ?1)"
         }
         Limit::Workspaces => {
-            "SELECT COUNT(*) FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            "SELECT COUNT(*) FROM workspaces
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
         // A cluster token has no project and counts only toward the cluster.
-        Limit::Tokens => "SELECT COUNT(*) FROM api_tokens WHERE ?1 IS NULL OR project = ?1",
+        Limit::Tokens => {
+            "SELECT COUNT(*) FROM api_tokens
+            WHERE ?1 IS NULL OR project = ?1"
+        }
         Limit::Vcpus
         | Limit::MemoryMib
         | Limit::Gpus

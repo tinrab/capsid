@@ -19,7 +19,7 @@ use crate::{
         ControllerStore, checkpoints,
         instances::{find_instance, get_intent},
         management, pools,
-        projects::quota,
+        projects::{quota, usage},
         workloads, workspaces,
     },
     named::{self, Named},
@@ -242,7 +242,7 @@ fn check_capacity(connection: &Connection, project: ProjectId, reservation: u64)
         connection,
         RequestKind::Template,
         Some(project),
-        quota::count_records(connection, project, Limit::Templates)?,
+        usage::count(connection, Some(project), Limit::Templates)?,
         MAX_REQUESTS as u64,
     )?;
     if reservation == 0

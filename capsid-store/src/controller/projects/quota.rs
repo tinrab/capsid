@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
-    project::{Limit, Shortfall, Usage, queue_share},
+    project::{Limit, Shortfall, Usage, queue_refusal},
 };
 use rusqlite::Connection;
 
@@ -153,14 +153,6 @@ pub(crate) fn admit_record(
     admit_cluster_record(connection, limit)
 }
 
-pub(crate) fn count_records(
-    connection: &Connection,
-    project: ProjectId,
-    limit: Limit,
-) -> Result<u64> {
-    count(connection, Some(project), limit)
-}
-
 pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {
     if let Some(cap) = limit.cluster_cap()
         && count(connection, None, limit)? >= cap
@@ -174,9 +166,7 @@ pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Res
 }
 
 // Admits one more entry to a queue that every project shares. `query` counts
-// the entries of the project it binds, or of every project for NULL. A
-// project other than `default` holds at most its share, so the rest of the
-// queue stays open to other projects.
+// the entries of the project it binds, or of every project for NULL.
 pub(crate) fn admit_queued(
     connection: &Connection,
     project: ProjectId,
@@ -184,17 +174,10 @@ pub(crate) fn admit_queued(
     capacity: u64,
     queue: &str,
 ) -> Result<()> {
-    if project != ProjectId::DEFAULT {
-        let share = queue_share(capacity);
-        if records::count(connection, query, [Some(project)])? >= share {
-            return Err(StoreError::busy(format!(
-                "the project holds {share} entries of the {queue}, its share"
-            )));
-        }
+    let held = records::count(connection, query, [Some(project)])?;
+    let queued = records::count(connection, query, [Option::<ProjectId>::None])?;
+    match queue_refusal(queue, capacity, project, held, queued) {
+        Some(refusal) => Err(StoreError::busy(refusal)),
+        None => Ok(()),
     }
-
-    if records::count(connection, query, [Option::<ProjectId>::None])? >= capacity {
-        return Err(StoreError::busy(format!("the {queue} is full")));
-    }
-    Ok(())
 }

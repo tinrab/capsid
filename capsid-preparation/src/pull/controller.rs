@@ -16,7 +16,7 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
-    project::queue_share,
+    project::queue_refusal,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
@@ -145,25 +145,20 @@ impl Puller {
         }
 
         images.require_assets()?;
-        // A project other than `default` holds at most its share of the queue,
-        // as with the queues in the controller store.
         let queued = self.queued()?;
         let project = owner(&request);
-        let share = queue_share(MAX_QUEUED as u64);
-        if project != ProjectId::DEFAULT
-            && queued
-                .iter()
-                .filter(|job| owner(&job.request) == project)
-                .count() as u64
-                >= share
-        {
-            return Err(Error::busy(format!(
-                "the project holds {share} entries of the registry pull queue, its share"
-            )));
-        }
-
-        if queued.len() >= MAX_QUEUED {
-            return Err(Error::busy("the registry pull queue is full"));
+        let held = queued
+            .iter()
+            .filter(|job| owner(&job.request) == project)
+            .count();
+        if let Some(refusal) = queue_refusal(
+            "registry pull queue",
+            MAX_QUEUED as u64,
+            project,
+            held as u64,
+            queued.len() as u64,
+        ) {
+            return Err(Error::busy(refusal));
         }
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;

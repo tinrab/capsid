@@ -14,7 +14,7 @@ use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
-    project::queue_share,
+    project::queue_refusal,
     time::BootId,
     versions,
     worker::CleanupState,
@@ -32,7 +32,7 @@ use crate::{
 const MAX_REFERENCE_BYTES: usize = 128;
 
 // Local imports waiting for a builder on this host.
-const MAX_QUEUED_BUILDS: usize = 64;
+const MAX_QUEUED_BUILDS: u64 = 64;
 
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
@@ -402,8 +402,6 @@ impl Controller {
         ))
     }
 
-    // A local import queues a build; a project other than `default` holds at
-    // most its share of the queue, as with the controller's shared queues.
     fn admit_build(&self, project: ProjectId) -> Result<()> {
         let queued: Vec<Preparation> = self
             .catalog
@@ -411,19 +409,17 @@ impl Controller {
             .into_iter()
             .filter(|job| matches!(job.state, State::Queued))
             .collect();
-        let share = queue_share(MAX_QUEUED_BUILDS as u64);
-        if project != ProjectId::DEFAULT
-            && queued.iter().filter(|job| job.project == project).count() as u64 >= share
-        {
-            return Err(Error::busy(format!(
-                "the project holds {share} entries of the image build queue, its share"
-            )));
+        let held = queued.iter().filter(|job| job.project == project).count();
+        match queue_refusal(
+            "image build queue",
+            MAX_QUEUED_BUILDS,
+            project,
+            held as u64,
+            queued.len() as u64,
+        ) {
+            Some(refusal) => Err(Error::busy(refusal)),
+            None => Ok(()),
         }
-
-        if queued.len() >= MAX_QUEUED_BUILDS {
-            return Err(Error::busy("the image build queue is full"));
-        }
-        Ok(())
     }
 
     pub(crate) fn save(&self, job: &Preparation) -> Result<()> {

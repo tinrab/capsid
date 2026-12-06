@@ -60,11 +60,11 @@ impl Project {
     // of it. `default`, which a cluster with one project uses, shares only the
     // cluster's limits.
     pub fn limit(&self, limit: Limit) -> Option<u64> {
-        self.quota.get(limit).or_else(|| {
-            (!self.is_default())
-                .then(|| limit.default_share())
-                .flatten()
-        })
+        match self.quota.get(limit) {
+            Some(maximum) => Some(maximum),
+            None if self.is_default() => None,
+            None => limit.default_share(),
+        }
     }
 }
 
@@ -150,6 +150,25 @@ const QUEUE_SHARE: u64 = 4;
 
 pub fn queue_share(capacity: u64) -> u64 {
     capacity.div_ceil(QUEUE_SHARE)
+}
+
+// Why a shared queue of `capacity` entries refuses one more from `project`,
+// which holds `held` of the `queued` entries.
+pub fn queue_refusal(
+    queue: &str,
+    capacity: u64,
+    project: ProjectId,
+    held: u64,
+    queued: u64,
+) -> Option<String> {
+    let share = queue_share(capacity);
+    if project != ProjectId::DEFAULT && held >= share {
+        return Some(format!(
+            "the project holds {share} entries of the {queue}, its share"
+        ));
+    }
+
+    (queued >= capacity).then(|| format!("the {queue} is full"))
 }
 
 impl Limit {
@@ -346,13 +365,6 @@ pub struct Usage {
 }
 
 impl Usage {
-    // One more record of a counted kind.
-    pub fn one(limit: Limit) -> Self {
-        let mut usage = Self::default();
-        usage.set(limit, 1);
-        usage
-    }
-
     fn slot(&mut self, limit: Limit) -> &mut u64 {
         match limit {
             Limit::Vcpus => &mut self.vcpus,
@@ -769,17 +781,35 @@ mod tests {
         quota.set(Limit::Pools, None)?;
         assert_eq!(project("team", quota).limit(Limit::Pools), Some(4));
 
-        let used = Usage::one(Limit::Pools);
-        let shortfall = Usage {
+        let used = Usage {
             pools: 4,
             ..Usage::default()
-        }
-        .exceeds(&used, &team)
-        .ok_or("within the default share")?;
+        };
+        let needed = Usage {
+            pools: 1,
+            ..Usage::default()
+        };
+        let shortfall = used
+            .exceeds(&needed, &team)
+            .ok_or("within the default share")?;
         assert_eq!((shortfall.limit, shortfall.maximum), (Limit::Pools, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_project_other_than_default_holds_a_share_of_a_queue() {
+        let team = ProjectId::new();
         assert_eq!(queue_share(128), 32);
         assert_eq!(queue_share(2), 1);
-        Ok(())
+        assert!(queue_refusal("queue", 128, team, 31, 31).is_none());
+        let share = queue_refusal("queue", 128, team, 32, 32);
+        assert_eq!(
+            share.as_deref(),
+            Some("the project holds 32 entries of the queue, its share")
+        );
+        assert!(queue_refusal("queue", 128, ProjectId::DEFAULT, 32, 32).is_none());
+        let full = queue_refusal("queue", 128, ProjectId::DEFAULT, 128, 128);
+        assert_eq!(full.as_deref(), Some("the queue is full"));
     }
 
     #[test]
