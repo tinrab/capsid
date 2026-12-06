@@ -27,7 +27,6 @@ const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 
 impl ControllerStore {
     pub fn create_workspace(&mut self, input: CreateRequest) -> Result<Workspace> {
-        let project = self.project();
         input.quota.validate()?;
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
@@ -47,8 +46,10 @@ impl ControllerStore {
             return find(&tx, None, workspace);
         }
 
-        check_catalogue(&tx, project, input.name.as_str())?;
+        // The workspace joins its storage's project, which a cluster admin
+        // who selected every project does not name.
         let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
+        check_catalogue(&tx, storage.project, input.name.as_str())?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
         let uid = allocate_uid(&tx, &volume, &storage)?;

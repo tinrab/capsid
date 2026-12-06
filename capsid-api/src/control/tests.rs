@@ -15,7 +15,7 @@ use capsid_model::{
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
-    image::ImportRequest,
+    image::{ImportRequest, pull::PullRequest},
     job::RetryRequest,
     ledger::{self, AppendRequest, SnapshotRequest},
     logs::LogStream,
@@ -79,14 +79,6 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         route::BUNDLE,
         "a push carries the bytes, which capsid-bundle checks against the digest",
-    ),
-    (
-        route::IMAGE_PULLS,
-        "a pull records the caller's project; a replay from another project differs",
-    ),
-    (
-        route::IMAGE_PULL,
-        "PullStatus compares the pull's project; starting a pull needs builder assets",
     ),
 ];
 
@@ -392,6 +384,19 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         runtime: Runtime::Firecracker,
     };
     let preparation = core.images.import(a.id, import.clone(), true)?;
+    // The pull handler sets the request's project from the caller.
+    let pull = PullRequest {
+        request_id: RequestId::new(),
+        reference: "registry.example/app:1".parse()?,
+        runtime: Runtime::Firecracker,
+        project: Some(a.id),
+    };
+    dispatch(
+        images::Pull {
+            request: pull.clone(),
+        },
+        &mut core,
+    )?;
     let token = dispatch(
         tokens::Create {
             caller: Caller::root(),
@@ -789,6 +794,27 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             images::Import {
                 request: import,
                 transfer: None,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_PULL],
+        dispatch(
+            images::PullStatus {
+                request_id: pull.request_id,
+            },
+            &mut core,
+        ),
+    );
+    cases.refused(
+        &[route::IMAGE_PULLS],
+        dispatch(
+            images::Pull {
+                request: PullRequest {
+                    project: Some(b.id),
+                    ..pull
+                },
             },
             &mut core,
         ),

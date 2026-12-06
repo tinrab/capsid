@@ -91,9 +91,7 @@ impl ToSql for RequestKind {
 
 // A request ID that another project used is reported as reused, the same way
 // a different request under that ID is, so the reply says nothing about it.
-// A receipt written outside any project, by the controller or a caller that
-// selected every project, matches only a lookup outside any project too; a
-// lookup outside any project matches every receipt.
+// A lookup outside any project matches every receipt.
 pub(crate) fn get<T: DeserializeOwned>(
     connection: &Connection,
     project: Option<ProjectId>,
@@ -140,10 +138,12 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     request: RequestId,
     receipt: &T,
 ) -> Result<()> {
+    // Without a scope the record goes to `default`, as
+    // `ControllerStore::project` says, so the receipt belongs there too.
     connection.prepare_cached(INSERT)?.execute(params![
         kind,
         request,
-        project,
+        project.unwrap_or(ProjectId::DEFAULT),
         records::encode(receipt)?
     ])?;
     Ok(())

@@ -55,6 +55,28 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
     Ok(())
 }
 
+// A push is what grants a project a bundle, so a push of a stored digest
+// without its content, or with other content, is refused.
+#[test]
+fn test_pushing_a_stored_digest_still_needs_its_content() -> Result {
+    let (root, source, other) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
+    fs::write(source.path().join("main.py"), "print('hello')\n")?;
+    fs::write(other.path().join("main.py"), "print('other')\n")?;
+    let (id, bytes) = stream(source.path(), root.path())?;
+    let (_, other_bytes) = stream(other.path(), root.path())?;
+    store(root.path(), &id, &mut Cursor::new(&bytes))?;
+    assert!(store(root.path(), &id, &mut Cursor::new(Vec::new())).is_err());
+    let error = store(root.path(), &id, &mut Cursor::new(&other_bytes))
+        .err()
+        .ok_or("other content was accepted under a stored digest")?;
+    assert_eq!(error.category(), Category::InvalidInput);
+    Ok(())
+}
+
 #[test]
 fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
     let root = tempfile::tempdir()?;

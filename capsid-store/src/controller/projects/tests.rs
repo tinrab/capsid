@@ -343,3 +343,94 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
     store.begin_run(RequestId::new(), run("b")?, source("b")?)?;
     Ok(())
 }
+
+#[test]
+fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let spec = || capsid_model::ledger::Spec {
+        name: testing::valid_name("tasks"),
+        limits: Default::default(),
+    };
+    let reused = RequestId::new();
+    // A cluster admin who selected every project creates in `default`.
+    store.set_scope(None);
+    let created = store.create_ledger(reused, Valid::create(spec())?)?;
+    assert_eq!(created.project, ProjectId::DEFAULT);
+    store.set_scope(Some(ProjectId::DEFAULT));
+    assert_eq!(
+        store.create_ledger(reused, Valid::create(spec())?)?,
+        created
+    );
+    store.set_scope(Some(team.id));
+    assert!(matches!(
+        store.create_ledger(reused, Valid::create(spec())?),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(store.list_ledgers()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_an_instance_creation_is_not_replayed_for_another_project() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let reused = RequestId::new();
+    store.set_scope(Some(ProjectId::DEFAULT));
+    let created = store.create_instance(NewInstance::new(reused, testing::spec("app")))?;
+    assert_eq!(
+        store
+            .create_instance(NewInstance::new(reused, testing::spec("app")))?
+            .instance
+            .id,
+        created.instance.id
+    );
+
+    store.set_scope(Some(team.id));
+    let Err(StoreError::Conflict(message)) =
+        store.create_instance(NewInstance::new(reused, testing::spec("app")))
+    else {
+        return Err("another project's creation was replayed".into());
+    };
+    assert!(!message.contains(&created.instance.id.to_string()));
+    assert!(
+        store
+            .replay_create_instance(reused, &testing::spec("app"))
+            .is_err()
+    );
+    assert!(store.get_creation(reused)?.is_none());
+    assert!(store.list_instances()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_pool_member_runs_in_its_pools_project() -> Result {
+    let mut store = testing::store()?;
+    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    store.set_scope(Some(team.id));
+    let (_, captured) = testing::templates::capture(&mut store)?;
+    let template = testing::templates::ready(&mut store, &captured)?;
+    let spec: capsid_model::pool::Spec = serde_json::from_value(serde_json::json!({
+        "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+    }))?;
+    let sandbox = store.find_instance("source")?.spec;
+    let pool = store.create_pool(
+        RequestId::new(),
+        Valid::create(spec)?,
+        template.id,
+        format!("sha256:{}", "c".repeat(64)).parse()?,
+        sandbox,
+    )?;
+
+    // The controller loop that fills the pool has no project of its own.
+    store.set_scope(None);
+    let member = store
+        .allocate_pool_member(pool.id, &capsid_host::boot_time()?)?
+        .ok_or("member allocation refused")?;
+    store.begin_pool_member(&member)?;
+    let intent = store
+        .get_run_intent(member.run_request)?
+        .ok_or("missing member intent")?;
+    assert_eq!(intent.project, team.id);
+    Ok(())
+}
