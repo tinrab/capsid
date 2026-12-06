@@ -487,6 +487,31 @@ def main():
         checked("a_quota_refuses_a_run_with_the_numbers")
         session.command("project", "set", "beta", "--unset", "vcpus")
 
+        # A project at its limit of a cluster-wide kind of record is refused
+        # with the limit's name while another project still creates one, and
+        # an unset limit returns to its default share.
+        def ledger_limit(project):
+            usage = session.json("project", "usage", project)
+            return next(entry for entry in usage if entry["limit"] == "ledgers")
+
+        session.command("project", "set", "beta", "--ledgers", 1)
+        beta.command("ledger", "create", "first")
+        stderr = beta.refused("ledger", "create", "second", contains="ledgers")
+        assert "project beta uses 1 of 1 ledgers" in stderr, stderr
+        assert "capsid project set beta --ledgers" in stderr, stderr
+        alpha.command("ledger", "create", "second")
+        assert ledger_limit("beta") == {
+            "limit": "ledgers",
+            "used": 1,
+            "quota": 1,
+            "unit": "ledgers",
+        }
+        session.command("project", "set", "beta", "--unset", "ledgers")
+        beta.command("ledger", "create", "second")
+        assert ledger_limit("beta")["quota"] == 32
+        assert "quota" not in ledger_limit("default")
+        checked("a_project_at_a_cluster_wide_limit_is_refused_while_another_is_not")
+
         # A rolling update's surge replica that would pass the quota waits
         # with a blocker, and goes ahead once the quota is lifted.
         def service(version):

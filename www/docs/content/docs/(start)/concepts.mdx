@@ -21,3 +21,27 @@ This page is a work in progress and will grow into a section of its own.
 | Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                     |
 | Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
 | Project       | A namespace for all of the above, with its own quotas and API tokens.                                                       |
+
+## Project limits
+
+A project's quota bounds the vCPUs, memory, GPUs, instances, disk, snapshots, and open sessions it uses.
+A compute or storage limit that the quota leaves unset is unlimited.
+
+The cluster also caps how many private networks, ledgers, pools, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
+A project other than `default` that leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
+`default`, which a cluster with one project uses, is bounded only by the cluster's caps.
+A cluster admin raises a project's limit up to the cluster's cap, and `capsid project usage` shows each limit with what the project uses:
+
+```sh
+capsid project set team --pools 8 --workloads 32
+capsid project usage team
+```
+
+Queues that every project shares, such as pending runs, waiting pool claims, and registry pulls, take at most a quarter of their entries from one project other than `default`.
+Registry pulls start in turns by project, so a long queue from one project does not delay another project's first pull.
+
+## Request IDs
+
+Commands that change state print a request ID, and `--request-id` retries a command under that ID: the retry returns the first result instead of acting twice.
+Capsid keeps each request ID for 24 hours; after that, the same ID starts a new request.
+A project can make a bounded number of some requests, such as pool claims and template captures, within those 24 hours.
