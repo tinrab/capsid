@@ -36,6 +36,7 @@ pub mod template;
 #[cfg(test)]
 mod testing;
 pub mod time;
+pub mod usage;
 mod valid;
 pub mod versions;
 pub mod volume;

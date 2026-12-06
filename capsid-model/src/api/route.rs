@@ -118,6 +118,12 @@ pub const ACCESS_REVOKE: &str = "/v1/access/revoke";
 
 pub const ROLES: &str = "/v1/roles";
 
+pub const USAGE: &str = "/v1/usage";
+
+pub const USAGE_EXPORT: &str = "/v1/usage/export";
+
+pub const METRICS: &str = "/v1/metrics";
+
 pub const ACTIVITY: &str = "/v1/activity";
 
 routes! {

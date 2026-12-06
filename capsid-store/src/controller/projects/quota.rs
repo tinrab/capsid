@@ -2,12 +2,13 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
-    project::{Limit, Shortfall, Usage, queue_refusal},
+    project::{Budget, Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
+    time::UnixMillis,
 };
 use rusqlite::Connection;
 
 use crate::controller::{
-    ControllerStore,
+    ControllerStore, metering,
     projects::{
         find,
         usage::{count, usage_except},
@@ -97,6 +98,32 @@ impl ControllerStore {
     }
 }
 
+// The first budget the project has used up this period, among those that
+// refuse new work, which a budget that stops also does.
+pub(crate) fn spent<'a>(
+    connection: &Connection,
+    project: &'a Project,
+    now: UnixMillis,
+    overrun: Overrun,
+) -> Result<Option<&'a Budget>> {
+    for budget in &project.quota.budgets {
+        if overrun == Overrun::Stop && budget.overrun != Overrun::Stop {
+            continue;
+        }
+
+        let used = metering::metered_since(
+            connection,
+            project.id,
+            budget.meter,
+            budget.period.start(now),
+        )?;
+        if used / 1000 >= budget.amount {
+            return Ok(Some(budget));
+        }
+    }
+    Ok(None)
+}
+
 fn suspended(project: &str) -> StoreError {
     StoreError::conflict(format!(
         "project {project} is suspended; it starts nothing until it is resumed"
@@ -121,6 +148,12 @@ pub(crate) fn admit_launch(
     let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
     if adds && project.suspension.is_some() {
         return Err(suspended(&project.name));
+    }
+
+    if adds
+        && let Some(budget) = spent(connection, &project, UnixMillis::now(), Overrun::Refuse)?
+    {
+        return Err(StoreError::quota_exceeded(budget.describe(&project.name)));
     }
 
     let limited = Limit::ALL

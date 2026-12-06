@@ -39,6 +39,24 @@ fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
     }
 }
 
+// Adds to the usage buckets, then suspends the projects a budget stops.
+fn meter(context: &mut Context<'_>) -> Result<()> {
+    if !context.store.sample_usage(context.wall)? {
+        return Ok(());
+    }
+
+    for transition in context.store.enforce_budgets(context.wall)? {
+        let project = &transition.project;
+        let reason = project
+            .suspension
+            .as_ref()
+            .and_then(|suspension| suspension.reason.as_deref())
+            .unwrap_or_default();
+        diagnostic::warning!("suspended project {}: {reason}", project.name);
+    }
+    Ok(())
+}
+
 // Removes the code bundles and boot snapshots that nothing references.
 fn sweep(context: &Context<'_>) -> Result<()> {
     bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
@@ -168,6 +186,7 @@ impl Actor {
         );
         report("autoscale reconciliation", autoscale.poll(&mut context));
         report("automatic restart", restart::poll(&mut context));
+        report("usage metering", meter(&mut context));
         if let Ok(helpers) = helpers {
             let reserved = Reservations {
                 memory_mib: publication_memory,

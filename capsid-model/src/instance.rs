@@ -228,6 +228,19 @@ pub struct Completion {
 }
 
 impl ObservedState {
+    // The `kind` the state serializes with.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Pending { .. } => "pending",
+            Self::Running { .. } => "running",
+            Self::Stopped { .. } => "stopped",
+            Self::Failed { .. } => "failed",
+            Self::Unknown { .. } => "unknown",
+            Self::Deleting => "deleting",
+            Self::Removed => "removed",
+        }
+    }
+
     pub fn serves_traffic(&self, probed: bool) -> bool {
         match self {
             Self::Running {

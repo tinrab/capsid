@@ -9,7 +9,7 @@ use capsid_protocol::{named_enum, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
+    EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access, is_default,
     cluster::Labels,
     error::{Error, Result},
     job::group,
@@ -17,6 +17,7 @@ use crate::{
     name::NameRule,
     pool, private_network, template,
     time::UnixMillis,
+    usage::Meter,
     workload, workspace,
 };
 
@@ -88,6 +89,10 @@ impl Project {
 #[serde(deny_unknown_fields)]
 pub struct Suspension {
     pub at: UnixMillis,
+
+    // Why the controller suspended it; `None` when an operator did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 
     pub stopped: Vec<InstanceId>,
 }
@@ -167,6 +172,113 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u32>,
+
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<Budget>,
+
+    // API requests a minute each daemon serves the project, and each of its
+    // tokens; every daemon counts its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_requests_per_minute: Option<u32>,
+}
+
+pub const MAX_BUDGETS: usize = 16;
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Period {
+        Day = "day",
+        Month = "month",
+    }
+}
+
+impl Period {
+    // When the period that holds `now` began, in UTC.
+    pub fn start(self, now: UnixMillis) -> UnixMillis {
+        let utc = jiff::tz::Offset::UTC;
+        let started = i64::try_from(now.as_ms())
+            .ok()
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            .map(|time| utc.to_datetime(time).date())
+            .map(|date| match self {
+                Self::Day => date,
+                Self::Month => date.first_of_month(),
+            })
+            .and_then(|date| utc.to_timestamp(date.to_datetime(jiff::civil::Time::midnight())).ok())
+            .and_then(|start| u64::try_from(start.as_millisecond()).ok());
+        UnixMillis::from_ms(started.unwrap_or_default())
+    }
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Overrun {
+        // New work is refused; what runs keeps running.
+        #[default]
+        Refuse = "refuse",
+        // The project is suspended too.
+        Stop = "stop",
+    }
+}
+
+// How much of a meter a project may use in each period, written
+// `METER=AMOUNT/PERIOD[:stop]`, such as `vcpu_seconds=36000/day:stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    pub meter: Meter,
+
+    pub amount: u64,
+
+    pub period: Period,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub overrun: Overrun,
+}
+
+impl Budget {
+    pub fn describe(&self, project: &str) -> String {
+        format!(
+            "project {project} used its budget of {} {} this {}",
+            self.amount, self.meter, self.period
+        )
+    }
+}
+
+impl FromStr for Budget {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let invalid = || Error::invalid("a budget is METER=AMOUNT/PERIOD[:stop], such as vcpu_seconds=3600/day");
+        let (meter, rest) = value.split_once('=').ok_or_else(invalid)?;
+        let (amount, rest) = rest.split_once('/').ok_or_else(invalid)?;
+        let (period, overrun) = match rest.split_once(':') {
+            Some((period, overrun)) => (period, Some(overrun)),
+            None => (rest, None),
+        };
+        Ok(Self {
+            meter: meter.parse()?,
+            amount: amount.parse().map_err(|_| invalid())?,
+            period: Period::from_name(period).ok_or_else(invalid)?,
+            overrun: overrun
+                .map(|overrun| Overrun::from_name(overrun).ok_or_else(invalid))
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+impl fmt::Display for Budget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}={}/{}", self.meter, self.amount, self.period)?;
+        if self.overrun == Overrun::Stop {
+            formatter.write_str(":stop")?;
+        }
+        Ok(())
+    }
 }
 
 named_enum! {
@@ -715,10 +827,38 @@ pub struct UpdateRequest {
     // Labels to set; `None` removes one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<(String, Option<String>)>,
+
+    // Replaces every budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<Vec<Budget>>,
+
+    // `Some(None)` removes the rate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<Option<u32>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_requests_per_minute: Option<Option<u32>>,
 }
 
 impl UpdateRequest {
     pub fn apply(&self, project: &mut Project) -> Result<()> {
+        if let Some(budgets) = &self.budgets {
+            if budgets.len() > MAX_BUDGETS {
+                return Err(Error::invalid(format!(
+                    "a project has at most {MAX_BUDGETS} budgets"
+                )));
+            }
+            project.quota.budgets.clone_from(budgets);
+        }
+
+        if let Some(rate) = self.requests_per_minute {
+            project.quota.requests_per_minute = rate;
+        }
+
+        if let Some(rate) = self.token_requests_per_minute {
+            project.quota.token_requests_per_minute = rate;
+        }
+
         if !self.labels.is_empty() {
             let mut labels: BTreeMap<String, String> = project.labels.clone().into();
             for (key, value) in &self.labels {
@@ -915,6 +1055,27 @@ mod tests {
         assert_eq!(team.labels, "customer=acme".parse()?);
         assert!(team.labels.contains(&"customer=acme".parse()?));
         assert!(!team.labels.contains(&"customer=other".parse()?));
+        Ok(())
+    }
+
+
+    #[test]
+    fn test_budgets_parse_and_periods_start_at_utc_boundaries() -> Result {
+        let budget: Budget = "vcpu_seconds=3600/day:stop".parse()?;
+        assert_eq!(budget.meter, Meter::VcpuSeconds);
+        assert_eq!(budget.amount, 3600);
+        assert_eq!(budget.overrun, Overrun::Stop);
+        assert_eq!(budget.to_string(), "vcpu_seconds=3600/day:stop");
+        assert_eq!(
+            "memory_mib_seconds=10/month".parse::<Budget>()?.overrun,
+            Overrun::Refuse
+        );
+        assert!("vcpu_seconds=many/day".parse::<Budget>().is_err());
+        assert!("vcpu_seconds=1/week".parse::<Budget>().is_err());
+        // 2026-03-15T13:20:00Z
+        let now = UnixMillis::from_ms(1_773_580_800_000);
+        assert_eq!(Period::Day.start(now).timestamp(), "2026-03-15T00:00:00Z");
+        assert_eq!(Period::Month.start(now).timestamp(), "2026-03-01T00:00:00Z");
         Ok(())
     }
 

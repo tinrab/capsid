@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance,
     job_group, ledger, node, output, peer, pool, private_network, project, proxy, recovery,
-    registry, secret, service, ssh, template, token, volume, workload, workspace,
+    registry, secret, service, ssh, template, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -120,6 +120,8 @@ pub(crate) enum Commands {
     // in every project: who sent them, to which route, and how they ended.
     Activity(activity::ActivityArgs),
 
+    Usage(usage::UsageArgs),
+
     Up(service::UpArgs),
 
     Daemon(Box<daemon::DaemonArgs>),
@@ -207,6 +209,7 @@ impl Commands {
             | Self::Role(_)
             | Self::Whoami
             | Self::Activity(_)
+            | Self::Usage(_)
             | Self::Cluster(_) => Scope::Daemon,
             Self::Secret(command) => command.scope(),
             Self::Node(command) => command.scope(),

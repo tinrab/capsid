@@ -19,6 +19,7 @@ mod networks;
 mod peer;
 mod pools;
 mod projects;
+mod rates;
 mod registry_logins;
 mod relocations;
 mod secrets;
@@ -29,6 +30,7 @@ mod templates;
 mod tls;
 mod tokens;
 mod transfers;
+mod usage;
 mod volumes;
 mod workloads;
 mod workspaces;
@@ -107,6 +109,10 @@ struct ApiState {
     transfers: Arc<transfers::Transfers>,
 
     delegations: Arc<delegations::Delegations>,
+
+    rates: Arc<rates::Rates>,
+
+    requests: Arc<usage::Requests>,
 
     // Set for each request by its extractor; the router's own copy has none.
     caller: Option<Arc<Caller>>,

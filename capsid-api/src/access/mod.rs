@@ -233,6 +233,9 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         PROJECTS | PROJECT if !read => act(ObjectKind::Project, Verb::Write, true, None),
         CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),
         ROLES => act(ObjectKind::Role, Verb::Write, true, None),
+        USAGE => act(ObjectKind::Usage, Verb::Read, false, None),
+        USAGE_EXPORT => act(ObjectKind::Usage, Verb::Read, true, None),
+        METRICS => act(ObjectKind::Metrics, Verb::Read, true, None),
         pattern => {
             let entry = entry(pattern)?;
             let verb = match (entry.class, read) {
@@ -321,13 +324,15 @@ pub(crate) async fn authenticate(
     next: Next,
 ) -> Response {
     let (mut parts, body) = request.into_parts();
-    let rule = parts
+    let matched = parts
         .extensions
         .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned());
+    let rule = matched
+        .as_deref()
         .ok_or_else(|| Error::not_found("no route matches this path"))
         .and_then(|path| {
-            rule(&parts.method, path.as_str())
-                .ok_or_else(|| Error::denied("this route has no access rule"))
+            rule(&parts.method, path).ok_or_else(|| Error::denied("this route has no access rule"))
         });
     let target = RawPathParams::from_request_parts(&mut parts, &state)
         .await
@@ -347,9 +352,10 @@ pub(crate) async fn authenticate(
             return Ok(None);
         }
 
-        authorize(&state, &leadership, transport, &headers, rule, target, list)
-            .await
-            .map(Some)
+        let authorized =
+            authorize(&state, &leadership, transport, &headers, rule, target, list).await?;
+        state.rates.admit(&authorized.caller)?;
+        Ok(Some(authorized))
     };
     let filter = match admitted.await {
         Ok(None) => None,
@@ -360,6 +366,10 @@ pub(crate) async fn authenticate(
         Err(error) => return error.into_response(),
     };
     let response = next.run(Request::from_parts(parts, body)).await;
+    if let Some(path) = &matched {
+        state.requests.count(path, response.status().as_u16());
+    }
+
     match filter {
         None => response,
         Some(visible) => only_visible(response, &visible)

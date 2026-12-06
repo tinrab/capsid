@@ -50,7 +50,7 @@ use crate::{
     control::{
         access, bundles, checkpoints, egress, groups, images, instances, ledgers, networks, pools,
         projects, registry_logins, relocations, secrets, templates as template_requests, tokens,
-        volumes, workloads, workspaces,
+        usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
     tokens::Caller,
@@ -1489,6 +1489,29 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             &mut core,
         ),
     );
+
+    // Usage that project A's records accrued.
+    let sampled = UnixMillis::now();
+    core.store.sample_usage(sampled)?;
+    core.store.sample_usage(sampled.after(60_000))?;
+    let metered = dispatch(
+        usage::Totals {
+            project: Some(a.id),
+            query: Default::default(),
+        },
+        &mut core,
+    )?;
+    assert!(!metered.is_empty(), "project A accrued no usage");
+    cases.empty(
+        &[route::USAGE],
+        dispatch(
+            usage::Totals {
+                project: caller.scope(),
+                query: Default::default(),
+            },
+            &mut core,
+        ),
+    )?;
 
     // Relationships on project A and its records.
     let deploy: SubjectTarget = format!("token/{}", token.id).parse()?;

@@ -16,6 +16,7 @@ pub(crate) mod relocations;
 pub(crate) mod secrets;
 pub(crate) mod templates;
 pub(crate) mod tokens;
+pub(crate) mod usage;
 pub(crate) mod volumes;
 pub(crate) mod workloads;
 pub(crate) mod workspaces;

@@ -32,6 +32,7 @@ mod template;
 #[cfg(test)]
 mod testing;
 mod token;
+mod usage;
 mod version;
 mod volume;
 mod wait;
@@ -172,6 +173,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Activity(args) => connected(target, async |client| {
             activity::run(args, client, json).await
+        }),
+        Commands::Usage(args) => connected(target, async |client| {
+            usage::run(args, client, json).await
         }),
     }
 }

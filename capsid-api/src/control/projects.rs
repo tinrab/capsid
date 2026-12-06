@@ -1,13 +1,11 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, Instance, OperationKind, RequestId,
+    DesiredState, Instance, RequestId,
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
-    project::{
-        CreateRequest, Inspection, Project, Skipped, Suspension, Transition, UpdateRequest,
-    },
+    project::{CreateRequest, Inspection, Project, Skipped, Transition, UpdateRequest},
 };
 
 use crate::{
@@ -121,8 +119,6 @@ impl Request for Remove {
     }
 }
 
-// Refuses new compute in the project and stops its running instances,
-// remembering them for resume.
 pub(crate) struct Suspend {
     pub target: String,
 }
@@ -130,46 +126,10 @@ pub(crate) struct Suspend {
 impl Request for Suspend {
     type Reply = Transition;
 
-    fn run(self, mut context: Context<'_>) -> Result<Transition> {
-        let project = context.store.find_project(&self.target)?;
-        if project.suspension.is_some() {
-            return Ok(unchanged(project));
-        }
-
-        let at = context.wall;
-        let suspension = |stopped| Suspension { at, stopped };
-        context
+    fn run(self, context: Context<'_>) -> Result<Transition> {
+        Ok(context
             .store
-            .set_suspension(project.id, Some(suspension(Vec::new())))?;
-        context.store.set_scope(Some(project.id));
-        let running: Vec<Instance> = context
-            .store
-            .list_instances()?
-            .into_iter()
-            .filter(|instance| instance.desired == DesiredState::Running)
-            .collect();
-        let (mut stopped, mut changed, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
-        for instance in running {
-            let target = instance.id.to_string();
-            match instances::mutate(&mut context, &target, &operator(), OperationKind::Stop) {
-                Ok(_) => {
-                    stopped.push(instance.id);
-                    changed.push(label(&instance));
-                }
-                Err(error) => skipped.push(Skipped {
-                    instance: label(&instance),
-                    reason: error.to_string(),
-                }),
-            }
-        }
-        context
-            .store
-            .set_suspension(project.id, Some(suspension(stopped)))?;
-        Ok(Transition {
-            project: context.store.get_project(project.id)?,
-            changed,
-            skipped,
-        })
+            .suspend_project(&self.target, context.wall, None)?)
     }
 }
 

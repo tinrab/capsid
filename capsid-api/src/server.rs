@@ -31,7 +31,7 @@ use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
     egress, grants, groups, health, images, instances, ledgers, networks, pools, projects, registry_logins,
-    relocations, secrets, templates, tls, volumes, workloads, workspaces,
+    relocations, secrets, templates, tls, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -84,6 +84,8 @@ pub async fn serve(
         open_sessions: Arc::default(),
         transfers: Arc::default(),
         delegations: Arc::default(),
+        rates: Arc::default(),
+        requests: Arc::default(),
         caller: None,
     };
     let network = {
@@ -191,6 +193,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(pools::routes())
         .merge(projects::routes())
         .merge(grants::routes())
+        .merge(usage::routes())
         .merge(activity::routes())
         // Inside authentication, so it sees the caller.
         .route_layer(middleware::from_fn(move |request, next| {

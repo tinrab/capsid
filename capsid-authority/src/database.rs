@@ -447,6 +447,20 @@ pub(crate) const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS roles (
         name TEXT PRIMARY KEY,
         record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS usage_buckets (
+        hour INTEGER NOT NULL,
+        project TEXT NOT NULL,
+        meter TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        name TEXT NOT NULL,
+        milli INTEGER NOT NULL,
+        PRIMARY KEY(hour, project, meter, resource)
+    );
+    CREATE INDEX IF NOT EXISTS usage_buckets_project ON usage_buckets(project, meter, hour);
+    CREATE TABLE IF NOT EXISTS usage_clock (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        sampled_at INTEGER NOT NULL
     );";
 
 pub(crate) const REGISTRY: &str = "

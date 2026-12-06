@@ -14,6 +14,7 @@ mod job_groups;
 mod jobs;
 mod ledgers;
 mod management;
+mod metering;
 mod placement;
 mod pools;
 mod prepared_images;

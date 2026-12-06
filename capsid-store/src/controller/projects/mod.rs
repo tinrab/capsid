@@ -1,8 +1,9 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    ProjectId,
+    Instance, OperationKind, ProjectId, RequestId,
     project::{
-        CreateRequest, MAX_PROJECTS, PROJECT_NAME, Project, Remaining, Suspension, UpdateRequest,
+        CreateRequest, MAX_BUDGETS, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Skipped,
+        Suspension, Transition, UpdateRequest,
     },
     time::UnixMillis,
 };
@@ -26,6 +27,11 @@ const UPDATE: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
 const DELETE: &str = "DELETE FROM projects WHERE id = ?1";
 
 const COUNT: &str = "SELECT COUNT(*) FROM projects";
+
+const RUNNING: &str = "
+    SELECT record FROM instances
+    WHERE project = ?1 AND state <> 'removed'
+        AND json_extract(record, '$.desired') = 'running'";
 
 // The tables whose named rows keep a project from being removed.
 const CONTENTS: [(&str, &str); 14] = [
@@ -108,6 +114,12 @@ impl ControllerStore {
             )));
         }
 
+        if request.quota.budgets.len() > MAX_BUDGETS {
+            return Err(StoreError::invalid(format!(
+                "a project has at most {MAX_BUDGETS} budgets"
+            )));
+        }
+
         records::ensure_capacity(
             &tx,
             COUNT,
@@ -162,6 +174,68 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(project)
+    }
+
+    // Refuses new compute in the project, then stops its running instances
+    // one at a time and records them for resume.
+    pub fn suspend_project(
+        &mut self,
+        target: impl Into<Target<ProjectId>>,
+        at: UnixMillis,
+        reason: Option<String>,
+    ) -> Result<Transition> {
+        let project = lookup(&self.connection, target.into())?;
+        if project.suspension.is_some() {
+            return Ok(Transition {
+                project,
+                changed: Vec::new(),
+                skipped: Vec::new(),
+            });
+        }
+
+        let suspension = |stopped| Suspension {
+            at,
+            reason: reason.clone(),
+            stopped,
+        };
+        self.set_suspension(project.id, Some(suspension(Vec::new())))?;
+        let running: Vec<Instance> = records::list(&self.connection, RUNNING, [project.id])?;
+        let (mut stopped, mut changed, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
+        for instance in running {
+            let name = instance.spec.name.to_string();
+            match self.request_operation(instance.id, RequestId::new(), OperationKind::Stop) {
+                Ok(_) => {
+                    stopped.push(instance.id);
+                    changed.push(name);
+                }
+                Err(error) => skipped.push(Skipped {
+                    instance: name,
+                    reason: error.to_string(),
+                }),
+            }
+        }
+        self.set_suspension(project.id, Some(suspension(stopped)))?;
+        Ok(Transition {
+            project: find(&self.connection, project.id)?,
+            changed,
+            skipped,
+        })
+    }
+
+    // Suspends each project past a budget that stops it.
+    pub fn enforce_budgets(&mut self, now: UnixMillis) -> Result<Vec<Transition>> {
+        let mut suspended = Vec::new();
+        for project in self.list_projects()? {
+            if project.suspension.is_some() {
+                continue;
+            }
+
+            if let Some(budget) = quota::spent(&self.connection, &project, now, Overrun::Stop)? {
+                let reason = budget.describe(&project.name);
+                suspended.push(self.suspend_project(project.id, now, Some(reason))?);
+            }
+        }
+        Ok(suspended)
     }
 
     // Sets or clears a project's suspension and returns the project as it was.

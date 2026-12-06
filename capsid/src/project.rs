@@ -8,8 +8,8 @@ use capsid_model::{
     api::route,
     cluster::Labels,
     project::{
-        CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota, RuntimeChoice,
-        Transition, UpdateRequest, parse_mib,
+        Budget, CreateRequest, EgressMode, Inspection, Limit, PortRange, Project, Quota,
+        RuntimeChoice, Transition, UpdateRequest, parse_mib,
     },
 };
 use clap::{Args, Subcommand};
@@ -90,6 +90,49 @@ impl QuotaArgs {
     }
 }
 
+// What a project may spend: budgets on meters, and API request rates.
+#[derive(Default, Args)]
+pub(crate) struct SpendArgs {
+    // A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`;
+    // the budgets given replace the project's.
+    #[arg(long = "budget")]
+    budgets: Vec<Budget>,
+
+    #[arg(long, conflicts_with = "budgets")]
+    clear_budgets: bool,
+
+    // API requests a minute each daemon serves the project, or `none`.
+    #[arg(long, value_parser = parse_rate)]
+    requests_per_minute: Option<Option<u32>>,
+
+    // API requests a minute each daemon serves each of the project's tokens,
+    // or `none`.
+    #[arg(long, value_parser = parse_rate)]
+    token_requests_per_minute: Option<Option<u32>>,
+}
+
+impl SpendArgs {
+    fn budgets(&self) -> Option<Vec<Budget>> {
+        if self.clear_budgets {
+            Some(Vec::new())
+        } else if self.budgets.is_empty() {
+            None
+        } else {
+            Some(self.budgets.clone())
+        }
+    }
+}
+
+fn parse_rate(value: &str) -> Result<Option<u32>> {
+    match value {
+        "none" => Ok(None),
+        value => value
+            .parse()
+            .map(Some)
+            .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct PolicyArgs {
     // Allowed runtimes, such as `firecracker` or `docker/gvisor`.
@@ -124,6 +167,9 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         quota: QuotaArgs,
+
+        #[command(flatten)]
+        spend: SpendArgs,
 
         // A label the provider keeps on the project, such as `customer=acme`.
         #[arg(long = "label", value_parser = daemon::label)]
@@ -161,6 +207,9 @@ pub(crate) enum Command {
         #[command(flatten)]
         policy: PolicyArgs,
 
+        #[command(flatten)]
+        spend: SpendArgs,
+
         #[arg(long = "label", value_parser = daemon::label)]
         labels: Vec<(String, String)>,
 
@@ -188,6 +237,7 @@ fn update(
     quota: &QuotaArgs,
     unset: Vec<Limit>,
     policy: PolicyArgs,
+    spend: &SpendArgs,
     labels: Vec<(String, Option<String>)>,
 ) -> Result<UpdateRequest> {
     let mut limits: Vec<(Limit, Option<u64>)> = quota
@@ -223,6 +273,9 @@ fn update(
         egress: policy.egress,
         placement,
         labels,
+        budgets: spend.budgets(),
+        requests_per_minute: spend.requests_per_minute,
+        token_requests_per_minute: spend.token_requests_per_minute,
     })
 }
 
@@ -252,6 +305,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         Command::Create {
             name,
             quota,
+            spend,
             labels,
             request,
         } => {
@@ -260,6 +314,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 limits.set(limit, Some(value))?;
             }
 
+            limits.budgets = spend.budgets().unwrap_or_default();
+            limits.requests_per_minute = spend.requests_per_minute.flatten();
+            limits.token_requests_per_minute = spend.token_requests_per_minute.flatten();
             let request = CreateRequest {
                 request_id: request.announce("project", json),
                 name,
@@ -293,6 +350,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             quota,
             unset,
             policy,
+            spend,
             labels,
             unlabels,
         } => {
@@ -301,7 +359,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .map(|(key, value)| (key, Some(value)))
                 .chain(unlabels.into_iter().map(|key| (key, None)))
                 .collect();
-            let request = update(&quota, unset, policy, labels)?;
+            let request = update(&quota, unset, policy, &spend, labels)?;
             let project: Project = client.post(&route::project(target), &request).await?;
             output::describe(json, &project)?;
         }
