@@ -825,7 +825,14 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
 fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result {
     let mut store = testing::store()?;
     let key = testing::keyring(&mut store)?;
-    let first = store.put_secret(RequestId::new(), &key, "token", None, b"one", UnixMillis::now())?;
+    let first = store.put_secret(
+        RequestId::new(),
+        &key,
+        "token",
+        None,
+        b"one",
+        UnixMillis::now(),
+    )?;
     let mut restarting = spec()?;
     restarting
         .template
@@ -857,7 +864,8 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
         .secrets
         .files
         .insert("token".into(), "token:SIGHUP".parse()?);
-    let quiet = store.deploy_workload(RequestId::new(), Valid::create(quiet)?, UnixMillis::now())?;
+    let quiet =
+        store.deploy_workload(RequestId::new(), Valid::create(quiet)?, UnixMillis::now())?;
 
     store.put_secret(
         RequestId::new(),

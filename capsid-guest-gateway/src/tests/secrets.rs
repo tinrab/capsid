@@ -1,4 +1,11 @@
-use std::{io, sync::Arc};
+use std::{
+    io,
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use capsid_authority::{Authority, Commits};
 use capsid_host::{StateLayout, secret::Keyring};
@@ -47,7 +54,14 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
     };
     let now = UnixMillis::now();
 
-    let refused = execute(root.path(), &mut store, &Keyring::default(), None, &call, now);
+    let refused = execute(
+        root.path(),
+        &mut store,
+        &Keyring::default(),
+        None,
+        &call,
+        now,
+    );
     assert!(matches!(refused, Err(error) if error.category() == Category::Busy));
 
     let GuestReply::Secrets(delivered) =
@@ -55,10 +69,7 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
     else {
         unreachable!()
     };
-    assert_eq!(
-        delivered.values.keys().collect::<Vec<_>>(),
-        vec!["token"]
-    );
+    assert_eq!(delivered.values.keys().collect::<Vec<_>>(), vec!["token"]);
     assert_eq!(delivered.values["token"].value, b"value");
 
     let replaced = GuestCall {
@@ -88,7 +99,7 @@ fn changed(revision: bool) -> GuestReply {
         values.values.insert(
             "token".to_owned(),
             SecretValue {
-                revision: std::num::NonZeroU64::MIN,
+                revision: NonZeroU64::MIN,
                 value: b"value".to_vec(),
             },
         );
@@ -99,23 +110,19 @@ fn changed(revision: bool) -> GuestReply {
 #[tokio::test]
 async fn test_an_unchanged_secrets_call_waits_for_a_new_revision() -> Result {
     let commits = Arc::new(Commits::default());
-    let stored = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stored = Arc::new(AtomicBool::new(false));
     let put = {
         let (commits, stored) = (Arc::clone(&commits), Arc::clone(&stored));
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            stored.store(true, std::sync::atomic::Ordering::SeqCst);
+            stored.store(true, Ordering::SeqCst);
             commits.secret_changed();
         })
     };
     let started = Instant::now();
     let reply = decide_waiting(&commits, &waiting(5_000), || {
         let stored = Arc::clone(&stored);
-        async move {
-            Ok::<_, io::Error>(changed(
-                stored.load(std::sync::atomic::Ordering::SeqCst),
-            ))
-        }
+        async move { Ok::<_, io::Error>(changed(stored.load(Ordering::SeqCst))) }
     })
     .await?;
     put.await.map_err(io::Error::other)?;

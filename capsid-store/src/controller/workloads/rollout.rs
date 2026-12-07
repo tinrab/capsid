@@ -14,8 +14,9 @@ use capsid_protocol::{reason, secrets::OnChange};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore, drain, workload_sources,
+    ControllerStore, drain,
     instances::{find_instance, get_intent, update_intent},
+    workload_sources,
     workloads::{
         cleanup_request, created,
         deploy::insert_revision,
@@ -91,9 +92,7 @@ pub(crate) fn restart_for_secret(
 
         let current = revision(tx, workload.revision)?;
         if !current.spec.launch.secrets.bindings().any(|binding| {
-            binding.secret == secret
-                && binding.follows()
-                && binding.on_change == OnChange::Restart
+            binding.secret == secret && binding.follows() && binding.on_change == OnChange::Restart
         }) {
             continue;
         }

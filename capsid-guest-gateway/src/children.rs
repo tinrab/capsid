@@ -33,7 +33,7 @@ pub enum Attachment {
     Exec {
         selection: Box<Selection>,
         request_id: String,
-        action: GuestAction,
+        action: Box<GuestAction>,
     },
 
     Result {
@@ -197,7 +197,7 @@ fn child_exec(
     Ok(GuestReply::Attach(Box::new(Attachment::Exec {
         selection: Box::new(selection),
         request_id,
-        action,
+        action: Box::new(action),
     })))
 }
 
@@ -221,7 +221,10 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
         } => match *selection {
             Selection::Remote { target } => {
                 let attempt = target.attempt;
-                let operation = Operation::Control { request_id, action };
+                let operation = Operation::Control {
+                    request_id,
+                    action: *action,
+                };
                 exec(broker.request(target, operation).await?, attempt)
             }
             Selection::Local {
@@ -229,7 +232,7 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
                 attempt,
                 ..
             } => exec(
-                request_local(channel, attempt, request_id, action).await?,
+                request_local(channel, attempt, request_id, *action).await?,
                 attempt,
             ),
             _ => Err(Error::internal("child command has no running VM")),

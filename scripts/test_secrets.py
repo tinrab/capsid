@@ -117,7 +117,9 @@ def main():
         session.command("start", "app", timeout=120)
         session.wait(lambda: running("app"), 120)
         assert read("app", "/tmp/env") == "second first"
-        checked("the_next_attempt_takes_the_newest_followed_revision_and_keeps_a_pinned_one")
+        checked(
+            "the_next_attempt_takes_the_newest_followed_revision_and_keeps_a_pinned_one"
+        )
 
         users = session.json("secret", "inspect", "token")["users"]
         assert users == [{"kind": "instances", "names": ["app"]}], users

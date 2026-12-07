@@ -11,9 +11,7 @@ use std::{
 
 use capsid_egress::grants::{Handle, Scope};
 use capsid_error::{Error, Result};
-use capsid_host::{
-    StateLayout, diagnostic,
-};
+use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, MIB, NodeId, ObservedState,
     checkpoint::RestoreSource, logs::RetainedLog, worker::WorkerRecord,

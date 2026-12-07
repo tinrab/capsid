@@ -12,8 +12,7 @@ use capsid_host::{StateLayout, host_memory};
 use capsid_model::{
     Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId,
     NetworkId, ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity,
-    RequestId, Resources,
-    Runtime as InstanceRuntime, StartupStage,
+    RequestId, Resources, Runtime as InstanceRuntime, StartupStage,
     job::Outcome,
     private_network::Attachment,
     versions,

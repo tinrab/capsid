@@ -23,7 +23,14 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key = keyring(&mut store)?;
-    let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"fixture-key", UnixMillis::now())?;
+    let secret = store.put_secret(
+        RequestId::new(),
+        &key,
+        "provider",
+        None,
+        b"fixture-key",
+        UnixMillis::now(),
+    )?;
     let route = store.put_egress(
         RequestId::new(),
         "provider-route",

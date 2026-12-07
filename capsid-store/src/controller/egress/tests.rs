@@ -198,7 +198,14 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
             )
             .is_err()
     );
-    let first = store.put_secret(RequestId::new(), &key, "provider", None, b"first-value", UnixMillis::now())?;
+    let first = store.put_secret(
+        RequestId::new(),
+        &key,
+        "provider",
+        None,
+        b"first-value",
+        UnixMillis::now(),
+    )?;
     route.secret = first.reference;
     let published = store.put_egress(
         request,

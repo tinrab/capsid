@@ -169,9 +169,11 @@ impl Delivery {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.environment.values().any(|binding| {
-            matches!(binding.on_change, OnChange::Signal(_))
-        }) {
+        if self
+            .environment
+            .values()
+            .any(|binding| matches!(binding.on_change, OnChange::Signal(_)))
+        {
             return Err(Error::Invalid(
                 "a running process keeps its environment, so a secret environment variable takes none or restart",
             ));

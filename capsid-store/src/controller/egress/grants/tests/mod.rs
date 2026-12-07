@@ -612,7 +612,14 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key = testing::keyring(&mut store)?;
-    let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"fixture-key", UnixMillis::now())?;
+    let secret = store.put_secret(
+        RequestId::new(),
+        &key,
+        "provider",
+        None,
+        b"fixture-key",
+        UnixMillis::now(),
+    )?;
     let route = store.put_egress(
         RequestId::new(),
         "provider-route",

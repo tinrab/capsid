@@ -104,7 +104,9 @@ impl FromStr for Signal {
             name => name,
         };
         let number = match SIGNALS.iter().position(|known| *known == alias) {
-            Some(index) => u8::try_from(index + 1).map_err(|_| Error::Invalid("unsupported signal"))?,
+            Some(index) => {
+                u8::try_from(index + 1).map_err(|_| Error::Invalid("unsupported signal"))?
+            }
             None => value
                 .parse::<u8>()
                 .map_err(|_| Error::Invalid("unsupported signal name or number"))?,

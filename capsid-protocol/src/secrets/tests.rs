@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use super::*;
 
 fn binding(value: &str) -> SecretBinding {
-    value.parse().unwrap_or_else(|error| panic!("{value}: {error}"))
+    value
+        .parse()
+        .unwrap_or_else(|error| panic!("{value}: {error}"))
 }
 
 #[test]
@@ -25,7 +27,16 @@ fn test_bindings_parse_and_print_their_selector_and_reaction() {
     assert_eq!(binding("config:none").to_string(), "config");
     assert_eq!(binding("config:1"), signalled);
 
-    for invalid in ["", "@3", "name@0", "name@x", "name:reload", "a b", "a/b", "name:"] {
+    for invalid in [
+        "",
+        "@3",
+        "name@0",
+        "name@x",
+        "name:reload",
+        "a b",
+        "a/b",
+        "name:",
+    ] {
         assert!(invalid.parse::<SecretBinding>().is_err(), "{invalid}");
     }
 }

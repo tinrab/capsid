@@ -1,4 +1,3 @@
-
 use capsid_error::find;
 
 use super::*;

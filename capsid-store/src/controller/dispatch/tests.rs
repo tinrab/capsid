@@ -59,7 +59,12 @@ fn test_delivery_requires_current_assignment_acknowledgement_and_running_attempt
     ] {
         assert!(
             store
-                .accepted_execution_instance(other_node, other_instance, other_attempt, other_command)
+                .accepted_execution_instance(
+                    other_node,
+                    other_instance,
+                    other_attempt,
+                    other_command
+                )
                 .is_err()
         );
     }

@@ -92,7 +92,7 @@ pub(crate) struct AcceptedLaunch {
 }
 
 pub(crate) enum BootMode {
-    Application { launch: Option<AcceptedLaunch> },
+    Application { launch: Option<Box<AcceptedLaunch>> },
     Management { owner: Option<ManagementOwner> },
 }
 
@@ -110,7 +110,7 @@ impl BootMode {
 
     fn launch(&self) -> Option<&AcceptedLaunch> {
         match self {
-            Self::Application { launch } => launch.as_ref(),
+            Self::Application { launch } => launch.as_deref(),
             Self::Management { .. } => None,
         }
     }

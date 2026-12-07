@@ -3,7 +3,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
 };
 
 use capsid_guest::{Error, Result, transport::Transport};
@@ -23,7 +22,7 @@ use crate::{
 
 // How long the host may hold a call until a followed secret changes; it
 // holds it for at most its own limit.
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT_MS: u64 = 5_000;
 
 #[derive(Default)]
 struct State {
@@ -94,11 +93,7 @@ fn deliver(
     loop {
         let request = SecretsRequest {
             known: known.clone(),
-            wait_ms: if delivered {
-                u64::try_from(WAIT.as_millis()).unwrap_or(u64::MAX)
-            } else {
-                0
-            },
+            wait_ms: if delivered { WAIT_MS } else { 0 },
         };
         let applied = call(transport, PATH, &request).and_then(|reply: SecretValues| {
             let Changes {

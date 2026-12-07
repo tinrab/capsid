@@ -29,7 +29,14 @@ fn put(
 ) -> Result<SecretReference> {
     store.set_scope(Scope::Project(project));
     let reference = store
-        .put_secret(RequestId::new(), keyring, name, None, value, UnixMillis::now())?
+        .put_secret(
+            RequestId::new(),
+            keyring,
+            name,
+            None,
+            value,
+            UnixMillis::now(),
+        )?
         .reference;
     store.set_scope(Scope::All);
     Ok(reference)
@@ -225,14 +232,22 @@ fn test_a_sealed_keyring_and_a_missing_keyring_refuse_secrets() -> Result {
                 &Keyring::default(),
                 "credential",
                 None,
-                b"value"
-            , UnixMillis::now())
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     let unsealed = Keyring::unsealed(SealingKey::random()?);
     assert!(
         store
-            .put_secret(RequestId::new(), &unsealed, "credential", None, b"value", UnixMillis::now())
+            .put_secret(
+                RequestId::new(),
+                &unsealed,
+                "credential",
+                None,
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert_eq!(store.get_secret("credential")?, None);

@@ -472,12 +472,7 @@ fn create(
     let spec = &request.spec;
     store.validate_private_attachment(spec.private_network.as_ref())?;
     if let Some(node) = request.worker {
-        require_remote_worker(
-            context,
-            node,
-            spec.egress,
-            spec.private_network.is_some(),
-        )?;
+        require_remote_worker(context, node, spec.egress, spec.private_network.is_some())?;
         require_unpublished(&spec.published_ports)?;
     }
 

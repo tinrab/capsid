@@ -265,10 +265,10 @@ impl Agent {
         }
 
         self.boot = BootMode::Application {
-            launch: Some(AcceptedLaunch {
+            launch: Some(Box::new(AcceptedLaunch {
                 request_id,
                 launch: launch.clone(),
-            }),
+            })),
         };
         self.main = match self.start_main(launch) {
             Ok(main) => main,

@@ -66,6 +66,7 @@ pub fn validate_secret_bindings(
                 "secret and ordinary environment names overlap",
             ));
         }
+
         SECRET_NAME.validate(&binding.secret)?;
     }
     Ok(())

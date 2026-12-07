@@ -12,8 +12,8 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
-    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
-    Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Source,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     ledger::Binding,

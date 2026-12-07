@@ -382,8 +382,14 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             access: Access::ReadWrite,
         },
     )?;
-    core.store
-        .put_secret(RequestId::new(), &core.keyring, "token", None, b"private", UnixMillis::now())?;
+    core.store.put_secret(
+        RequestId::new(),
+        &core.keyring,
+        "token",
+        None,
+        b"private",
+        UnixMillis::now(),
+    )?;
     core.store.put_registry_login(&RegistryLogin {
         registry: "registry.example".into(),
         username: "operator".into(),

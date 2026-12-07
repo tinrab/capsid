@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    slice,
+    fs, slice,
 };
 
 use capsid_authority::Authority;
@@ -9,9 +8,8 @@ use capsid_database::Resource;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, Valid, VolumeId, cluster::Labels, drain::DrainRequest,
-    job::Outcome, private_network::Attachment, run::RunSource, time::UnixMillis, versions,
-    workload::Placement,
+    RunSpec, Runtime, Valid, VolumeId, cluster::Labels, drain::DrainRequest, job::Outcome,
+    private_network::Attachment, run::RunSource, time::UnixMillis, versions, workload::Placement,
 };
 use capsid_placement::{
     labels_match,

@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, iter, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{
     Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value,
 };
 use capsid_model::{
-    Instance, ProjectId, RequestId, SECRET_NAME, WorkloadId, SecretBindings, SecretReference,
+    Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, WorkloadId,
     api::{SecretInspection, SecretMetadata, SecretUse},
     time::UnixMillis,
     validate_secret_bindings,
@@ -227,7 +227,11 @@ fn resolve(
 
 // The stored revision a binding takes in `project`: the one it names, or the
 // newest.
-fn bound(connection: &Connection, project: ProjectId, binding: &SecretBinding) -> Result<SecretReference> {
+fn bound(
+    connection: &Connection,
+    project: ProjectId,
+    binding: &SecretBinding,
+) -> Result<SecretReference> {
     let current = metadata(connection, project, &binding.secret)?.ok_or_else(|| {
         StoreError::conflict(format!(
             "secret {} does not exist in the project",
@@ -247,25 +251,20 @@ fn bound(connection: &Connection, project: ProjectId, binding: &SecretBinding) -
 }
 
 fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretUse>> {
-    let project = secret.project;
+    let id = secret.reference.id.to_string();
+    let queries = USERS
+        .iter()
+        .map(|(kind, query)| (*kind, *query, secret.name.as_str()))
+        .chain(iter::once(("egress policies", EGRESS_USERS, id.as_str())));
     let mut users = Vec::new();
-    for (kind, query) in USERS {
-        let names: Vec<String> = records::values(connection, query, params![project, secret.name])?;
+    for (kind, query, key) in queries {
+        let names: Vec<String> = records::values(connection, query, params![secret.project, key])?;
         if !names.is_empty() {
             users.push(SecretUse {
                 kind: kind.to_owned(),
                 names,
             });
         }
-    }
-
-    let id = secret.reference.id.to_string();
-    let names: Vec<String> = records::values(connection, EGRESS_USERS, params![project, id])?;
-    if !names.is_empty() {
-        users.push(SecretUse {
-            kind: "egress policies".to_owned(),
-            names,
-        });
     }
     Ok(users)
 }
@@ -323,9 +322,8 @@ impl ControllerStore {
                 .values()
                 .any(|bound| bound.selector() == selector)
             {
-                validate_environment_value(value.expose()).map_err(|error| {
-                    StoreError::invalid(format!("secret {selector}: {error}"))
-                })?;
+                validate_environment_value(value.expose())
+                    .map_err(|error| StoreError::invalid(format!("secret {selector}: {error}")))?;
             }
 
             values.insert(

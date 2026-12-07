@@ -24,7 +24,14 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let key = keyring(&mut store)?;
     let create = RequestId::new();
-    let first = store.put_secret(create, &key, "database", None, b"first-credential", UnixMillis::now())?;
+    let first = store.put_secret(
+        create,
+        &key,
+        "database",
+        None,
+        b"first-credential",
+        UnixMillis::now(),
+    )?;
     let update = RequestId::new();
     let second = store.put_secret(
         update,
@@ -37,7 +44,14 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     assert_eq!(second.reference.id, first.reference.id);
     assert_eq!(second.reference.revision.get(), 2);
     assert_eq!(
-        store.put_secret(create, &key, "database", None, b"first-credential", UnixMillis::now())?,
+        store.put_secret(
+            create,
+            &key,
+            "database",
+            None,
+            b"first-credential",
+            UnixMillis::now()
+        )?,
         first
     );
     assert_eq!(store.get_secret("database")?, Some(second.clone()));
@@ -60,7 +74,14 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.get_secret("database")?, Some(second.clone()));
     assert_eq!(
-        store.put_secret(create, &key, "database", None, b"first-credential", UnixMillis::now())?,
+        store.put_secret(
+            create,
+            &key,
+            "database",
+            None,
+            b"first-credential",
+            UnixMillis::now()
+        )?,
         first
     );
     assert_eq!(
@@ -69,8 +90,9 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
             &key,
             "database",
             Some(first.reference),
-            b"second-credential"
-        , UnixMillis::now())?,
+            b"second-credential",
+            UnixMillis::now()
+        )?,
         second
     );
     assert_eq!(
@@ -88,7 +110,14 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let key = keyring(&mut store)?;
     let request = RequestId::new();
-    let first = store.put_secret(request, &key, "credential", None, b"original-value", UnixMillis::now())?;
+    let first = store.put_secret(
+        request,
+        &key,
+        "credential",
+        None,
+        b"original-value",
+        UnixMillis::now(),
+    )?;
     for (name, expected, value) in [
         ("credential", None, b"different-value".as_slice()),
         ("other-name", None, b"original-value".as_slice()),
@@ -110,8 +139,9 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
                 &key,
                 "credential",
                 None,
-                b"unconditional-update"
-            , UnixMillis::now())
+                b"unconditional-update",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(
@@ -121,8 +151,9 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
                 &key,
                 "absent",
                 Some(first.reference),
-                b"new-value"
-            , UnixMillis::now())
+                b"new-value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     let second = store.put_secret(
@@ -140,8 +171,9 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
                 &key,
                 "credential",
                 Some(first.reference),
-                b"stale-update"
-            , UnixMillis::now())
+                b"stale-update",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert_eq!(store.get_secret("credential")?, Some(second));
@@ -163,10 +195,24 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
     let correct = keyring(&mut store)?;
     let wrong = wrong()?;
     let request = RequestId::new();
-    let first = store.put_secret(request, &correct, "credential", None, b"value", UnixMillis::now())?;
+    let first = store.put_secret(
+        request,
+        &correct,
+        "credential",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     assert!(
         store
-            .put_secret(RequestId::new(), &wrong, "another", None, b"value", UnixMillis::now())
+            .put_secret(
+                RequestId::new(),
+                &wrong,
+                "another",
+                None,
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(
@@ -176,13 +222,21 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
                 &wrong,
                 "credential",
                 Some(first.reference),
-                b"new-value"
-            , UnixMillis::now())
+                b"new-value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(
         store
-            .put_secret(request, &wrong, "credential", None, b"value", UnixMillis::now())
+            .put_secret(
+                request,
+                &wrong,
+                "credential",
+                None,
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(
@@ -204,7 +258,14 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_root_key() 
     let key = keyring(&mut store)?;
     let root_key = key.root()?.expose().to_vec();
     let marker = b"CAPSID-PRIVATE-SENTINEL-670f367d-6c6e-45b3-8319-27401403d2f8";
-    let item = store.put_secret(RequestId::new(), &key, "credential", None, marker, UnixMillis::now())?;
+    let item = store.put_secret(
+        RequestId::new(),
+        &key,
+        "credential",
+        None,
+        marker,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
             .resolve_secret(&key, Scope::All, item.reference)?
@@ -239,7 +300,14 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let key = keyring(&mut store)?;
-    let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value", UnixMillis::now())?;
+    let item = store.put_secret(
+        RequestId::new(),
+        &key,
+        "credential",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     store.connection.execute_unreplicated(
         "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
         [],
@@ -259,7 +327,14 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
     );
     assert!(
         store
-            .put_secret(RequestId::new(), &key, "another", None, b"value", UnixMillis::now())
+            .put_secret(
+                RequestId::new(),
+                &key,
+                "another",
+                None,
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert_eq!(store.get_secret("another")?, None);
@@ -281,7 +356,14 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
     ] {
         assert!(
             store
-                .put_secret(RequestId::new(), &key, name, None, b"value", UnixMillis::now())
+                .put_secret(
+                    RequestId::new(),
+                    &key,
+                    name,
+                    None,
+                    b"value",
+                    UnixMillis::now()
+                )
                 .is_err()
         );
     }
@@ -292,8 +374,9 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
                 &key,
                 "credential",
                 None,
-                &vec![0; MAX_SECRET_BYTES + 1]
-            , UnixMillis::now())
+                &vec![0; MAX_SECRET_BYTES + 1],
+                UnixMillis::now()
+            )
             .is_err()
     );
     let count: i64 =
@@ -319,7 +402,14 @@ fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> R
     let request = RequestId::new();
     assert!(
         store
-            .put_secret(request, &key, "credential", None, b"value", UnixMillis::now())
+            .put_secret(
+                request,
+                &key,
+                "credential",
+                None,
+                b"value",
+                UnixMillis::now()
+            )
             .is_err()
     );
     for table in [
@@ -339,7 +429,14 @@ fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> R
     store
         .connection
         .execute_batch_unreplicated("DROP TRIGGER reject_secret_receipt")?;
-    let created = store.put_secret(request, &key, "credential", None, b"value", UnixMillis::now())?;
+    let created = store.put_secret(
+        request,
+        &key,
+        "credential",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     assert_eq!(created.reference.revision.get(), 1);
     Ok(())
 }
@@ -350,8 +447,22 @@ fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> R
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let key = keyring(&mut store)?;
     assert!(store.list_secrets()?.is_empty());
-    let last = store.put_secret(RequestId::new(), &key, "z-last", None, b"last-value", UnixMillis::now())?;
-    let first = store.put_secret(RequestId::new(), &key, "a-first", None, b"first-value", UnixMillis::now())?;
+    let last = store.put_secret(
+        RequestId::new(),
+        &key,
+        "z-last",
+        None,
+        b"last-value",
+        UnixMillis::now(),
+    )?;
+    let first = store.put_secret(
+        RequestId::new(),
+        &key,
+        "a-first",
+        None,
+        b"first-value",
+        UnixMillis::now(),
+    )?;
     let updated = store.put_secret(
         RequestId::new(),
         &key,
@@ -377,10 +488,14 @@ fn bound_instance(
 ) -> Result<Instance> {
     let mut spec = testing::small_spec(name);
     for (name, text) in environment {
-        spec.secrets.environment.insert((*name).to_owned(), binding(text)?);
+        spec.secrets
+            .environment
+            .insert((*name).to_owned(), binding(text)?);
     }
     for (name, text) in files {
-        spec.secrets.files.insert((*name).to_owned(), binding(text)?);
+        spec.secrets
+            .files
+            .insert((*name).to_owned(), binding(text)?);
     }
     Ok(store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -395,7 +510,14 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let key = keyring(&mut store)?;
     let marker = b"PRIVATE-LAUNCH-SENTINEL-3559c623-268a-4502-873f-29b9a5df2bc4";
-    let first = store.put_secret(RequestId::new(), &key, "credential", None, marker, UnixMillis::now())?;
+    let first = store.put_secret(
+        RequestId::new(),
+        &key,
+        "credential",
+        None,
+        marker,
+        UnixMillis::now(),
+    )?;
     let instance = bound_instance(
         &mut store,
         "web",
@@ -425,7 +547,12 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
             .collect(),
         wait_ms: 0,
     };
-    assert!(store.deliver_secrets(&key, &instance, &known)?.values.is_empty());
+    assert!(
+        store
+            .deliver_secrets(&key, &instance, &known)?
+            .values
+            .is_empty()
+    );
     for entry in fs::read_dir(&state)? {
         let bytes = fs::read(entry?.path())?;
         assert!(!bytes.windows(marker.len()).any(|window| window == marker));
@@ -437,7 +564,14 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
 fn test_delivery_needs_a_key_only_when_a_value_is_sent() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
-    store.put_secret(RequestId::new(), &key, "credential", None, b"value", UnixMillis::now())?;
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "credential",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     let unbound = bound_instance(&mut store, "unbound", &[], &[])?;
     assert!(
         store
@@ -458,7 +592,14 @@ fn test_delivery_needs_a_key_only_when_a_value_is_sent() -> Result {
 fn test_bindings_must_name_a_secret_and_a_revision_it_has() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
-    store.put_secret(RequestId::new(), &key, "credential", None, b"value", UnixMillis::now())?;
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "credential",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     store.check_secret_bindings([&binding("credential")?, &binding("credential@1")?])?;
     for missing in ["absent", "credential@2"] {
         assert!(
@@ -474,10 +615,20 @@ fn test_environment_values_must_be_text_but_files_take_any_bytes() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
     let marker = b"\xffPRIVATE-BINARY-SENTINEL";
-    store.put_secret(RequestId::new(), &key, "binary", None, marker, UnixMillis::now())?;
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "binary",
+        None,
+        marker,
+        UnixMillis::now(),
+    )?;
     let file = bound_instance(&mut store, "file", &[], &[("blob", "binary")])?;
     assert_eq!(
-        store.deliver_secrets(&key, &file, &SecretsRequest::default())?.values["binary"].value,
+        store
+            .deliver_secrets(&key, &file, &SecretsRequest::default())?
+            .values["binary"]
+            .value,
         marker
     );
     let environment = bound_instance(&mut store, "environment", &[("BLOB", "binary")], &[])?;
@@ -494,7 +645,14 @@ fn test_environment_values_must_be_text_but_files_take_any_bytes() -> Result {
 fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
-    let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value", UnixMillis::now())?;
+    let stored = store.put_secret(
+        RequestId::new(),
+        &key,
+        "database",
+        None,
+        b"value",
+        UnixMillis::now(),
+    )?;
     // An instance named like the secret does not bind it.
     let mut unrelated = testing::small_spec("database");
     unrelated
@@ -577,7 +735,14 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
     for (kind, inserts, retire) in RECORDS {
         let mut store = testing::store()?;
         let key = keyring(&mut store)?;
-        let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value", UnixMillis::now())?;
+        let stored = store.put_secret(
+            RequestId::new(),
+            &key,
+            "database",
+            None,
+            b"value",
+            UnixMillis::now(),
+        )?;
         // Egress brokers name a secret by ID; the rest bind it by name.
         let record = if kind == "egress policies" {
             serde_json::json!({ "secret": stored.reference })

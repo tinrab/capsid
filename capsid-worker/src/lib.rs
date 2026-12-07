@@ -24,8 +24,8 @@ use capsid_checkpoint as checkpoint;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
-    AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode,
-    checkpoint::Compatibility, private_network::Network, time::BootId,
+    AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode, checkpoint::Compatibility,
+    private_network::Network, time::BootId,
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
