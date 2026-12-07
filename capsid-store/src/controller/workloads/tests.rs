@@ -8,6 +8,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
+use capsid_protocol::ContentDigest;
 use serde_json::{Value, json};
 
 use crate::{
@@ -219,14 +220,14 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
         &source,
         AcquisitionState::Ready {
             template: None,
-            manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
+            manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
         },
     )?;
     let created = store
         .create_instance(NewInstance::new(request, resolved).run(NamedCreation {
             run,
-            manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
+            manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
         }))?
         .instance;
     store.observe_instance(
@@ -846,6 +847,18 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
         UnixMillis::now(),
     )?;
     let revision = store.find_workload_revision(web.revision)?;
+    let source = store.request_revision_source(revision.id)?;
+    let mut resolved = testing::small_spec(revision.spec.run(revision.id).name);
+    resolved.egress = revision.spec.launch.egress;
+    let manifest = ContentDigest::read(b"pinned manifest".as_slice())?;
+    store.observe_revision_source(
+        &source,
+        AcquisitionState::Ready {
+            template: None,
+            manifest: manifest.clone(),
+            resolved: Box::new(resolved),
+        },
+    )?;
     let instance = bind(&mut store, &revision)?;
     store.observe_replica(
         web.id,
@@ -867,19 +880,35 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     let quiet =
         store.deploy_workload(RequestId::new(), Valid::create(quiet)?, UnixMillis::now())?;
 
-    store.put_secret(
-        RequestId::new(),
-        &key,
-        "token",
-        Some(first.reference),
-        b"two",
-        UnixMillis::now(),
-    )?;
+    let request = RequestId::new();
+    for _ in 0..2 {
+        store.put_secret(
+            request,
+            &key,
+            "token",
+            Some(first.reference),
+            b"two",
+            UnixMillis::now(),
+        )?;
+    }
     let restarted = store.find_workload("web")?;
     assert_ne!(restarted.revision, web.revision);
     assert_eq!(restarted.template_generation, web.template_generation + 1);
     assert!(restarted.replicas[0].rollout.is_some());
     assert_eq!(store.list_workload_revisions("web")?.len(), 2);
     assert_eq!(store.find_workload("quiet")?.revision, quiet.revision);
+
+    // The new revision runs the image the old one resolved.
+    let AcquisitionState::Ready {
+        manifest: carried,
+        resolved,
+        ..
+    } = store.find_revision_source(restarted.revision)?.state
+    else {
+        panic!("the restarted revision has no source");
+    };
+    assert_eq!(carried, manifest);
+    let next = store.find_workload_revision(restarted.revision)?;
+    assert_eq!(resolved.name, next.spec.run(next.id).name);
     Ok(())
 }

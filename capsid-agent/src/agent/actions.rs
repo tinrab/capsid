@@ -237,22 +237,25 @@ impl Agent {
 
         // The application starts with its credentials and secrets already in
         // place.
-        if !launch.identity.is_empty() && self.credentials.is_none() {
+        let renews = !launch.identity.is_empty() && self.credentials.is_none();
+        let delivers = !launch.secrets.is_empty() && self.secrets.is_none();
+        if renews || delivers {
             let owner = self.root.resolve(&launch.settings.user)?;
-            self.credentials = Some(Renewal::start(
-                self.transport.clone(),
-                launch.identity.clone(),
-                &owner,
-            )?);
-        }
+            if renews {
+                self.credentials = Some(Renewal::start(
+                    self.transport.clone(),
+                    launch.identity.clone(),
+                    &owner,
+                )?);
+            }
 
-        if !launch.secrets.is_empty() && self.secrets.is_none() {
-            let owner = self.root.resolve(&launch.settings.user)?;
-            self.secrets = Some(Secrets::start(
-                self.transport.clone(),
-                launch.secrets.clone(),
-                &owner,
-            )?);
+            if delivers {
+                self.secrets = Some(Secrets::start(
+                    self.transport.clone(),
+                    launch.secrets.clone(),
+                    &owner,
+                )?);
+            }
         }
 
         if let Some(message) = self

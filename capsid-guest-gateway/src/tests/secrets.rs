@@ -93,9 +93,9 @@ fn waiting(wait_ms: u64) -> GuestCall {
     }
 }
 
-fn changed(revision: bool) -> GuestReply {
+fn delivered(stored: bool) -> GuestReply {
     let mut values = SecretValues::default();
-    if revision {
+    if stored {
         values.values.insert(
             "token".to_owned(),
             SecretValue {
@@ -122,7 +122,7 @@ async fn test_an_unchanged_secrets_call_waits_for_a_new_revision() -> Result {
     let started = Instant::now();
     let reply = decide_waiting(&commits, &waiting(5_000), || {
         let stored = Arc::clone(&stored);
-        async move { Ok::<_, io::Error>(changed(stored.load(Ordering::SeqCst))) }
+        async move { Ok::<_, io::Error>(delivered(stored.load(Ordering::SeqCst))) }
     })
     .await?;
     put.await.map_err(io::Error::other)?;
@@ -131,7 +131,7 @@ async fn test_an_unchanged_secrets_call_waits_for_a_new_revision() -> Result {
 
     let started = Instant::now();
     decide_waiting(&commits, &waiting(0), || async {
-        Ok::<_, io::Error>(changed(false))
+        Ok::<_, io::Error>(delivered(false))
     })
     .await?;
     assert!(started.elapsed() < Duration::from_millis(500));

@@ -18,7 +18,7 @@ pub(crate) use self::{renewal::Renewal, secrets::Secrets};
 use crate::{identity::Identity, platform};
 
 // How soon a call the host refused is made again.
-pub(crate) const RETRY: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(2);
 
 // How long one call to the guest API may take, a held secrets call included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,17 +26,17 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 // Sixteen secret files of 64 KiB and the environment, in base64.
 const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(crate) const FILE_MODE: u32 = 0o400;
+const FILE_MODE: u32 = 0o400;
 
 const DIRECTORY_MODE: u32 = 0o700;
 
 // `directory`, a path in the guest such as `/run/capsid/identity`, under the
 // application's root.
-pub(crate) fn guest_directory(directory: &str) -> PathBuf {
+fn guest_directory(directory: &str) -> PathBuf {
     platform::application_root().join(directory.trim_start_matches('/'))
 }
 
-pub(crate) fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
+fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(DIRECTORY_MODE)
@@ -46,7 +46,7 @@ pub(crate) fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn open_directory(directory: &Path) -> Result<File> {
+fn open_directory(directory: &Path) -> Result<File> {
     Ok(File::from(open(
         directory,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -59,7 +59,7 @@ fn chown(file: &File, owner: &Identity) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
+fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
     write_atomic(directory, name, bytes, FILE_MODE)?;
     let file = File::from(openat(
         directory,
@@ -72,7 +72,7 @@ pub(crate) fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identi
 
 // One JSON call to the guest API, made on the host channel like the
 // application's own calls, so the host attributes it to this attempt.
-pub(crate) fn call<T: DeserializeOwned>(
+fn call<T: DeserializeOwned>(
     transport: &Transport,
     path: &str,
     body: &impl Serialize,
@@ -105,7 +105,7 @@ pub(crate) fn call<T: DeserializeOwned>(
 }
 
 // The status and body of an HTTP/1.1 reply with a length or read to its end.
-pub(crate) fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
+fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
     let end = reply
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

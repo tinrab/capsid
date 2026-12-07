@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::Path,
+    str,
     sync::{Arc, Mutex},
     thread,
 };
@@ -13,7 +14,7 @@ use capsid_protocol::{
         validate_environment_value,
     },
 };
-use nix::{sys::signal::killpg, unistd::Pid};
+use nix::{sys::signal, unistd::Pid};
 
 use crate::{
     credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
@@ -25,7 +26,7 @@ use crate::{
 const WAIT_MS: u64 = 5_000;
 
 #[derive(Default)]
-struct State {
+struct Progress {
     // The values bound to environment variables, once every secret has been
     // delivered.
     environment: Option<BTreeMap<String, String>>,
@@ -36,7 +37,9 @@ struct State {
 
 // Writes the attempt's secret files and keeps them at the newest revision of
 // each secret they follow, for as long as the guest runs.
-pub(crate) struct Secrets(Arc<Mutex<State>>);
+pub(crate) struct Secrets {
+    progress: Arc<Mutex<Progress>>,
+}
 
 impl Secrets {
     pub(crate) fn start(
@@ -49,19 +52,19 @@ impl Secrets {
             prepare(&directory, owner)?;
         }
 
-        let state = Arc::new(Mutex::new(State::default()));
-        let shared = Arc::clone(&state);
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let shared = Arc::clone(&progress);
         let owner = owner.clone();
         thread::spawn(move || deliver(&transport, &delivery, &directory, &owner, &shared));
-        Ok(Self(state))
+        Ok(Self { progress })
     }
 
     // Why the application cannot start yet, or `None` once every secret is in
     // place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let state = capsid_guest::lock(&self.0);
-        state.environment.is_none().then(|| {
-            state
+        let progress = capsid_guest::lock(&self.progress);
+        progress.environment.is_none().then(|| {
+            progress
                 .error
                 .clone()
                 .unwrap_or_else(|| "waiting for secrets".to_owned())
@@ -69,14 +72,14 @@ impl Secrets {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        capsid_guest::lock(&self.0)
+        capsid_guest::lock(&self.progress)
             .environment
             .clone()
             .unwrap_or_default()
     }
 
     pub(crate) fn started(&self, main: Pid) {
-        capsid_guest::lock(&self.0).main = Some(main);
+        capsid_guest::lock(&self.progress).main = Some(main);
     }
 }
 
@@ -85,9 +88,10 @@ fn deliver(
     delivery: &Delivery,
     directory: &Path,
     owner: &Identity,
-    state: &Mutex<State>,
+    progress: &Mutex<Progress>,
 ) {
-    let follows = delivery.bindings().any(SecretBinding::follows);
+    // A running process keeps its environment, so only files follow a secret.
+    let follows = delivery.files.values().any(SecretBinding::follows);
     let mut known = BTreeMap::new();
     let mut delivered = false;
     loop {
@@ -109,19 +113,18 @@ fn deliver(
         });
         match applied {
             Ok((environment, signals)) => {
-                let mut state = capsid_guest::lock(state);
-                state.error = None;
-                if delivered {
-                    signal(state.main, &signals);
-                } else {
-                    state.environment = Some(environment);
+                let mut progress = capsid_guest::lock(progress);
+                progress.error = None;
+                signal(progress.main, &signals);
+                if !delivered {
+                    progress.environment = Some(environment);
                     delivered = true;
                 }
             }
             Err(failure) => {
                 let message = format!("secrets: {}", capsid_guest::diagnostic(&failure));
                 eprintln!("{message}");
-                capsid_guest::lock(state).error = Some(message);
+                capsid_guest::lock(progress).error = Some(message);
                 thread::sleep(RETRY);
             }
         }
@@ -134,13 +137,13 @@ fn deliver(
 
 // What one reply changes: the files to write, the environment on the first
 // reply, and the signals the main process gets after the files change.
-pub(crate) struct Changes<'a> {
-    pub files: Vec<(&'a str, &'a [u8])>,
-    pub environment: BTreeMap<String, String>,
-    pub signals: Vec<Signal>,
+struct Changes<'a> {
+    files: Vec<(&'a str, &'a [u8])>,
+    environment: BTreeMap<String, String>,
+    signals: Vec<Signal>,
 }
 
-pub(crate) fn changes<'a>(
+fn changes<'a>(
     delivery: &'a Delivery,
     reply: &'a SecretValues,
     first: bool,
@@ -155,10 +158,10 @@ pub(crate) fn changes<'a>(
         match reply.values.get(&selector) {
             Some(value) if first => {
                 validate_environment_value(&value.value)
-                    .map_err(|error| context(&selector, error))?;
-                let text = String::from_utf8(value.value.clone())
-                    .map_err(|error| context(&selector, error))?;
-                changes.environment.insert(name.clone(), text);
+                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
+                let text = str::from_utf8(&value.value)
+                    .map_err(|error| Error::context(format!("secret {selector}"), error))?;
+                changes.environment.insert(name.clone(), text.to_owned());
             }
             // A running process keeps its environment.
             Some(_) => {}
@@ -186,13 +189,6 @@ pub(crate) fn changes<'a>(
     Ok(changes)
 }
 
-fn context(selector: &str, error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::Context {
-        message: format!("secret {selector}").into(),
-        source: Box::new(error),
-    }
-}
-
 fn missing(selector: &str) -> Error {
     Error::Rejected(format!("the host did not deliver secret {selector}"))
 }
@@ -215,8 +211,11 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
         return;
     };
     for signal in signals {
-        if let Ok(signal) = nix::sys::signal::Signal::try_from(signal.number()) {
-            let _ = killpg(main, signal);
+        if let Ok(signal) = signal::Signal::try_from(signal.number()) {
+            let _ = signal::killpg(main, signal);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

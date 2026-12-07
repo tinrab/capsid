@@ -422,10 +422,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
-        if self.launched {
-            self.launch_environment.take();
-        }
-
         let caught_up = self.collect_logs(limit)?;
         self.persist()?;
         // The exit result and final available output are durable before ACK.

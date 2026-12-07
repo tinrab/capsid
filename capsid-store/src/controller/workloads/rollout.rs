@@ -6,8 +6,8 @@ use capsid_model::{
     publication::PublicationTarget,
     time::UnixMillis,
     workload::{
-        Lifecycle, Migration, Placement, Rollout, Selection, State, UpdatePhase, UpdateSettings,
-        Workload,
+        Lifecycle, Migration, Placement, Revision, Rollout, Selection, State, UpdatePhase,
+        UpdateSettings, Workload,
     },
 };
 use capsid_protocol::{reason, secrets::OnChange};
@@ -86,7 +86,7 @@ pub(crate) fn restart_for_secret(
 ) -> Result<()> {
     for id in workloads {
         let mut workload = find_by_id(tx, *id)?;
-        if workload.state != Lifecycle::Active || workload.job.is_some() {
+        if workload.state != Lifecycle::Active {
             continue;
         }
 
@@ -97,15 +97,26 @@ pub(crate) fn restart_for_secret(
             continue;
         }
 
-        let next = RevisionId::new();
-        insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
-        workload_sources::carry(tx, &current, &revision(tx, next)?)?;
-        workload.revision = next;
-        workload.template_generation = increment(workload.template_generation)?;
-        workload.generation = increment(workload.generation)?;
+        renew_revision(tx, &mut workload, &current)?;
         start_rollout(tx, &mut workload, wall)?;
         update_workload(tx, &workload, wall)?;
     }
+    Ok(())
+}
+
+// Moves a workload to a new revision of `current`'s spec that runs the same
+// image or template, for a rollout that replaces every replica.
+pub(crate) fn renew_revision(
+    tx: &Transaction<'_>,
+    workload: &mut Workload,
+    current: &Revision,
+) -> Result<()> {
+    let next = RevisionId::new();
+    insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
+    workload_sources::carry(tx, current.id, &revision(tx, next)?)?;
+    workload.revision = next;
+    workload.template_generation = increment(workload.template_generation)?;
+    workload.generation = increment(workload.generation)?;
     Ok(())
 }
 

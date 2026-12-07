@@ -48,7 +48,7 @@ const LIST: &str = "
 // `files` maps.
 macro_rules! binds {
     () => {
-        "EXISTS (SELECT 1 FROM json_tree(record) b
+        "instr(record, ?2) > 0 AND EXISTS (SELECT 1 FROM json_tree(record) b
             WHERE b.type = 'text'
                 AND (b.path GLOB '*.secrets' OR b.path GLOB '*.secrets.environment'
                     OR b.path GLOB '*.secrets.files')
@@ -64,7 +64,7 @@ const USERS: [(&str, &str); 6] = [
         "instances",
         concat!(
             "SELECT COALESCE(name, id) FROM instances
-            WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0 AND ",
+            WHERE project = ?1 AND state <> 'removed' AND ",
             binds!(),
             " ORDER BY 1 LIMIT 10"
         ),
@@ -74,7 +74,7 @@ const USERS: [(&str, &str); 6] = [
         concat!(
             "SELECT COALESCE(name, request) FROM run_intents
             WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
-                AND instr(record, ?2) > 0 AND ",
+                AND ",
             binds!(),
             " ORDER BY 1 LIMIT 10"
         ),
@@ -85,7 +85,7 @@ const USERS: [(&str, &str); 6] = [
             "SELECT DISTINCT COALESCE(w.name, w.id) FROM workloads w
             JOIN workload_revisions r ON r.workload = w.id
             WHERE w.project = ?1 AND w.state <> 'removed' AND r.id IN (
-                SELECT id FROM workload_revisions WHERE instr(record, ?2) > 0 AND ",
+                SELECT id FROM workload_revisions WHERE ",
             binds!(),
             ") ORDER BY 1 LIMIT 10"
         ),
@@ -94,7 +94,7 @@ const USERS: [(&str, &str); 6] = [
         "pools",
         concat!(
             "SELECT name FROM sandbox_pools
-            WHERE project = ?1 AND name IS NOT NULL AND instr(record, ?2) > 0 AND ",
+            WHERE project = ?1 AND name IS NOT NULL AND ",
             binds!(),
             " ORDER BY 1 LIMIT 10"
         ),
@@ -103,7 +103,7 @@ const USERS: [(&str, &str); 6] = [
         "durable classes",
         concat!(
             "SELECT COALESCE(name, id) FROM durable_classes
-            WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0 AND ",
+            WHERE project = ?1 AND state <> 'removed' AND ",
             binds!(),
             " ORDER BY 1 LIMIT 10"
         ),
@@ -114,7 +114,7 @@ const USERS: [(&str, &str); 6] = [
             "SELECT DISTINCT COALESCE(s.name, s.id) FROM scripts s
             JOIN script_versions v ON v.script = s.id
             WHERE s.project = ?1 AND s.state <> 'removed' AND v.rowid IN (
-                SELECT rowid FROM script_versions WHERE instr(record, ?2) > 0 AND ",
+                SELECT rowid FROM script_versions WHERE ",
             binds!(),
             ") ORDER BY 1 LIMIT 10"
         ),
@@ -129,13 +129,13 @@ const EGRESS_USERS: &str = "
     WHERE c.project = ?1 AND c.name IS NOT NULL AND instr(r.record, ?2) > 0
     ORDER BY 1 LIMIT 10";
 
-// The live workloads of the project ?1 whose current revision binds the
-// secret named ?2.
-const FOLLOWING_WORKLOADS: &str = concat!(
+// The live services of the project ?1 whose current revision binds the
+// secret named ?2, in any way.
+const BINDING_SERVICES: &str = concat!(
     "SELECT w.id FROM workloads w
     JOIN workload_revisions r ON r.id = w.revision
     WHERE w.project = ?1 AND w.state <> 'removed' AND w.job IS NULL AND r.id IN (
-        SELECT id FROM workload_revisions WHERE instr(record, ?2) > 0 AND ",
+        SELECT id FROM workload_revisions WHERE ",
     binds!(),
     ") ORDER BY w.id"
 );
@@ -294,7 +294,8 @@ impl ControllerStore {
     ) -> Result<SecretValues> {
         let secrets = &instance.spec.secrets;
         let mut values = BTreeMap::new();
-        let mut root = None;
+        // Opening a value needs the keyring, which an unchanged revision does not.
+        let mut opener = None;
         for binding in secrets.bindings() {
             let selector = binding.selector();
             if values.contains_key(&selector) {
@@ -306,14 +307,14 @@ impl ControllerStore {
                 continue;
             }
 
-            let root = match &mut root {
-                Some(root) => root,
-                None => root.insert(keyring.root()?),
+            let (root, authority) = match &opener {
+                Some(opener) => opener,
+                None => opener.insert((keyring.root()?, self.authority_epoch()?.uuid())),
             };
             let value = resolve(
                 &self.connection,
                 root,
-                self.authority_epoch()?.uuid(),
+                *authority,
                 Scope::Project(instance.project),
                 reference,
             )?;
@@ -473,7 +474,7 @@ impl ControllerStore {
             &receipt,
         )?;
         let following: Vec<WorkloadId> =
-            records::values(&tx, FOLLOWING_WORKLOADS, params![project, name])?;
+            records::values(&tx, BINDING_SERVICES, params![project, name])?;
         restart_for_secret(&tx, &following, name, wall)?;
         tx.secret_changed();
         tx.commit()?;

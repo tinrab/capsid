@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, ObservedState, RequestId, RevisionId,
+    DesiredState, Instance, ObservedState, RequestId,
     relocation::Relocation,
     time::UnixMillis,
     workload::{Kind, Lifecycle, Placement, State, Workload},
@@ -10,10 +10,9 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore,
     workloads::{
-        created,
-        deploy::insert_revision,
-        find_by_id, revision,
-        scaling::{add_replica, increment, retire},
+        created, find_by_id, revision,
+        rollout::renew_revision,
+        scaling::{add_replica, retire},
         update_workload,
     },
 };
@@ -108,11 +107,7 @@ impl ControllerStore {
         }
 
         let current = revision(&tx, workload.revision)?;
-        let next = RevisionId::new();
-        insert_revision(&tx, workload.project, next, workload.id, &current.spec)?;
-        workload.revision = next;
-        workload.template_generation = increment(workload.template_generation)?;
-        workload.generation = increment(workload.generation)?;
+        renew_revision(&tx, &mut workload, &current)?;
         let drain_timeout_ms = workload.update.drain_timeout_ms;
         let replica = workload
             .replicas

@@ -163,7 +163,7 @@ fn wall_ms() -> u64 {
 
 // Half the time a credential has left, so a missed renewal still leaves the
 // other half to retry in.
-pub(crate) fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
+fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
     Duration::from_millis(expires_at_ms.saturating_sub(now_ms) / 2).max(RETRY)
 }
 
@@ -203,3 +203,6 @@ fn write(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

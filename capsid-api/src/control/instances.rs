@@ -569,7 +569,6 @@ pub(crate) fn start(
         )?;
     }
 
-    store.check_secret_bindings(instance.spec.secrets.bindings())?;
     worker::admit_metadata(context.root)?;
     Ok(StartReply::Accepted {
         operation: context.store.request_operation(

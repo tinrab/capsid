@@ -10,6 +10,7 @@ use std::{
 };
 
 use capsid_egress::grants::{Handle, Scope};
+use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
@@ -29,18 +30,16 @@ pub use management::Handle as ManagementHandle;
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Default)]
-pub struct Authority {
-    pub egress: Option<capsid_egress_authority::Source>,
-}
-
 struct Journal<'a> {
     journal: &'a mut WorkerJournal,
-    authority: &'a Authority,
+    egress: Option<&'a Source>,
 }
 
-fn unavailable(what: &str) -> Error {
-    Error::unsupported(format!("this worker has no {what} adapter"))
+impl Journal<'_> {
+    fn egress(&self) -> Result<&Source> {
+        self.egress
+            .ok_or_else(|| Error::unsupported("this worker has no network authority adapter"))
+    }
 }
 
 impl IntentStore for Journal<'_> {
@@ -49,27 +48,19 @@ impl IntentStore for Journal<'_> {
     }
 
     fn restricted_authority(&self) -> Option<PathBuf> {
-        self.authority.egress.as_ref().map(|source| source.socket())
+        self.egress.map(Source::socket)
     }
 
     fn finish_egress(&mut self, owner: Scope, proof: Option<WorkerRecord>) -> Result<()> {
-        let source = self
-            .authority
-            .egress
-            .as_ref()
-            .ok_or_else(|| unavailable("network authority"))?;
+        let source = self.egress()?;
         let proof =
             proof.ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
         source.finish(owner, proof)
     }
 
     fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> Result<Handle> {
-        let source = self
-            .authority
-            .egress
-            .as_ref()
-            .ok_or_else(|| unavailable("network authority"))?;
-        source.launch(instance, self.journal.accepted_command(instance)?)
+        self.egress()?
+            .launch(instance, self.journal.accepted_command(instance)?)
     }
 
     fn management_busy(&self, id: InstanceId) -> Result<bool> {
@@ -131,8 +122,8 @@ pub struct Enrolled {
 }
 
 impl Enrolled {
-    pub fn start(mut worker: Worker, authority: Authority) -> Result<Self> {
-        if authority.egress.is_some() {
+    pub fn start(mut worker: Worker, egress: Option<Source>) -> Result<Self> {
+        if egress.is_some() {
             worker.enable_egress_authority();
         }
 
@@ -168,7 +159,7 @@ impl Enrolled {
             intents,
             volumes,
             management,
-            authority,
+            egress,
         };
         let task = thread::Builder::new()
             .name("capsid-worker".into())
@@ -212,7 +203,7 @@ struct Runtime {
     intents: WorkerJournal,
     volumes: Volumes,
     management: management::Coordinator,
-    authority: Authority,
+    egress: Option<Source>,
 }
 
 impl Runtime {
@@ -267,7 +258,7 @@ impl Runtime {
         worker
             .reconcile(&mut Journal {
                 journal: intents,
-                authority: &self.authority,
+                egress: self.egress.as_ref(),
             })
             .and_then(|()| worker.collect_remote_history(intents))
             .and_then(|()| inspect(worker))

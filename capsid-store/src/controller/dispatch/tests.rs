@@ -17,7 +17,8 @@ use crate::{
 };
 
 #[test]
-fn test_delivery_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
+fn test_accepted_execution_requires_current_assignment_acknowledgement_and_running_attempt()
+-> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store

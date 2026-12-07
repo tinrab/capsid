@@ -103,10 +103,8 @@ impl FromStr for Signal {
             "POLL" => "IO",
             name => name,
         };
-        let number = match SIGNALS.iter().position(|known| *known == alias) {
-            Some(index) => {
-                u8::try_from(index + 1).map_err(|_| Error::Invalid("unsupported signal"))?
-            }
+        let number = match (1..).zip(SIGNALS).find(|(_, known)| *known == alias) {
+            Some((number, _)) => number,
             None => value
                 .parse::<u8>()
                 .map_err(|_| Error::Invalid("unsupported signal name or number"))?,
@@ -341,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> Result {
+    fn test_validates_signals_at_text_and_wire_boundaries() -> Result {
         assert_eq!("SIGUSR1".parse::<Signal>()?.number(), 10);
         assert_eq!("TERM".parse::<Signal>()?, "15".parse()?);
         for value in ["0", "32", "64", "-1", "SIGBOGUS"] {

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     attachments::worker::Attachments,
     delivery::{Assignment, Delivery},
-    enrolled::{Authority, Enrolled},
+    enrolled::Enrolled,
     ingress_server, private_services, workspaces,
 };
 
@@ -547,12 +547,7 @@ impl Services {
             })
         })?;
 
-        let worker = Enrolled::start(
-            worker,
-            Authority {
-                egress: Some(egress.source()),
-            },
-        )?;
+        let worker = Enrolled::start(worker, Some(egress.source()))?;
         let delivery = Delivery::start(root.to_owned())?;
         let attachments = Attachments::start(root.to_owned(), worker.management());
         let private = if connectivity.ingress() {

@@ -38,7 +38,7 @@ use crate::{DiskSource, Error, Exit, LaunchSpec, Result, boot_config};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const AGENT: &str = "/.capsid/agent";
-const LOCAL_SOCKET_DIRECTORY: &str = "/run/capsid";
+const RUN_DIRECTORY: &str = "/run/capsid";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
 const GPU_KIND: &str = "nvidia.com/gpu";
@@ -355,8 +355,10 @@ pub(crate) fn spec(
                 }))
                 .collect(),
             ),
+            // Sockets, identity files, and up to 16 secret files of 64 KiB, as
+            // the guest agent mounts it in a VM.
             tmpfs: Some(HashMap::from([(
-                LOCAL_SOCKET_DIRECTORY.to_owned(),
+                RUN_DIRECTORY.to_owned(),
                 "mode=0755,size=2m,nodev,nosuid,noexec".to_owned(),
             )])),
             network_mode: Some(match launch.network {

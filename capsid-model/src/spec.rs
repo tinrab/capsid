@@ -21,9 +21,7 @@ use crate::{
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
-    script,
-    secrets::validate_secrets,
-    template,
+    script, template, validate_secrets,
 };
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {

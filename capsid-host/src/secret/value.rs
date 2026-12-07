@@ -1,10 +1,9 @@
 use std::{fmt, io::Read};
 
+use capsid_protocol::secrets::MAX_SECRET_BYTES;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-
-pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 
 pub struct Value(Zeroizing<Vec<u8>>);
 

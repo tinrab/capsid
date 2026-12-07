@@ -26,7 +26,6 @@ impl Default for Commits {
 
 impl Commits {
     pub fn committed(&self, ledger: LedgerId) {
-        let bump = |count: &mut u64| *count = count.wrapping_add(1);
         self.any.send_modify(bump);
         if let Some(sender) = capsid_host::lock(&self.ledgers).get(&ledger) {
             sender.send_modify(bump);
@@ -45,14 +44,17 @@ impl Commits {
     }
 
     pub fn secret_changed(&self) {
-        self.secrets
-            .send_modify(|count| *count = count.wrapping_add(1));
+        self.secrets.send_modify(bump);
     }
 
     // Wakes on each commit that stores a secret revision.
     pub fn secrets(&self) -> watch::Receiver<u64> {
         self.secrets.subscribe()
     }
+}
+
+fn bump(count: &mut u64) {
+    *count = count.wrapping_add(1);
 }
 
 #[cfg(test)]

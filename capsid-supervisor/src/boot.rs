@@ -306,6 +306,10 @@ impl Attempt<'_> {
             return self.status.stopped();
         }
 
+        if self.config.mode == RuntimeMode::DiagnosticUnjailed {
+            capsid_host::detach_supervisor_session()?;
+        }
+
         let environment = proxy_environment(self.config)?;
         let mut disk = match self.claim_resources() {
             Ok(disk) => disk,

@@ -69,12 +69,12 @@ pub(crate) struct RunArgs {
     #[arg(short = 'e', long = "env")]
     environment: Vec<String>,
 
-    // ENV=SECRET, ENV=SECRET@REVISION, or either with :restart.
+    // ENV=SECRET or ENV=SECRET@REVISION.
     #[arg(long = "secret-env")]
     secret_environment: Vec<String>,
 
-    // FILE=SECRET under /run/capsid/secrets, with :restart or :SIGNAL to
-    // react to a new revision.
+    // FILE=SECRET[@REVISION] under /run/capsid/secrets, with :SIGNAL to
+    // signal the process when it changes.
     #[arg(long = "secret-file")]
     secret_files: Vec<String>,
 

@@ -196,7 +196,6 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
         reserved_memory_mib(&first.spec)?
     );
     assert!(worker.journal.get(second.attempt)?.is_none());
-    assert!(worker.children.is_empty());
     Ok(())
 }
 

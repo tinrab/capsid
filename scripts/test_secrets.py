@@ -23,6 +23,7 @@ DIRECTORY = "/run/capsid/secrets"
 
 # Writes the environment it started with, counts SIGHUPs, and is ready at once.
 PROGRAM = (
+    ": > /tmp/reloads; "
     'echo "$TOKEN $PINNED" > /tmp/env; '
     "trap 'echo reloaded >> /tmp/reloads' HUP; "
     "touch /ready; while true; do sleep 1; done"
@@ -98,8 +99,8 @@ def main():
         session.wait(lambda: running("app"), 120)
         assert read("app", "/tmp/env") == "first first"
         assert read("app", f"{DIRECTORY}/config.txt") == "one"
-        spec = session.json("inspect", "app")["spec"]["secrets"]
-        assert spec["files"] == {"config.txt": "config:SIGHUP"}, spec
+        secrets = session.json("inspect", "app")["spec"]["secrets"]
+        assert secrets["files"] == {"config.txt": "config:SIGHUP"}, secrets
         checked("the_process_starts_with_its_secrets_in_place")
 
         put("config", "two", expect=config)
@@ -116,8 +117,10 @@ def main():
         assert read("app", "/tmp/env") == "first first"
         session.command("stop", "app", timeout=120)
         session.command("start", "app", timeout=120)
-        session.wait(lambda: running("app"), 120)
-        assert read("app", "/tmp/env") == "second first"
+        # The writable disk keeps /ready and /tmp/env from the first attempt.
+        session.wait(
+            lambda: running("app") and read("app", "/tmp/env") == "second first", 120
+        )
         checked(
             "the_next_attempt_takes_the_newest_followed_revision_and_keeps_a_pinned_one"
         )
@@ -192,10 +195,13 @@ def main():
         first = session.wait(replica, 120)
         assert read(first["id"], "/tmp/token") == "second"
         put("token", "third", expect=token)
-        session.wait(
-            lambda: (replica() or {}).get("id") not in (None, first["id"]), 180
-        )
-        assert read(replica()["id"], "/tmp/token") == "third"
+
+        def replaced():
+            current = replica()
+            return current if current and current["id"] != first["id"] else None
+
+        second = session.wait(replaced, 180)
+        assert read(second["id"], "/tmp/token") == "third"
         assert len(session.json("workload", "revisions", "web")) == 2
         checked("a_service_that_restarts_on_change_replaces_its_replica")
         report.succeed()

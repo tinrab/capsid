@@ -6,8 +6,8 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, diagnostic, net};
 use capsid_model::{
-    AttemptId, Instance, ProcessIdentity, Runtime, RuntimeMode, api::route, cluster::WorkerSession,
-    ledger::MAX_ENTRY_BYTES,
+    AttemptId, Instance, Isolation, ProcessIdentity, Runtime, RuntimeMode, api::route,
+    cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
 use capsid_protocol::{ErrorReport, ports};
 use capsid_worker::InstanceFeed;
@@ -231,7 +231,7 @@ fn owned(context: &Context, peer: u32) -> bool {
     // Under gVisor the gofer, not the sandbox Docker reports, opens host
     // sockets for the container. Both are children of the container's own
     // shim, which runs nothing else.
-    context.instance.spec.runtime == Runtime::Docker
+    context.instance.spec.isolation == Isolation::Gvisor
         && matches!(
             (
                 capsid_host::parent_pid(peer),

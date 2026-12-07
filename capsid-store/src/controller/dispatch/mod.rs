@@ -210,12 +210,12 @@ impl ControllerStore {
             || instance.desired != DesiredState::Running
         {
             return Err(StoreError::conflict(
-                "delivery does not belong to the current running worker attempt",
+                "execution does not belong to the current running worker attempt",
             ));
         }
 
         let assignment = assignment(&self.connection, id)?
-            .ok_or_else(|| StoreError::conflict("delivery has no assignment"))?;
+            .ok_or_else(|| StoreError::conflict("execution has no assignment"))?;
         let channel = channel(&self.connection, node)?.unwrap_or_default();
         if assignment.command != command
             || channel
@@ -224,7 +224,7 @@ impl ControllerStore {
                 .is_none_or(|accepted| accepted.sequence < command)
         {
             return Err(StoreError::busy(
-                "secret delivery is waiting for the current command acknowledgement",
+                "execution is waiting for the current command acknowledgement",
             ));
         }
         Ok(instance)

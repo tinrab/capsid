@@ -18,11 +18,12 @@ use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
-pub use value::{MAX_SECRET_BYTES, Value};
+pub use value::Value;
 
 use crate::error::{Error, Result};
 

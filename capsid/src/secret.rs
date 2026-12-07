@@ -108,7 +108,6 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-// NAME=BINDING values of `flag`, by name.
 pub(crate) fn parse_bindings(flag: &str, values: Vec<String>) -> Result<SecretBindings> {
     let mut bindings = SecretBindings::new();
     for value in values {
