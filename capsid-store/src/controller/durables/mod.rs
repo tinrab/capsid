@@ -195,6 +195,11 @@ fn step(durable: &Durable, action: &str) -> RequestId {
     RequestId::derived(durable.request_id, action)
 }
 
+// An operation that ends the current instance.
+fn generation_step(durable: &Durable, action: &str) -> RequestId {
+    step(durable, &format!("{action}/{}", durable.generation))
+}
+
 // An operation on the current instance in the current cycle; an instance
 // that replaces another starts its operations afresh.
 fn cycle_step(durable: &Durable, action: &str) -> RequestId {
@@ -906,7 +911,7 @@ impl ControllerStore {
 
         if outdated(durable, class) {
             if current.desired != DesiredState::Absent {
-                let request = step(durable, &format!("replace/{}", durable.generation));
+                let request = generation_step(durable, "replace");
                 self.service_request(current.id, request, OperationKind::Remove)?;
             }
             return Ok(Some("replacing its instance".to_owned()));
@@ -941,7 +946,7 @@ impl ControllerStore {
                 } else {
                     (OperationKind::Stop, "remove-stop")
                 };
-                let request = step(durable, &format!("{label}/{}", durable.generation));
+                let request = generation_step(durable, label);
                 self.service_request(current.id, request, action)?;
             }
             return Ok(Some("removing its instance".to_owned()));

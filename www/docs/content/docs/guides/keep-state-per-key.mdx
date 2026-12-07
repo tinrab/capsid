@@ -144,10 +144,10 @@ capsid durable fetch counter/room-42 /hits   # 1
 capsid durable fetch counter/room-42 /hits   # 2
 ```
 
-An update that changes only `idle`, `idle_ms`, or `ready_timeout_ms` keeps the revision, so it applies to running sandboxes without replacing them.
 The request after the idle time resumes the server where it paused, with its memory, rather than booting it.
 `capsid durable inspect` shows the checkpoint while the sandbox waits, and the checkpoint is discarded once the sandbox resumes from it.
 Checkpoints need the Firecracker runtime and count toward the project's snapshot quota.
+An update that changes only `idle`, `idle_ms`, or `ready_timeout_ms` keeps the revision, so the change applies to running sandboxes without replacing them.
 
 ## Update the class
 

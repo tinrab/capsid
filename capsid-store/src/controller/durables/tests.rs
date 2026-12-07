@@ -1,7 +1,7 @@
 use capsid_model::{
     DesiredState, Instance, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
     checkpoint,
-    durable::{ClassSpec, ClassState, Inspection, State},
+    durable::{self, ClassSpec, ClassState, Inspection, State},
     run::RunSource,
     template::Template,
     time::UnixMillis,
@@ -76,15 +76,15 @@ impl Fixture {
         Ok(self.store.inspect_durable("chat", "room-1")?)
     }
 
-    // Plays the job controller: turns the sandbox's pending run into an
-    // instance and reports it running and ready.
+    // Boots the sandbox's instance and reports it ready.
     fn launch(&mut self, inspection: &Inspection) -> Result<Instance> {
         let instance = self.boot(inspection)?;
         self.ready(&instance)?;
         Ok(self.store.find_instance(instance.id)?)
     }
 
-    // Turns the pending run into an instance that is not ready yet.
+    // Plays the job controller: turns the sandbox's pending run into an
+    // instance that is not ready yet.
     fn boot(&mut self, inspection: &Inspection) -> Result<Instance> {
         let durable = &inspection.durable;
         let request = RequestId::derived(
@@ -98,14 +98,13 @@ impl Fixture {
         let RunSource::Template { manifest, spec, .. } = intent.source else {
             return Err("wrong durable run source".into());
         };
-        let instance = self
+        Ok(self
             .store
             .create_instance(NewInstance::new(request, *spec).run(NamedCreation {
                 run: intent.run,
                 manifest,
             }))?
-            .instance;
-        Ok(instance)
+            .instance)
     }
 
     fn ready(&mut self, instance: &Instance) -> Result {
@@ -190,7 +189,7 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
 
     // An instance of the project's own already holds the name of room-3.
     let mut spec = fixture.store.find_instance("source")?.spec;
-    spec.name = capsid_model::durable::instance_name(&valid_name("chat"), "room-3")?;
+    spec.name = durable::instance_name(&valid_name("chat"), "room-3")?;
     fixture
         .store
         .create_instance(NewInstance::new(RequestId::new(), spec))?;

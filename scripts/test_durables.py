@@ -309,8 +309,8 @@ def main():
         session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
         session.json("durable", "class", "rm", "resume")
         session.command("rm", "python-base", timeout=60)
-        session.wait(lambda: session.json("ps") == [], 120)
-        session.wait(lambda: terminal(root), 60)
+        session.wait(lambda: session.json("ps") == [], timeout=120)
+        session.wait(lambda: terminal(root), timeout=60)
         check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()
     finally:

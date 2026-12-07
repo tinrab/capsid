@@ -32,15 +32,15 @@ The instance is named after the class and a hash of the key, so `capsid ps` list
 
 Each request keeps the sandbox up for the class's `idle_ms`, 5 minutes by default, and `forward` keeps renewing it while a connection is open.
 When that time passes with no request, the controller stops the instance.
-For a sandbox that is booting, the idle time counts from when it is ready, and one that is still not ready `ready_timeout_ms` after its idle time stops.
 Its writable disk and its volume stay, and the next request boots it again.
+For a sandbox that is booting, the idle time counts from when it is ready, and one that is still not ready `ready_timeout_ms` after its idle time stops.
 A class with `idle = "checkpoint"` captures the idle sandbox's memory instead, and the next request resumes the program where it paused.
 That checkpoint stays on the sandbox's worker, counts toward the project's snapshot quota, and resumes only its own instance, once.
 A move, a volume restored from a backup, or `capsid durable rm` discards it.
 When a capture or a restore fails, the sandbox stops or boots instead, and `capsid durable inspect` shows why in `checkpoint_error`.
 An instance that crashes starts again at once; one that an operator or a project suspension stops stays stopped until the next request.
 
-`capsid durable class update` makes a new revision of the class.
+`capsid durable class update` makes a new revision of the class when it changes what the sandboxes run; a change to `idle`, `idle_ms`, or `ready_timeout_ms` applies at once.
 A running sandbox keeps the revision it started with, and its first request after it stops replaces its instance with one of the new revision that mounts the same volume.
 `capsid durable restart` asks for that replacement whatever the revision.
 `capsid durable rm` removes a sandbox with its instance and its volume, and the next request to the key starts from nothing.
