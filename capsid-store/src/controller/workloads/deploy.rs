@@ -171,15 +171,6 @@ fn admit_deployment(
     projects::terms(tx, project)?.check_workload(spec)?;
     policy::check(tx, home, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
-    if spec.template.events {
-        ledgers::ensure_events(
-            tx,
-            home,
-            project,
-            &ledgers::events_name(&spec.template.name),
-        )?;
-    }
-
     if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
         return Err(StoreError::conflict(
             "template workloads require source resolution before acceptance",
@@ -235,6 +226,7 @@ fn declare(
     by: &Requester,
     project: ProjectId,
     spec: &Spec,
+    wall: UnixMillis,
 ) -> Result<Workload> {
     quota::admit_record(tx, by.home, project, Limit::Workloads)?;
     let workload = Workload {
@@ -253,7 +245,7 @@ fn declare(
         replicas: Vec::new(),
         desired_replicas: spec.replicas,
     };
-    insert(tx, &workload)?;
+    insert(tx, &workload, wall)?;
     insert_revision(tx, project, workload.revision, workload.id, &spec.template)?;
     jobs::insert_initial(tx, &workload)?;
     Ok(workload)
@@ -287,7 +279,7 @@ pub(crate) fn deploy_with_source(
         Err(StoreError::NotFound {
             resource: Resource::Workload,
             ..
-        }) => declare(tx, by, project, &spec)?,
+        }) => declare(tx, by, project, &spec, wall)?,
         Err(error) => return Err(error),
     };
     if let Some(source) = source {

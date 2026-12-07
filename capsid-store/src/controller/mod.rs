@@ -9,6 +9,7 @@ mod dispatch;
 mod drain;
 mod durables;
 mod egress;
+mod events;
 mod failure;
 mod identity;
 mod instances;
@@ -49,6 +50,7 @@ use capsid_model::{ProjectId, access::Principal};
 
 pub use access::{Reach, Resolved};
 pub use activity::Filter;
+pub use events::EventFilter;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;
 pub use durables::ClassSource;

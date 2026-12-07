@@ -165,8 +165,6 @@ impl Ledger {
 pub enum Writer {
     Operator,
 
-    Controller,
-
     Attempt {
         instance: InstanceId,
 

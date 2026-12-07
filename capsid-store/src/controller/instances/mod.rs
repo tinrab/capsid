@@ -9,13 +9,14 @@ use capsid_model::{
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{Origin, Phase, Policy},
     run::RunIntent,
+    time::UnixMillis,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     controller::{
-        ControllerStore, PoolAccess, checkpoints, jobs, management, placement, pools,
+        ControllerStore, PoolAccess, checkpoints, events, jobs, management, placement, pools,
         projects::{self, quota},
         retention, templates, workloads, workspaces,
     },
@@ -99,10 +100,15 @@ pub(crate) fn insert_instance(
             records::encode(instance)?,
             instance.project
         ])?;
-    Ok(())
+    events::instance(connection, None, instance, UnixMillis::now())
 }
 
 pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
+    let before = named::get_id::<Instance>(connection, &instance.id)?;
+    if events::unchanged(before.as_ref(), instance)? {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_INSTANCE,
@@ -115,7 +121,8 @@ pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> R
         ],
         Resource::Instance,
         instance.id,
-    )
+    )?;
+    events::instance(connection, before.as_ref(), instance, UnixMillis::now())
 }
 
 pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
@@ -253,6 +260,11 @@ pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<I
 }
 
 pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Result<()> {
+    let before = get_intent(connection, intent.request_id)?;
+    if events::unchanged(before.as_ref(), intent)? {
+        return Ok(());
+    }
+
     let name = matches!(intent.state, capsid_model::run::State::Pending { .. })
         .then_some(&intent.run.name);
     records::update(
@@ -261,7 +273,8 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         params![name, records::encode(intent)?, intent.request_id],
         Resource::Run,
         intent.request_id,
-    )
+    )?;
+    events::run(connection, before.as_ref(), intent, UnixMillis::now())
 }
 
 impl ControllerStore {

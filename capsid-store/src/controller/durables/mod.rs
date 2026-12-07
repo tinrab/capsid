@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, events,
         projects::{self, policy, quota},
         templates,
     },
@@ -142,6 +142,11 @@ fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
 }
 
 fn save(connection: &Connection, durable: &Durable) -> Result<()> {
+    let before: Option<Durable> = records::get(connection, BY_ID, [durable.id])?;
+    if before.as_ref() == Some(durable) {
+        return Ok(());
+    }
+
     let live = durable.state != State::Removed;
     records::update(
         connection,
@@ -154,7 +159,8 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         ],
         Resource::Durable,
         durable.id,
-    )
+    )?;
+    events::durable(connection, before.as_ref(), durable, UnixMillis::now())
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
@@ -477,6 +483,7 @@ impl ControllerStore {
                     durable.state.as_str(),
                     records::encode(&durable)?
                 ])?;
+                events::durable(&tx, None, &durable, now)?;
                 durable
             }
         };

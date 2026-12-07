@@ -12,6 +12,7 @@ use rusqlite::{Connection, params};
 use crate::{
     ControllerStore,
     controller::{
+        events,
         job_groups::{INSERT_MEMBER, Request, find, find_by_id, insert_receipt, next_order},
         projects::quota,
         workloads,
@@ -100,6 +101,7 @@ impl ControllerStore {
              VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))",
             params![group.id, group.spec.name, records::encode(&group)?],
         )?;
+        events::job_group(&tx, None, &group, UnixMillis::now())?;
         insert_receipt(
             &tx,
             self.scope,

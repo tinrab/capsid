@@ -7,6 +7,7 @@ pub mod checkpoint;
 pub mod cluster;
 pub mod drain;
 pub mod durable;
+pub mod event;
 mod egress;
 mod error;
 pub mod execution;

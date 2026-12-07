@@ -4,6 +4,7 @@ use capsid_model::{
     ledger::{Limits, MAX_ENTRY_BYTES, SnapshotRequest},
     time::UnixMillis,
 };
+use serde_json::{Value, json};
 
 use crate::{
     NewInstance,
@@ -362,16 +363,18 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
 }
 
 #[test]
-fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Result {
+fn test_an_accepted_append_signals_its_ledger_and_every_change_watch() -> Result {
     let mut store = testing::store()?;
     let tasks = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
-    let events = store
-        .create_ledger(RequestId::new(), Valid::create(spec("events"))?)?
+    let other = store
+        .create_ledger(RequestId::new(), Valid::create(spec("other"))?)?
         .id;
     let commits = store.ledger_commits();
-    let (mut appended, evented) = (commits.ledger(tasks), commits.ledger(events));
+    let (appended, untouched) = (commits.ledger(tasks), commits.ledger(other));
+    let mut changes = commits.changes();
+    changes.mark_unchanged();
     store.append_ledger(
         tasks,
         Writer::Operator,
@@ -379,20 +382,8 @@ fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Re
         UnixMillis::from_ms(1),
     )?;
     assert!(appended.has_changed()?);
-    assert!(!evented.has_changed()?);
-    appended.mark_unchanged();
-    // An event is written inside another transaction; it signals on commit.
-    let tx = store.connection.write()?;
-    record_event(
-        &tx,
-        ProjectId::DEFAULT,
-        "events",
-        json!("rollout"),
-        UnixMillis::from_ms(1),
-    )?;
-    assert!(!evented.has_changed()?);
-    tx.commit()?;
-    assert!(evented.has_changed()?);
-    assert!(!appended.has_changed()?);
+    assert!(!untouched.has_changed()?);
+    assert!(changes.has_changed()?);
+
     Ok(())
 }

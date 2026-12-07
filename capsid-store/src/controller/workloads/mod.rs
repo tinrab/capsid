@@ -1,5 +1,4 @@
 mod deploy;
-mod events;
 pub(crate) mod moves;
 mod plan;
 mod removal;
@@ -23,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, events,
         instances::{find_operation, get_operation_for_request, request_in_transaction},
         job_groups,
     },
@@ -176,21 +175,23 @@ fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> 
     Ok(())
 }
 
-fn insert(connection: &Connection, workload: &Workload) -> Result<()> {
-    write(connection, INSERT, workload)
+fn insert(connection: &Connection, workload: &Workload, wall: UnixMillis) -> Result<()> {
+    write(connection, INSERT, workload)?;
+    events::workload(connection, None, workload, wall)
 }
 
 pub(crate) fn update_workload(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     workload: &Workload,
     wall: UnixMillis,
 ) -> Result<()> {
-    let old: Option<Workload> = named::get_id(tx, &workload.id)?;
-    write(tx, UPDATE, workload)?;
-    if let Some(old) = old {
-        events::record_changes(tx, &old, workload, wall)?;
+    let before: Option<Workload> = named::get_id(connection, &workload.id)?;
+    if before.as_ref() == Some(workload) {
+        return Ok(());
     }
-    Ok(())
+
+    write(connection, UPDATE, workload)?;
+    events::workload(connection, before.as_ref(), workload, wall)
 }
 
 pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {

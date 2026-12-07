@@ -7,13 +7,14 @@ use capsid_model::{
     execution::ACTIVE_CAPACITY,
     restart::Control,
     run::{RunIntent, RunSource, RunStage},
+    time::UnixMillis,
 };
 use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, checkpoints, egress,
+        ControllerStore, bundles, checkpoints, egress, events,
         instances::{
             CreationLookup, INSTANCE_BY_CREATION, find_instance, find_operation_for_request,
             get_creation, get_intent, insert_instance, insert_operation, update_instance,
@@ -278,6 +279,7 @@ impl ControllerStore {
             "INSERT INTO run_intents (request, project, name, record) VALUES (?1, ?2, ?3, ?4)",
             params![request, project, intent.run.name, records::encode(&intent)?],
         )?;
+        events::run(&tx, None, &intent, UnixMillis::now())?;
         tx.commit()?;
         Ok(intent)
     }

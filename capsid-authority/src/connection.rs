@@ -363,6 +363,7 @@ impl Transaction<'_> {
             Err(error) => Err(error),
         };
         if outcome.is_ok() {
+            replica.commits.changed();
             for ledger in appended.into_inner() {
                 replica.commits.committed(ledger);
             }

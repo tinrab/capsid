@@ -160,6 +160,8 @@ pub const METRICS: &str = "/v1/metrics";
 
 pub const ACTIVITY: &str = "/v1/activity";
 
+pub const EVENTS: &str = "/v1/events";
+
 routes! {
     PROJECT, project = "/v1/projects/{target}" (target);
     PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);

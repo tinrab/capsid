@@ -3,18 +3,16 @@ use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Source, Valid,
-    ledger::{Limits, Query, Writer},
     run::{RunSource, RunStage},
     time::UnixMillis,
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 use capsid_protocol::ContentDigest;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     NewInstance,
     controller::{
-        ledgers::record_event,
         workloads::{rollout::insert_launch, scaling::desired, *},
     },
     testing::{self, Result, valid_name},
@@ -741,84 +739,6 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
         .ok_or("pending child disappeared")?;
     assert_eq!(intent.state, capsid_model::run::State::Cancelled);
     assert!(store.list_pending_runs()?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Result {
-    let mut store = testing::store()?;
-    let mut definition = spec()?;
-    definition.template.events = true;
-    let mut workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition)?,
-        UnixMillis::now(),
-    )?;
-    let ledger = store.find_ledger("web-events")?;
-    assert_eq!(ledger.next, 1);
-    let committed = UnixMillis::from_ms(1_234);
-    let (first, second) = (InstanceId::new(), InstanceId::new());
-    for instance in [first, second] {
-        workload.replicas[0].state = State::Bound { instance };
-        let tx = store.connection.write()?;
-        update_workload(&tx, &workload, committed)?;
-        tx.commit()?;
-    }
-    workload.replicas.clear();
-    let tx = store.connection.write()?;
-    update_workload(&tx, &workload, committed)?;
-    tx.commit()?;
-    let entries = store.read_ledger(ledger.id, Query::default())?.entries;
-    let kinds: Vec<_> = entries
-        .iter()
-        .map(|entry| entry.data["kind"].clone())
-        .collect();
-    assert_eq!(
-        kinds,
-        [json!("replica"), json!("replica"), json!("replica_removed")]
-    );
-    assert_eq!(entries[0].data["instance"], json!(first));
-    assert_eq!(entries[1].data["instance"], json!(second));
-    assert!(entries.iter().all(|entry| {
-        entry.writer == Writer::Controller && entry.committed_ms == committed.as_ms()
-    }));
-    Ok(())
-}
-
-#[test]
-fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Result {
-    let mut store = testing::store()?;
-    let ledger = store.create_ledger(
-        RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
-            name: valid_name("small"),
-            limits: Limits {
-                entries: 10,
-                ..Default::default()
-            },
-        })?,
-    )?;
-    let tx = store.connection.write()?;
-    for index in 0..25 {
-        record_event(
-            &tx,
-            capsid_model::ProjectId::DEFAULT,
-            "small",
-            json!(index),
-            UnixMillis::from_ms(1),
-        )?;
-    }
-    tx.commit()?;
-    let page = store.read_ledger(ledger.id, Query::default())?;
-    let retained: Vec<_> = page
-        .entries
-        .iter()
-        .map(|entry| entry.data.clone())
-        .collect();
-    assert!(retained.len() <= 10 && retained.last() == Some(&json!(24)));
-    let snapshot = page.snapshot.ok_or("truncation left no snapshot")?;
-    assert_eq!(snapshot.data, json!({ "kind": "truncated" }));
-    assert_eq!(snapshot.index + 1, page.entries[0].index);
     Ok(())
 }
 

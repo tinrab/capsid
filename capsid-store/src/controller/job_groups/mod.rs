@@ -6,6 +6,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
     job::group::{self, Group, State},
+    time::UnixMillis,
     workload::{Spec, Workload},
 };
 use rusqlite::{
@@ -15,7 +16,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, dispatch::terminated, jobs, workloads},
+    controller::{ControllerStore, dispatch::terminated, events, jobs, workloads},
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::Scope,
@@ -171,6 +172,11 @@ fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group> {
 const UPDATE_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
 
 pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()> {
+    let before = named::get_id::<Group>(connection, &group.id)?;
+    if before.as_ref() == Some(group) {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_GROUP,
@@ -181,7 +187,8 @@ pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()>
         ],
         Resource::JobGroup,
         group.id,
-    )
+    )?;
+    events::job_group(connection, before.as_ref(), group, UnixMillis::now())
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {

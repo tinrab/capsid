@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, events,
         instances::{find_instance, find_operation, request_in_transaction},
         job_groups, placement,
         restarts::start_again,
@@ -30,10 +30,12 @@ use crate::{
 const UPDATE_RUN: &str =
     "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2";
 
+const RUN: &str = "SELECT record FROM job_runs WHERE id = ?1";
+
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
     records::find(
         connection,
-        "SELECT record FROM job_runs WHERE id = ?1",
+        RUN,
         [id],
         Resource::JobRun,
         id,
@@ -41,13 +43,19 @@ pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
 }
 
 pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
+    let before: Option<Run> = records::get(connection, RUN, [run.id])?;
+    if before.as_ref() == Some(run) {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_RUN,
         params![records::encode(run)?, run.id],
         Resource::JobRun,
         run.id,
-    )
+    )?;
+    events::job_run(connection, before.as_ref(), run, UnixMillis::now())
 }
 
 fn insert(connection: &Connection, run: &Run) -> Result<()> {
@@ -56,7 +64,7 @@ fn insert(connection: &Connection, run: &Run) -> Result<()> {
         VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)",
         params![run.id, run.workload, records::encode(run)?],
     )?;
-    Ok(())
+    events::job_run(connection, None, run, UnixMillis::now())
 }
 
 pub(crate) fn insert_initial(connection: &Connection, workload: &Workload) -> Result<()> {

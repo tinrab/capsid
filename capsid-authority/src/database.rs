@@ -525,6 +525,17 @@ pub(crate) const CONTROLLER: &str = "
     );
     CREATE INDEX IF NOT EXISTS activity_at ON activity(at);
     CREATE INDEX IF NOT EXISTS activity_project ON activity(project, sequence);
+    CREATE TABLE IF NOT EXISTS events (
+        sequence INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        project TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        object TEXT NOT NULL,
+        name TEXT,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS events_at ON events(at);
+    CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
     CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
         parent TEXT NOT NULL,

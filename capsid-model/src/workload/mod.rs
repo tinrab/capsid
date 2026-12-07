@@ -104,9 +104,6 @@ pub struct Template {
     pub http: Option<Http>,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub events: bool,
-
-    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Placement,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

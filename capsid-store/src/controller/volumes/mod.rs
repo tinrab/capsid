@@ -8,12 +8,14 @@ pub use catalog::VolumeReferences;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest, mib,
+    time::UnixMillis,
     volume::{State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use rusqlite::{Connection, params};
 
 use crate::{
+    controller::events,
     named::{self, Named},
     scope::Scope,
 };
@@ -117,10 +119,15 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
             records::encode(volume)?
         ],
     )?;
-    Ok(())
+    events::volume(connection, None, volume, UnixMillis::now())
 }
 
 pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<()> {
+    let before = named::get_id::<Volume>(connection, &volume.id)?;
+    if events::unchanged(before.as_ref(), volume)? {
+        return Ok(());
+    }
+
     let name =
         (volume.state != State::Removed && volume.moving.is_none()).then_some(&volume.spec.name);
     records::update(
@@ -129,7 +136,8 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
         params![volume.id, name, records::encode(volume)?],
         Resource::Volume,
         volume.id,
-    )
+    )?;
+    events::volume(connection, before.as_ref(), volume, UnixMillis::now())
 }
 
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {

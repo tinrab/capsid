@@ -12,6 +12,8 @@ pub struct Commits {
     ledgers: Mutex<HashMap<LedgerId, watch::Sender<u64>>>,
 
     secrets: watch::Sender<u64>,
+
+    changes: watch::Sender<u64>,
 }
 
 impl Default for Commits {
@@ -20,6 +22,7 @@ impl Default for Commits {
             any: watch::Sender::new(0),
             ledgers: Mutex::default(),
             secrets: watch::Sender::new(0),
+            changes: watch::Sender::new(0),
         }
     }
 }
@@ -50,6 +53,16 @@ impl Commits {
     // Wakes on each commit that stores a secret revision.
     pub fn secrets(&self) -> watch::Receiver<u64> {
         self.secrets.subscribe()
+    }
+
+    pub fn changed(&self) {
+        self.changes.send_modify(bump);
+    }
+
+    // Wakes on each commit that changed anything, which is when new events
+    // can be read.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 }
 
