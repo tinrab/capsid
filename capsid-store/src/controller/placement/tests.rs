@@ -8,9 +8,16 @@ use capsid_database::Resource;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, Valid, VolumeId, cluster::Labels, drain::DrainRequest, job::Outcome,
+    RunSpec, Runtime, Valid, VolumeId,
+    cluster::Labels,
+    drain::DrainRequest,
+    job::Outcome,
     placement::{Refusal, Rejection, Resource as Shortage, WorkerRejection},
-    private_network::Attachment, run::RunSource, time::UnixMillis, versions, workload::Placement,
+    private_network::Attachment,
+    run::RunSource,
+    time::UnixMillis,
+    versions,
+    workload::Placement,
 };
 use capsid_placement::{
     labels_match,
@@ -814,7 +821,11 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     public.egress = EgressPolicy::Public;
     let waiting = blocked(&spec, &[full()])?;
     assert!(waiting.to_string().contains("lack unreserved CPU"));
-    assert!(blocked(&spec, &[incapable()])?.to_string().contains("execution platform"));
+    assert!(
+        blocked(&spec, &[incapable()])?
+            .to_string()
+            .contains("execution platform")
+    );
     assert!(
         blocked(&spec, &[without_runtime()])?
             .to_string()
@@ -841,16 +852,28 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
             },
         ]
     );
-    assert!(blocked(&public, &[candidate(1)])?.to_string().contains("public egress"));
+    assert!(
+        blocked(&public, &[candidate(1)])?
+            .to_string()
+            .contains("public egress")
+    );
     let mut gvisor = spec.clone();
     gvisor.isolation = Isolation::Gvisor;
-    assert!(blocked(&gvisor, &[candidate(1)])?.to_string().contains("instance's isolation"));
+    assert!(
+        blocked(&gvisor, &[candidate(1)])?
+            .to_string()
+            .contains("instance's isolation")
+    );
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
     let mut strict = candidate(1);
     strict.report.runtimes.insert(Runtime::Docker);
     strict.report.minimum_isolation = Isolation::Gvisor;
-    assert!(blocked(&docker, &[strict])?.to_string().contains("instance's isolation"));
+    assert!(
+        blocked(&docker, &[strict])?
+            .to_string()
+            .contains("instance's isolation")
+    );
     let mut gpu = docker.clone();
     gpu.resources.gpus = 1;
     let docker_worker = || {
@@ -858,15 +881,31 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
         worker.report.runtimes.insert(Runtime::Docker);
         worker
     };
-    assert!(blocked(&gpu, &[docker_worker()])?.to_string().contains("enough GPUs"));
+    assert!(
+        blocked(&gpu, &[docker_worker()])?
+            .to_string()
+            .contains("enough GPUs")
+    );
     let mut with_gpu = docker_worker();
     with_gpu.report.capacity.gpus = 1;
     with_gpu.report.capacity.logical_cpus = 0;
-    assert!(blocked(&gpu, &[with_gpu])?.to_string().contains("waiting for capacity"));
+    assert!(
+        blocked(&gpu, &[with_gpu])?
+            .to_string()
+            .contains("waiting for capacity")
+    );
     let mut capable = full();
     capable.report.capabilities.insert(Capability::Gvisor);
-    assert!(blocked(&gvisor, &[capable])?.to_string().contains("waiting for capacity"));
-    assert!(blocked(&spec, &[])?.to_string().contains("no online enrolled worker"));
+    assert!(
+        blocked(&gvisor, &[capable])?
+            .to_string()
+            .contains("waiting for capacity")
+    );
+    assert!(
+        blocked(&spec, &[])?
+            .to_string()
+            .contains("no online enrolled worker")
+    );
     Ok(())
 }
 

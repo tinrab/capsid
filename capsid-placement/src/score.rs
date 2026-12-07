@@ -206,8 +206,9 @@ fn load(
     let report = &node.candidate.report;
     let capacity = &report.capacity;
     let spec = request.demand;
-    let memory =
-        |demand: &Demand| demand.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib);
+    let memory = |demand: &Demand| {
+        demand.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
+    };
     let authority_memory = report.egress_authority_memory_mib();
     let mut cpu = u64::from(spec.resources.vcpus);
     let mut gpus = usize::from(spec.resources.gpus);

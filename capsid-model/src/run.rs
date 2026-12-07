@@ -59,9 +59,13 @@ pub enum State {
         blocked: Option<Blocked>,
     },
 
-    Created { instance: InstanceId },
+    Created {
+        instance: InstanceId,
+    },
 
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 
     Cancelled,
 }

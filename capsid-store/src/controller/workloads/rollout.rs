@@ -411,11 +411,10 @@ impl ControllerStore {
                 .iter_mut()
                 .find(|replica| replica.id == replica_id)
             && replica.state == State::Pending
+            && replica.blocked != blocked
         {
-            if replica.blocked != blocked {
-                replica.blocked = blocked;
-                update_workload(&tx, &workload, wall)?;
-            }
+            replica.blocked = blocked;
+            update_workload(&tx, &workload, wall)?;
         }
 
         tx.commit()?;

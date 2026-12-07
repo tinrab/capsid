@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
 use capsid_database::{Resource, StoreError};
 use capsid_error::Result;
@@ -14,9 +15,8 @@ use capsid_model::{
         RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
     },
 };
-use capsid_cluster_registry::placement::placement_candidates;
-use capsid_placement::reservation::Footprint;
 use capsid_network as network;
+use capsid_placement::reservation::Footprint;
 use capsid_store::ControllerStore;
 use capsid_workload::{inspect, sources};
 
@@ -89,8 +89,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<Option<RunSour
     context
         .store
         .validate_private_attachment(template.launch.private_network.as_ref())?;
-    if template.launch.private_network.is_some() && matches!(template.placement, Placement::Local)
-    {
+    if template.launch.private_network.is_some() && matches!(template.placement, Placement::Local) {
         network::preflight_private()?;
     }
 

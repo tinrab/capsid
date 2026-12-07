@@ -106,7 +106,9 @@ pub(crate) fn preview(
     for old in replacing {
         let retire = |inputs: &mut Inputs<'_>| {
             if let Some(old) = old {
-                inputs.residents.retain(|resident| resident.id != Some(*old));
+                inputs
+                    .residents
+                    .retain(|resident| resident.id != Some(*old));
             }
         };
         if stop_first {
@@ -159,9 +161,10 @@ fn gather<'a>(
         .collect::<Result<Vec<_>>>()?;
     let mut residents = Vec::new();
     for instance in instances {
-        let Some(worker) = instance.worker.filter(|worker| {
-            nodes.iter().any(|node| node.candidate.node == *worker)
-        }) else {
+        let Some(worker) = instance
+            .worker
+            .filter(|worker| nodes.iter().any(|node| node.candidate.node == *worker))
+        else {
             continue;
         };
         if instance.observed == ObservedState::Removed {

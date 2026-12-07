@@ -9,8 +9,9 @@ use capsid_database::StoreError;
 use capsid_host::Categorized;
 use capsid_model::{Category, PendingReason, api::ErrorBody, placement::Blocked};
 use capsid_protocol::{
-    DigestError, ErrorReport, reason,
+    DigestError, ErrorReport,
     image::{FailureCategory, ImageFailure},
+    reason,
 };
 use capsid_runtime::ArtifactError;
 use serde::{Serialize, Serializer};

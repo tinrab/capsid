@@ -110,7 +110,8 @@ impl Refusal {
 impl Display for Refusal {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
         let Some(first) = self.workers.first() else {
-            return formatter.write_str("placement blocked: no online enrolled worker is available");
+            return formatter
+                .write_str("placement blocked: no online enrolled worker is available");
         };
         match first.rejection {
             Rejection::Capacity { resource } => write!(
@@ -179,6 +180,12 @@ impl Blocked {
                 })
                 .unwrap_or_default(),
         }
+    }
+}
+
+impl From<&Refusal> for Blocked {
+    fn from(refusal: &Refusal) -> Self {
+        Self::new(&refusal.to_string(), Some(refusal))
     }
 }
 

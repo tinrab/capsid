@@ -491,9 +491,9 @@ fn retry(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error @ (StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_))) => {
-            step.block(context.store, plan, Error::from(error).blocked())
-        }
+        Err(
+            error @ (StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_)),
+        ) => step.block(context.store, plan, Error::from(error).blocked()),
         Err(error) => Err(error.into()),
     }
 }

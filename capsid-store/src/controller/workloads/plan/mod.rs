@@ -69,10 +69,6 @@ impl ControllerStore {
 
         let mut replicas = Vec::with_capacity(after.replicas.len());
         for replica in &after.replicas {
-            let instance = match replica.state {
-                State::Bound { instance } => Some(instance),
-                _ => created(&tx, replica.run_request)?.map(|instance| instance.id),
-            };
             let change = match replica.state {
                 State::Pending => Change::Launch,
                 State::Retiring { .. } | State::Deleting { .. } => Change::Retire,
@@ -80,15 +76,23 @@ impl ControllerStore {
                 State::Bound { .. } if replica.revision != after.revision => Change::Replace,
                 State::Bound { .. } | State::Failed { .. } => Change::Keep,
             };
+            let instance = match replica.state {
+                State::Bound { instance } => Some(instance),
+                State::Retiring { .. } | State::Deleting { .. } => {
+                    created(&tx, replica.run_request)?.map(|instance| instance.id)
+                }
+                _ => None,
+            };
             replicas.push(PlannedReplica {
                 ordinal: replica.ordinal,
-                id: Some(replica.id),
+                id: replica.id,
                 change,
                 instance,
                 worker: None,
                 blocked: None,
             });
         }
+
         replicas.sort_by_key(|replica| (order(replica.change), replica.ordinal));
 
         let resolved = match workload_sources::find(&tx, after.revision)?.state {
@@ -123,9 +127,7 @@ impl ControllerStore {
             for (replica, choice) in launching.into_iter().zip(placed) {
                 match choice {
                     Ok(worker) => replica.worker = Some(worker),
-                    Err(refusal) => {
-                        replica.blocked = Some(Blocked::new(&refusal.to_string(), Some(&refusal)));
-                    }
+                    Err(refusal) => replica.blocked = Some(Blocked::from(&refusal)),
                 }
             }
         }

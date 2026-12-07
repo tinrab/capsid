@@ -59,9 +59,11 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         if let Some(instance) = replica.instance {
             write!(out, "\tinstance={instance}")?;
         }
+
         if let Some(worker) = replica.worker {
             write!(out, "\tworker={worker}")?;
         }
+
         writeln!(out)?;
         if let Some(blocked) = &replica.blocked {
             writeln!(out, "blocked\t{}\t{}", replica.ordinal, blocked.reason)?;

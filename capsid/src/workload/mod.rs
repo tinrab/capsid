@@ -58,7 +58,7 @@ pub(crate) struct DeployArgs {
     request: RequestArgs,
 }
 
-fn parse_expectation(value: &str) -> Result<Expectation, String> {
+fn parse_expectation(value: &str) -> Result<Expectation> {
     if value == "new" {
         return Ok(Expectation::New);
     }
@@ -66,7 +66,7 @@ fn parse_expectation(value: &str) -> Result<Expectation, String> {
     value
         .parse()
         .map(|generation| Expectation::Generation { generation })
-        .map_err(|_| "expected `new` or a workload generation".to_owned())
+        .map_err(|_| Error::invalid("expected `new` or a workload generation"))
 }
 
 #[derive(Args)]

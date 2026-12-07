@@ -38,7 +38,7 @@ pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunInte
 }
 
 enum Attempt {
-    Created(Creation),
+    Created(Box<Creation>),
 
     // No host or worker has room yet; the run waits in its capacity stage.
     Waiting(Blocked),
@@ -64,7 +64,7 @@ fn try_create(
         None => Destination::Local,
     };
     match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
-        Ok(creation) => Ok(Attempt::Created(creation)),
+        Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
         Err(error)
             if error.category() == Category::Busy
                 && context.store.get_creation(request)?.is_none() =>
@@ -141,7 +141,7 @@ pub fn start(
         manifest: image.manifest,
     };
     let blocked = match try_create(context, request, input, spec, target)? {
-        Attempt::Created(creation) => return Ok(RunResponse::Created(Box::new(creation))),
+        Attempt::Created(creation) => return Ok(RunResponse::Created(creation)),
         Attempt::Waiting(blocked) => blocked,
     };
 

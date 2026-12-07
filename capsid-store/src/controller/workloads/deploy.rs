@@ -8,8 +8,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::{
         AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, Template,
-        UpdateStrategy,
-        Workload,
+        UpdateStrategy, Workload,
     },
 };
 use rusqlite::{Connection, params};
@@ -339,7 +338,9 @@ fn check_expectation(expect: Expectation, current: Option<&Workload>) -> Result<
     }
 
     Err(StoreError::conflict(match generation {
-        Some(generation) => format!("the workload changed since the plan: it is at generation {generation}"),
+        Some(generation) => {
+            format!("the workload changed since the plan: it is at generation {generation}")
+        }
         None => "the workload no longer exists".to_owned(),
     }))
 }

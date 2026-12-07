@@ -412,7 +412,9 @@ impl ControllerStore {
                 }
                 // A manual backup in progress or a full list waits for the
                 // next tick.
-                Err(StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_)) => {}
+                Err(
+                    StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_),
+                ) => {}
                 Err(error) => return Err(error),
             }
         }

@@ -108,8 +108,7 @@ def main():
             assert "lack unreserved memory" in blocked["reason"], refused
             assert {worker["node"] for worker in blocked["workers"]} == set(nodes)
             assert all(
-                worker["rejection"]
-                == {"kind": "capacity", "resource": "memory"}
+                worker["rejection"] == {"kind": "capacity", "resource": "memory"}
                 for worker in blocked["workers"]
             ), refused
         human = session.command("deploy", "--plan", manifest)
@@ -119,15 +118,23 @@ def main():
 
         created = deploy("new")["workload"]
         session.refused(
-            "deploy", "-d", "--expect", "new", manifest, contains="changed since the plan"
+            "deploy",
+            "-d",
+            "--expect",
+            "new",
+            manifest,
+            contains="changed since the plan",
         )
 
         def blocked():
             replicas = session.json("workload", "inspect", "web")["replicas"]
-            return all(
-                (entry["replica"].get("blocked") or {}).get("workers")
-                for entry in replicas
-            ) and len(replicas) == 2
+            return (
+                all(
+                    (entry["replica"].get("blocked") or {}).get("workers")
+                    for entry in replicas
+                )
+                and len(replicas) == 2
+            )
 
         session.wait(blocked, 120)
         inspected = session.command("workload", "inspect", "web")

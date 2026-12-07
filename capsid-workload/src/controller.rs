@@ -216,7 +216,12 @@ fn execution_lifecycle(
     let blocked = workload
         .replicas
         .iter()
-        .find_map(|replica| replica.blocked.as_ref().map(|blocked| blocked.reason.clone()))
+        .find_map(|replica| {
+            replica
+                .blocked
+                .as_ref()
+                .map(|blocked| blocked.reason.clone())
+        })
         .or_else(|| match &control.progress {
             Progress::Blocked { reason } => Some(reason.clone()),
             _ => None,
@@ -368,14 +373,12 @@ fn launch_blocker(
 fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
     let revision = context.store.find_workload_revision(replica.revision)?;
     if let Some(reason) = launch_blocker(context, workload, replica, &revision)? {
-        context
-            .store
-            .block_replica(
-                workload.id,
-                replica.id,
-                Some(Blocked::new(&reason, None)),
-                context.wall,
-            )?;
+        context.store.block_replica(
+            workload.id,
+            replica.id,
+            Some(Blocked::new(reason, None)),
+            context.wall,
+        )?;
         return Ok(());
     }
 

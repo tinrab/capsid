@@ -67,8 +67,7 @@ pub enum Change {
 pub struct PlannedReplica {
     pub ordinal: u16,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<ReplicaId>,
+    pub id: ReplicaId,
 
     pub change: Change,
 
