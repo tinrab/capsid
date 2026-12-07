@@ -76,8 +76,8 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let update = SettingsUpdate {
                 trust_domain: set.trust_domain,
                 issuer: set.issuer,
-                default_lifetime_secs: set.default_lifetime_seconds,
-                max_lifetime_secs: set.max_lifetime_seconds,
+                default_lifetime_seconds: set.default_lifetime_seconds,
+                max_lifetime_seconds: set.max_lifetime_seconds,
             };
             let settings: Settings = client.post(route::IDENTITY_SETTINGS, &update).await?;
             output::describe(json, &settings)?;

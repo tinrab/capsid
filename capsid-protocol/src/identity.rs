@@ -1,3 +1,5 @@
+use std::{fmt, str::FromStr};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -13,9 +15,9 @@ pub const BUNDLE_FILE: &str = "bundle.pem";
 
 pub const TOKEN_EXTENSION: &str = "jwt";
 
-pub const MAX_TOKEN_FILES: usize = 8;
+const MAX_TOKEN_FILES: usize = 8;
 
-pub const MAX_AUDIENCE_BYTES: usize = 256;
+const MAX_AUDIENCE_BYTES: usize = 256;
 
 const MAX_NAME_BYTES: usize = 64;
 
@@ -31,7 +33,7 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenFile>,
 
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub certificate: bool,
 }
 
@@ -67,25 +69,7 @@ pub struct TokenFile {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_secs: Option<u32>,
-}
-
-impl std::str::FromStr for TokenFile {
-    type Err = Error;
-
-    // `name=audience`.
-    fn from_str(value: &str) -> Result<Self> {
-        let (name, audience) = value
-            .split_once('=')
-            .ok_or(Error::Invalid("a token file is NAME=AUDIENCE"))?;
-        let file = Self {
-            name: name.to_owned(),
-            audience: audience.to_owned(),
-            lifetime_secs: None,
-        };
-        file.validate()?;
-        Ok(file)
-    }
+    pub lifetime_seconds: Option<u32>,
 }
 
 impl TokenFile {
@@ -106,7 +90,24 @@ impl TokenFile {
     }
 }
 
-pub fn validate_audience(audience: &str) -> Result<()> {
+impl FromStr for TokenFile {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (name, audience) = value
+            .split_once('=')
+            .ok_or(Error::Invalid("a token file is NAME=AUDIENCE"))?;
+        let file = Self {
+            name: name.to_owned(),
+            audience: audience.to_owned(),
+            lifetime_seconds: None,
+        };
+        file.validate()?;
+        Ok(file)
+    }
+}
+
+fn validate_audience(audience: &str) -> Result<()> {
     if audience.is_empty()
         || audience.len() > MAX_AUDIENCE_BYTES
         || audience.chars().any(char::is_control)
@@ -124,17 +125,24 @@ pub struct TokenRequest {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_secs: Option<u32>,
+    pub lifetime_seconds: Option<u32>,
+}
+
+impl TokenRequest {
+    pub fn validate(&self) -> Result<()> {
+        validate_audience(&self.audience)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CertificateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_secs: Option<u32>,
+    pub lifetime_seconds: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// A bearer credential, so its `Debug` leaves the token out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Token {
     pub token: String,
@@ -142,8 +150,16 @@ pub struct Token {
     pub expires_at_ms: u64,
 }
 
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Token")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
 // An X.509 credential: the certificate and its key, with the CA certificates
-// that verify it.
+// that verify it; its `Debug` leaves the key out.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
@@ -158,8 +174,8 @@ pub struct Certificate {
     pub expires_at_ms: u64,
 }
 
-impl std::fmt::Debug for Certificate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Certificate")
             .field("spiffe_id", &self.spiffe_id)
             .field("expires_at_ms", &self.expires_at_ms)

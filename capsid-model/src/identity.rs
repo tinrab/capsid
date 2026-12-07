@@ -8,23 +8,24 @@ use crate::{
     AttemptId, InstanceId, NodeId, ProjectId,
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
+    is_default,
     time::UnixMillis,
 };
 
 pub const ALGORITHM: &str = "ES256";
 
-pub const DEFAULT_LIFETIME_SECS: u32 = 15 * 60;
+const DEFAULT_LIFETIME_SECONDS: u32 = 15 * 60;
 
-pub const MAX_LIFETIME_SECS: u32 = 60 * 60;
+pub const MAX_LIFETIME_SECONDS: u32 = 60 * 60;
 
-pub const MIN_LIFETIME_SECS: u32 = 10;
+const MIN_LIFETIME_SECONDS: u32 = 10;
 
 const MAX_TRUST_DOMAIN_BYTES: usize = 255;
 
 const MAX_ISSUER_BYTES: usize = 512;
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum KeyKind {
         Token = "token",
         Certificate = "certificate",
@@ -40,8 +41,25 @@ impl FromStr for KeyKind {
     }
 }
 
+#[cfg(feature = "sql")]
+impl rusqlite::ToSql for KeyKind {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::types::FromSql for KeyKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
+    }
+}
+
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum KeyState {
         // Published, not yet signing.
         Next = "next",
@@ -60,32 +78,22 @@ impl FromStr for KeyState {
     }
 }
 
-macro_rules! sql_name {
-    ($type:ty) => {
-        #[cfg(feature = "sql")]
-        impl rusqlite::ToSql for $type {
-            fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-                Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
-            }
-        }
-
-        #[cfg(feature = "sql")]
-        impl rusqlite::types::FromSql for $type {
-            fn column_result(
-                value: rusqlite::types::ValueRef<'_>,
-            ) -> rusqlite::types::FromSqlResult<Self> {
-                value
-                    .as_str()?
-                    .parse()
-                    .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
-            }
-        }
-    };
+#[cfg(feature = "sql")]
+impl rusqlite::ToSql for KeyState {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
+    }
 }
 
-sql_name!(KeyKind);
-
-sql_name!(KeyState);
+#[cfg(feature = "sql")]
+impl rusqlite::types::FromSql for KeyState {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,9 +105,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
 
-    pub default_lifetime_secs: u32,
+    pub default_lifetime_seconds: u32,
 
-    pub max_lifetime_secs: u32,
+    pub max_lifetime_seconds: u32,
 }
 
 impl Settings {
@@ -107,8 +115,8 @@ impl Settings {
         Self {
             trust_domain,
             issuer: None,
-            default_lifetime_secs: DEFAULT_LIFETIME_SECS,
-            max_lifetime_secs: MAX_LIFETIME_SECS,
+            default_lifetime_seconds: DEFAULT_LIFETIME_SECONDS,
+            max_lifetime_seconds: MAX_LIFETIME_SECONDS,
         }
     }
 
@@ -120,12 +128,12 @@ impl Settings {
             .unwrap_or_else(|| format!("spiffe://{}", self.trust_domain))
     }
 
-    pub fn lifetime_secs(&self, requested: Option<u32>) -> Result<u32> {
-        let lifetime = requested.unwrap_or(self.default_lifetime_secs);
-        if lifetime < MIN_LIFETIME_SECS || lifetime > self.max_lifetime_secs {
+    pub fn lifetime_seconds(&self, requested: Option<u32>) -> Result<u32> {
+        let lifetime = requested.unwrap_or(self.default_lifetime_seconds);
+        if lifetime < MIN_LIFETIME_SECONDS || lifetime > self.max_lifetime_seconds {
             return Err(Error::invalid(format!(
-                "an identity lifetime is {MIN_LIFETIME_SECS} to {} seconds",
-                self.max_lifetime_secs
+                "an identity lifetime is {MIN_LIFETIME_SECONDS} to {} seconds",
+                self.max_lifetime_seconds
             )));
         }
         Ok(lifetime)
@@ -137,15 +145,16 @@ impl Settings {
             validate_issuer(issuer)?;
         }
 
-        if self.max_lifetime_secs < MIN_LIFETIME_SECS || self.max_lifetime_secs > MAX_LIFETIME_SECS
+        if self.max_lifetime_seconds < MIN_LIFETIME_SECONDS
+            || self.max_lifetime_seconds > MAX_LIFETIME_SECONDS
         {
             return Err(Error::invalid(format!(
-                "the longest identity lifetime is {MIN_LIFETIME_SECS} to {MAX_LIFETIME_SECS} seconds"
+                "the longest identity lifetime is {MIN_LIFETIME_SECONDS} to {MAX_LIFETIME_SECONDS} seconds"
             )));
         }
 
-        if self.default_lifetime_secs < MIN_LIFETIME_SECS
-            || self.default_lifetime_secs > self.max_lifetime_secs
+        if self.default_lifetime_seconds < MIN_LIFETIME_SECONDS
+            || self.default_lifetime_seconds > self.max_lifetime_seconds
         {
             return Err(Error::invalid(
                 "the default identity lifetime must not exceed the longest",
@@ -155,7 +164,7 @@ impl Settings {
     }
 }
 
-pub fn validate_trust_domain(domain: &str) -> Result<()> {
+fn validate_trust_domain(domain: &str) -> Result<()> {
     if domain.is_empty()
         || domain.len() > MAX_TRUST_DOMAIN_BYTES
         || !domain.bytes().all(|byte| {
@@ -169,7 +178,7 @@ pub fn validate_trust_domain(domain: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_issuer(issuer: &str) -> Result<()> {
+fn validate_issuer(issuer: &str) -> Result<()> {
     let Some(rest) = issuer.strip_prefix("https://") else {
         return Err(Error::invalid("an issuer is an HTTPS URL"));
     };
@@ -199,10 +208,10 @@ pub struct SettingsUpdate {
     pub issuer: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_lifetime_secs: Option<u32>,
+    pub default_lifetime_seconds: Option<u32>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lifetime_secs: Option<u32>,
+    pub max_lifetime_seconds: Option<u32>,
 }
 
 impl SettingsUpdate {
@@ -215,12 +224,12 @@ impl SettingsUpdate {
             settings.issuer = (!issuer.is_empty()).then(|| issuer.clone());
         }
 
-        if let Some(lifetime) = self.max_lifetime_secs {
-            settings.max_lifetime_secs = lifetime;
+        if let Some(lifetime) = self.max_lifetime_seconds {
+            settings.max_lifetime_seconds = lifetime;
         }
 
-        if let Some(lifetime) = self.default_lifetime_secs {
-            settings.default_lifetime_secs = lifetime;
+        if let Some(lifetime) = self.default_lifetime_seconds {
+            settings.default_lifetime_seconds = lifetime;
         }
 
         settings.validate()?;
@@ -263,7 +272,7 @@ pub struct RotateRequest {
 
     // Signs with the new key at once, instead of after the publish delay;
     // for a key that leaked.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub now: bool,
 }
 
@@ -286,7 +295,7 @@ pub struct Jwk {
     pub usage: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Jwks {
     pub keys: Vec<Jwk>,
 }

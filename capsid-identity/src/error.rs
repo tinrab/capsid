@@ -49,6 +49,12 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
 
+    #[error("{0}")]
+    Signing(&'static str),
+
+    #[error("token encoding")]
+    Encoding(#[source] serde_json::Error),
+
     #[error("noncanonical {0} grant")]
     Noncanonical(&'static str),
 }
@@ -81,7 +87,9 @@ impl Error {
             | Self::Pem(_)
             | Self::Verifier(_)
             | Self::Validity(_)
-            | Self::ServerName(_) => Category::Internal,
+            | Self::ServerName(_)
+            | Self::Signing(_)
+            | Self::Encoding(_) => Category::Internal,
         }
     }
 }

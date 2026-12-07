@@ -704,14 +704,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
     fn startup_expired(&mut self) -> Result<ControlFlow<()>> {
         let observed = if let Some((stage, reason)) = self.launch_blocked.take() {
-            let waited = match stage {
-                StartupStage::Workspaces => "required workspace",
-                _ => "workload identity",
-            };
             ObservedState::Failed {
                 category: None,
                 stage,
-                reason: reason::truncate(&format!("{waited} startup deadline expired: {reason}")),
+                reason: reason::truncate(&format!(
+                    "startup deadline expired waiting for {stage}: {reason}"
+                )),
             }
         } else if self.application_attempted {
             ObservedState::Unknown {

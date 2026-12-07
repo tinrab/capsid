@@ -501,7 +501,10 @@ def main():
         blocked = session.inspect("parent")
         assert blocked["observed"]["kind"] == "failed", blocked
         assert blocked["observed"]["stage"] == "workspaces", blocked
-        assert "workspace startup deadline expired" in blocked["observed"]["reason"]
+        assert (
+            "startup deadline expired waiting for required workspace mounts"
+            in blocked["observed"]["reason"]
+        )
         assert session.command("logs", "parent") == ""
         stop("parent")
         session.command("start", "storage")

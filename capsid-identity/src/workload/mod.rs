@@ -14,7 +14,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -22,15 +22,17 @@ use crate::{
     error::{Error, Result},
 };
 
-// An uncompressed P-256 point: 0x04, then x and y.
+// An uncompressed P-256 point: the tag, then x and y.
 const POINT_BYTES: usize = 65;
+
+const UNCOMPRESSED: u8 = 0x04;
 
 const COORDINATE_BYTES: usize = 32;
 
 const AUTHORITY_TTL: time::Duration = time::Duration::days(365);
 
 // Verifiers accept a token this far past its expiry or before its start.
-pub const TOKEN_LEEWAY_SECS: u64 = 60;
+const TOKEN_LEEWAY_SECONDS: u64 = 60;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
 
@@ -55,7 +57,7 @@ pub struct NewKey {
 pub fn generate_token_key() -> Result<NewKey> {
     let document =
         EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-            .map_err(|_| Error::invalid("token key generation failed"))?;
+            .map_err(|_| Error::Signing("token key generation failed"))?;
     let private = Zeroizing::new(document.as_ref().to_vec());
     let public = token_key(&private)?.public_key().as_ref().to_vec();
     Ok(NewKey { private, public })
@@ -63,12 +65,12 @@ pub fn generate_token_key() -> Result<NewKey> {
 
 fn token_key(private: &[u8]) -> Result<EcdsaKeyPair> {
     EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, private)
-        .map_err(|_| Error::invalid("invalid token signing key"))
+        .map_err(|_| Error::Signing("invalid token signing key"))
 }
 
 pub fn jwk(kid: &str, public: &[u8]) -> Result<Jwk> {
-    if public.len() != POINT_BYTES || public[0] != 4 {
-        return Err(Error::invalid("invalid token public key"));
+    if public.len() != POINT_BYTES || public[0] != UNCOMPRESSED {
+        return Err(Error::Signing("invalid token public key"));
     }
 
     Ok(Jwk {
@@ -94,7 +96,7 @@ fn point(jwk: &Jwk) -> Option<Vec<u8>> {
     }
 
     let mut point = Vec::with_capacity(POINT_BYTES);
-    point.push(4);
+    point.push(UNCOMPRESSED);
     point.extend_from_slice(&x);
     point.extend_from_slice(&y);
     Some(point)
@@ -112,17 +114,17 @@ pub fn sign_token(private: &[u8], kid: &str, claims: &Claims) -> Result<String> 
     token.push_str(&encode_json(claims)?);
     let signature = token_key(private)?
         .sign(&SystemRandom::new(), token.as_bytes())
-        .map_err(|_| Error::invalid("token signing failed"))?;
+        .map_err(|_| Error::Signing("token signing failed"))?;
     token.push('.');
     token.push_str(&URL_SAFE_NO_PAD.encode(signature.as_ref()));
     Ok(token)
 }
 
 fn encode_json(value: &impl Serialize) -> Result<String> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).map_err(Error::Credential)?))
+    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).map_err(Error::Encoding)?))
 }
 
-fn decode_json<T: for<'de> Deserialize<'de>>(part: &str) -> Result<T> {
+fn decode_json<T: DeserializeOwned>(part: &str) -> Result<T> {
     let bytes = URL_SAFE_NO_PAD
         .decode(part)
         .map_err(|_| Error::denied("the token is not a compact JWS"))?;
@@ -145,11 +147,12 @@ pub fn verify_token(
     expected: &Expected<'_>,
     now: UnixMillis,
 ) -> Result<Claims> {
+    let token = token.trim();
     if token.len() > MAX_TOKEN_BYTES {
         return Err(Error::denied("the token is too long"));
     }
 
-    let mut parts = token.trim().splitn(3, '.');
+    let mut parts = token.splitn(3, '.');
     let (Some(header), Some(body), Some(signature)) = (parts.next(), parts.next(), parts.next())
     else {
         return Err(Error::denied("the token is not a compact JWS"));
@@ -168,17 +171,17 @@ pub fn verify_token(
     let signature = URL_SAFE_NO_PAD
         .decode(signature)
         .map_err(|_| Error::denied("the token signature is not base64url"))?;
-    let signed = &token.trim()[..header.len() + 1 + body.len()];
+    let signed = &token[..header.len() + 1 + body.len()];
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
         .verify(signed.as_bytes(), &signature)
         .map_err(|_| Error::denied("the token signature does not verify"))?;
     let claims: Claims = decode_json(body)?;
     let now = now.as_secs();
-    if claims.exp + TOKEN_LEEWAY_SECS <= now {
+    if claims.exp + TOKEN_LEEWAY_SECONDS <= now {
         return Err(Error::denied("the token has expired"));
     }
 
-    if claims.nbf > now + TOKEN_LEEWAY_SECS {
+    if claims.nbf > now + TOKEN_LEEWAY_SECONDS {
         return Err(Error::denied("the token is not valid yet"));
     }
 
@@ -219,8 +222,7 @@ pub fn generate_authority(now: UnixMillis) -> Result<NewKey> {
     })
 }
 
-// A certificate and key that name `spiffe_id`, for client and server TLS,
-// signed by the workload CA `authority` with key `private`.
+// A certificate for client and server TLS, with its key.
 pub struct WorkloadCertificate {
     pub certificate: String,
 
@@ -229,12 +231,14 @@ pub struct WorkloadCertificate {
     pub expires_at: UnixMillis,
 }
 
+// A certificate naming `spiffe_id`, signed by the workload CA whose
+// certificate is `authority` and whose key is `private`.
 pub fn issue_certificate(
     authority: &str,
     private: &[u8],
     spiffe_id: &str,
     now: UnixMillis,
-    lifetime_secs: u32,
+    lifetime_seconds: u32,
 ) -> Result<WorkloadCertificate> {
     let issuer = Issuer::from_ca_cert_pem(authority, KeyPair::try_from(private)?)?;
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
@@ -247,7 +251,7 @@ pub fn issue_certificate(
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let start = certificate_time(now)?;
     params.not_before = start - CLOCK_SKEW;
-    params.not_after = start + time::Duration::seconds(i64::from(lifetime_secs));
+    params.not_after = start + time::Duration::seconds(i64::from(lifetime_seconds));
     let expires_at = unix_millis(params.not_after);
     let certificate = params.signed_by(&key, &issuer)?;
     Ok(WorkloadCertificate {

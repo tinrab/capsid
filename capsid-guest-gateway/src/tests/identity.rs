@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::Keyring};
-use capsid_model::{OperationKind, RequestId, time::UnixMillis};
-use capsid_protocol::identity::TokenRequest;
+use capsid_model::{Category, OperationKind, RequestId, time::UnixMillis};
+use capsid_protocol::identity::{CertificateRequest, TokenRequest};
 use capsid_store::{
     NewInstance,
     testing::{Result, keyring, spec},
@@ -10,17 +10,6 @@ use capsid_store::{
 use super::*;
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
-
-fn token_call(instance: &Instance) -> GuestCall {
-    GuestCall {
-        instance: instance.id,
-        attempt: instance.attempt,
-        operation: GuestOperation::Token(TokenRequest {
-            audience: "sts.example".to_owned(),
-            lifetime_secs: Some(60),
-        }),
-    }
-}
 
 #[test]
 fn test_only_the_current_running_attempt_gets_credentials() -> Result {
@@ -31,11 +20,18 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec("api")))?
         .instance;
-    let call = token_call(&instance);
+    let call = GuestCall {
+        instance: instance.id,
+        attempt: instance.attempt,
+        operation: GuestOperation::Token(TokenRequest {
+            audience: "sts.example".to_owned(),
+            lifetime_seconds: Some(60),
+        }),
+    };
 
     // Sealed, the controller cannot open its signing keys.
     let refused = execute(root.path(), &mut store, &sealed, None, &call, NOW);
-    assert!(matches!(refused, Err(error) if error.category() == capsid_model::Category::Busy));
+    assert!(matches!(refused, Err(error) if error.category() == Category::Busy));
 
     store.maintain_identity(&unsealed.root()?, NOW)?;
     let GuestReply::Token(token) = execute(root.path(), &mut store, &unsealed, None, &call, NOW)?
@@ -45,9 +41,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     assert_eq!(token.expires_at_ms, (NOW.as_secs() + 60) * 1000);
 
     let certificate = GuestCall {
-        operation: GuestOperation::Certificate {
-            lifetime_secs: None,
-        },
+        operation: GuestOperation::Certificate(CertificateRequest::default()),
         ..call.clone()
     };
     let GuestReply::Certificate(issued) =

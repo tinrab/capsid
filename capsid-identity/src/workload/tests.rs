@@ -65,7 +65,7 @@ fn test_token_verifies_under_its_key() -> testing::Result {
         ..expected.clone()
     };
     assert!(verify_token(&token, &keys, &wrong_audience, NOW).is_err());
-    let later = NOW + std::time::Duration::from_secs(600 + TOKEN_LEEWAY_SECS);
+    let later = NOW + std::time::Duration::from_secs(600 + TOKEN_LEEWAY_SECONDS);
     assert!(verify_token(&token, &keys, &expected, later).is_err());
 
     let other = generate_token_key()?;

@@ -223,8 +223,7 @@ async fn certificate(
     State(context): State<Arc<Context>>,
     Json(request): Json<CertificateRequest>,
 ) -> Reply<Certificate> {
-    let lifetime_secs = request.lifetime_secs;
-    match authority(&context, GuestOperation::Certificate { lifetime_secs }).await? {
+    match authority(&context, GuestOperation::Certificate(request)).await? {
         GuestReply::Certificate(certificate) => Ok(Json(*certificate)),
         _ => Err(unexpected()),
     }

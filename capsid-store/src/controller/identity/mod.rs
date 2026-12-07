@@ -1,19 +1,19 @@
 use std::time::Duration;
 
 use capsid_database::{Result, StoreError, records};
-use capsid_host::secret::{Context, SealingKey};
+use capsid_host::secret::{Context, SealingKey, Value};
 use capsid_identity::workload::{self, NewKey};
 use capsid_model::{
     Instance,
     identity::{
-        AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, MAX_LIFETIME_SECS,
+        AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, MAX_LIFETIME_SECONDS,
         RotateRequest, Settings, SettingsUpdate, Status,
     },
     time::UnixMillis,
     workload::WORKLOAD_ENVIRONMENT,
 };
-use capsid_protocol::identity::{Certificate, Token, TokenRequest, validate_audience};
-use rusqlite::{Connection, OptionalExtension, params};
+use capsid_protocol::identity::{Certificate, CertificateRequest, Token, TokenRequest};
+use rusqlite::{Connection, OptionalExtension, params, types::Type};
 use uuid::Uuid;
 
 use crate::controller::{ControllerStore, projects};
@@ -67,35 +67,29 @@ struct Row {
     until: Option<UnixMillis>,
 }
 
-fn key_id(text: &str) -> Result<Uuid> {
-    Uuid::parse_str(text).map_err(|_| StoreError::corrupt("identity key ID"))
+// A key's ID, stored as text.
+fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
+    let text: String = row.get(index)?;
+    Uuid::parse_str(&text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
+    })
 }
 
 fn rows(connection: &Connection) -> Result<Vec<Row>> {
-    let rows: Vec<(String, Row)> = connection
+    let rows = connection
         .prepare_cached(KEYS)?
         .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                Row {
-                    id: Uuid::nil(),
-                    kind: row.get(1)?,
-                    state: row.get(2)?,
-                    created_at: row.get(3)?,
-                    changed_at: row.get(4)?,
-                    until: row.get(5)?,
-                },
-            ))
+            Ok(Row {
+                id: key_id(row, 0)?,
+                kind: row.get(1)?,
+                state: row.get(2)?,
+                created_at: row.get(3)?,
+                changed_at: row.get(4)?,
+                until: row.get(5)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    rows.into_iter()
-        .map(|(id, row)| {
-            Ok(Row {
-                id: key_id(&id)?,
-                ..row
-            })
-        })
-        .collect()
+    Ok(rows)
 }
 
 fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
@@ -104,13 +98,25 @@ fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
 }
 
 fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8>)>> {
-    let keys: Vec<(String, Vec<u8>)> = connection
+    let keys = connection
         .prepare_cached(PUBLISHED)?
-        .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([kind], |row| Ok((key_id(row, 0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    keys.into_iter()
-        .map(|(id, public)| Ok((key_id(&id)?, public)))
-        .collect()
+    Ok(keys)
+}
+
+// A workload CA certificate, which is published as PEM text.
+fn pem(public: &[u8]) -> Result<&str> {
+    std::str::from_utf8(public).map_err(|_| StoreError::corrupt("workload CA certificate"))
+}
+
+// The workload CA certificates that verify workload certificates.
+fn bundle(connection: &Connection) -> Result<String> {
+    let mut bundle = String::new();
+    for (_, public) in published(connection, KeyKind::Certificate)? {
+        bundle.push_str(pem(&public)?);
+    }
+    Ok(bundle)
 }
 
 // The key that signs credentials of `kind`: its ID, what is published about
@@ -118,7 +124,7 @@ fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8
 struct Signer {
     id: Uuid,
     public: Vec<u8>,
-    private: capsid_host::secret::Value,
+    private: Value,
 }
 
 fn signer(
@@ -127,18 +133,13 @@ fn signer(
     authority: Uuid,
     kind: KeyKind,
 ) -> Result<Signer> {
-    let (id, public, envelope) = connection
+    let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) = connection
         .prepare_cached(ACTIVE)?
         .query_row([kind], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
+            Ok((key_id(row, 0)?, row.get(1)?, row.get(2)?))
         })
         .optional()?
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;
-    let id = key_id(&id)?;
     let private = root
         .open(Context::identity_key(authority, id)?, &envelope)
         .map_err(|_| StoreError::corrupt("identity key"))?;
@@ -180,7 +181,7 @@ fn insert_key(
 
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
-    let until = now + Duration::from_secs(MAX_LIFETIME_SECS.into()) + RETIRED_MARGIN;
+    let until = now + Duration::from_secs(MAX_LIFETIME_SECONDS.into()) + RETIRED_MARGIN;
     connection
         .prepare_cached(RETIRE)?
         .execute(params![kind, now, until])?;
@@ -216,7 +217,8 @@ impl Plan {
                 .find(|row| row.kind == kind && row.state == KeyState::Next);
             match (active, next) {
                 (None, None) => plan.create.push(kind),
-                (_, Some(next)) if active.is_none() || next.created_at + PUBLISH_DELAY <= now => {
+                (None, Some(next)) => plan.activate.push((kind, next.id)),
+                (Some(_), Some(next)) if next.created_at + PUBLISH_DELAY <= now => {
                     plan.activate.push((kind, next.id));
                 }
                 (Some(active), None) if active.changed_at + ROTATION_AGE <= now => {
@@ -289,18 +291,6 @@ impl ControllerStore {
         Ok(Discovery::for_issuer(&issuer))
     }
 
-    // The workload CA certificates that verify workload certificates, in PEM.
-    pub fn identity_bundle(&self) -> Result<String> {
-        let mut bundle = String::new();
-        for (_, public) in published(&self.connection, KeyKind::Certificate)? {
-            bundle.push_str(
-                std::str::from_utf8(&public)
-                    .map_err(|_| StoreError::corrupt("workload CA certificate"))?,
-            );
-        }
-        Ok(bundle)
-    }
-
     // Creates missing keys, starts rotations that are due, activates next
     // keys once published long enough, and drops retired keys nothing can
     // need. Writes only when something changes.
@@ -341,8 +331,8 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Status> {
         let authority = self.authority_epoch()?.uuid();
-        let existing = rows(&self.connection)?;
         let tx = self.connection.write()?;
+        let existing = rows(&tx)?;
         for kind in KINDS {
             if request.kind.is_some_and(|named| named != kind) {
                 continue;
@@ -391,10 +381,10 @@ impl ControllerStore {
         request: &TokenRequest,
         now: UnixMillis,
     ) -> Result<Token> {
-        validate_audience(&request.audience)?;
+        request.validate()?;
         let authority = self.authority_epoch()?.uuid();
         let settings = settings(&self.connection, authority)?;
-        let lifetime = settings.lifetime_secs(request.lifetime_secs)?;
+        let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
         let attempt = self.attempt_claims(instance)?;
         let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
         let issued_at = now.as_secs();
@@ -421,20 +411,18 @@ impl ControllerStore {
         &self,
         root: &SealingKey,
         instance: &Instance,
-        lifetime_secs: Option<u32>,
+        request: &CertificateRequest,
         now: UnixMillis,
     ) -> Result<Certificate> {
         let authority = self.authority_epoch()?.uuid();
         let settings = settings(&self.connection, authority)?;
-        let lifetime = settings.lifetime_secs(lifetime_secs)?;
+        let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
         let spiffe_id = self
             .attempt_claims(instance)?
             .spiffe_id(&settings.trust_domain);
         let signer = signer(&self.connection, root, authority, KeyKind::Certificate)?;
-        let authority_pem = std::str::from_utf8(&signer.public)
-            .map_err(|_| StoreError::corrupt("workload CA certificate"))?;
         let issued = workload::issue_certificate(
-            authority_pem,
+            pem(&signer.public)?,
             signer.private.expose(),
             &spiffe_id,
             now,
@@ -444,7 +432,7 @@ impl ControllerStore {
             spiffe_id,
             certificate: issued.certificate,
             key: issued.key.to_string(),
-            bundle: self.identity_bundle()?,
+            bundle: bundle(&self.connection)?,
             expires_at_ms: issued.expires_at.as_ms(),
         })
     }

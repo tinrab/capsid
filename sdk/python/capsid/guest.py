@@ -137,7 +137,7 @@ def token(
     """
     body: dict[str, Any] = {"audience": audience}
     if lifetime is not None:
-        body["lifetime_secs"] = round(lifetime)
+        body["lifetime_seconds"] = round(lifetime)
     return _client(client).call("POST", "/identity", body=body)["token"]
 
 

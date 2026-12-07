@@ -22,7 +22,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ContentDigest,
-    identity::{Certificate, Token, TokenRequest},
+    identity::{Certificate, CertificateRequest, Token, TokenRequest},
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, Scope};
@@ -62,9 +62,7 @@ pub enum GuestOperation {
     // Credentials that name the calling attempt.
     Token(TokenRequest),
 
-    Certificate {
-        lifetime_secs: Option<u32>,
-    },
+    Certificate(CertificateRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,17 +250,9 @@ pub fn execute(
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),
-        GuestOperation::Token(request) => keyring.root().map_err(Error::from).and_then(|root| {
-            Ok(GuestReply::Token(
-                store.issue_identity_token(&root, &instance, request, now)?,
-            ))
-        }),
-        GuestOperation::Certificate { lifetime_secs } => {
-            keyring.root().map_err(Error::from).and_then(|root| {
-                Ok(GuestReply::Certificate(Box::new(
-                    store.issue_identity_certificate(&root, &instance, *lifetime_secs, now)?,
-                )))
-            })
+        GuestOperation::Token(request) => token(store, keyring, &instance, request, now),
+        GuestOperation::Certificate(request) => {
+            certificate(store, keyring, &instance, request, now)
         }
     };
     store.set_scope(previous);
@@ -315,6 +305,34 @@ where
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),
     }
+}
+
+// Credentials name the calling attempt; their keys are sealed under the
+// keyring.
+fn token(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    instance: &Instance,
+    request: &TokenRequest,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let root = keyring.root()?;
+    Ok(GuestReply::Token(
+        store.issue_identity_token(&root, instance, request, now)?,
+    ))
+}
+
+fn certificate(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    instance: &Instance,
+    request: &CertificateRequest,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let root = keyring.root()?;
+    Ok(GuestReply::Certificate(Box::new(
+        store.issue_identity_certificate(&root, instance, request, now)?,
+    )))
 }
 
 fn script(

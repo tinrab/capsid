@@ -102,12 +102,12 @@ mod tests {
     #[test]
     fn test_manifests_ask_for_identity_tokens_and_certificates() -> Result {
         let spec: Spec = toml::from_str(
-            "name='web'\nkind='service'\nimage='hello'\n[identity]\ncertificate=true\n[[identity.tokens]]\nname='aws'\naudience='sts.amazonaws.com'\nlifetime_secs=600",
+            "name='web'\nkind='service'\nimage='hello'\n[identity]\ncertificate=true\n[[identity.tokens]]\nname='aws'\naudience='sts.amazonaws.com'\nlifetime_seconds=600",
         )?;
         let identity = &spec.template.launch.identity;
         assert!(identity.certificate);
         assert_eq!(identity.tokens[0].name, "aws");
-        assert_eq!(identity.tokens[0].lifetime_secs, Some(600));
+        assert_eq!(identity.tokens[0].lifetime_seconds, Some(600));
         spec.validate()?;
         let invalid: Spec = toml::from_str(
             "name='web'\nkind='service'\nimage='hello'\n[[identity.tokens]]\nname='Bad Name'\naudience='x'",

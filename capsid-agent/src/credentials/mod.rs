@@ -17,7 +17,7 @@ use capsid_protocol::{
     },
     ports,
 };
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{identity::Identity, platform};
@@ -55,8 +55,8 @@ impl Renewal {
         prepare(&directory, owner)?;
         let progress = Arc::new(Mutex::new(Progress::default()));
         let shared = Arc::clone(&progress);
-        let owner = (owner.uid.as_raw(), owner.gid.as_raw());
-        thread::spawn(move || renew(&transport, &delivery, &directory, owner, &shared));
+        let owner = owner.clone();
+        thread::spawn(move || renew(&transport, &delivery, &directory, &owner, &shared));
         Ok(Self(progress))
     }
 
@@ -78,13 +78,21 @@ fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
         .recursive(true)
         .mode(DIRECTORY_MODE)
         .create(directory)?;
-    let handle = File::from(open(
+    chown(&open_directory(directory)?, owner)?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(DIRECTORY_MODE))?;
+    Ok(())
+}
+
+fn open_directory(directory: &Path) -> Result<File> {
+    Ok(File::from(open(
         directory,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )?);
-    fchown(&handle, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(DIRECTORY_MODE))?;
+    )?))
+}
+
+fn chown(file: &File, owner: &Identity) -> Result<()> {
+    fchown(file, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
     Ok(())
 }
 
@@ -93,57 +101,67 @@ enum Credential<'a> {
     Certificate,
 }
 
+// When a credential is next fetched, and whether it has been written once.
+struct Schedule<'a> {
+    credential: Credential<'a>,
+    due: Option<Instant>,
+    written: bool,
+}
+
 fn renew(
     transport: &Transport,
     delivery: &Delivery,
     directory: &Path,
-    owner: (u32, u32),
+    owner: &Identity,
     progress: &Mutex<Progress>,
 ) {
-    let mut credentials: Vec<(Credential<'_>, Option<Instant>)> = delivery
+    let certificate = delivery.certificate.then_some(Credential::Certificate);
+    let mut schedules: Vec<Schedule<'_>> = delivery
         .tokens
         .iter()
-        .map(|file| (Credential::Token(file), None))
+        .map(Credential::Token)
+        .chain(certificate)
+        .map(|credential| Schedule {
+            credential,
+            due: None,
+            written: false,
+        })
         .collect();
-    if delivery.certificate {
-        credentials.push((Credential::Certificate, None));
-    }
-
-    let mut written = vec![false; credentials.len()];
     loop {
         let now = Instant::now();
         let mut error = None;
-        for (index, (credential, due)) in credentials.iter_mut().enumerate() {
-            if due.is_some_and(|due| due > now) {
-                continue;
-            }
-
-            match write(transport, credential, directory, owner) {
+        for schedule in schedules
+            .iter_mut()
+            .filter(|schedule| schedule.due.is_none_or(|due| due <= now))
+        {
+            match write(transport, &schedule.credential, directory, owner) {
                 Ok(expires_at_ms) => {
-                    written[index] = true;
-                    *due = Some(now + renew_after(wall_ms(), expires_at_ms));
+                    schedule.written = true;
+                    schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
                 }
                 Err(failure) => {
                     let message =
                         format!("workload identity: {}", capsid_guest::diagnostic(&failure));
                     eprintln!("{message}");
                     error = Some(message);
-                    *due = Some(now + RETRY);
+                    schedule.due = Some(now + RETRY);
                 }
             }
         }
 
         {
             let mut progress = capsid_guest::lock(progress);
-            progress.written = written.iter().all(|written| *written);
+            progress.written = schedules.iter().all(|schedule| schedule.written);
+            // The last failure explains a launch that still waits; a success
+            // clears it only once nothing waits.
             if error.is_some() || progress.written {
                 progress.error = error;
             }
         }
 
-        let next = credentials
+        let next = schedules
             .iter()
-            .filter_map(|(_, due)| *due)
+            .filter_map(|schedule| schedule.due)
             .min()
             .unwrap_or(now + RETRY);
         thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -160,7 +178,7 @@ fn wall_ms() -> u64 {
 
 // Half the time a credential has left, so a missed renewal still leaves the
 // other half to retry in.
-pub(crate) fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
+fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
     Duration::from_millis(expires_at_ms.saturating_sub(now_ms) / 2).max(RETRY)
 }
 
@@ -169,18 +187,14 @@ fn write(
     transport: &Transport,
     credential: &Credential<'_>,
     directory: &Path,
-    owner: (u32, u32),
+    owner: &Identity,
 ) -> Result<u64> {
-    let handle = File::from(open(
-        directory,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
+    let handle = open_directory(directory)?;
     match credential {
         Credential::Token(file) => {
             let request = TokenRequest {
                 audience: file.audience.clone(),
-                lifetime_secs: file.lifetime_secs,
+                lifetime_seconds: file.lifetime_seconds,
             };
             let token: Token = call(transport, TOKEN_PATH, &request)?;
             let name = format!("{}.{TOKEN_EXTENSION}", file.name);
@@ -205,16 +219,15 @@ fn write(
     }
 }
 
-pub(crate) fn replace(directory: &File, name: &str, bytes: &[u8], owner: (u32, u32)) -> Result<()> {
+fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
     write_atomic(directory, name, bytes, FILE_MODE)?;
-    let file = File::from(rustix::fs::openat(
+    let file = File::from(openat(
         directory,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    fchown(&file, Some(owner.0), Some(owner.1))?;
-    Ok(())
+    chown(&file, owner)
 }
 
 // One JSON call to the guest API, made on the host channel like the
@@ -252,7 +265,7 @@ fn call<T: DeserializeOwned>(
 }
 
 // The status and body of an HTTP/1.1 reply with a length or read to its end.
-pub(crate) fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
+fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
     let end = reply
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
