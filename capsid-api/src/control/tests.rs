@@ -49,7 +49,7 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers,
+        access, bundles, checkpoints, durables, egress, events, groups, images, instances, ledgers,
         networks, pools, profiles, projects, registry_logins, relocations, scripts, secrets,
         templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
@@ -1146,6 +1146,16 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert_eq!(planned.action, Action::Create);
     assert!(planned.generation.is_none());
     cases.covered.insert(route::WORKLOAD_PLANS);
+    // Project A's records changed, but B's caller reads only B's events.
+    let events = dispatch(
+        events::List {
+            caller: caller.clone(),
+            query: Default::default(),
+        },
+        &mut core,
+    )?;
+    assert!(events.events.iter().all(|event| event.project == b.id));
+    cases.covered.insert(route::EVENTS);
     let web = || "web".to_owned();
     cases.hidden(
         &[route::WORKLOAD],

@@ -9,6 +9,7 @@ mod control;
 mod delegations;
 mod durables;
 mod egress;
+mod events;
 mod files;
 mod grants;
 mod groups;

@@ -235,9 +235,10 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         // Grants, tokens, and the activity log check the objects they touch
         // themselves; project and role lists show what the caller can see.
         // Projects, profiles, and roles check the project they hang from:
-        // a project's parent, or the owner of a profile or role.
-        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE | TOKENS
-        | TOKEN | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
+        // a project's parent, or the owner of a profile or role. Events
+        // narrow to the kinds the caller may read.
+        WHOAMI | ACTIVITY | EVENTS | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE
+        | TOKENS | TOKEN | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
         | PROJECT_RESUME | PROJECT_ROTATE_KEY | PROFILES | PROFILE | PROFILE_REMOVE => {
             Rule::Authenticated
         }

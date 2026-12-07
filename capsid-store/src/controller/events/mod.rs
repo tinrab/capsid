@@ -96,7 +96,9 @@ pub(crate) fn instance(
 
     append(
         connection,
-        before.map(|before| state_name(&before.observed)).transpose()?,
+        before
+            .map(|before| state_name(&before.observed))
+            .transpose()?,
         Draft {
             project: after.project,
             kind: Kind::Instance,
@@ -121,9 +123,7 @@ pub(crate) fn workload(
     };
     append(
         connection,
-        before
-            .map(|before| state_name(&before.state))
-            .transpose()?,
+        before.map(|before| state_name(&before.state)).transpose()?,
         Draft {
             project: after.project,
             kind: Kind::Workload,
@@ -167,9 +167,7 @@ pub(crate) fn job_run(
 
     append(
         connection,
-        before
-            .map(|before| state_name(&before.state))
-            .transpose()?,
+        before.map(|before| state_name(&before.state)).transpose()?,
         Draft {
             project,
             kind: Kind::JobRun,
@@ -188,9 +186,7 @@ pub(crate) fn run(
     after: &RunIntent,
     at: UnixMillis,
 ) -> Result<()> {
-    let previous = before
-        .map(|before| state_name(&before.state))
-        .transpose()?;
+    let previous = before.map(|before| state_name(&before.state)).transpose()?;
     let state = state_name(&after.state)?;
     let mut details = Vec::new();
     match &after.state {
@@ -255,9 +251,7 @@ pub(crate) fn volume(
 
     append(
         connection,
-        before
-            .map(|before| state_name(&before.state))
-            .transpose()?,
+        before.map(|before| state_name(&before.state)).transpose()?,
         Draft {
             project: after.project,
             kind: Kind::Volume,
@@ -285,9 +279,7 @@ pub(crate) fn durable(
 
     append(
         connection,
-        before
-            .map(|before| state_name(&before.state))
-            .transpose()?,
+        before.map(|before| state_name(&before.state)).transpose()?,
         Draft {
             project: after.project,
             kind: Kind::Durable,
@@ -308,9 +300,7 @@ pub(crate) fn job_group(
 ) -> Result<()> {
     append(
         connection,
-        before
-            .map(|before| state_name(&before.state))
-            .transpose()?,
+        before.map(|before| state_name(&before.state)).transpose()?,
         Draft {
             project: after.project,
             kind: Kind::JobGroup,

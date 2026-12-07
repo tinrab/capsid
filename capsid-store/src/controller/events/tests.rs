@@ -81,10 +81,7 @@ fn test_a_workload_records_its_changes_once_and_in_order() -> Result {
         .collect::<Vec<_>>();
     assert_eq!(
         states,
-        [
-            (Change::Updated, "deleting"),
-            (Change::Removed, "removed")
-        ]
+        [(Change::Updated, "deleting"), (Change::Removed, "removed")]
     );
     Ok(())
 }

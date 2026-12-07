@@ -207,7 +207,9 @@ pub enum Detail {
 impl Display for Detail {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Worker { worker: Some(worker) } => write!(formatter, "worker={worker}"),
+            Self::Worker {
+                worker: Some(worker),
+            } => write!(formatter, "worker={worker}"),
             Self::Worker { worker: None } => formatter.write_str("worker=-"),
             Self::Attempt { attempt } => write!(formatter, "attempt={attempt}"),
             Self::Instance { instance } => write!(formatter, "instance={instance}"),

@@ -5,6 +5,7 @@ pub(crate) mod checkpoints;
 pub(crate) mod cluster;
 pub(crate) mod durables;
 pub(crate) mod egress;
+pub(crate) mod events;
 pub(crate) mod groups;
 pub(crate) mod identity;
 pub(crate) mod images;

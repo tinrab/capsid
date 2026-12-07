@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    identity, image, instance, job_group, keyring, ledger, node, output, peer, pool,
+    events, identity, image, instance, job_group, keyring, ledger, node, output, peer, pool,
     private_network, profile, project, proxy, recovery, registry, script, secret, service, ssh,
     template, token, usage, volume, workload, workspace,
 };
@@ -141,6 +141,11 @@ pub(crate) enum Commands {
     // in every project: who sent them, to which route, and how they ended.
     Activity(activity::ActivityArgs),
 
+    // Changes to instances, workloads, job runs, pending runs, volumes,
+    // durable sandboxes, and job groups, in commit order; --follow keeps
+    // printing them as they happen.
+    Events(events::EventsArgs),
+
     Usage(usage::UsageArgs),
 
     Up(service::UpArgs),
@@ -233,6 +238,7 @@ impl Commands {
             | Self::Role(_)
             | Self::Whoami
             | Self::Activity(_)
+            | Self::Events(_)
             | Self::Usage(_)
             | Self::Secret(_)
             | Self::Identity(_)

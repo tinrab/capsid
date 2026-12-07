@@ -50,10 +50,10 @@ use capsid_model::{ProjectId, access::Principal};
 
 pub use access::{Reach, Resolved};
 pub use activity::Filter;
-pub use events::EventFilter;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;
 pub use durables::ClassSource;
+pub use events::EventFilter;
 pub use failure::WorkerPresence;
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;

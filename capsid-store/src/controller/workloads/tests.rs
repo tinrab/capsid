@@ -12,9 +12,7 @@ use serde_json::Value;
 
 use crate::{
     NewInstance,
-    controller::{
-        workloads::{rollout::insert_launch, scaling::desired, *},
-    },
+    controller::workloads::{rollout::insert_launch, scaling::desired, *},
     testing::{self, Result, valid_name},
 };
 

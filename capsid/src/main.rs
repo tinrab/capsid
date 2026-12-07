@@ -10,6 +10,7 @@ mod definition;
 mod doctor;
 mod durable;
 mod egress;
+mod events;
 mod exit;
 mod http;
 mod identity;
@@ -195,6 +196,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Activity(args) => connected(target, async |client| {
             activity::run(args, client, json).await
         }),
+        Commands::Events(args) => {
+            connected(target, async |client| events::run(args, client, json).await)
+        }
         Commands::Usage(args) => {
             connected(target, async |client| usage::run(args, client, json).await)
         }

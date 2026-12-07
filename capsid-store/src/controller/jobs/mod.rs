@@ -33,13 +33,7 @@ const UPDATE_RUN: &str =
 const RUN: &str = "SELECT record FROM job_runs WHERE id = ?1";
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
-    records::find(
-        connection,
-        RUN,
-        [id],
-        Resource::JobRun,
-        id,
-    )
+    records::find(connection, RUN, [id], Resource::JobRun, id)
 }
 
 pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
