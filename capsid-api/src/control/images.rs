@@ -6,14 +6,18 @@ use capsid_error::{Error, Result};
 use capsid_host::{IgnoreNotFound, StateLayout};
 use capsid_model::{
     PreparationId, ProjectId, RequestId, TransferId,
+    access::{Action, Object, ObjectKind, Verb},
     image::{
         CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
+    project,
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::Scope;
+
+use crate::tokens::Caller;
 
 pub(crate) struct Pull {
     pub request: PullRequest,
@@ -145,22 +149,40 @@ impl Request for List {
     type Reply = Vec<CatalogEntry>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<CatalogEntry>> {
-        context.images.list(context.store.scope().project())
+        let lineage = context
+            .store
+            .scope()
+            .project()
+            .map(|project| context.store.lineage(project))
+            .transpose()?;
+        context.images.list(lineage.as_ref())
     }
 }
 
+// Shares a name of the selected project; sharing with every project takes
+// `image.write` on the cluster.
 pub(crate) struct Share {
+    pub caller: Caller,
+
     pub name: String,
 
-    pub shared: bool,
+    pub share: project::Share,
 }
 
 impl Request for Share {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        context.images.share(&self.name, self.shared)?;
-        context.images.inspection(ProjectId::DEFAULT, &self.name)
+        if self.share == project::Share::Cluster {
+            let write = Action::new(ObjectKind::Image, Verb::Write);
+            self.caller
+                .require(context.store, write, &Object::cluster(), None, context.wall)?;
+        }
+
+        let project = context.store.project();
+        context.images.share(project, &self.name, self.share)?;
+        let lineage = context.store.lineage(project)?;
+        context.images.inspection(&lineage, &self.name)
     }
 }
 
@@ -172,9 +194,8 @@ impl Request for Get {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        context
-            .images
-            .inspection(context.store.project(), &self.name)
+        let lineage = context.store.lineage(context.store.project())?;
+        context.images.inspection(&lineage, &self.name)
     }
 }
 
@@ -188,7 +209,9 @@ impl Request for GetPreparation {
     fn run(self, context: Context<'_>) -> Result<Preparation> {
         // The caller sees a preparation only through a name its project sees.
         if let Some(project) = context.store.scope().project()
-            && !context.images.holds(project, self.id)?
+            && !context
+                .images
+                .holds(&context.store.lineage(project)?, self.id)?
         {
             return Err(Error::not_found("image preparation not found"));
         }

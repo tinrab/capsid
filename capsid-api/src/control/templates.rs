@@ -2,12 +2,16 @@ use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, IdempotentRequest, ObservedState, RequestId, mib,
+    DesiredState, IdempotentRequest, ObservedState, RequestId,
+    access::{Action, Object, ObjectKind, Verb},
+    mib, project,
     template::{self, Inspection, State},
 };
 use capsid_store::PoolAccess;
 use capsid_template::files;
 use capsid_worker::IntentStore;
+
+use crate::tokens::Caller;
 
 pub(crate) struct Create {
     pub request: template::CreateRequest,
@@ -106,17 +110,27 @@ impl Request for Get {
     }
 }
 
+// Shares a template of the selected project; sharing with every project
+// takes `template.write` on the cluster.
 pub(crate) struct Share {
+    pub caller: Caller,
+
     pub target: String,
 
-    pub shared: bool,
+    pub share: project::Share,
 }
 
 impl Request for Share {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let record = context.store.share_template(&self.target, self.shared)?;
+        if self.share == project::Share::Cluster {
+            let write = Action::new(ObjectKind::Template, Verb::Write);
+            self.caller
+                .require(context.store, write, &Object::cluster(), None, context.wall)?;
+        }
+
+        let record = context.store.share_template(&self.target, self.share)?;
         Ok(context.store.inspect_template(record.id)?)
     }
 }

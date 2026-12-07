@@ -157,7 +157,8 @@ pub enum Availability {
 pub struct CatalogEntry {
     pub name: String,
 
-    // Shared from `default` rather than the caller's project's own.
+    // Shared by a project above the caller's or with every project, rather
+    // than the caller's project's own.
     #[serde(default, skip_serializing_if = "is_default")]
     pub shared: bool,
 

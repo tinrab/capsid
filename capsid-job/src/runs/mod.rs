@@ -97,9 +97,10 @@ pub fn start(
             )));
         }
     };
+    let lineage = context.store.lineage(context.store.project())?;
     let selection = acquisition::select(
         context.images,
-        context.store.project(),
+        &lineage,
         &image,
         run.launch.runtime,
         run.launch.pull_policy,

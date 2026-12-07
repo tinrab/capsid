@@ -64,6 +64,10 @@ struct QuotaArgs {
 
     #[arg(long)]
     tokens: Option<u64>,
+
+    // Projects below, counted through every level.
+    #[arg(long)]
+    projects: Option<u64>,
 }
 
 impl QuotaArgs {
@@ -86,6 +90,7 @@ impl QuotaArgs {
             (Limit::Templates, self.templates),
             (Limit::Workspaces, self.workspaces),
             (Limit::Tokens, self.tokens),
+            (Limit::Projects, self.projects),
         ]
         .into_iter()
         .filter_map(|(limit, value)| value.map(|value| (limit, value)))

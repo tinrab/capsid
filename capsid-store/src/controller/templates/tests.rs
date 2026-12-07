@@ -465,32 +465,52 @@ fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Res
     Ok(())
 }
 
+fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
+    let request = capsid_model::project::CreateRequest {
+        request_id: RequestId::new(),
+        path: path.into(),
+        kind: None,
+        profile: None,
+        labels: Default::default(),
+    };
+    Ok(store.create_project(&request, UnixMillis::from_ms(1))?.id)
+}
+
 #[test]
-fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
+fn test_a_shared_template_is_found_below_its_project_or_from_every_project() -> Result {
     let mut store = testing::store()?;
     let (_, record) = capture(&mut store)?;
-    let team = store.create_project(
-        &capsid_model::project::CreateRequest {
-            request_id: RequestId::new(),
-            path: "team-a".into(),
-            kind: None,
-            profile: None,
-            labels: Default::default(),
-        },
-        UnixMillis::from_ms(1),
-    )?;
-    store.set_scope(Scope::Project(team.id));
-    assert!(store.find_template("python").is_err());
+    let team = project(&mut store, "team-a")?;
+    let below = project(&mut store, "default/tools")?;
+    let found = |store: &mut ControllerStore, project| {
+        store.set_scope(Scope::Project(project));
+        let found = store.find_template("python").map(|template| template.id);
+        store.set_scope(Scope::All);
+        found
+    };
+    assert!(found(&mut store, team).is_err());
+    assert!(found(&mut store, below).is_err());
+    store.set_scope(Scope::Project(team));
     assert!(store.find_template(record.id).is_err());
     store.set_scope(Scope::All);
-    assert!(store.share_template("python", true)?.shared);
-    store.set_scope(Scope::Project(team.id));
-    assert_eq!(store.find_template("python")?.id, record.id);
-    assert!(store.inspect_template("python")?.record.shared);
+
+    assert_eq!(
+        store.share_template("python", Share::Subtree)?.share,
+        Share::Subtree
+    );
+    assert_eq!(found(&mut store, below)?, record.id);
+    assert!(found(&mut store, team).is_err());
+    store.share_template("python", Share::Cluster)?;
+    assert_eq!(found(&mut store, team)?, record.id);
+    store.set_scope(Scope::Project(team));
+    assert_eq!(
+        store.inspect_template("python")?.record.share,
+        Share::Cluster
+    );
     store.set_scope(Scope::All);
-    store.share_template("python", false)?;
-    store.set_scope(Scope::Project(team.id));
-    assert!(store.find_template("python").is_err());
+    store.share_template("python", Share::Private)?;
+    assert!(found(&mut store, team).is_err());
+    assert!(found(&mut store, below).is_err());
     Ok(())
 }
 

@@ -502,7 +502,9 @@ fn create(
         let project = store.project();
         let image = &spec.image;
         if !store.holds_prepared_image(project, image)?
-            && !context.images.names_image(project, image)?
+            && !context
+                .images
+                .names_image(&store.lineage(project)?, image)?
         {
             return Err(Error::not_found(format!("image {image} not found")));
         }

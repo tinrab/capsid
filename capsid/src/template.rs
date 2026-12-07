@@ -9,6 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Category, IdempotentRequest,
     api::{ShareRequest, route},
+    project::Share,
     template::{CreateRequest, Inspection, State},
 };
 use capsid_protocol::ErrorReport;
@@ -42,12 +43,14 @@ pub(crate) enum Command {
 
     Inspect(TargetArgs),
 
-    // Shares a template of the default project with every project; cluster admins only.
+    // Shares a template of the selected project with the projects below it,
+    // or with every project, which takes a cluster admin; `private` stops
+    // sharing.
     Share {
         target: String,
 
-        #[arg(long)]
-        unshare: bool,
+        #[arg(long, default_value = "subtree")]
+        with: Share,
     },
 
     Rm {
@@ -103,10 +106,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .await?;
             output::describe(json, &value)?;
         }
-        Command::Share { target, unshare } => {
+        Command::Share { target, with } => {
             let request = ShareRequest {
                 name: None,
-                shared: !unshare,
+                share: with,
             };
             let path = route::template_share(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;

@@ -8,6 +8,7 @@ use crate::{
     checkpoint::Artifact,
     error::{Error, Result},
     is_default,
+    project::Share,
 };
 
 pub const STORAGE_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
@@ -101,9 +102,8 @@ pub struct Template {
 
     pub deletion_request: Option<RequestId>,
 
-    // Shared from `default` with every project; only a cluster admin sets it.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub shared: bool,
+    pub share: Share,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -11,6 +11,7 @@ use capsid_model::{
         prune::{self, PruneOperation, PruneRequest},
         pull::{self, PullOperation, PullRequest},
     },
+    project::Share,
 };
 use clap::{Args, Subcommand};
 
@@ -65,12 +66,13 @@ pub(crate) enum ImageCommand {
         name: String,
     },
 
-    // Shares a name of the default project with every project; cluster admins only.
+    // Shares a name of the selected project with the projects below it, or
+    // with every project, which takes a cluster admin; `private` stops sharing.
     Share {
         name: String,
 
-        #[arg(long)]
-        unshare: bool,
+        #[arg(long, default_value = "subtree")]
+        with: Share,
     },
 
     Usage,
@@ -205,11 +207,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
                         entry.preparation.request.runtime,
                         preparation_name(&entry.preparation.state),
                         entry.preparation.id,
-                        if entry.shared {
-                            "shared by default"
-                        } else {
-                            "project"
-                        }
+                        if entry.shared { "shared" } else { "project" }
                     )?;
                 }
                 Ok(())
@@ -219,10 +217,10 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             let image: ImageInspection = client.get(&image_route(&name)?).await?;
             output::describe(json, &image)?;
         }
-        ImageCommand::Share { name, unshare } => {
+        ImageCommand::Share { name, with } => {
             let request = ShareRequest {
                 name: Some(name),
-                shared: !unshare,
+                share: with,
             };
             let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
             output::describe(json, &image)?;

@@ -10,6 +10,7 @@ use capsid_model::{
         Availability, Preparation, PreparedRecord, State,
         pull::{PullOperation, PullRequest, State as PullState},
     },
+    project::Lineage,
     run::{RunSource, RunStage},
     workload::AcquisitionState,
 };
@@ -41,13 +42,13 @@ pub enum Selection {
 // preparation, or a registry pull under `pull_request`.
 pub fn select(
     images: &Controller,
-    project: ProjectId,
+    lineage: &Lineage,
     image: &str,
     runtime: Runtime,
     pull_policy: PullPolicy,
     pull_request: RequestId,
 ) -> Result<Selection> {
-    let entry = match images.lookup(project, image, Some(runtime)) {
+    let entry = match images.lookup(lineage, image, Some(runtime)) {
         Ok(entry) => entry,
         Err(error) if error.is_not_found() => {
             if pull_policy == PullPolicy::Never {

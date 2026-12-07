@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
-    RuntimeMode, SecretReference, bundle,
+    RuntimeMode, SecretReference, bundle, project::Share,
 };
 
 pub const VERSION: u32 = 1;
@@ -175,15 +175,15 @@ pub struct RegistryLogout {
     pub removed: bool,
 }
 
-// Shares an image name or a template of the default project with every
-// project, or stops sharing it.
+// Shares an image name or a template of the selected project with the
+// projects below it or with every project, or makes it private again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShareRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
-    pub shared: bool,
+    pub share: Share,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -137,8 +137,6 @@ fn entry(pattern: &str) -> Option<Entry> {
         | CACHE_PRUNE
         | RELOCATIONS
         | RELOCATION
-        | IMAGE_SHARES
-        | TEMPLATE_SHARE
         | EGRESS_GRANT
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS
@@ -165,14 +163,14 @@ fn entry(pattern: &str) -> Option<Entry> {
         NETWORKS => collection(ObjectKind::Network),
         NETWORK | NETWORK_STATUS | NETWORK_REMOVE => record(ObjectKind::Network),
         IMAGE_CATALOG | IMAGE | IMAGE_PULLS | IMAGE_PULL | IMAGE_IMPORTS | IMAGE_PREPARATION
-        | PREPARED_IMAGE => collection(ObjectKind::Image),
+        | PREPARED_IMAGE | IMAGE_SHARES => collection(ObjectKind::Image),
         ARTIFACT => collection(ObjectKind::Artifact),
         BUNDLES | BUNDLE | BUNDLE_REMOVE => collection(ObjectKind::Bundle),
         CHECKPOINTS => collection(ObjectKind::Checkpoint),
         CHECKPOINT | CHECKPOINT_RESTORE | CHECKPOINT_FORK | CHECKPOINT_REMOVE
         | CHECKPOINT_EXPORT => record(ObjectKind::Checkpoint),
         TEMPLATES => collection(ObjectKind::Template),
-        TEMPLATE | TEMPLATE_REMOVE => record(ObjectKind::Template),
+        TEMPLATE | TEMPLATE_REMOVE | TEMPLATE_SHARE => record(ObjectKind::Template),
         POOLS => collection(ObjectKind::Pool),
         POOL | POOL_MUTATE | POOL_CLAIM => record(ObjectKind::Pool),
         CLAIM | CLAIM_CANCEL | CLAIM_RELEASE => on(ObjectKind::Pool, Some(Param::Claim)),

@@ -46,10 +46,12 @@ pub(crate) async fn share(
     Path(target): Path<String>,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Inspection>> {
+    let caller = state.caller()?.clone();
     state
         .call(control::Share {
+            caller,
             target,
-            shared: request.shared,
+            share: request.share,
         })
         .await
         .map(Json)

@@ -3,7 +3,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, MIB, ObservedState, ProjectId, RequestId, RevisionId,
     TemplateId, WorkloadId,
     access::Principal,
-    project::{Limit, Usage},
+    project::{Limit, Share, Usage},
     run::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, RevisionConsumer, STORAGE_BUDGET, State,
@@ -26,6 +26,11 @@ use crate::{
     receipts::{self, RequestKind},
     scope::Scope,
 };
+
+const CLUSTER_SHARED: &str = "
+    SELECT record FROM templates
+    WHERE state <> 'deleted' AND json_extract(record, '$.share') = 'cluster'
+        AND (id = ?1 OR name = ?1)";
 
 const OPERATION_BUSY: &str = "
     SELECT EXISTS(
@@ -287,7 +292,7 @@ fn new_template(
         manifest: None,
         blocked: None,
         deletion_request: None,
-        shared: false,
+        share: Share::Private,
     }
 }
 
@@ -304,41 +309,58 @@ impl ControllerStore {
         records::list(&self.connection, OPERATIONS, [])
     }
 
-    // A template of the project, or one `default` shares with every project.
+    // A template of the project, else the nearest one a project above shares
+    // with its subtree, else one shared with every project.
     pub fn find_template(&self, target: impl Into<Target<TemplateId>>) -> Result<Template> {
         let target = target.into();
-        match named::find_named(&self.connection, self.scope, target.clone()) {
-            Err(StoreError::NotFound { .. }) if self.scope != Scope::All => {
-                let shared: Template = named::find_named(
-                    &self.connection,
-                    Scope::Project(ProjectId::DEFAULT),
-                    target.clone(),
-                )?;
-                if shared.shared {
-                    Ok(shared)
-                } else {
-                    Err(StoreError::not_found(
+        let project = match named::find_named(&self.connection, self.scope, target.clone()) {
+            Err(StoreError::NotFound { .. }) => match self.scope.project() {
+                Some(project) => project,
+                None => {
+                    return Err(StoreError::not_found(
                         Resource::Template,
                         target.to_string(),
-                    ))
+                    ));
                 }
+            },
+            found => return found,
+        };
+
+        let lineage = self.lineage(project)?;
+        for ancestor in lineage.ancestors() {
+            let shared: Option<Template> =
+                named::get_named(&self.connection, Scope::Project(ancestor), &target)?;
+            if let Some(shared) = shared.filter(|shared| shared.share == Share::Subtree) {
+                return Ok(shared);
             }
-            found => found,
+        }
+
+        let mut shared: Vec<Template> =
+            records::list(&self.connection, CLUSTER_SHARED, [target.to_string()])?;
+        match (shared.pop(), shared.is_empty()) {
+            (Some(template), true) => Ok(template),
+            (Some(_), false) => Err(StoreError::conflict(format!(
+                "several projects share a template named {target} with the cluster; use its ID"
+            ))),
+            (None, _) => Err(StoreError::not_found(
+                Resource::Template,
+                target.to_string(),
+            )),
         }
     }
 
-    // Shares a template of `default` with every project, or stops sharing it.
+    // Shares a template of the project with the projects below it or with
+    // every project, or makes it private again.
     pub fn share_template(
         &mut self,
         target: impl Into<Target<TemplateId>>,
-        shared: bool,
+        share: Share,
     ) -> Result<Template> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut record: Template =
-            named::find_named(&tx, Scope::Project(ProjectId::DEFAULT), &target)?;
-        if record.shared != shared {
-            record.shared = shared;
+        let mut record: Template = named::find_named(&tx, self.scope, &target)?;
+        if record.share != share {
+            record.share = share;
             update_template(&tx, &record)?;
         }
 

@@ -55,20 +55,33 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert_eq!(store.list(None)?.len(), 2);
 
     // Another project sees neither the names nor the preparation until
-    // `default` shares a name.
+    // `default` shares a name: with its subtree, a project below sees it, and
+    // with the cluster, every project does.
     let team = ProjectId::new();
-    assert!(store.lookup(team, "first", None).is_err());
-    assert!(store.inspection(team, &first.id.to_string()).is_err());
-    assert!(store.list(Some(team))?.is_empty());
-    store.share("first", true)?;
-    let shared = store.lookup(team, "first", None)?;
+    let other = Lineage::top(team);
+    let below = Lineage::new(vec![ProjectId::DEFAULT, ProjectId::new()])?;
+    let own = Lineage::top(ProjectId::DEFAULT);
+    assert!(store.lookup(&other, "first", None).is_err());
+    assert!(store.inspection(&other, &first.id.to_string()).is_err());
+    assert!(store.list(Some(&other))?.is_empty());
+    assert!(store.list(Some(&below))?.is_empty());
+    store.share(ProjectId::DEFAULT, "first", Share::Subtree)?;
+    assert!(store.lookup(&below, "first", None)?.shared);
+    assert!(store.lookup(&other, "first", None).is_err());
+    store.share(ProjectId::DEFAULT, "first", Share::Cluster)?;
+    let shared = store.lookup(&other, "first", None)?;
     assert!(shared.shared);
-    assert!(store.holds(team, first.id)?);
-    assert_eq!(store.list(Some(team))?.len(), 1);
-    assert!(!store.lookup(ProjectId::DEFAULT, "first", None)?.shared);
-    assert!(store.share("missing", true).is_err());
-    store.share("first", false)?;
-    assert!(store.lookup(team, "first", None).is_err());
+    assert!(store.holds(&other, first.id)?);
+    assert_eq!(store.list(Some(&other))?.len(), 1);
+    assert!(!store.lookup(&own, "first", None)?.shared);
+    assert!(
+        store
+            .share(ProjectId::DEFAULT, "missing", Share::Cluster)
+            .is_err()
+    );
+    store.share(ProjectId::DEFAULT, "first", Share::Private)?;
+    assert!(store.lookup(&other, "first", None).is_err());
+    assert!(store.lookup(&below, "first", None).is_err());
 
     // Another project's import of the same archive gets its own preparation,
     // and the first request cannot be replayed from there.

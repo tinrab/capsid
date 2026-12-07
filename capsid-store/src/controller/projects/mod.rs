@@ -3,8 +3,8 @@ use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Remaining, Removal,
-        Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Remaining,
+        Removal, Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -325,6 +325,11 @@ impl ControllerStore {
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let project = self.lookup(target.into())?;
         self.present(project)
+    }
+
+    // The project and the projects above it, for finding what they share.
+    pub fn lineage(&self, project: ProjectId) -> Result<Lineage> {
+        Ok(Lineage::new(path_ids(&self.connection, project)?)?)
     }
 
     // The project's parent, which `present` hides from a caller whose own

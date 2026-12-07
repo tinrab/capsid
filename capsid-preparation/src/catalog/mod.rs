@@ -14,7 +14,7 @@ use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, MIB, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
     image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
-    project::queue_refusal,
+    project::{Lineage, Share, queue_refusal},
     time::BootId,
     versions,
     worker::CleanupState,
@@ -223,24 +223,24 @@ impl Controller {
         Ok(self.catalog.put_name(project, name, runtime, id)?)
     }
 
-    // Shares a name of `default` with every project, or stops sharing it.
-    pub fn share(&self, name: &str, shared: bool) -> Result<()> {
-        if self.catalog.share(name, shared)? {
+    // Sets who else sees a name of the project.
+    pub fn share(&self, project: ProjectId, name: &str, share: Share) -> Result<()> {
+        if self.catalog.share(project, name, share)? {
             Ok(())
         } else {
             Err(Error::not_found(format!(
-                "image {name} is not named in the default project"
+                "image {name} is not named in the project"
             )))
         }
     }
 
-    pub fn holds(&self, project: ProjectId, id: PreparationId) -> Result<bool> {
-        Ok(self.catalog.holds(project, id)?)
+    pub fn holds(&self, lineage: &Lineage, id: PreparationId) -> Result<bool> {
+        Ok(self.catalog.holds(lineage, id)?)
     }
 
     // Whether a name the project sees resolves to this prepared image.
-    pub fn names_image(&self, project: ProjectId, image: &ContentDigest) -> Result<bool> {
-        Ok(self.list(Some(project))?.into_iter().any(|entry| {
+    pub fn names_image(&self, lineage: &Lineage, image: &ContentDigest) -> Result<bool> {
+        Ok(self.list(Some(lineage))?.into_iter().any(|entry| {
             matches!(entry.preparation.state, State::Ready { image: ref ready, .. } if ready.id == *image)
         }))
     }
@@ -251,11 +251,11 @@ impl Controller {
             .ok_or_else(|| Error::not_found("image preparation not found"))
     }
 
-    // The names a project sees, or every name when `project` is `None`.
-    pub fn list(&self, project: Option<ProjectId>) -> Result<Vec<CatalogEntry>> {
+    // The names a project sees, or every name without a lineage.
+    pub fn list(&self, lineage: Option<&Lineage>) -> Result<Vec<CatalogEntry>> {
         Ok(self
             .catalog
-            .catalog(project)?
+            .catalog(lineage)?
             .into_iter()
             .map(|name| CatalogEntry {
                 name: name.name,
@@ -267,13 +267,13 @@ impl Controller {
 
     pub(crate) fn inspect(
         &self,
-        project: ProjectId,
+        lineage: &Lineage,
         name: &str,
         runtime: Option<Runtime>,
     ) -> Result<CatalogEntry> {
         let found = self
             .catalog
-            .resolve(project, name, runtime)?
+            .resolve(lineage, name, runtime)?
             .ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
             name: found.name,
@@ -284,27 +284,27 @@ impl Controller {
 
     pub(crate) fn lookup(
         &self,
-        project: ProjectId,
+        lineage: &Lineage,
         name: &str,
         runtime: Option<Runtime>,
     ) -> Result<CatalogEntry> {
-        match self.inspect(project, name, runtime) {
+        match self.inspect(lineage, name, runtime) {
             Ok(entry) => Ok(entry),
             Err(error) if error.is_not_found() => {
                 let reference = name.parse::<RegistryReference>()?;
-                self.inspect(project, &reference.to_string(), runtime)
+                self.inspect(lineage, &reference.to_string(), runtime)
             }
             Err(error) => Err(error),
         }
     }
 
-    pub fn inspection(&self, project: ProjectId, name: &str) -> Result<ImageInspection> {
-        let entry = match self.lookup(project, name, None) {
+    pub fn inspection(&self, lineage: &Lineage, name: &str) -> Result<ImageInspection> {
+        let entry = match self.lookup(lineage, name, None) {
             Ok(entry) => entry,
             Err(error) if error.is_not_found() => {
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
                 // A preparation is visible only through a name the project sees.
-                if !self.catalog.holds(project, id)? {
+                if !self.catalog.holds(lineage, id)? {
                     return Err(Error::not_found("image is not imported"));
                 }
 

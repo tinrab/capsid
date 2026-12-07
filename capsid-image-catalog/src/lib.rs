@@ -7,7 +7,10 @@ use std::path::Path;
 
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateLayout;
-use capsid_model::{PreparationId, ProjectId, RequestId, Runtime};
+use capsid_model::{
+    PreparationId, ProjectId, RequestId, Runtime,
+    project::{Lineage, Share},
+};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -32,7 +35,7 @@ const SCHEMA: &str = "
         name TEXT NOT NULL,
         runtime TEXT NOT NULL,
         preparation TEXT NOT NULL REFERENCES preparations(id),
-        shared INTEGER NOT NULL DEFAULT 0,
+        share TEXT NOT NULL DEFAULT 'private',
         PRIMARY KEY(project, name, runtime)
     );
     CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);";
@@ -63,30 +66,43 @@ const NAME_OWNER: &str = "SELECT preparation FROM image_names
 
 const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
 
-// A project sees its own names and the names `default` shares.
-const CATALOG: &str = "SELECT image_names.name,image_names.project!=?1,preparations.record
+// The names a project sees: its own, those its ancestors, listed nearest
+// first as a JSON array in ?2, share with their subtrees, and those shared with
+// every project. `rank` orders them so: 0 for its own, then one per level up,
+// then the cluster's.
+const SEEN: &str = "
+    SELECT n.name, n.runtime, n.preparation, n.project, CASE
+        WHEN n.project = ?1 THEN 0
+        WHEN a.key IS NOT NULL AND n.share = 'subtree' THEN a.key + 1
+        ELSE 1000 END AS rank
+    FROM image_names n LEFT JOIN json_each(?2) a ON a.value = n.project
+    WHERE n.project = ?1 OR (a.key IS NOT NULL AND n.share = 'subtree') OR n.share = 'cluster'";
+
+// Every project's names, for a caller across every project.
+const CATALOG_ALL: &str = "SELECT image_names.name,0,preparations.record
     FROM image_names JOIN preparations ON preparations.id=image_names.preparation
-    WHERE ?1 IS NULL OR (image_names.project=?1
-        OR (image_names.project=?2 AND image_names.shared=1))
     ORDER BY image_names.name, image_names.runtime";
 
-const SHARE: &str = "UPDATE image_names SET shared=?3 WHERE project=?1 AND name=?2";
+const CATALOG: &str = "SELECT seen.name,seen.rank>0,preparations.record
+    FROM (SELECT name, runtime, preparation, MIN(rank) AS rank FROM (SEEN) GROUP BY name, runtime) seen
+    JOIN preparations ON preparations.id=seen.preparation
+    ORDER BY seen.name, seen.runtime";
 
-// The project's own name comes before a shared one.
-const RESOLVE: &str = "SELECT image_names.project!=?1,preparations.record
-    FROM image_names JOIN preparations ON preparations.id=image_names.preparation
-    WHERE (image_names.project=?1 OR (image_names.project=?2 AND image_names.shared=1))
-    AND image_names.name=?3 AND (?4 IS NULL OR image_names.runtime=?4)
-    ORDER BY image_names.project!=?1, image_names.runtime!='firecracker' LIMIT 1";
+const SHARE: &str = "UPDATE image_names SET share=?3 WHERE project=?1 AND name=?2";
 
-const HOLDS: &str = "SELECT EXISTS(SELECT 1 FROM image_names
-    WHERE (image_names.project=?1 OR (image_names.project=?2 AND image_names.shared=1))
-    AND image_names.preparation=?3)";
+// The project's own name comes before a shared one, and a nearer project's
+// before a farther one's.
+const RESOLVE: &str = "SELECT seen.rank>0,preparations.record
+    FROM (SEEN) seen JOIN preparations ON preparations.id=seen.preparation
+    WHERE seen.name=?3 AND (?4 IS NULL OR seen.runtime=?4)
+    ORDER BY seen.rank, seen.runtime!='firecracker' LIMIT 1";
+
+const HOLDS: &str = "SELECT EXISTS(SELECT 1 FROM (SEEN) seen WHERE seen.preparation=?3)";
 
 pub struct CatalogName<T> {
     pub name: String,
 
-    // Shared from `default` rather than the project's own.
+    // Shared by another project rather than the project's own.
     pub shared: bool,
 
     pub record: T,
@@ -146,22 +162,30 @@ impl ImageCatalog {
         put_name(&self.connection, project, name, runtime, preparation)
     }
 
-    // The names a project sees, or every name when `project` is `None`.
+    // The names a project sees, or every name without a lineage.
     pub fn catalog<T: DeserializeOwned>(
         &self,
-        project: Option<ProjectId>,
+        lineage: Option<&Lineage>,
     ) -> Result<Vec<CatalogName<T>>> {
-        let rows = self
-            .connection
-            .prepare_cached(CATALOG)?
-            .query_map(params![project, ProjectId::DEFAULT], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<bool>>(1)?.unwrap_or(false),
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let row = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<bool>>(1)?.unwrap_or(false),
+                row.get::<_, String>(2)?,
+            ))
+        };
+        let rows = match lineage {
+            Some(lineage) => self
+                .connection
+                .prepare_cached(&seen(CATALOG))?
+                .query_map(params![lineage.project(), ancestors(lineage)?], row)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => self
+                .connection
+                .prepare_cached(CATALOG_ALL)?
+                .query_map([], row)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         rows.into_iter()
             .map(|(name, shared, record)| {
                 Ok(CatalogName {
@@ -175,16 +199,17 @@ impl ImageCatalog {
 
     pub fn resolve<T: DeserializeOwned>(
         &self,
-        project: ProjectId,
+        lineage: &Lineage,
         name: &str,
         runtime: Option<Runtime>,
     ) -> Result<Option<CatalogName<T>>> {
         let row: Option<(bool, String)> = self
             .connection
-            .prepare_cached(RESOLVE)?
-            .query_row(params![project, ProjectId::DEFAULT, name, runtime], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .prepare_cached(&seen(RESOLVE))?
+            .query_row(
+                params![lineage.project(), ancestors(lineage)?, name, runtime],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?;
         row.map(|(shared, record)| {
             Ok(CatalogName {
@@ -196,22 +221,33 @@ impl ImageCatalog {
         .transpose()
     }
 
-    // Whether the project, or a shared name, names this preparation.
-    pub fn holds(&self, project: ProjectId, preparation: PreparationId) -> Result<bool> {
+    // Whether a name the project sees names this preparation.
+    pub fn holds(&self, lineage: &Lineage, preparation: PreparationId) -> Result<bool> {
         records::exists(
             &self.connection,
-            HOLDS,
-            params![project, ProjectId::DEFAULT, preparation],
+            &seen(HOLDS),
+            params![lineage.project(), ancestors(lineage)?, preparation],
         )
     }
 
-    // Shares a name of `default` with every project, or stops sharing it.
-    pub fn share(&self, name: &str, shared: bool) -> Result<bool> {
+    // Sets who else sees a name of the project.
+    pub fn share(&self, project: ProjectId, name: &str, share: Share) -> Result<bool> {
         let changed = self
             .connection
-            .execute(SHARE, params![ProjectId::DEFAULT, name, shared])?;
+            .execute(SHARE, params![project, name, share.as_str()])?;
         Ok(changed > 0)
     }
+}
+
+// A query over `SEEN`, which it names in place of a table.
+fn seen(query: &str) -> String {
+    query.replace("(SEEN)", &format!("({SEEN})"))
+}
+
+// The ancestors of a lineage, nearest first, as the JSON array `SEEN` reads.
+fn ancestors(lineage: &Lineage) -> Result<String> {
+    let ids: Vec<String> = lineage.ancestors().map(|id| id.to_string()).collect();
+    records::encode(&ids)
 }
 
 pub struct ImageTransaction<'a>(rusqlite::Transaction<'a>);

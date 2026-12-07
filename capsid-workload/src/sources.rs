@@ -149,9 +149,10 @@ fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) 
     };
     let launch = &revision.spec.launch;
     let project = context.store.find_workload(revision.workload)?.project;
+    let lineage = context.store.lineage(project)?;
     let selection = match acquisition::select(
         context.images,
-        project,
+        &lineage,
         image,
         launch.runtime,
         launch.pull_policy,

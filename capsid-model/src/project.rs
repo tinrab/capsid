@@ -277,6 +277,57 @@ pub struct Quota {
 pub const MAX_BUDGETS: usize = 16;
 
 named_enum! {
+    // Who else sees an image name or a template of a project.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Share {
+        #[default]
+        Private = "private",
+        // Every project below the owner.
+        Subtree = "subtree",
+        // Every project; sharing with the cluster takes a write on it.
+        Cluster = "cluster",
+    }
+}
+
+impl FromStr for Share {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        Self::from_name(value)
+            .ok_or_else(|| Error::invalid("a share is private, subtree, or cluster"))
+    }
+}
+
+// A project and the projects above it, top first: what finds the image names
+// and templates its ancestors share with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lineage(Vec<ProjectId>);
+
+impl Lineage {
+    // `path` runs from the top down to the project, which comes last.
+    pub fn new(path: Vec<ProjectId>) -> Result<Self> {
+        if path.is_empty() {
+            return Err(Error::invalid("a lineage names its project"));
+        }
+        Ok(Self(path))
+    }
+
+    // A project at the top, with nothing above it.
+    pub fn top(project: ProjectId) -> Self {
+        Self(vec![project])
+    }
+
+    pub fn project(&self) -> ProjectId {
+        self.0[self.0.len() - 1]
+    }
+
+    // The projects above, nearest first.
+    pub fn ancestors(&self) -> impl Iterator<Item = ProjectId> + '_ {
+        self.0[..self.0.len() - 1].iter().rev().copied()
+    }
+}
+
+named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Period {
         Day = "day",

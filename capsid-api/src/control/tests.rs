@@ -805,6 +805,17 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ),
     );
     cases.hidden(
+        &[route::IMAGE_SHARES],
+        dispatch(
+            images::Share {
+                caller: caller.clone(),
+                name: "local".into(),
+                share: project::Share::Subtree,
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
         &[route::IMAGE_PREPARATION],
         dispatch(images::GetPreparation { id: preparation.id }, &mut core),
     );
@@ -936,6 +947,17 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         dispatch(
             template_requests::Get {
                 target: "python".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::TEMPLATE_SHARE],
+        dispatch(
+            template_requests::Share {
+                caller: caller.clone(),
+                target: "python".into(),
+                share: project::Share::Subtree,
             },
             &mut core,
         ),
