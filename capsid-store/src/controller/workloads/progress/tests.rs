@@ -1,5 +1,5 @@
 use capsid_model::{
-    Instance, Name, NamedCreation, ObservedState, RequestId, Valid,
+    Instance, Name, NamedCreation, ObservedState, RequestId, RevisionId, Valid,
     time::UnixMillis,
     workload::{AcquisitionState, Spec, State, UpdatePhase, UpdateState, Workload},
 };
@@ -21,7 +21,7 @@ fn spec(argv: &str, update: serde_json::Value) -> Result<Spec> {
 // A ready instance for `request`, as a worker would report it.
 fn ready(
     store: &mut ControllerStore,
-    revision: capsid_model::RevisionId,
+    revision: RevisionId,
     request: RequestId,
 ) -> Result<Instance> {
     let revision = store.find_workload_revision(revision)?;

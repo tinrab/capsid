@@ -404,6 +404,15 @@ pub struct Replica {
 }
 
 impl Replica {
+    // Whether the replica runs the template generation or has a rollout to it.
+    pub fn targets(&self, generation: u64) -> bool {
+        self.generation == generation
+            || self
+                .rollout
+                .as_ref()
+                .is_some_and(|rollout| rollout.generation == generation)
+    }
+
     pub fn retirement_launches(&self) -> Vec<(RequestId, RequestId, RequestId)> {
         let (stop, remove) = match self.state {
             State::Retiring { stop, remove, .. } | State::Deleting { stop, remove } => {

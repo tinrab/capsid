@@ -52,9 +52,7 @@ fn survey(tx: &Transaction<'_>, workload: &Workload) -> Result<Survey> {
             survey.complete = false;
         }
 
-        if replica.generation == generation
-            || rollout.is_some_and(|rollout| rollout.generation == generation)
-        {
+        if replica.targets(generation) {
             survey.started += 1;
         }
 
@@ -120,7 +118,7 @@ pub(crate) fn track(tx: &Transaction<'_>, workload: &mut Workload, wall: UnixMil
     }
 
     let survey = survey(tx, workload)?;
-    let settings = workload.update.clone();
+    let settings = &workload.update;
     let Some(status) = workload.update_status.as_mut() else {
         return Ok(());
     };
@@ -128,43 +126,44 @@ pub(crate) fn track(tx: &Transaction<'_>, workload: &mut Workload, wall: UnixMil
         return Ok(());
     }
 
-    let reason = if let Some(reason) = survey.failure {
-        Some(reason)
-    } else if survey.complete {
+    if let Some(reason) = survey.failure {
+        return fail(tx, workload, reason);
+    }
+
+    if survey.complete {
         status.state = UpdateState::Succeeded;
         status.updated = survey.updated;
         status.deadline = None;
         if workload.desired_replicas > 0 {
             workload.healthy = Some(status.revision);
         }
-        None
-    } else if status.state == UpdateState::Paused {
-        None
-    } else {
-        if survey.updated > status.updated {
-            status.updated = survey.updated;
-            status.deadline = deadline(&settings, wall);
-        }
+        return Ok(());
+    }
 
-        if status.deadline.is_some_and(|deadline| wall >= deadline) {
-            Some(format!(
-                "no replica finished updating within {} ms; {} of {} are on the revision",
-                settings.progress_deadline_ms, survey.updated, workload.desired_replicas
-            ))
-        } else {
-            if settings.canary > 0
-                && !status.promoted
-                && survey.started >= settings.canary
-                && survey.running == 0
-            {
-                status.state = UpdateState::Paused;
-                status.deadline = None;
-            }
-            None
-        }
-    };
-    if let Some(reason) = reason {
-        fail(tx, workload, reason)?;
+    if status.state == UpdateState::Paused {
+        return Ok(());
+    }
+
+    if survey.updated > status.updated {
+        status.updated = survey.updated;
+        status.deadline = deadline(settings, wall);
+    }
+
+    if status.deadline.is_some_and(|deadline| wall >= deadline) {
+        let reason = format!(
+            "no replica finished updating within {} ms; {} of {} are on the revision",
+            settings.progress_deadline_ms, survey.updated, workload.desired_replicas
+        );
+        return fail(tx, workload, reason);
+    }
+
+    if settings.canary > 0
+        && !status.promoted
+        && survey.started >= settings.canary
+        && survey.running == 0
+    {
+        status.state = UpdateState::Paused;
+        status.deadline = None;
     }
     Ok(())
 }
@@ -172,26 +171,19 @@ pub(crate) fn track(tx: &Transaction<'_>, workload: &mut Workload, wall: UnixMil
 // Lets a canary update that paused go on to the remaining replicas.
 // Promoting again does nothing.
 pub(crate) fn promote(workload: &mut Workload, wall: UnixMillis) -> Result<()> {
-    let canary = workload.update.canary;
     let deadline = deadline(&workload.update, wall);
-    let Some(status) = workload.update_status.as_mut().filter(|status| {
-        canary > 0
-            && match status.state {
-                UpdateState::Paused => true,
-                UpdateState::Progressing => status.promoted,
-                _ => false,
-            }
-    }) else {
-        return Err(StoreError::conflict(
+    match workload.update_status.as_mut() {
+        Some(status) if status.state == UpdateState::Paused => {
+            status.promoted = true;
+            status.state = UpdateState::Progressing;
+            status.deadline = deadline;
+            Ok(())
+        }
+        Some(status) if status.promoted && status.state == UpdateState::Progressing => Ok(()),
+        _ => Err(StoreError::conflict(
             "the workload has no canary update waiting for promotion",
-        ));
-    };
-    if !status.promoted {
-        status.promoted = true;
-        status.state = UpdateState::Progressing;
-        status.deadline = deadline;
+        )),
     }
-    Ok(())
 }
 
 // Halts the update and aborts the rollouts it started. With `auto_revert`,
@@ -203,21 +195,16 @@ fn fail(tx: &Transaction<'_>, workload: &mut Workload, reason: String) -> Result
     let Some(status) = workload.update_status.as_mut() else {
         return Ok(());
     };
+    let aborted = format!("update failed: {reason}");
     status.deadline = None;
     status.state = match healthy {
         Some(revision)
             if auto_revert && status.reverts.is_none() && revision != status.revision =>
         {
-            UpdateState::Reverting {
-                reason: reason.clone(),
-                revision,
-            }
+            UpdateState::Reverting { reason, revision }
         }
-        _ => UpdateState::Failed {
-            reason: reason.clone(),
-        },
+        _ => UpdateState::Failed { reason },
     };
-    let aborted = format!("update failed: {reason}");
     for replica in &mut workload.replicas {
         if replica
             .rollout

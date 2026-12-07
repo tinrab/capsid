@@ -84,7 +84,6 @@ impl Check {
     }
 }
 
-#[derive(Clone)]
 enum Target {
     Http { port: u16, path: String },
 

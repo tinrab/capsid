@@ -399,14 +399,7 @@ pub(crate) fn start_rollout(
         let started = workload
             .replicas
             .iter()
-            .filter(|replica| {
-                active(replica)
-                    && (replica.generation == generation
-                        || replica
-                            .rollout
-                            .as_ref()
-                            .is_some_and(|rollout| rollout.generation == generation))
-            })
+            .filter(|replica| active(replica) && replica.targets(generation))
             .count();
         room = room.min(usize::from(settings.canary).saturating_sub(started));
     }
@@ -417,12 +410,7 @@ pub(crate) fn start_rollout(
             break;
         }
 
-        if replica.generation == generation
-            || replica
-                .rollout
-                .as_ref()
-                .is_some_and(|rollout| rollout.generation == generation)
-        {
+        if replica.targets(generation) {
             continue;
         }
 

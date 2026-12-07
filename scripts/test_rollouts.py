@@ -31,6 +31,13 @@ PROGRAM = (
 )
 
 
+def http_check(path):
+    return (
+        f'{{ kind = "http", port = 8080, path = "{path}", '
+        "interval_ms = 200, timeout_ms = 100 }"
+    )
+
+
 def details(events, kind):
     return [
         detail
@@ -60,13 +67,8 @@ def main():
     checked = report.checked
     clean = False
 
-    def manifest(name, value, *, replicas=1, update="", extra="", ready="/data"):
-        readiness = (
-            f'{{ kind = "http", port = 8080, path = "{ready}", '
-            "interval_ms = 200, timeout_ms = 100 }"
-        )
-        if ready.startswith("{"):
-            readiness = ready
+    def manifest(name, value, *, replicas=1, update="", extra="", readiness=None):
+        readiness = readiness or http_check("/data")
         path = root / f"{name}-{value}.toml"
         path.write_text(
             f'name = "{name}"\nkind = "service"\n'
@@ -99,7 +101,7 @@ def main():
             "deploy", manifest("web", "one", replicas=3, update=batches), timeout=300
         )
         healthy = first["workload"]["revision"]
-        assert session.wait(
+        session.wait(
             lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
         )
         assert inspect("web")["workload"]["healthy"] == healthy
@@ -140,10 +142,14 @@ def main():
         ) == [False, False, True]
         session.json("workload", "promote", "web", timeout=300)
         assert revisions("web") == {three}
-        assert status("web")["state"]["kind"] == "succeeded"
+        session.wait(
+            lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
+        )
         checked("a_canary_update_pauses_until_promoted")
 
-        broken = manifest("web", "broken", replicas=3, update=canary, ready="/absent")
+        broken = manifest(
+            "web", "broken", replicas=3, update=canary, readiness=http_check("/absent")
+        )
         # The canary never becomes ready, so it fails at once; no promotion
         # is involved.
         failed = session.execute("deploy", broken, expected=1, timeout=300)
@@ -189,7 +195,9 @@ def main():
             '{ kind = "command", argv = ["/bin/sh", "-c", "test -f /tmp/go"], '
             "interval_ms = 200, timeout_ms = 200 }"
         )
-        session.json("deploy", "-d", manifest("gated", "one", ready=gate), timeout=300)
+        session.json(
+            "deploy", "-d", manifest("gated", "one", readiness=gate), timeout=300
+        )
 
         def waiting():
             entry = inspect("gated")["replicas"][0]

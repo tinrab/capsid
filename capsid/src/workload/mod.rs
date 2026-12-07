@@ -230,9 +230,13 @@ async fn settle(
         && let Some(status) = &workload.update_status
         && status.state == UpdateState::Paused
     {
+        let name = &workload.name;
+        let revision = workload
+            .healthy
+            .map_or_else(|| "REVISION".to_owned(), |healthy| healthy.to_string());
         eprintln!(
-            "the update paused with {} replicas on revision {}; continue it with `capsid workload promote {}` or undo it with `capsid workload rollback`",
-            status.updated, status.revision, workload.name
+            "the update paused with {} replicas on revision {}; continue it with `capsid workload promote {name}` or undo it with `capsid workload rollback {name} {revision}`",
+            status.updated, status.revision
         );
     }
     Ok(ExitCode::SUCCESS)

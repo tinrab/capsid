@@ -405,38 +405,37 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
         });
     }
 
-    let old = before.update_status.as_ref();
-    if let Some(status) = &after.update_status
-        && let Some(revert) = &status.reverts
-        && old.is_some_and(|old| {
-            old.template_generation == revert.template_generation
-                && !matches!(old.state, UpdateState::Reverting { .. })
-        })
-    {
+    if let Some(status) = &after.update_status {
+        let old = before.update_status.as_ref();
         // The update failed and reverted in one commit.
-        details.push(Detail::Update {
-            revision: revert.revision,
-            state: "reverting".to_owned(),
-            reason: Some(revert.reason.clone()),
-        });
-    }
+        if let Some(revert) = &status.reverts
+            && old.is_some_and(|old| {
+                old.template_generation == revert.template_generation
+                    && !matches!(old.state, UpdateState::Reverting { .. })
+            })
+        {
+            details.push(Detail::Update {
+                revision: revert.revision,
+                state: "reverting".to_owned(),
+                reason: Some(revert.reason.clone()),
+            });
+        }
 
-    if let Some(status) = &after.update_status
-        && old.is_none_or(|old| {
+        if old.is_none_or(|old| {
             old.template_generation != status.template_generation || old.state != status.state
-        })
-    {
-        let reason = match &status.state {
-            UpdateState::Failed { reason } | UpdateState::Reverting { reason, .. } => {
-                Some(reason.clone())
-            }
-            _ => None,
-        };
-        details.push(Detail::Update {
-            revision: status.revision,
-            state: status.state.as_str().to_owned(),
-            reason,
-        });
+        }) {
+            let reason = match &status.state {
+                UpdateState::Failed { reason } | UpdateState::Reverting { reason, .. } => {
+                    Some(reason.clone())
+                }
+                _ => None,
+            };
+            details.push(Detail::Update {
+                revision: status.revision,
+                state: status.state.as_str().to_owned(),
+                reason,
+            });
+        }
     }
 
     for replica in &after.replicas {

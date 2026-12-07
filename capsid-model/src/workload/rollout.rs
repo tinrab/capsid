@@ -8,6 +8,10 @@ use crate::{
     workload::MAX_REPLICAS,
 };
 
+const MAX_MIN_HEALTHY_MS: u64 = 600_000;
+
+const MAX_PROGRESS_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Migration {
     pub node: NodeId,
@@ -103,10 +107,6 @@ impl UpdateSettings {
     }
 }
 
-const MAX_MIN_HEALTHY_MS: u64 = 600_000;
-
-const MAX_PROGRESS_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
-
 // Where the current update of a service stands, for the template generation
 // it replaces replicas with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +125,7 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<UnixMillis>,
 
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "crate::is_default")]
     pub promoted: bool,
 
     pub state: UpdateState,

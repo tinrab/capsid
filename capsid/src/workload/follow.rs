@@ -209,7 +209,8 @@ fn converged(inspection: &Inspection) -> Result<bool> {
         return Ok(done);
     }
 
-    // The controller reports a failed replica through the update status.
+    // The controller fails the update for a replica that failed it, and may
+    // revert it; wait for that instead of failing here.
     let tracked = workload
         .update_status
         .as_ref()
@@ -249,12 +250,12 @@ fn converged(inspection: &Inspection) -> Result<bool> {
             )
         {
             match &rollout.phase {
-                UpdatePhase::Failed { reason } if !tracked => {
-                    return Err(Error::internal(format!("rollout failed: {reason}")));
-                }
-                UpdatePhase::Failed { .. } => {
+                UpdatePhase::Failed { .. } if tracked && rollout.migration.is_none() => {
                     pending = true;
                     continue;
+                }
+                UpdatePhase::Failed { reason } => {
+                    return Err(Error::internal(format!("rollout failed: {reason}")));
                 }
                 UpdatePhase::Succeeded => {}
                 _ => {
@@ -265,13 +266,17 @@ fn converged(inspection: &Inspection) -> Result<bool> {
         }
         match &entry.replica.state {
             State::Pending | State::Retiring { .. } | State::Deleting { .. } => pending = true,
-            State::Failed { reason } if !tracked => {
+            State::Failed { .. }
+                if tracked && entry.replica.generation == workload.template_generation =>
+            {
+                pending = true;
+            }
+            State::Failed { reason } => {
                 return Err(Error::internal(format!(
                     "replica {} failed: {reason}",
                     entry.replica.id
                 )));
             }
-            State::Failed { .. } => pending = true,
             State::Bound { .. } => {
                 if entry.replica.generation != workload.template_generation {
                     pending = true;
