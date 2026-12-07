@@ -16,6 +16,7 @@ use crate::{
         volumes::{find_volume, insert_volume, resolve_mounts, update_volume},
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -55,7 +56,7 @@ pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE 
 
 pub(crate) fn created(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     request: RequestId,
     spec: &Spec,
     worker: Option<NodeId>,
@@ -74,7 +75,7 @@ pub(crate) fn created(
             _ => None,
         },
     )?
-    .map(|volume| find_volume(connection, None, volume))
+    .map(|volume| find_volume(connection, Scope::All, volume))
     .transpose()
 }
 
@@ -138,7 +139,7 @@ pub(crate) fn insert_new(
 pub(crate) fn insert_created(tx: &Connection, volume: &Volume) -> Result<()> {
     receipts::insert(
         tx,
-        Some(volume.project),
+        Scope::Project(volume.project),
         RequestKind::Volume,
         volume.request_id,
         &Receipt::Create {
@@ -163,8 +164,8 @@ impl ControllerStore {
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
         records::list(
             &self.connection,
-            "SELECT record FROM volumes WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY name",
-            [self.scope],
+            "SELECT record FROM volumes WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name",
+            [self.scope.glob()],
         )
     }
 

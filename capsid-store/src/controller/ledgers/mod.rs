@@ -19,6 +19,7 @@ use crate::{
     controller::{ControllerStore, instances::find_instance, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const EVENTS_KEPT: u64 = 1000;
@@ -32,7 +33,7 @@ const INSERT: &str = "
 const LOAD: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
 const LIST: &str = "
-    SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name";
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
@@ -88,9 +89,9 @@ impl Named for Ledger {
 
     const RESOURCE: Resource = Resource::Ledger;
 
-    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
@@ -123,13 +124,18 @@ pub(crate) fn events_name(workload: &str) -> String {
     format!("{workload}-events")
 }
 
-pub(crate) fn ensure_events(connection: &Connection, project: ProjectId, name: &str) -> Result<()> {
+pub(crate) fn ensure_events(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    name: &str,
+) -> Result<()> {
     NAME.validate(name)?;
     if records::exists(connection, NAME_TAKEN, params![name, project])? {
         return Ok(());
     }
 
-    quota::admit_record(connection, project, Limit::Ledgers)?;
+    quota::admit_record(connection, home, project, Limit::Ledgers)?;
 
     let ledger = Ledger {
         id: LedgerId::new(),
@@ -152,7 +158,7 @@ pub(crate) fn record_event(
     data: Value,
     now: UnixMillis,
 ) -> Result<()> {
-    let mut ledger = match named::find_named::<Ledger>(tx, Some(project), name) {
+    let mut ledger = match named::find_named::<Ledger>(tx, Scope::Project(project), name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
         Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
         Err(error) => return Err(error),
@@ -275,7 +281,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("ledger name is already in use"));
         }
 
-        quota::admit_record(&tx, project, Limit::Ledgers)?;
+        quota::admit_record(&tx, self.home, project, Limit::Ledgers)?;
 
         let ledger = Ledger {
             id: LedgerId::new(),
@@ -304,7 +310,7 @@ impl ControllerStore {
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        records::list(&self.connection, LIST, [self.scope])
+        records::list(&self.connection, LIST, [self.scope.glob()])
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {
@@ -693,7 +699,8 @@ pub(crate) fn pin(
 ) -> Result<()> {
     Binding::validate_all(bindings)?;
     for binding in bindings {
-        let ledger: Ledger = named::find_named(connection, Some(project), binding.name.as_str())?;
+        let ledger: Ledger =
+            named::find_named(connection, Scope::Project(project), binding.name.as_str())?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
             return Err(StoreError::conflict(format!(
                 "ledger {} no longer names its pinned ledger",

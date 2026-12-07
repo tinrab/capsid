@@ -1,7 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, ObservedState, ProjectId, ReporterEpoch, RequestId, WorkloadId,
+    DesiredState, ObservedState, ReporterEpoch, RequestId, WorkloadId,
     autoscale::{
         Control, Decision, Mode, Source,
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
@@ -15,6 +15,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, autoscale, instances::find_instance, workloads},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const PUT: &str = "
@@ -118,7 +119,7 @@ fn selected<'a>(
 
 fn replayed_mutation(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     target: &Target<WorkloadId>,
     mutation: &Mutation,
 ) -> Result<Option<State>> {

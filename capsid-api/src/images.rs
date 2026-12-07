@@ -136,7 +136,7 @@ pub(crate) async fn pull_image(
     Json(mut request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
     // Registry logins belong to a project; a client never names another one.
-    request.project = Some(state.caller()?.scope().unwrap_or(ProjectId::DEFAULT));
+    request.project = Some(state.caller()?.acting().unwrap_or(ProjectId::DEFAULT));
     state.call(control::Pull { request }).await.map(Json)
 }
 

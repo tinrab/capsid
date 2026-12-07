@@ -8,12 +8,15 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::{
-    ControllerStore, metering,
-    projects::{
-        find, terms_of,
-        usage::{count, usage_except},
+use crate::{
+    controller::{
+        ControllerStore, metering,
+        projects::{
+            path_to, terms_for,
+            usage::{count, usage_except},
+        },
     },
+    scope::Scope,
 };
 
 const CHILD: &str = "
@@ -93,44 +96,72 @@ pub(crate) fn is_child_instance(connection: &Connection, instance: InstanceId) -
 impl ControllerStore {
     // Why a launch of this template waits, naming the limit it would pass.
     pub fn quota_blocker(&self, project: ProjectId, launch: &Launch) -> Result<Option<String>> {
-        Ok(admit(&self.connection, project, &replicas(launch, 1))
-            .err()
-            .map(|error| error.to_string()))
+        Ok(
+            admit(&self.connection, self.home, project, &replicas(launch, 1))
+                .err()
+                .map(|error| error.to_string()),
+        )
     }
 }
 
-// Why the first of the project's budgets on a meter that `counts` is used up
-// as of the last usage sample. With `Overrun::Stop`, only budgets that stop
+// Why the first used-up budget is used up as of the last usage sample, among
+// the budgets that `counts` takes by level and meter; a budget on a level
+// counts that level's subtree. With `Overrun::Stop`, only budgets that stop
 // count; every budget refuses.
 pub(crate) fn spent(
     connection: &Connection,
-    project: ProjectId,
     terms: &Terms,
     overrun: Overrun,
-    counts: impl Fn(Meter) -> bool,
+    counts: impl Fn(usize, Meter) -> bool,
 ) -> Result<Option<String>> {
     let Some(sampled_at) = metering::sampled_at(connection)? else {
         return Ok(None);
     };
 
-    for (layer, budget) in terms.budgets() {
-        if overrun == Overrun::Stop && budget.overrun != Overrun::Stop || !counts(budget.meter) {
+    for (level, layer, budget) in terms.budgets() {
+        if overrun == Overrun::Stop && budget.overrun != Overrun::Stop
+            || !counts(level, budget.meter)
+        {
             continue;
         }
 
+        let project = terms.levels[level].project;
         let from = budget.period.start(sampled_at);
-        let used = metering::metered_since(connection, project, budget.meter, from)?;
+        let used =
+            metering::metered_since(connection, Scope::Subtree(project), budget.meter, from)?;
         if used >= budget.amount.saturating_mul(MILLI) {
-            return Ok(Some(terms.describe_budget(layer, budget)));
+            return Ok(Some(terms.describe_budget(level, layer, budget)));
         }
     }
     Ok(None)
 }
 
-fn suspended(project: &str) -> StoreError {
-    StoreError::conflict(format!(
-        "project {project} is suspended; it starts nothing until it is resumed"
-    ))
+// The project and its ancestors refuse new work while any of them is
+// suspended or being purged; a level above the caller is not named.
+fn check_open(path: &[Project], adds: bool, home: Option<ProjectId>) -> Result<()> {
+    let visible = |index: usize| match home {
+        None => true,
+        Some(home) => path[..=index].iter().any(|level| level.id == home),
+    };
+    for (index, level) in path.iter().enumerate() {
+        let name = visible(index).then_some(level.path.as_str());
+        if level.removal.is_some() {
+            return Err(StoreError::conflict(match name {
+                Some(name) => format!("project {name} is being purged"),
+                None => "a parent project is being purged".to_owned(),
+            }));
+        }
+
+        if adds && level.suspension.is_some() {
+            return Err(StoreError::conflict(match name {
+                Some(name) => {
+                    format!("project {name} is suspended; it starts nothing until it is resumed")
+                }
+                None => "a parent project is suspended".to_owned(),
+            }));
+        }
+    }
+    Ok(())
 }
 
 // A project being purged admits nothing, so that its contents only shrink.
@@ -144,71 +175,83 @@ pub(crate) fn check_removal(project: &Project) -> Result<()> {
     Ok(())
 }
 
-// Refuses a change that would take the project past a limit. Only the limits
-// the change adds to are checked, so a lowered quota stops nothing that runs.
-pub(crate) fn admit(connection: &Connection, project: ProjectId, needed: &Usage) -> Result<()> {
-    admit_launch(connection, project, None, needed)
+// Refuses a change that would take the project, or the subtree of any level
+// above it, past a limit. Only the limits the change adds to are checked, so a
+// lowered quota stops nothing that runs. `home` is the caller's own project,
+// which decides what refusals name.
+pub(crate) fn admit(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    needed: &Usage,
+) -> Result<()> {
+    admit_launch(connection, home, project, None, needed)
 }
 
 // Admits the creation of a pending replica's instance, which usage already
 // counts as promised.
 pub(crate) fn admit_launch(
     connection: &Connection,
+    home: Option<ProjectId>,
     project: ProjectId,
     launch: Option<RequestId>,
     needed: &Usage,
 ) -> Result<()> {
-    let project = find(connection, project)?;
-    check_removal(&project)?;
-    let terms = terms_of(connection, &project)?;
+    let path = path_to(connection, project)?;
     let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
-    if adds && project.suspension.is_some() {
-        return Err(suspended(&project.name));
-    }
+    check_open(&path, adds, home)?;
+    let terms = terms_for(connection, project, home)?;
 
     // Budgets on script meters bound scripts, not the instances that host
     // them.
     if adds
-        && let Some(reason) = spent(connection, project.id, &terms, Overrun::Refuse, |meter| {
+        && let Some(reason) = spent(connection, &terms, Overrun::Refuse, |_, meter| {
             !meter.is_script()
         })?
     {
         return Err(StoreError::quota_exceeded(reason));
     }
 
-    let limited = Limit::ALL
-        .into_iter()
-        .any(|limit| needed.get(limit) > 0 && terms.limit(limit).is_some());
-    if !limited {
-        return Ok(());
-    }
+    for (level, at) in terms.levels.iter().enumerate() {
+        let limited = Limit::ALL
+            .into_iter()
+            .any(|limit| needed.get(limit) > 0 && terms.level_limit(level, limit).is_some());
+        if !limited {
+            continue;
+        }
 
-    let used = usage_except(connection, project.id, launch)?;
-    match used.exceeds(needed, &terms) {
-        Some(shortfall) => Err(StoreError::quota_exceeded(terms.describe(&shortfall))),
-        None => Ok(()),
+        let used = usage_except(connection, at.project, launch)?;
+        if let Some(shortfall) = used.exceeds(needed, &terms, level) {
+            return Err(StoreError::quota_exceeded(terms.describe(&shortfall)));
+        }
     }
+    Ok(())
 }
 
-// Admits one more record of a counted kind, such as a pool: the project's limit
-// first, so that a full project hears about its own limit, then the cluster's.
+// Admits one more record of a counted kind, such as a pool: every level's
+// limit first, so that a full project hears about its own limits, then the
+// cluster's.
 pub(crate) fn admit_record(
     connection: &Connection,
+    home: Option<ProjectId>,
     project: ProjectId,
     limit: Limit,
 ) -> Result<()> {
-    let record = find(connection, project)?;
-    check_removal(&record)?;
-    let terms = terms_of(connection, &record)?;
-    if let Some(maximum) = terms.limit(limit) {
-        let used = count(connection, Some(project), limit)?;
-        if used >= maximum {
-            return Err(StoreError::quota_exceeded(terms.describe(&Shortfall {
-                limit,
-                used,
-                needed: 1,
-                maximum,
-            })));
+    let path = path_to(connection, project)?;
+    check_open(&path, false, home)?;
+    let terms = terms_for(connection, project, home)?;
+    for (level, at) in terms.levels.iter().enumerate() {
+        if let Some(bound) = terms.level_limit(level, limit) {
+            let used = count(connection, Scope::Subtree(at.project), limit)?;
+            if used >= bound.value {
+                return Err(StoreError::quota_exceeded(terms.describe(&Shortfall {
+                    limit,
+                    level,
+                    used,
+                    needed: 1,
+                    maximum: bound.value,
+                })));
+            }
         }
     }
     admit_cluster_record(connection, limit)
@@ -216,7 +259,7 @@ pub(crate) fn admit_record(
 
 pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {
     if let Some(cap) = limit.cluster_cap()
-        && count(connection, None, limit)? >= cap
+        && count(connection, Scope::All, limit)? >= cap
     {
         return Err(StoreError::quota_exceeded(format!(
             "the cluster holds its maximum of {cap} {}",
@@ -235,13 +278,9 @@ pub(crate) fn admit_queued(
     capacity: u64,
     queue: &str,
 ) -> Result<()> {
-    let record = find(connection, project)?;
-    check_removal(&record)?;
-    if record.suspension.is_some() {
-        return Err(suspended(&record.name));
-    }
+    check_open(&path_to(connection, project)?, true, None)?;
 
-    let held = records::count(connection, query, [Some(project)])?;
+    let held = records::count(connection, query, [Scope::Project(project).glob()])?;
     let queued = records::count(connection, query, [Option::<ProjectId>::None])?;
     match queue_refusal(queue, capacity, project, held, queued) {
         Some(refusal) => Err(StoreError::busy(refusal)),

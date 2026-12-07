@@ -8,7 +8,7 @@ mod scaling;
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, InstanceId, JobRunId, Operation, OperationKind, ProjectId, RequestId, RevisionId,
+    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId,
     VolumeId, WorkloadId,
     autoscale::Action,
     publication::Http,
@@ -28,6 +28,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 pub(crate) use self::{
@@ -81,11 +82,9 @@ impl Named for Workload {
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +138,7 @@ pub(crate) enum Request {
 
 pub(crate) fn find(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<WorkloadId>>,
 ) -> Result<Workload> {
     named::find_named(connection, scope, target)
@@ -234,6 +233,7 @@ fn cleanup_request(
     let operator = old.is_some_and(|operation| operation.source.is_operator());
     request_in_transaction(
         tx,
+        None,
         instance,
         request,
         action,
@@ -337,8 +337,8 @@ impl ControllerStore {
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {
         records::list(
             &self.connection,
-            "SELECT record FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
-            [self.scope],
+            "SELECT record FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            [self.scope.glob()],
         )
     }
 

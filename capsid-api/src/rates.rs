@@ -31,50 +31,66 @@ struct Bucket {
 pub(crate) struct Rates(Mutex<HashMap<Key, Bucket>>);
 
 impl Rates {
-    // Takes one request from the caller's project and token buckets. Root,
-    // which has no subject, and a caller across every project have no rate.
+    // Takes one request from the bucket of every level on the caller's path
+    // that sets a rate, and from its token's bucket. Root, which has no
+    // subject, and a caller across every project have no rate.
     pub(crate) fn admit(&self, caller: &Caller) -> Result<()> {
-        let (Some(_), Some(project), Some(terms)) =
-            (&caller.subject, &caller.project, &caller.terms)
-        else {
+        let (Some(_), Some(terms)) = (&caller.subject, &caller.terms) else {
             return Ok(());
         };
 
-        let now = Instant::now();
-        if let Some(rate) = terms.requests_per_minute() {
-            self.take(Key::Project(project.id), rate, now)
-                .map_err(|wait| over(&format!("project {}", project.name), rate, wait))?;
+        let mut wanted: Vec<(Key, u32, String)> = terms
+            .rates(false)
+            .map(|(index, rate)| {
+                let level = &terms.levels[index];
+                let who = level.path.as_ref().map_or_else(
+                    || "a parent project".to_owned(),
+                    |path| format!("project {path}"),
+                );
+                (Key::Project(level.project), rate, who)
+            })
+            .collect();
+        if let Principal::Token { id, name } = &caller.principal
+            && let Some(rate) = terms.rates(true).map(|(_, rate)| rate).min()
+        {
+            wanted.push((Key::Token(*id), rate, format!("token {name}")));
         }
 
-        if let (Some(rate), Principal::Token { id, name }) =
-            (terms.token_requests_per_minute(), &caller.principal)
-        {
-            self.take(Key::Token(*id), rate, now)
-                .map_err(|wait| over(&format!("token {name}"), rate, wait))?;
-        }
-        Ok(())
+        let keys: Vec<(Key, u32)> = wanted.iter().map(|(key, rate, _)| (*key, *rate)).collect();
+        self.take(&keys, Instant::now()).map_err(|(index, wait)| {
+            let (_, rate, who) = &wanted[index];
+            over(who, *rate, wait)
+        })
     }
 
-    // Takes a request, or says how many milliseconds until one is free.
-    fn take(&self, key: Key, per_minute: u32, now: Instant) -> Result<(), u64> {
-        let per_minute = u64::from(per_minute);
-        let capacity = per_minute.saturating_mul(REQUEST);
+    // Takes a request from every bucket, or from none: the error names the
+    // first bucket that is empty and the milliseconds until it holds one.
+    fn take(&self, keys: &[(Key, u32)], now: Instant) -> Result<(), (usize, u64)> {
         let mut buckets = capsid_host::lock(&self.0);
-        let bucket = buckets.entry(key).or_insert(Bucket {
-            held: capacity,
-            at: now,
-        });
-        let elapsed = u64::try_from(now.duration_since(bucket.at).as_millis()).unwrap_or(u64::MAX);
-        let refilled = elapsed.saturating_mul(per_minute).saturating_mul(REQUEST) / MINUTE_MS;
-        bucket.held = bucket.held.saturating_add(refilled).min(capacity);
-        bucket.at = now;
-        if bucket.held >= REQUEST {
-            bucket.held -= REQUEST;
-            return Ok(());
+        for (index, (key, per_minute)) in keys.iter().enumerate() {
+            let per_minute = u64::from(*per_minute);
+            let capacity = per_minute.saturating_mul(REQUEST);
+            let bucket = buckets.entry(*key).or_insert(Bucket {
+                held: capacity,
+                at: now,
+            });
+            let elapsed =
+                u64::try_from(now.duration_since(bucket.at).as_millis()).unwrap_or(u64::MAX);
+            let refilled = elapsed.saturating_mul(per_minute).saturating_mul(REQUEST) / MINUTE_MS;
+            bucket.held = bucket.held.saturating_add(refilled).min(capacity);
+            bucket.at = now;
+            if bucket.held < REQUEST {
+                let missing = REQUEST - bucket.held;
+                return Err((index, missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1))));
+            }
         }
 
-        let missing = REQUEST - bucket.held;
-        Err(missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1)))
+        for (key, _) in keys {
+            if let Some(bucket) = buckets.get_mut(key) {
+                bucket.held -= REQUEST;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -97,13 +113,25 @@ mod tests {
         let key = Key::Project(ProjectId::new());
         let start = Instant::now();
         for _ in 0..60 {
-            assert!(rates.take(key, 60, start).is_ok());
+            assert!(rates.take(&[(key, 60)], start).is_ok());
         }
-        assert_eq!(rates.take(key, 60, start), Err(1000));
-        assert!(rates.take(key, 60, start + Duration::from_secs(1)).is_ok());
-        assert!(rates.take(key, 60, start + Duration::from_secs(1)).is_err());
+        assert_eq!(rates.take(&[(key, 60)], start), Err((0, 1000)));
+        assert!(rates.take(&[(key, 60)], start + Duration::from_secs(1)).is_ok());
+        assert!(rates.take(&[(key, 60)], start + Duration::from_secs(1)).is_err());
         let other = Key::Token(TokenId::new());
-        assert!(rates.take(other, 1, start).is_ok());
-        assert_eq!(rates.take(other, 1, start), Err(60_000));
+        assert!(rates.take(&[(other, 1)], start).is_ok());
+        assert_eq!(rates.take(&[(other, 1)], start), Err((0, 60_000)));
+    }
+
+    #[test]
+    fn test_a_request_takes_from_every_level_or_from_none() {
+        let rates = Rates::default();
+        let (parent, child) = (Key::Project(ProjectId::new()), Key::Project(ProjectId::new()));
+        let start = Instant::now();
+        assert!(rates.take(&[(parent, 2), (child, 1)], start).is_ok());
+        assert_eq!(rates.take(&[(parent, 2), (child, 1)], start), Err((1, 60_000)));
+        // The refused request left the parent's second request in its bucket.
+        assert!(rates.take(&[(parent, 2)], start).is_ok());
+        assert_eq!(rates.take(&[(parent, 2)], start), Err((0, 30_000)));
     }
 }

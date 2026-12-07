@@ -143,6 +143,13 @@ impl Labels {
         self.0.len()
     }
 
+    // These labels with `child`'s added, keeping these where both set a key.
+    pub(crate) fn under(&self, child: &Labels) -> Labels {
+        let mut labels = child.0.clone();
+        labels.extend(self.0.clone());
+        Labels(labels)
+    }
+
     pub fn contains(&self, required: &Labels) -> bool {
         required
             .iter()

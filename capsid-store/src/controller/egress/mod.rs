@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     controller::ControllerStore,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const CURRENT: &str = "
@@ -22,7 +23,7 @@ const CURRENT: &str = "
 const ENTRIES: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
-    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1) AND (?2 IS NULL OR c.project = ?2)
+    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1) AND (?2 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY c.name
     LIMIT 64";
 
@@ -38,7 +39,7 @@ const PUT_CATALOG: &str = "
 
 const REVISION: &str = "
     SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
-    WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project = ?3)";
+    WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
 
 const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
 
@@ -67,18 +68,14 @@ struct Receipt {
 }
 
 // With a project, a revision another project owns is unavailable.
-fn resolve(
-    connection: &Connection,
-    project: Option<ProjectId>,
-    reference: PolicyReference,
-) -> Result<Entry> {
+fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
     let entry: Entry = records::get(
         connection,
         REVISION,
         params![
             reference.id.to_string(),
             records::signed(reference.revision.get())?,
-            project
+            scope.glob()
         ],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
@@ -94,13 +91,14 @@ fn resolve(
     Ok(entry)
 }
 
+// A revision in any project, for the controller's own work.
+pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -> Result<Entry> {
+    resolve(connection, Scope::All, reference)
+}
+
 // A request that names a revision reads a missing one, or another project's,
 // as not found; specs that pin one see it as unavailable.
-fn named(
-    connection: &Connection,
-    project: Option<ProjectId>,
-    reference: PolicyReference,
-) -> Result<Entry> {
+fn named(connection: &Connection, project: Scope, reference: PolicyReference) -> Result<Entry> {
     match resolve(connection, project, reference) {
         Err(StoreError::Conflict(_)) => Err(StoreError::not_found(
             Resource::EgressRevision,
@@ -116,20 +114,20 @@ pub(crate) fn validate_selection(
     selection: EgressPolicy,
 ) -> Result<()> {
     if let Some(reference) = selection.policy() {
-        let Definition::Policy(policy) = resolve(connection, Some(project), reference)?.definition
+        let Definition::Policy(policy) = resolve(connection, Scope::Project(project), reference)?.definition
         else {
             return Err(StoreError::conflict(
                 "restricted and brokered egress require a policy revision, not a broker route",
             ));
         };
-        validate_brokers(connection, Some(project), &policy)?;
+        validate_brokers(connection, Scope::Project(project), &policy)?;
     }
     Ok(())
 }
 
 fn validate_brokers(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     policy: &Policy,
 ) -> Result<()> {
     for reference in policy.brokers.values() {
@@ -183,7 +181,7 @@ fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Op
 
 fn previous(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     request: RequestId,
     mutation: &Mutation,
 ) -> Result<Option<Entry>> {
@@ -198,7 +196,7 @@ fn previous(
 
 impl ControllerStore {
     pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>> {
-        records::list(&self.connection, ENTRIES, params![after, self.scope])
+        records::list(&self.connection, ENTRIES, params![after, self.scope.glob()])
     }
 
     pub fn put_egress(
@@ -222,7 +220,7 @@ impl ControllerStore {
         }
 
         if let Definition::Policy(policy) = &definition {
-            validate_brokers(&tx, Some(project), policy)?;
+            validate_brokers(&tx, Scope::Project(project), policy)?;
         }
 
         if let Definition::Broker(route) = &definition

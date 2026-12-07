@@ -45,6 +45,8 @@ use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnectio
 use capsid_database::{AuthorityEpoch, Result};
 use capsid_model::{ProjectId, access::Principal};
 
+use crate::scope::{Requester, Scope};
+
 pub use access::{Reach, Resolved};
 pub use activity::Filter;
 pub use children::{Child, ChildDefinition};
@@ -62,9 +64,12 @@ pub use workspaces::GrantReport;
 pub struct ControllerStore {
     pub(crate) connection: ReplicatedConnection,
 
-    // The project a request acts in; `None` for the controller's own loops,
-    // which see every project.
-    pub(crate) scope: Option<ProjectId>,
+    // The projects a request sees; the controller's own loops see all.
+    pub(crate) scope: Scope,
+
+    // The project the caller's token belongs to; it sees paths from there
+    // down and nothing above. `None` for root and tokens on the cluster.
+    pub(crate) home: Option<ProjectId>,
 
     // Who sent the request being served; new records name it as their creator.
     pub(crate) actor: Option<Principal>,
@@ -92,20 +97,42 @@ impl ControllerStore {
     }
 
     pub fn open(authority: &Authority) -> Result<Self> {
-        let connection = ReplicatedConnection::open_controller(authority)?;
+        let mut connection = ReplicatedConnection::open_controller(authority)?;
+        // The first leader writes `default`, which every cluster has.
+        if connection.leader() && projects::get(&connection, ProjectId::DEFAULT)?.is_none() {
+            let tx = connection.write()?;
+            projects::ensure_default(&tx)?;
+            tx.commit()?;
+        }
+
         Ok(Self {
             connection,
-            scope: None,
+            scope: Scope::All,
+            home: None,
             actor: None,
         })
     }
 
-    pub fn set_scope(&mut self, scope: Option<ProjectId>) {
+    pub fn act_for(&mut self, requester: Requester) {
+        self.scope = requester.scope;
+        self.home = requester.home;
+        self.actor = requester.actor;
+    }
+
+    pub fn set_scope(&mut self, scope: Scope) {
         self.scope = scope;
     }
 
-    pub fn scope(&self) -> Option<ProjectId> {
+    pub fn scope(&self) -> Scope {
         self.scope
+    }
+
+    pub fn home(&self) -> Option<ProjectId> {
+        self.home
+    }
+
+    pub fn set_home(&mut self, home: Option<ProjectId>) {
+        self.home = home;
     }
 
     pub fn set_actor(&mut self, actor: Option<Principal>) {
@@ -115,13 +142,13 @@ impl ControllerStore {
     // The project that new records of a request go to. The controller's own
     // work names the project of the record it derives from instead.
     pub fn project(&self) -> ProjectId {
-        self.scope.unwrap_or(ProjectId::DEFAULT)
+        self.scope.project().unwrap_or(ProjectId::DEFAULT)
     }
 
     // Whether a record of `project` is visible to the current request; the
-    // controller's own work runs without a scope and sees every project.
-    pub(crate) fn sees(&self, project: ProjectId) -> bool {
-        self.scope.is_none_or(|scope| scope == project)
+    // controller's own work sees every project.
+    pub fn sees(&self, project: ProjectId) -> Result<bool> {
+        projects::visible(&self.connection, self.scope, project)
     }
 
     pub fn authority(&self) -> Authority {

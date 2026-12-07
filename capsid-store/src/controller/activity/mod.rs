@@ -11,13 +11,16 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::controller::ControllerStore;
+use crate::{
+    controller::ControllerStore,
+    scope::Scope,
+};
 
 // Which entries a reader sees; the API narrows it to what the caller's role
 // allows before the store runs it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
-    pub project: Option<ProjectId>,
+    pub scope: Scope,
 
     pub token: Option<TokenId>,
 
@@ -62,7 +65,7 @@ impl ControllerStore {
         let mut statement = self.connection.prepare_cached(
             "SELECT activity.sequence, activity.record, projects.name FROM activity
             LEFT JOIN projects ON projects.id = activity.project
-            WHERE (?1 IS NULL OR activity.project = ?1)
+            WHERE (?1 IS NULL OR activity.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
                 AND (?2 IS NULL OR activity.token = ?2)
                 AND (?3 IS NULL OR activity.principal = ?3)
                 AND (?4 IS NULL OR activity.at >= ?4)
@@ -70,7 +73,7 @@ impl ControllerStore {
         )?;
         let rows = statement.query_map(
             params![
-                filter.project,
+                filter.scope.glob(),
                 filter.token,
                 principal,
                 filter.since,

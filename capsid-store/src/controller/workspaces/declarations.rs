@@ -7,7 +7,10 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::workspaces::{attachments::attach, find};
+use crate::{
+    controller::workspaces::{attachments::attach, find},
+    scope::Scope,
+};
 
 const RUN_REFERENCES: &str = "
     SELECT DISTINCT request
@@ -30,7 +33,7 @@ pub(crate) fn resolve(
     requests
         .iter()
         .map(|request| {
-            let workspace = find(connection, Some(project), &request.workspace)?;
+            let workspace = find(connection, Scope::Project(project), &request.workspace)?;
             if workspace.state != State::Ready {
                 return Err(StoreError::conflict("declared workspace is not ready"));
             }
@@ -51,7 +54,7 @@ pub(crate) fn validate(
 ) -> Result<()> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
-        if find(connection, Some(project), mount.workspace)?.state != State::Ready {
+        if find(connection, Scope::Project(project), mount.workspace)?.state != State::Ready {
             return Err(StoreError::conflict("declared workspace is not ready"));
         }
         if blocks
@@ -70,7 +73,7 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
     for mount in &instance.spec.workspaces {
         let value = attach(
             connection,
-            Some(instance.project),
+            Scope::Project(instance.project),
             &Target::Id(mount.workspace),
             AttachRequest {
                 request_id: RequestId::internal(),

@@ -20,8 +20,7 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-const LIST: &str =
-    "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid";
+const LIST: &str = "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid";
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";
@@ -32,7 +31,7 @@ const INSERT: &str = "
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
-        records::list(&self.connection, LIST, [self.scope])
+        records::list(&self.connection, LIST, [self.scope.glob()])
     }
 
     pub fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool> {
@@ -65,7 +64,7 @@ impl ControllerStore {
         }
 
         budget(&tx, project)?;
-        quota::admit_record(&tx, project, Limit::Pools)?;
+        quota::admit_record(&tx, self.home, project, Limit::Pools)?;
 
         let source = RunSource::Template {
             template,
@@ -73,7 +72,7 @@ impl ControllerStore {
             spec: Box::new(sandbox.clone()),
         };
         templates::admit_source(&tx, &source)?;
-        policy::check(&tx, project, &sandbox)?;
+        policy::check(&tx, self.home, project, &sandbox)?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("pool name is already owned"));
         }

@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, target::Target};
 use capsid_model::{
-    Instance, ProjectId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     workspace::{
         self, Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant,
         Intent, MountState, State, Workspace,
@@ -18,6 +18,7 @@ use crate::{
     },
     named,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 impl ControllerStore {
@@ -117,7 +118,7 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
 
 pub(crate) fn attach(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: &Target<WorkspaceId>,
     input: AttachRequest,
 ) -> Result<Attachment> {
@@ -189,7 +190,11 @@ fn attaching_client(
     workspace: &Workspace,
     input: &AttachRequest,
 ) -> Result<Instance> {
-    let client: Instance = named::find_named(connection, Some(workspace.project), &input.instance)?;
+    let client: Instance = named::find_named(
+        connection,
+        Scope::Project(workspace.project),
+        &input.instance,
+    )?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
         return Err(StoreError::conflict(
             "workspace attachment requires the current running execution attempt",

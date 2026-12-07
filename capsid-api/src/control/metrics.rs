@@ -6,6 +6,7 @@ use capsid_model::{
     ObservedState, ProjectId,
     usage::{Meter, Query},
 };
+use capsid_store::Scope;
 
 // Instances of one project in one observed state.
 pub(crate) struct InstanceCount {
@@ -59,7 +60,7 @@ impl Request for Measure {
         }
 
         let usage = store
-            .usage_totals(None, &Query::default())?
+            .usage_totals(Scope::All, &Query::default())?
             .into_iter()
             .map(|total| UsageTotal {
                 project: name(total.project),

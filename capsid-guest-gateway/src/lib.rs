@@ -21,7 +21,7 @@ use capsid_model::{
     workload::Spec,
 };
 use capsid_protocol::{ContentDigest, network::PROXY_ADDRESS};
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Scope};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -228,7 +228,7 @@ pub fn execute(
     // records its calls name resolve there. Guest calls arrive unscoped, and
     // the worker's dispatch reuses the store, so the scope is put back.
     let previous = store.scope();
-    store.set_scope(Some(instance.project));
+    store.set_scope(Scope::Project(instance.project));
     let reply = match &call.operation {
         GuestOperation::Ledger { ledger, operation } => store
             .ledger_guest(&instance, *ledger, operation, now)

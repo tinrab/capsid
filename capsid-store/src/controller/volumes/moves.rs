@@ -18,6 +18,7 @@ use crate::{
         workloads,
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const MOVING: &str = "
@@ -193,7 +194,7 @@ impl ControllerStore {
     // The worker that holds a moving volume finished uploading it.
     pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut volume = find_volume(&tx, None, id)?;
+        let mut volume = find_volume(&tx, Scope::All, id)?;
         match &mut volume.moving {
             Some(moving) if moving.export == Export::Requested => {
                 moving.export = Export::Ready;
@@ -239,7 +240,7 @@ impl ControllerStore {
                 continue;
             };
             let restore = target.restore;
-            let mut new = find_volume(&tx, None, target.to)?;
+            let mut new = find_volume(&tx, Scope::All, target.to)?;
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready) => {
                     if restore {

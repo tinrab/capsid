@@ -3,7 +3,10 @@ use capsid_host::secret::{HostKey, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
 use rusqlite::{OptionalExtension, params};
 
-use crate::controller::{ControllerStore, secrets::metadata};
+use crate::{
+    controller::{ControllerStore, secrets::metadata},
+    scope::Scope,
+};
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret, project) VALUES (?1, ?2, ?3, ?4)
@@ -49,9 +52,9 @@ impl ControllerStore {
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {
         let mut statement = self.connection.prepare(
             "SELECT registry, username, secret FROM registry_logins
-                 WHERE ?1 IS NULL OR project = ?1 ORDER BY registry",
+                 WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY registry",
         )?;
-        let rows = statement.query_map([self.scope], |row| {
+        let rows = statement.query_map([self.scope.glob()], |row| {
             Ok(RegistryLogin {
                 registry: row.get(0)?,
                 username: row.get(1)?,
@@ -84,7 +87,7 @@ impl ControllerStore {
             .reference;
         Ok(Some((
             username,
-            self.resolve_secret(key, Some(project), reference)?,
+            self.resolve_secret(key, Scope::Project(project), reference)?,
         )))
     }
 }

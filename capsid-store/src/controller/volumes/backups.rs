@@ -27,6 +27,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
@@ -35,8 +36,7 @@ const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state
 const UPDATE_BACKUP: &str =
     "UPDATE volume_backups SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
-const BACKUPS: &str =
-    "SELECT record FROM volume_backups WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid";
+const BACKUPS: &str = "SELECT record FROM volume_backups WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid";
 
 const VOLUME_BACKUPS: &str = "SELECT record FROM volume_backups WHERE volume = ?1 ORDER BY rowid";
 
@@ -53,16 +53,14 @@ impl Named for Backup {
 
     const RESOURCE: Resource = Resource::Backup;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM volume_backups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM volume_backups WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM volume_backups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM volume_backups WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn find_backup(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<BackupId>>,
 ) -> Result<Backup> {
     named::find_named(connection, scope, target)
@@ -81,7 +79,7 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 // Drops a backup's record; each controller then discards its copy.
 fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
     connection.execute("DELETE FROM volume_backups WHERE id = ?1", [backup.id])?;
-    let mut volume = find_volume(connection, None, backup.volume)?;
+    let mut volume = find_volume(connection, Scope::All, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
         update_volume(connection, &volume)?;
@@ -91,6 +89,7 @@ fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 
 fn insert_backup(
     connection: &Connection,
+    home: Option<ProjectId>,
     volume: &mut Volume,
     request: RequestId,
     name: Option<String>,
@@ -126,6 +125,7 @@ fn insert_backup(
 
     quota::admit(
         connection,
+        home,
         volume.project,
         &Usage {
             snapshot_mib: volume.spec.size_mib,
@@ -185,7 +185,7 @@ impl ControllerStore {
     pub fn list_backups(&self, volume: Option<VolumeId>) -> Result<Vec<Backup>> {
         match volume {
             Some(volume) => records::list(&self.connection, VOLUME_BACKUPS, [volume]),
-            None => records::list(&self.connection, BACKUPS, [self.scope]),
+            None => records::list(&self.connection, BACKUPS, [self.scope.glob()]),
         }
     }
 
@@ -216,6 +216,7 @@ impl ControllerStore {
         let mut volume = find_volume(&tx, self.scope, &target)?;
         let backup = insert_backup(
             &tx,
+            self.home,
             &mut volume,
             request.request_id,
             request.name.clone(),
@@ -291,7 +292,7 @@ impl ControllerStore {
     // The copy of a backup reached the controllers.
     pub fn finish_backup(&mut self, id: BackupId, taken_at: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut backup = find_backup(&tx, None, id)?;
+        let mut backup = find_backup(&tx, Scope::All, id)?;
         if backup.state != backup::State::Creating {
             return Ok(());
         }
@@ -299,7 +300,7 @@ impl ControllerStore {
         backup.state = backup::State::Ready;
         backup.taken_at = Some(taken_at);
         update_backup(&tx, &backup)?;
-        let mut volume = find_volume(&tx, None, backup.volume)?;
+        let mut volume = find_volume(&tx, Scope::All, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
             update_volume(&tx, &volume)?;
@@ -317,7 +318,7 @@ impl ControllerStore {
 
     pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut backup = find_backup(&tx, None, id)?;
+        let mut backup = find_backup(&tx, Scope::All, id)?;
         if backup.state != backup::State::Creating {
             return Ok(());
         }
@@ -326,7 +327,7 @@ impl ControllerStore {
             reason: capsid_protocol::reason::truncate(reason),
         };
         update_backup(&tx, &backup)?;
-        let mut volume = find_volume(&tx, None, backup.volume)?;
+        let mut volume = find_volume(&tx, Scope::All, backup.volume)?;
         if volume.backup == Some(id) {
             volume.backup = None;
             update_volume(&tx, &volume)?;
@@ -390,7 +391,16 @@ impl ControllerStore {
                 continue;
             }
 
-            match insert_backup(&tx, &mut volume, RequestId::new(), None, true, now, None) {
+            match insert_backup(
+                &tx,
+                self.home,
+                &mut volume,
+                RequestId::new(),
+                None,
+                true,
+                now,
+                None,
+            ) {
                 Ok(backup) => {
                     started.push(backup);
                     changed = true;
@@ -461,6 +471,7 @@ impl ControllerStore {
 
         quota::admit(
             &tx,
+            self.home,
             project,
             &Usage {
                 disk_mib: spec.size_mib,

@@ -7,6 +7,7 @@ use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    ProjectId,
     cluster::Labels,
     error::{Error, Result},
     is_default, job,
@@ -206,6 +207,10 @@ pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
 pub struct Profile {
     pub name: String,
 
+    // The project whose children may name it; `None` for the cluster's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<ProjectId>,
+
     #[serde(default)]
     pub quota: Quota,
 
@@ -228,6 +233,7 @@ impl Profile {
     pub fn built_in_default() -> Self {
         Self {
             name: DEFAULT.to_owned(),
+            owner: None,
             quota: Quota::default(),
             policy: Policy::default(),
             ceilings: Ceilings::default(),
@@ -430,143 +436,279 @@ named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Layer {
         BuiltIn = "built_in",
-        // A project other than `default`'s share of a cluster-wide limit.
+        // A top-level project other than `default`'s share of a cluster-wide
+        // limit, for its whole subtree.
         Share = "share",
         Profile = "profile",
         Restriction = "restriction",
     }
 }
 
-// What applies to one project: its profile, then its restriction.
+// One project on the path down to the project the terms apply to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Terms {
-    pub project: String,
+pub struct Level {
+    pub project: ProjectId,
 
-    // The `default` project leaves unset limits unbounded rather than taking
-    // a share of the cluster's.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub default_project: bool,
+    // The project's path as the caller sees it; `None` above the caller's
+    // own project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 
-    pub profile: Profile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
 
     #[serde(default, skip_serializing_if = "Restriction::is_empty")]
     pub restriction: Restriction,
 }
 
+// A value and who set it: a layer of one level, or Capsid itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bound {
+    pub value: u64,
+
+    pub layer: Layer,
+
+    // `None` for Capsid's own bounds.
+    pub level: Option<usize>,
+}
+
+impl Bound {
+    fn at(value: u64, layer: Layer, level: usize) -> Self {
+        Self {
+            value,
+            layer,
+            level: Some(level),
+        }
+    }
+}
+
+// What applies to one project: every level from the top of the tree down to
+// the project, each its profile then its restriction. A level can only narrow
+// the levels above it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terms {
+    // The project's path as the caller sees it.
+    pub project: String,
+
+    pub levels: Vec<Level>,
+}
+
 impl Terms {
-    // The most the project may hold of `limit`, and the layer that set it.
-    pub fn limit_from(&self, limit: Limit) -> Option<(u64, Layer)> {
-        let profile = match self.profile.quota.get(limit) {
-            Some(value) => Some((value, Layer::Profile)),
-            None if self.default_project => None,
-            None => limit.default_share().map(|value| (value, Layer::Share)),
-        };
-        let restriction = self
+    fn in_default(&self) -> bool {
+        self.levels
+            .first()
+            .is_some_and(|level| level.project == ProjectId::DEFAULT)
+    }
+
+    fn profiles(&self) -> impl DoubleEndedIterator<Item = &Profile> {
+        self.levels
+            .iter()
+            .filter_map(|level| level.profile.as_ref())
+    }
+
+    // What `level` itself sets for `limit`, which bounds its whole subtree.
+    // A top-level project other than `default` that sets nothing gets a share
+    // of the cluster's limit, so no tree takes all of it.
+    pub fn level_limit(&self, level: usize, limit: Limit) -> Option<Bound> {
+        let at = self.levels.get(level)?;
+        let profile = at
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.quota.get(limit))
+            .map(|value| Bound::at(value, Layer::Profile, level));
+        let restriction = at
             .restriction
             .quota
             .get(limit)
-            .map(|value| (value, Layer::Restriction));
-        lower(profile, restriction)
+            .map(|value| Bound::at(value, Layer::Restriction, level));
+        lower(profile, restriction).or_else(|| {
+            (level == 0 && !self.in_default())
+                .then(|| limit.default_share())
+                .flatten()
+                .map(|value| Bound::at(value, Layer::Share, level))
+        })
+    }
+
+    // The most the project may hold of `limit`: the lowest any level sets.
+    pub fn limit_from(&self, limit: Limit) -> Option<Bound> {
+        (0..self.levels.len())
+            .filter_map(|level| self.level_limit(level, limit))
+            .reduce(|first, second| lower(Some(first), Some(second)).unwrap_or(first))
     }
 
     pub fn limit(&self, limit: Limit) -> Option<u64> {
-        self.limit_from(limit).map(|(value, _)| value)
+        self.limit_from(limit).map(|bound| bound.value)
     }
 
-    pub fn policy(&self) -> &Policy {
-        &self.profile.policy
+    pub fn policy(&self) -> Policy {
+        self.profiles()
+            .map(|profile| &profile.policy)
+            .fold(None, |narrowed: Option<Policy>, policy| {
+                Some(match narrowed {
+                    Some(parent) => parent.narrow(policy),
+                    None => policy.clone(),
+                })
+            })
+            .unwrap_or_default()
     }
 
-    pub fn budgets(&self) -> impl Iterator<Item = (Layer, &Budget)> {
-        self.profile
-            .quota
-            .budgets
+    // Every level's budgets, each counting that level's subtree.
+    pub fn budgets(&self) -> impl Iterator<Item = (usize, Layer, &Budget)> {
+        self.levels.iter().enumerate().flat_map(|(index, level)| {
+            let profile = level
+                .profile
+                .iter()
+                .flat_map(|profile| &profile.quota.budgets)
+                .map(move |budget| (index, Layer::Profile, budget));
+            let restriction = level
+                .restriction
+                .quota
+                .budgets
+                .iter()
+                .map(move |budget| (index, Layer::Restriction, budget));
+            profile.chain(restriction)
+        })
+    }
+
+    // The request rate of each level that sets one, which every request in
+    // its subtree takes from; `token` selects the rate for each token.
+    pub fn rates(&self, token: bool) -> impl Iterator<Item = (usize, u32)> + '_ {
+        self.levels
             .iter()
-            .map(|budget| (Layer::Profile, budget))
-            .chain(
-                self.restriction
-                    .quota
-                    .budgets
-                    .iter()
-                    .map(|budget| (Layer::Restriction, budget)),
-            )
+            .enumerate()
+            .filter_map(move |(index, level)| {
+                let rate = |quota: &Quota| {
+                    if token {
+                        quota.token_requests_per_minute
+                    } else {
+                        quota.requests_per_minute
+                    }
+                };
+                let profile = level
+                    .profile
+                    .as_ref()
+                    .and_then(|profile| rate(&profile.quota));
+                let restriction = rate(&level.restriction.quota);
+                profile
+                    .into_iter()
+                    .chain(restriction)
+                    .min()
+                    .map(|rate| (index, rate))
+            })
     }
 
-    pub fn requests_per_minute(&self) -> Option<u32> {
-        let (profile, restriction) = (&self.profile.quota, &self.restriction.quota);
-        profile
-            .requests_per_minute
-            .into_iter()
-            .chain(restriction.requests_per_minute)
-            .min()
+    fn lowest_rate(&self, token: bool) -> Option<u32> {
+        self.rates(token).map(|(_, rate)| rate).min()
     }
 
-    pub fn token_requests_per_minute(&self) -> Option<u32> {
-        let (profile, restriction) = (&self.profile.quota, &self.restriction.quota);
-        profile
-            .token_requests_per_minute
-            .into_iter()
-            .chain(restriction.token_requests_per_minute)
-            .min()
-    }
-
-    // The lowest ceiling a profile or restriction sets, or `None` when only
-    // the compiled bound applies.
-    pub fn set_ceiling(&self, ceiling: Ceiling) -> Option<(u64, Layer)> {
-        lower(
-            self.profile
+    // The lowest ceiling a level sets, or `None` when only the compiled bound
+    // applies.
+    pub fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
+        let mut lowest = None;
+        for (index, level) in self.levels.iter().enumerate() {
+            let profile = level
+                .profile
+                .as_ref()
+                .and_then(|profile| profile.ceilings.get(ceiling))
+                .map(|value| Bound::at(value, Layer::Profile, index));
+            let restriction = level
+                .restriction
                 .ceilings
                 .get(ceiling)
-                .map(|value| (value, Layer::Profile)),
-            self.restriction
-                .ceilings
-                .get(ceiling)
-                .map(|value| (value, Layer::Restriction)),
-        )
+                .map(|value| Bound::at(value, Layer::Restriction, index));
+            lowest = lower(lowest, lower(profile, restriction));
+        }
+        lowest
     }
 
-    // Ceilings that profiles and restrictions set are validated against the
-    // compiled bound, so one that is set is never above it.
-    pub fn ceiling_from(&self, ceiling: Ceiling) -> (u64, Layer) {
-        self.set_ceiling(ceiling)
-            .unwrap_or((ceiling.maximum(), Layer::BuiltIn))
+    // Ceilings that levels set are validated against the compiled bound, so
+    // one that is set is never above it.
+    pub fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
+        self.set_ceiling(ceiling).unwrap_or(Bound {
+            value: ceiling.maximum(),
+            layer: Layer::BuiltIn,
+            level: None,
+        })
     }
 
     pub fn ceiling(&self, ceiling: Ceiling) -> u64 {
-        self.ceiling_from(ceiling).0
+        self.ceiling_from(ceiling).value
     }
 
-    // What an object that leaves `ceiling` out gets: the profile's default or
-    // Capsid's, lowered to the ceiling, or the ceiling a profile or
-    // restriction sets when neither has a default.
+    // What an object that leaves `ceiling` out gets: the nearest level's
+    // default or Capsid's, lowered to the ceiling, or the ceiling a level sets
+    // when neither has a default.
     pub fn default_value(&self, ceiling: Ceiling) -> Option<u64> {
         let limit = self.ceiling(ceiling);
-        self.profile
-            .defaults
-            .get(ceiling)
+        self.profiles()
+            .rev()
+            .find_map(|profile| profile.defaults.get(ceiling))
             .or_else(|| ceiling.built_in_default())
             .map(|value| value.min(limit))
-            .or_else(|| self.set_ceiling(ceiling).map(|(value, _)| value))
+            .or_else(|| self.set_ceiling(ceiling).map(|bound| bound.value))
+    }
+
+    // Who set `bound` on `what`, and how to change it with `flag`. A level
+    // above the caller's own project is not named.
+    fn source(&self, bound: Bound, what: &str, flag: &str) -> (String, Option<String>) {
+        let value = bound.value;
+        let Some(index) = bound.level else {
+            return (format!("{what} is at most {value}"), None);
+        };
+
+        let level = &self.levels[index];
+        let Some(path) = &level.path else {
+            return (format!("a parent project limits {what} to {value}"), None);
+        };
+
+        if bound.layer == Layer::Restriction {
+            return (
+                format!("project {path} restricts {what} to {value}"),
+                Some(format!(
+                    "a project admin can change it with `capsid --project {path} project restrict {flag}`"
+                )),
+            );
+        }
+
+        let profile = level
+            .profile
+            .as_ref()
+            .map_or(DEFAULT, |profile| profile.name.as_str());
+        let change = match index.checked_sub(1) {
+            None => format!("the provider can raise it with `capsid profile set {profile} {flag}`"),
+            Some(parent) => match &self.levels[parent].path {
+                Some(parent) => format!(
+                    "an operator of project {parent} can raise it with `capsid --project {parent} profile set {profile} {flag}`"
+                ),
+                None => "its parent project can raise it".to_owned(),
+            },
+        };
+        let statement = match bound.layer {
+            Layer::Share => format!(
+                "project {path} gets {value} {what}, its share of the cluster's, since its profile {profile} sets none"
+            ),
+            _ => format!("project {path}'s profile {profile} limits {what} to {value}"),
+        };
+        (
+            statement,
+            Some(format!("{change} or give the project another profile")),
+        )
     }
 
     // Refuses `value` above the ceiling, naming who can raise it.
     pub fn check(&self, ceiling: Ceiling, value: u64) -> Result<()> {
-        let (limit, layer) = self.ceiling_from(ceiling);
-        if value <= limit {
+        let bound = self.ceiling_from(ceiling);
+        if value <= bound.value {
             return Ok(());
         }
 
-        let project = &self.project;
-        let profile = &self.profile.name;
-        Err(Error::denied(match layer {
-            Layer::Restriction => format!(
-                "project {project} restricts {ceiling} to {limit}, and this asks for {value}; a project admin can change it with `capsid project restrict --ceiling {ceiling}=N`"
-            ),
-            Layer::Profile | Layer::Share => format!(
-                "project {project}'s profile {profile} limits {ceiling} to {limit}, and this asks for {value}; the provider can raise it with `capsid profile set {profile} --ceiling {ceiling}=N` or give the project another profile"
-            ),
-            Layer::BuiltIn => format!("{ceiling} is at most {limit}, and this asks for {value}"),
+        let (statement, remedy) =
+            self.source(bound, ceiling.as_str(), &format!("--ceiling {ceiling}=N"));
+        Err(Error::denied(match remedy {
+            Some(remedy) => format!("{statement}, and this asks for {value}; {remedy}"),
+            None => format!("{statement}, and this asks for {value}"),
         }))
     }
 
@@ -605,38 +747,78 @@ impl Terms {
     }
 
     // Why a change that needs `shortfall` more is refused, naming who can
-    // raise the limit.
+    // raise the limit. A level above the caller's own project shows neither
+    // its name nor its usage.
     pub fn describe(&self, shortfall: &Shortfall) -> String {
-        let project = &self.project;
-        let profile = &self.profile.name;
-        let change = match self.limit_from(shortfall.limit).map(|(_, layer)| layer) {
-            Some(Layer::Restriction) => format!(
-                "a project admin can raise its restriction with `capsid project restrict --{}`",
-                shortfall.limit.flag()
-            ),
-            _ => format!(
-                "the provider can raise it with `capsid profile set {profile} --{}` or give the project another profile",
-                shortfall.limit.flag()
-            ),
+        let limit = shortfall.limit;
+        let unit = limit.unit();
+        let Some(bound) = self.level_limit(shortfall.level, limit) else {
+            return format!("this needs {} more {unit}", shortfall.needed);
         };
-        format!(
-            "project {project} uses {} of {} {}; this needs {}; {change}",
-            shortfall.used,
-            shortfall.maximum,
-            shortfall.limit.unit(),
-            shortfall.needed,
-        )
+
+        let Some(path) = self
+            .levels
+            .get(shortfall.level)
+            .and_then(|level| level.path.as_ref())
+        else {
+            return format!(
+                "a parent project has no room for {} more {unit}",
+                shortfall.needed
+            );
+        };
+
+        let (_, remedy) = self.source(bound, limit.as_str(), &format!("--{}", limit.flag()));
+        let below = if shortfall.level + 1 < self.levels.len() {
+            ", counting the projects below it"
+        } else {
+            ""
+        };
+        let usage = format!(
+            "project {path} uses {} of {} {unit}{below}; this needs {}",
+            shortfall.used, shortfall.maximum, shortfall.needed,
+        );
+        match remedy {
+            Some(remedy) => format!("{usage}; {remedy}"),
+            None => usage,
+        }
+    }
+
+    // Why a used-up budget refuses, naming its level and layer.
+    pub fn describe_budget(&self, level: usize, layer: Layer, budget: &Budget) -> String {
+        let Some(path) = self.levels.get(level).and_then(|at| at.path.as_ref()) else {
+            return format!(
+                "a parent project used its budget of {} {} this {}",
+                budget.amount, budget.meter, budget.period
+            );
+        };
+
+        let owner = match (layer, &self.levels[level].profile) {
+            (Layer::Restriction, _) => "its restriction".to_owned(),
+            (_, Some(profile)) => format!("its profile {}", profile.name),
+            (_, None) => "its profile".to_owned(),
+        };
+        format!("{} under {owner}", budget.describe(path))
+    }
+
+    fn effective(&self, bound: Bound) -> Effective {
+        Effective {
+            value: bound.value,
+            from: bound.layer,
+            project: bound
+                .level
+                .and_then(|level| self.levels.get(level)?.path.clone()),
+        }
     }
 
     pub fn summary(&self) -> Summary {
         Summary {
             limits: Limit::ALL
                 .into_iter()
-                .filter_map(|limit| Some((limit, self.limit_from(limit)?.into())))
+                .filter_map(|limit| Some((limit, self.effective(self.limit_from(limit)?))))
                 .collect(),
             ceilings: Ceiling::ALL
                 .into_iter()
-                .filter_map(|ceiling| Some((ceiling, self.set_ceiling(ceiling)?.into())))
+                .filter_map(|ceiling| Some((ceiling, self.effective(self.set_ceiling(ceiling)?))))
                 .collect(),
             defaults: Ceiling::ALL
                 .into_iter()
@@ -645,39 +827,29 @@ impl Terms {
                 .collect(),
             budgets: self
                 .budgets()
-                .map(|(from, budget)| LayeredBudget {
+                .map(|(level, from, budget)| LayeredBudget {
                     budget: budget.to_string(),
                     from,
+                    project: self.levels.get(level).and_then(|at| at.path.clone()),
                 })
                 .collect(),
-            requests_per_minute: self.requests_per_minute(),
-            token_requests_per_minute: self.token_requests_per_minute(),
+            requests_per_minute: self.lowest_rate(false),
+            token_requests_per_minute: self.lowest_rate(true),
         }
-    }
-
-    // Why a used-up budget refuses, naming its layer.
-    pub fn describe_budget(&self, layer: Layer, budget: &Budget) -> String {
-        let owner = match layer {
-            Layer::Restriction => "its restriction".to_owned(),
-            _ => format!("its profile {}", self.profile.name),
-        };
-        format!("{} under {owner}", budget.describe(&self.project))
     }
 }
 
-// A value that applies and the layer that set it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+// A value that applies, the layer that set it, and the project whose layer
+// it is when the caller may see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effective {
     pub value: u64,
 
     pub from: Layer,
-}
 
-impl From<(u64, Layer)> for Effective {
-    fn from((value, from): (u64, Layer)) -> Self {
-        Self { value, from }
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -686,6 +858,9 @@ pub struct LayeredBudget {
     pub budget: String,
 
     pub from: Layer,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 // What applies in a project, each value with the layer that set it; limits
@@ -713,11 +888,11 @@ pub struct Summary {
 }
 
 // The lower of two values; the first wins a tie.
-fn lower(first: Option<(u64, Layer)>, second: Option<(u64, Layer)>) -> Option<(u64, Layer)> {
+fn lower(first: Option<Bound>, second: Option<Bound>) -> Option<Bound> {
     first
         .into_iter()
         .chain(second)
-        .min_by_key(|(value, _)| *value)
+        .min_by_key(|bound| bound.value)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

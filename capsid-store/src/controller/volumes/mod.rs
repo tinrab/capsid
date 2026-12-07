@@ -13,7 +13,10 @@ use capsid_model::{
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use rusqlite::{Connection, params};
 
-use crate::named::{self, Named};
+use crate::{
+    named::{self, Named},
+    scope::Scope,
+};
 
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
@@ -28,16 +31,14 @@ impl Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 pub(crate) fn find_volume(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<VolumeId>>,
 ) -> Result<Volume> {
     named::find_named(connection, scope, target)
@@ -51,7 +52,7 @@ pub(crate) fn resolve_mounts(
     VolumeMountRequest::validate_all(mounts)?;
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
-        let volume = find_volume(connection, Some(project), &mount.volume)?;
+        let volume = find_volume(connection, Scope::Project(project), &mount.volume)?;
         if volume.state != State::Ready {
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
@@ -90,7 +91,7 @@ pub(crate) fn validate_placed_mounts(
         .collect();
     resolve_mounts(connection, project, &requests)?;
     for mount in mounts {
-        let volume = find_volume(connection, Some(project), mount.volume)?;
+        let volume = find_volume(connection, Scope::Project(project), mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
                 "volume storage belongs to a different node than the selected execution target",

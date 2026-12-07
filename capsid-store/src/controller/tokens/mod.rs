@@ -8,19 +8,21 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    controller::{ControllerStore, access, projects::quota},
+    controller::{
+        ControllerStore, access,
+        projects::{self, quota},
+    },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const BY_ID: &str = "SELECT record FROM api_tokens WHERE id = ?1";
 
 const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
-const BY_NAME: &str =
-    "SELECT record FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IS ?2)";
+const BY_NAME: &str = "SELECT record FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-const LIST: &str =
-    "SELECT record FROM api_tokens WHERE (?1 IS NULL OR project IS ?1) ORDER BY name, id";
+const LIST: &str = "SELECT record FROM api_tokens WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name, id";
 
 const LIST_PROJECT: &str = "SELECT record FROM api_tokens WHERE project IS ?1 ORDER BY name, id";
 
@@ -70,7 +72,7 @@ impl ControllerStore {
         }
 
         match token.project {
-            Some(project) => quota::admit_record(&tx, project, Limit::Tokens)?,
+            Some(project) => quota::admit_record(&tx, self.home, project, Limit::Tokens)?,
             None => quota::admit_cluster_record(&tx, Limit::Tokens)?,
         }
 
@@ -116,32 +118,28 @@ impl ControllerStore {
         Ok(token.usable(now).then_some(token))
     }
 
-    // Tokens of one project, or with `None` every token.
-    pub fn list_tokens(&self, project: Option<ProjectId>) -> Result<Vec<Token>> {
-        records::list(&self.connection, LIST, [project])
+    // The tokens of the projects in scope, with the cluster's for `Scope::All`.
+    pub fn list_tokens(&self, scope: Scope) -> Result<Vec<Token>> {
+        records::list(&self.connection, LIST, [scope.glob()])
     }
 
     pub fn list_cluster_tokens(&self) -> Result<Vec<Token>> {
         records::list(&self.connection, LIST_PROJECT, [Option::<ProjectId>::None])
     }
 
-    // Finds a token by ID or name among the tokens `project` may see.
-    pub fn find_token(
-        &self,
-        target: impl Into<Target<TokenId>>,
-        project: Option<ProjectId>,
-    ) -> Result<Token> {
-        find(&self.connection, target.into(), project)
+    // Finds a token by ID or name among the tokens in `scope`.
+    pub fn find_token(&self, target: impl Into<Target<TokenId>>, scope: Scope) -> Result<Token> {
+        find(&self.connection, target.into(), scope)
     }
 
     pub fn revoke_token(
         &mut self,
         target: impl Into<Target<TokenId>>,
-        project: Option<ProjectId>,
+        scope: Scope,
         now: UnixMillis,
     ) -> Result<Token> {
         let tx = self.connection.write()?;
-        let mut token = find(&tx, target.into(), project)?;
+        let mut token = find(&tx, target.into(), scope)?;
         if token.revoked_at.is_none() {
             token.revoked_at = Some(now);
             records::update(
@@ -162,13 +160,13 @@ impl ControllerStore {
 fn find(
     connection: &Connection,
     target: Target<TokenId>,
-    project: Option<ProjectId>,
+    scope: Scope,
 ) -> Result<Token> {
     let not_found = || StoreError::not_found(Resource::Token, target.to_string());
     let token = match &target {
         Target::Id(id) => records::get::<Token>(connection, BY_ID, [id])?,
         Target::Name(name) => {
-            let mut found: Vec<Token> = records::list(connection, BY_NAME, params![name, project])?;
+            let mut found: Vec<Token> = records::list(connection, BY_NAME, params![name, scope.glob()])?;
             if found.len() > 1 {
                 return Err(StoreError::conflict(format!(
                     "several tokens are named {name}; use the token's ID"
@@ -178,7 +176,11 @@ fn find(
         }
     }
     .ok_or_else(not_found)?;
-    if project.is_some_and(|project| token.project != Some(project)) {
+    let visible = match token.project {
+        Some(project) => projects::visible(connection, scope, project)?,
+        None => scope == Scope::All,
+    };
+    if !visible {
         return Err(not_found());
     }
     Ok(token)

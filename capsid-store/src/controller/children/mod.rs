@@ -16,6 +16,7 @@ use crate::{
         workloads::{self, deploy_with_source, find, owner, revision},
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const CHILDREN: &str = "
@@ -276,6 +277,7 @@ impl ControllerStore {
 
         let workload = deploy_with_source(
             &tx,
+            self.home,
             parent.project,
             request_id,
             spec,
@@ -295,7 +297,7 @@ impl ControllerStore {
     pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
         let id = records::value::<WorkloadId>(&self.connection, CHILD, params![parent, name])?
             .ok_or_else(|| StoreError::not_found(Resource::Workload, name))?;
-        find(&self.connection, None, id)
+        find(&self.connection, Scope::All, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {

@@ -1,15 +1,13 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    ProjectId,
     time::UnixMillis,
     usage::{Export, Query, Total},
 };
+use capsid_store::Scope;
 
+// Usage of the selected project and everything below it, or of every project.
 pub(crate) struct Totals {
-    // `None` for every project.
-    pub project: Option<ProjectId>,
-
     pub query: Query,
 }
 
@@ -17,7 +15,11 @@ impl Request for Totals {
     type Reply = Vec<Total>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Total>> {
-        Ok(context.store.usage_totals(self.project, &self.query)?)
+        let scope = match context.store.scope().project() {
+            Some(project) => Scope::Subtree(project),
+            None => Scope::All,
+        };
+        Ok(context.store.usage_totals(scope, &self.query)?)
     }
 }
 

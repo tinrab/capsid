@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak, mpsc};
 
 use capsid_authority::Commits;
 use capsid_error::{Error, Result};
-use capsid_model::{ProjectId, access::Principal};
+use capsid_store::Requester;
 use tokio::sync::oneshot;
 
 use crate::request::{self, Job, Reply, Request};
@@ -20,23 +20,18 @@ impl Channel {
 
     // Runs a request with every project in view, for the daemon's own callers.
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
-        self.call_as(None, None, request).await
+        self.call_as(Requester::controller(), request).await
     }
 
-    // Runs a request whose names resolve in `scope`, or in every project with `None`.
-    pub async fn call_as<R: Request>(
-        &self,
-        scope: Option<ProjectId>,
-        actor: Option<Principal>,
-        request: R,
-    ) -> Result<R::Reply> {
-        let response = enqueue(&self.0, scope, actor, request)?;
+    // Runs a request for a caller, whose names resolve in what it sees.
+    pub async fn call_as<R: Request>(&self, requester: Requester, request: R) -> Result<R::Reply> {
+        let response = enqueue(&self.0, requester, request)?;
         response.await.map_err(|_| stopped())?
     }
 
     // Enqueues without waiting for the reply, for callers that cannot block, such as `Drop`.
     pub fn send<R: Request>(&self, request: R) -> Result<()> {
-        enqueue(&self.0, None, None, request).map(drop)
+        enqueue(&self.0, Requester::controller(), request).map(drop)
     }
 
     pub fn execution(&self, commits: Arc<Commits>) -> ExecutionHandle {
@@ -59,7 +54,7 @@ impl ExecutionHandle {
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
         let response = {
             let sender = self.sender.upgrade().ok_or_else(stopped)?;
-            enqueue(&sender, None, None, request)?
+            enqueue(&sender, Requester::controller(), request)?
         };
         response.await.map_err(|_| stopped())?
     }
@@ -67,13 +62,12 @@ impl ExecutionHandle {
 
 fn enqueue<R: Request>(
     sender: &mpsc::SyncSender<Job>,
-    scope: Option<ProjectId>,
-    actor: Option<Principal>,
+    requester: Requester,
     request: R,
 ) -> Result<oneshot::Receiver<Result<R::Reply>>> {
     let (reply, response): (Reply<R::Reply>, _) = oneshot::channel();
     sender
-        .try_send(request::job(scope, actor, request, reply))
+        .try_send(request::job(requester, request, reply))
         .map_err(|_| Error::busy("control queue is full or the controller is unavailable"))?;
     Ok(response)
 }

@@ -143,7 +143,7 @@ impl ApiState {
             activity::note_request(id);
         }
         self.controller
-            .call_as(caller.scope(), Some(caller.principal.clone()), request)
+            .call_as(caller.requester(), request)
             .await
     }
 

@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_database::StoreError;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, RequestId,
+    DesiredState, ProjectId, RequestId,
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
@@ -11,6 +11,7 @@ use capsid_model::{
         CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
     },
 };
+use capsid_store::Scope;
 
 use crate::{
     control::instances::{self, StartReply},
@@ -18,6 +19,33 @@ use crate::{
 };
 
 const READ: Action = Action::new(ObjectKind::Project, Verb::Read);
+
+const WRITE: Action = Action::new(ObjectKind::Project, Verb::Write);
+
+// A project is changed from its parent, or for a top-level project from the
+// cluster: a project cannot raise its own terms.
+fn require_parent(context: &Context<'_>, caller: &Caller, parent: Option<ProjectId>) -> Result<()> {
+    caller.require(
+        context.store,
+        WRITE,
+        &Object::scope(parent),
+        parent,
+        context.wall,
+    )
+}
+
+// The project a request changes, after checking the caller may change it.
+fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
+    let project = context.store.find_project(target)?;
+    if !readable(context, caller, &project)? {
+        return Err(hidden(target));
+    }
+
+    // A caller's own project shows no parent, but still has one.
+    let parent = context.store.parent_of(project.id)?;
+    require_parent(context, caller, parent)?;
+    Ok(project)
+}
 
 // What a missing project's lookup says, so a project the caller may not read
 // looks the same.
@@ -102,6 +130,8 @@ impl Request for Restrict {
 }
 
 pub(crate) struct Create {
+    pub caller: Caller,
+
     pub request: CreateRequest,
 }
 
@@ -113,11 +143,18 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Project> {
+        let parent = match self.request.path.rsplit_once('/') {
+            Some((parent, _)) => Some(context.store.find_project(parent)?.id),
+            None => None,
+        };
+        require_parent(&context, &self.caller, parent)?;
         Ok(context.store.create_project(&self.request, context.wall)?)
     }
 }
 
 pub(crate) struct Update {
+    pub caller: Caller,
+
     pub target: String,
 
     pub update: UpdateRequest,
@@ -127,13 +164,16 @@ impl Request for Update {
     type Reply = Project;
 
     fn run(self, context: Context<'_>) -> Result<Project> {
-        Ok(context.store.update_project(&self.target, &self.update)?)
+        let project = changed(&context, &self.caller, &self.target)?;
+        Ok(context.store.update_project(project.id, &self.update)?)
     }
 }
 
 // Removes an empty project, or, with `purge`, starts removing everything in
 // it; the controller leader removes the project once it is empty.
 pub(crate) struct Remove {
+    pub caller: Caller,
+
     pub target: String,
 
     pub request: RemoveRequest,
@@ -147,19 +187,22 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Project> {
+        let project = changed(&context, &self.caller, &self.target)?;
         if self.request.purge {
             return Ok(context.store.begin_project_removal(
-                &self.target,
+                project.id,
                 self.request.request_id,
                 context.wall,
             )?);
         }
 
-        Ok(context.store.remove_project(&self.target)?)
+        Ok(context.store.remove_project(project.id)?)
     }
 }
 
 pub(crate) struct Suspend {
+    pub caller: Caller,
+
     pub target: String,
 }
 
@@ -167,15 +210,18 @@ impl Request for Suspend {
     type Reply = Transition;
 
     fn run(self, context: Context<'_>) -> Result<Transition> {
+        let project = changed(&context, &self.caller, &self.target)?;
         Ok(context
             .store
-            .suspend_project(&self.target, context.wall, None)?)
+            .suspend_project(project.id, context.wall, None)?)
     }
 }
 
 // Admits compute in the project again and starts the instances suspension
 // stopped, unless someone changed them since.
 pub(crate) struct Resume {
+    pub caller: Caller,
+
     pub target: String,
 }
 
@@ -183,13 +229,13 @@ impl Request for Resume {
     type Reply = Transition;
 
     fn run(self, mut context: Context<'_>) -> Result<Transition> {
-        let project = context.store.find_project(&self.target)?;
+        let project = changed(&context, &self.caller, &self.target)?;
         let Some(suspension) = project.suspension.clone() else {
             return Ok(Transition::unchanged(project));
         };
 
         context.store.set_suspension(project.id, None)?;
-        context.store.set_scope(Some(project.id));
+        context.store.set_scope(Scope::Subtree(project.id));
         let (mut changed, mut skipped) = (Vec::new(), Vec::new());
         for id in suspension.stopped {
             // An instance removed since needs nothing.

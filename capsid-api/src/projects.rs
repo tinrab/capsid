@@ -29,7 +29,11 @@ async fn list(state: ApiState, Query(query): Query<ListQuery>) -> Result<Json<Ve
 }
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Project>> {
-    state.call(control::Create { request }).await.map(Json)
+    let caller = state.caller()?.clone();
+    state
+        .call(control::Create { caller, request })
+        .await
+        .map(Json)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
@@ -45,8 +49,13 @@ async fn update(
     Path(target): Path<String>,
     Json(update): Json<UpdateRequest>,
 ) -> Result<Json<Project>> {
+    let caller = state.caller()?.clone();
     state
-        .call(control::Update { target, update })
+        .call(control::Update {
+            caller,
+            target,
+            update,
+        })
         .await
         .map(Json)
 }
@@ -56,18 +65,31 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Project>> {
+    let caller = state.caller()?.clone();
     state
-        .call(control::Remove { target, request })
+        .call(control::Remove {
+            caller,
+            target,
+            request,
+        })
         .await
         .map(Json)
 }
 
 async fn suspend(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
-    state.call(control::Suspend { target }).await.map(Json)
+    let caller = state.caller()?.clone();
+    state
+        .call(control::Suspend { caller, target })
+        .await
+        .map(Json)
 }
 
 async fn resume(state: ApiState, Path(target): Path<String>) -> Result<Json<Transition>> {
-    state.call(control::Resume { target }).await.map(Json)
+    let caller = state.caller()?.clone();
+    state
+        .call(control::Resume { caller, target })
+        .await
+        .map(Json)
 }
 
 async fn limits(state: ApiState) -> Result<Json<Terms>> {

@@ -40,7 +40,7 @@ impl Request for List {
         let read = Action::new(ObjectKind::Activity, Verb::Read);
         let own = !self.caller.holds_here(context.store, read, context.wall)?;
         let filter = Filter {
-            project: self.caller.scope(),
+            scope: self.caller.scope,
             token: self.query.token,
             principal: own.then(|| self.caller.principal.clone()),
             since: self.query.since,

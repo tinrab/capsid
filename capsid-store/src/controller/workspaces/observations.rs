@@ -6,12 +6,15 @@ use capsid_model::{
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore,
-    instances::find_instance,
-    workspaces::{
-        accepts_attachment, attachment, attachments, find, update_attachment, update_workspace,
+use crate::{
+    controller::{
+        ControllerStore,
+        instances::find_instance,
+        workspaces::{
+            accepts_attachment, attachment, attachments, find, update_attachment, update_workspace,
+        },
     },
+    scope::Scope,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +118,7 @@ impl ControllerStore {
         message: String,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, None, id)?;
+        let mut value = find(&tx, Scope::All, id)?;
         if value.state != *expected || find_instance(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
@@ -132,7 +135,7 @@ impl ControllerStore {
 
     pub fn observe_workspace_ready(&mut self, id: WorkspaceId, attempt: AttemptId) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, None, id)?;
+        let mut value = find(&tx, Scope::All, id)?;
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -151,7 +154,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, None, id)?;
+        let mut value = find(&tx, Scope::All, id)?;
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -180,7 +183,7 @@ impl ControllerStore {
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let mut value = attachment(&tx, self.scope, id)?;
-        let workspace = find(&tx, None, value.workspace)?;
+        let workspace = find(&tx, Scope::All, value.workspace)?;
         if value.execution.id != grant
             || value.execution.grant != Grant::Reserved
             || value.intent != Intent::Attached
@@ -218,7 +221,7 @@ impl ControllerStore {
                 value.execution.mount = MountState::Detached;
             }
         } else {
-            let workspace = find(&tx, None, value.workspace)?;
+            let workspace = find(&tx, Scope::All, value.workspace)?;
             if value.execution.grant
                 != (Grant::Granting {
                     storage_attempt: attempt,
@@ -261,7 +264,7 @@ impl ControllerStore {
         let Grant::Active { storage_attempt } = value.execution.grant else {
             return Ok(false);
         };
-        let workspace = find(&tx, None, value.workspace)?;
+        let workspace = find(&tx, Scope::All, value.workspace)?;
         if !current_storage(&tx, &workspace, storage_attempt)? {
             return Ok(false);
         }

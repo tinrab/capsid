@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 pub use self::claims::PoolAccess;
@@ -20,7 +21,7 @@ pub(crate) use self::{claims::access, members::launch_source};
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools
-    WHERE template = ?1 AND name IS NOT NULL AND (?2 IS NULL OR project = ?2)
+    WHERE template = ?1 AND name IS NOT NULL AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY id";
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
@@ -43,11 +44,9 @@ impl Named for Pool {
 
     const RESOURCE: Resource = Resource::Pool;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM sandbox_pools WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM sandbox_pools WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn find_by_id(connection: &Connection, id: PoolId) -> Result<Pool> {
@@ -75,7 +74,7 @@ fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
     receipts::ensure_capacity(
         connection,
         RequestKind::Pool,
-        Some(project),
+        Scope::Project(project),
         claims,
         u64::from(pool::MAX_REQUESTS),
     )
@@ -83,7 +82,7 @@ fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
 
 fn previous(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     request: RequestId,
     input: &str,
 ) -> Result<Option<Pool>> {
@@ -108,10 +107,14 @@ fn previous(
 
 pub(crate) fn template_consumers(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     template: TemplateId,
 ) -> Result<Vec<PoolId>> {
-    records::values(connection, TEMPLATE_CONSUMERS, params![template, scope])
+    records::values(
+        connection,
+        TEMPLATE_CONSUMERS,
+        params![template, scope.glob()],
+    )
 }
 
 #[cfg(test)]

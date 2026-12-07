@@ -1,8 +1,8 @@
 use capsid_error::{Error, Result};
 use capsid_host::diagnostic;
-use capsid_model::{ProjectId, RequestId, access::Principal};
+use capsid_model::RequestId;
 use capsid_protocol::ErrorReport;
-use capsid_store::PoolAccess;
+use capsid_store::{PoolAccess, Requester};
 use tokio::sync::oneshot;
 
 use crate::Context;
@@ -41,15 +41,13 @@ pub trait Request: Send + Sized + 'static {
 // The actor clears the scope after every job, so the controller's own loops see
 // every project.
 pub(crate) fn job<R: Request>(
-    scope: Option<ProjectId>,
-    actor: Option<Principal>,
+    requester: Requester,
     request: R,
     reply: Reply<R::Reply>,
 ) -> Job {
     Box::new(move |context: Result<Context<'_>>| {
         let context = context.and_then(|mut context| {
-            context.store.set_scope(scope);
-            context.store.set_actor(actor);
+            context.store.act_for(requester);
             admit(&request, &mut context).map(|()| context)
         });
         let context = match context {

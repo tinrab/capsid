@@ -112,8 +112,7 @@ pub(crate) enum Commands {
     Project(Box<project::Command>),
 
     // What a provider sells: quota, policy, and ceilings that projects take.
-    #[command(subcommand)]
-    Profile(Box<profile::Command>),
+    Profile(Box<profile::ProfileArgs>),
 
     #[command(subcommand)]
     Token(token::Command),
@@ -122,8 +121,7 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Access(access::Command),
 
-    #[command(subcommand)]
-    Role(access::RoleCommand),
+    Role(access::RoleArgs),
 
     Whoami,
 

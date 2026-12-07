@@ -143,9 +143,6 @@ fn entry(pattern: &str) -> Option<Entry> {
         | EGRESS_GRANT_INSPECTION
         | EGRESS_GRANT_OPERATIONS
         | EGRESS_GRANT_REVOKE => on_cluster(ObjectKind::Cluster),
-        PROJECT_REMOVE | PROJECT_SUSPEND | PROJECT_RESUME => on_cluster(ObjectKind::Project),
-        ROLE_REMOVE => on_cluster(ObjectKind::Role),
-        PROFILES | PROFILE | PROFILE_REMOVE => on_cluster(ObjectKind::Profile),
         RESTRICTION => collection(ObjectKind::Restriction),
         USAGE => collection(ObjectKind::Usage),
         USAGE_EXPORT => on_cluster(ObjectKind::Usage),
@@ -230,13 +227,13 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         | TRANSFER_RELEASE | CLUSTER_RECOVER | PEER_DATA => Rule::Internal,
         // Grants, tokens, and the activity log check the objects they touch
         // themselves; project and role lists show what the caller can see.
-        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLE | TOKENS | TOKEN | TOKEN_REVOKE => {
-            Rule::Authenticated
-        }
-        PROJECTS | PROJECT | CLUSTER | ROLES if read => Rule::Authenticated,
-        PROJECTS | PROJECT if !read => act(ObjectKind::Project, Verb::Write, true, None),
+        // Projects, profiles, and roles check the project they hang from:
+        // a project's parent, or the owner of a profile or role.
+        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE | TOKENS | TOKEN
+        | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
+        | PROJECT_RESUME | PROFILES | PROFILE | PROFILE_REMOVE => Rule::Authenticated,
+        CLUSTER if read => Rule::Authenticated,
         CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),
-        ROLES => act(ObjectKind::Role, Verb::Write, true, None),
         pattern => {
             let entry = entry(pattern)?;
             let verb = match (entry.class, read) {

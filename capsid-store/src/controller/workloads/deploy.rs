@@ -31,6 +31,7 @@ use crate::{
         workspaces::declarations,
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 fn template_mounts(
@@ -43,13 +44,15 @@ fn template_mounts(
         Placement::Local => None,
         Placement::Cluster { .. } => match mounts.first() {
             Some(mount) => Some(
-                find_volume(connection, Some(project), mount.volume.to_string())?
-                    .worker
-                    .ok_or_else(|| {
-                        StoreError::conflict(
-                            "cluster mounts require a volume on an enrolled worker",
-                        )
-                    })?,
+                find_volume(
+                    connection,
+                    Scope::Project(project),
+                    mount.volume.to_string(),
+                )?
+                .worker
+                .ok_or_else(|| {
+                    StoreError::conflict("cluster mounts require a volume on an enrolled worker")
+                })?,
             ),
             None => None,
         },
@@ -89,7 +92,7 @@ fn replayed_deployment(
 ) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
-        Some(project),
+        Scope::Project(project),
         RequestKind::Workload,
         id,
         |old: Request| match old {
@@ -107,7 +110,7 @@ fn replayed_deployment(
 
 fn replayed_scale(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     target: &Target<WorkloadId>,
     id: RequestId,
     replicas: u16,
@@ -133,7 +136,7 @@ fn replayed_scale(
 
 fn replayed_rollback(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     target: &Target<WorkloadId>,
     id: RequestId,
     selected: RevisionId,
@@ -159,16 +162,22 @@ fn replayed_rollback(
 
 fn admit_deployment(
     tx: &Transaction<'_>,
+    home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
     source: Option<&RunSource>,
 ) -> Result<()> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
     projects::terms(tx, project)?.check_workload(spec)?;
-    policy::check(tx, project, &spec.template.launch)?;
+    policy::check(tx, home, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
     if spec.template.events {
-        ledgers::ensure_events(tx, project, &ledgers::events_name(&spec.template.name))?;
+        ledgers::ensure_events(
+            tx,
+            home,
+            project,
+            &ledgers::events_name(&spec.template.name),
+        )?;
     }
 
     if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
@@ -223,11 +232,12 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
 
 fn declare(
     tx: &Transaction<'_>,
+    home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
     created_by: Option<Principal>,
 ) -> Result<Workload> {
-    quota::admit_record(tx, project, Limit::Workloads)?;
+    quota::admit_record(tx, home, project, Limit::Workloads)?;
     let workload = Workload {
         created_by,
         project,
@@ -260,6 +270,7 @@ fn accept_source(tx: &Transaction<'_>, workload: &Workload, source: &RunSource) 
 
 pub(crate) fn deploy_with_source(
     tx: &Transaction<'_>,
+    home: Option<ProjectId>,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
@@ -272,13 +283,13 @@ pub(crate) fn deploy_with_source(
         return Ok(workload);
     }
 
-    admit_deployment(tx, project, &spec, source)?;
-    let mut workload = match find(tx, Some(project), &spec.template.name) {
+    admit_deployment(tx, home, project, &spec, source)?;
+    let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
         Ok(old) => redeclare(tx, old, &spec)?,
         Err(StoreError::NotFound {
             resource: Resource::Workload,
             ..
-        }) => declare(tx, project, &spec, created_by)?,
+        }) => declare(tx, home, project, &spec, created_by)?,
         Err(error) => return Err(error),
     };
     if let Some(source) = source {
@@ -294,7 +305,7 @@ pub(crate) fn deploy_with_source(
     update_workload(tx, &workload, wall)?;
     receipts::insert(
         tx,
-        Some(project),
+        Scope::Project(project),
         RequestKind::Workload,
         id,
         &Request::Deploy {
@@ -366,17 +377,23 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
-            let before = match find(&tx, Some(project), &spec.template.name) {
+            let before = match find(&tx, Scope::Project(project), &spec.template.name) {
                 Ok(old) => old.desired_replicas,
                 Err(StoreError::NotFound { .. }) => 0,
                 Err(error) => return Err(error),
             };
             let added = spec.replicas.saturating_sub(before);
-            quota::admit(&tx, project, &quota::replicas(&spec.template.launch, added))?;
+            quota::admit(
+                &tx,
+                self.home,
+                project,
+                &quota::replicas(&spec.template.launch, added),
+            )?;
         }
 
         let workload = deploy_with_source(
             &tx,
+            self.home,
             project,
             id,
             spec,
@@ -418,6 +435,7 @@ impl ControllerStore {
         let template = revision(&tx, workload.revision)?;
         quota::admit(
             &tx,
+            self.home,
             workload.project,
             &quota::replicas(&template.spec.launch, added),
         )?;

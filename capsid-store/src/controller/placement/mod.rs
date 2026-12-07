@@ -5,10 +5,13 @@ use capsid_model::{
 use capsid_placement::{self as placement, Candidate, Inputs, Node, Request, Resident};
 use rusqlite::Connection;
 
-use crate::controller::{
-    drain, failure, job_groups, management,
-    volumes::{self, find_volume},
-    workloads,
+use crate::{
+    controller::{
+        drain, failure, job_groups, management,
+        volumes::{self, find_volume},
+        workloads,
+    },
+    scope::Scope,
 };
 
 // A node takes new execution or storage only while it is neither draining nor
@@ -129,7 +132,7 @@ fn gather<'a>(
 fn storage_node(connection: &Connection, spec: &InstanceSpec) -> Result<Option<NodeId>> {
     let mut storage_node = None;
     for mount in &spec.mounts {
-        let volume = find_volume(connection, None, mount.volume)?;
+        let volume = find_volume(connection, Scope::All, mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(
                 "placement requires ready volume storage",

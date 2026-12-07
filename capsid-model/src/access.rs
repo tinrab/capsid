@@ -309,6 +309,10 @@ pub const CLUSTER_ADMIN: &str = "cluster-admin";
 pub struct Role {
     pub name: String,
 
+    // The project whose subtree may grant it; `None` for the cluster's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<ProjectId>,
+
     pub actions: Vec<ActionPattern>,
 
     #[serde(default, skip_serializing_if = "is_default")]
@@ -348,6 +352,10 @@ impl Role {
                 ActionPattern::of(ObjectKind::Access),
                 ActionPattern::of(ObjectKind::Restriction),
                 ActionPattern::exact(ObjectKind::Activity, Verb::Read),
+                // The projects below, and the profiles and roles they use.
+                ActionPattern::of(ObjectKind::Project),
+                ActionPattern::of(ObjectKind::Profile),
+                ActionPattern::of(ObjectKind::Role),
             ])
             .collect();
         let operator = vec![
@@ -372,6 +380,7 @@ impl Role {
         .into_iter()
         .map(|(name, actions)| Self {
             name: name.to_owned(),
+            owner: None,
             actions,
             built_in: true,
         })
@@ -657,6 +666,16 @@ pub struct RevokeRequest {
     pub object: ObjectTarget,
 
     pub subject: SubjectTarget,
+}
+
+// The project whose profiles or roles a request reads or writes, by path from
+// the caller's own project; the caller's own project, or the cluster for root
+// and cluster tokens, when absent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 // Relationships on one object, or held by one subject.

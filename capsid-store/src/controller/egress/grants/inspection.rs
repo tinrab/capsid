@@ -15,7 +15,7 @@ use crate::controller::{
     ControllerStore,
     egress::{
         grants::{execution, load, millis, operation, policy},
-        resolve,
+        resolve_any,
     },
 };
 
@@ -118,7 +118,7 @@ impl ControllerStore {
         let remaining = balances(&policy.limits, &grant.usage);
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
-            let Definition::Broker(route) = resolve(&tx, None, *reference)?.definition else {
+            let Definition::Broker(route) = resolve_any(&tx, *reference)?.definition else {
                 return Err(StoreError::corrupt("invalid broker revision"));
             };
             let usage = grant.brokers.get(name).cloned().unwrap_or_default();

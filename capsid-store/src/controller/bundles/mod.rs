@@ -11,7 +11,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
-use crate::controller::ControllerStore;
+use crate::{controller::ControllerStore, scope::Scope};
 
 const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND id = ?2)";
 
@@ -34,8 +34,10 @@ impl ControllerStore {
     // same rule; a caller that selected every project names any it holds.
     pub fn check_bundles(&self, mounts: &[Mount]) -> Result<()> {
         match self.scope {
-            Some(project) => check(&self.connection, project, mounts),
-            None => Ok(()),
+            Scope::Project(project) | Scope::Subtree(project) => {
+                check(&self.connection, project, mounts)
+            }
+            Scope::All => Ok(()),
         }
     }
 
@@ -78,9 +80,9 @@ impl ControllerStore {
     pub fn list_bundles(&self) -> Result<Vec<Bundle>> {
         list(
             &self.connection,
-            "SELECT record FROM bundles WHERE ?1 IS NULL OR project = ?1
+            "SELECT record FROM bundles WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
             GROUP BY id ORDER BY id",
-            [self.scope],
+            [self.scope.glob()],
         )
     }
 

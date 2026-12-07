@@ -8,14 +8,14 @@ use capsid_egress::{
     grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
 };
 use capsid_model::{
-    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, ProjectId, RequestId,
+    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId,
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, egress::resolve, instances::find_instance},
+    controller::{ControllerStore, egress::resolve_any, instances::find_instance},
     receipts::{self, RequestKind},
 };
 
@@ -102,13 +102,13 @@ fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Re
 
 fn previous(
     connection: &Connection,
-    project: Option<ProjectId>,
+    scope: crate::scope::Scope,
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>> {
     let replayed = receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::EgressGrant,
         id,
         |old: Receipt| (old.change == *change).then_some(old.grant),
@@ -143,7 +143,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
 }
 
 fn policy(connection: &Connection, grant: &Grant) -> Result<Policy> {
-    let Definition::Policy(policy) = resolve(connection, None, grant.policy)?.definition else {
+    let Definition::Policy(policy) = resolve_any(connection, grant.policy)?.definition else {
         return Err(StoreError::corrupt(
             "network grant does not reference a policy",
         ));
@@ -196,7 +196,7 @@ fn current(
 fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64> {
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
-        let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
+        let Definition::Broker(route) = resolve_any(connection, *reference)?.definition else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
@@ -234,7 +234,7 @@ fn target_limits(
         .brokers
         .get(name)
         .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-    let Definition::Broker(route) = resolve(connection, None, *reference)?.definition else {
+    let Definition::Broker(route) = resolve_any(connection, *reference)?.definition else {
         return Err(StoreError::corrupt("invalid broker revision"));
     };
     let Target::Broker { method, path, .. } = target else {

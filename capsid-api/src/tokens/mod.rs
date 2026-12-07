@@ -12,7 +12,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, Reach};
+use capsid_store::{ControllerStore, Reach, Requester, Scope};
 
 use crate::access::{Check, Param, Rule};
 
@@ -26,6 +26,12 @@ pub(crate) struct Caller {
     // everything.
     pub subject: Option<Subject>,
 
+    // The project of the caller's token: it sees that project and those below,
+    // and nothing above. `None` for root and tokens of the cluster.
+    pub home: Option<ProjectId>,
+
+    pub scope: Scope,
+
     pub project: Option<Project>,
 
     // What applies in `project`, for the checks that run without the store.
@@ -35,8 +41,17 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn scope(&self) -> Option<ProjectId> {
+    // The project the request acts in, or `None` when it selected every project.
+    pub(crate) fn acting(&self) -> Option<ProjectId> {
         self.project.as_ref().map(|project| project.id)
+    }
+
+    pub(crate) fn requester(&self) -> Requester {
+        Requester {
+            scope: self.scope,
+            home: self.home,
+            actor: Some(self.principal.clone()),
+        }
     }
 
     // Whether the caller holds `action` on `object` in `project`.
@@ -62,8 +77,8 @@ impl Caller {
         self.holds(
             store,
             action,
-            &Object::scope(self.scope()),
-            self.scope(),
+            &Object::scope(self.acting()),
+            self.acting(),
             now,
         )
     }
@@ -100,9 +115,10 @@ pub(crate) fn new_secret() -> Result<String> {
 
 // The caller a bearer names, acting in the project it selects: by default a
 // token's own project, or `default`. A token selects only projects it holds a
-// role in, unless it holds one on the cluster.
+// role in or below, unless it holds one on the cluster. A token of a project
+// names projects by path from its own and selects its subtree with `*`.
 pub(crate) fn authenticate(
-    store: &ControllerStore,
+    store: &mut ControllerStore,
     bearer: Option<&Bearer>,
     selected: Option<&str>,
     now: UnixMillis,
@@ -124,30 +140,40 @@ pub(crate) fn authenticate(
             )
         }
     };
-    let reached = store.reached_projects(subject.as_ref(), now)?;
-    let project = match selected {
-        Some(ALL_PROJECTS) => {
-            if reached.is_some() {
+    store.set_home(home);
+    let reaches = |project: &Project| -> Result<()> {
+        if store.reaches_project(subject.as_ref(), project.id, now)? {
+            return Ok(());
+        }
+
+        Err(Error::denied(format!(
+            "{principal} holds no role in project {}",
+            project.path
+        )))
+    };
+    let (scope, project) = match (selected, home) {
+        (Some(ALL_PROJECTS), Some(home)) => {
+            let project = store.find_project(home)?;
+            reaches(&project)?;
+            (Scope::Subtree(home), Some(project))
+        }
+        (Some(ALL_PROJECTS), None) => {
+            if store.reached_projects(subject.as_ref(), now)?.is_some() {
                 return Err(Error::denied(format!(
                     "{principal} holds no role on the cluster, so it cannot select every project"
                 )));
             }
-            None
+            (Scope::All, None)
         }
-        Some(target) => {
+        (Some(target), _) => {
             let project = store.find_project(target)?;
-            if reached
-                .as_ref()
-                .is_some_and(|reached| !reached.contains(&project.id))
-            {
-                return Err(Error::denied(format!(
-                    "{principal} holds no role in project {}",
-                    project.name
-                )));
-            }
-            Some(project)
+            reaches(&project)?;
+            (Scope::Project(project.id), Some(project))
         }
-        None => Some(store.find_project(home.unwrap_or(ProjectId::DEFAULT))?),
+        (None, home) => {
+            let project = store.find_project(home.unwrap_or(ProjectId::DEFAULT))?;
+            (Scope::Project(project.id), Some(project))
+        }
     };
     let terms = project
         .as_ref()
@@ -156,6 +182,8 @@ pub(crate) fn authenticate(
     Ok(Caller {
         principal,
         subject,
+        home,
+        scope,
         project,
         terms,
         expires_at,
@@ -191,7 +219,7 @@ impl Request for Authorize {
         let store = context.store;
         let now = context.wall;
         let mut caller = authenticate(store, self.bearer.as_ref(), self.project.as_deref(), now)?;
-        store.set_scope(caller.scope());
+        store.set_scope(caller.scope);
         let mut visible = None;
         if let Rule::Act(check) = &self.rule
             && let Some(project) = purging(&caller, *check)
@@ -214,6 +242,7 @@ impl Request for Authorize {
 
                 // Guests and the daemon's helpers name records by ID in any
                 // project.
+                caller.scope = Scope::All;
                 caller.project = None;
                 caller.terms = None;
             }
@@ -229,7 +258,7 @@ impl Request for Authorize {
                     caller.require(store, check.action, &resolved.object, resolved.project, now)?;
                 }
                 _ => {
-                    let project = if check.cluster { None } else { caller.scope() };
+                    let project = if check.cluster { None } else { caller.acting() };
                     match store.reach(caller.subject.as_ref(), check.action, project, now)? {
                         Reach::Everything => {}
                         Reach::Objects(objects) if self.list && check.object.is_none() => {

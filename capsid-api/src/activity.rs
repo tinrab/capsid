@@ -72,7 +72,7 @@ fn entry(caller: &Caller, method: &Method, answered: Answered) -> Entry {
         sequence: 0,
         at: UnixMillis::now(),
         principal: caller.principal.clone(),
-        project: caller.scope(),
+        project: caller.acting(),
         project_name: None,
         method: method.to_string(),
         route,

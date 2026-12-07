@@ -9,9 +9,9 @@ use capsid_model::{
     },
     api::route,
 };
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
-use crate::{cli::RequestArgs, output, token::parse_ttl};
+use crate::{cli::RequestArgs, output, profile::owned, token::parse_ttl};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -56,8 +56,21 @@ pub(crate) enum Command {
     },
 }
 
+// The roles of one owner: a project, whose subtree grants them, or the
+// cluster.
+#[derive(Args)]
+pub(crate) struct RoleArgs {
+    // The project that owns the roles, by path from the caller's own; the
+    // caller's own project, or the cluster for root, when left out.
+    #[arg(long, global = true)]
+    owner: Option<String>,
+
+    #[command(subcommand)]
+    command: RoleCommand,
+}
+
 #[derive(Subcommand)]
-pub(crate) enum RoleCommand {
+enum RoleCommand {
     // Creates or replaces a custom role from action patterns such as
     // `instance.read`, `volume.*`, or `*.output`.
     Create {
@@ -144,20 +157,17 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn run_role(
-    command: RoleCommand,
-    client: &Client,
-    json: bool,
-) -> Result<ExitCode> {
-    match command {
+pub(crate) async fn run_role(args: RoleArgs, client: &Client, json: bool) -> Result<ExitCode> {
+    let owned = |path: String| owned(path, args.owner.as_deref());
+    match args.command {
         RoleCommand::Create { name, actions } => {
             let role: Role = client
-                .post(route::ROLES, &PutRoleRequest { name, actions })
+                .post(&owned(route::ROLES.to_owned()), &PutRoleRequest { name, actions })
                 .await?;
             output::describe(json, &role)?;
         }
         RoleCommand::Ls => {
-            let roles: Vec<Role> = client.get(route::ROLES).await?;
+            let roles: Vec<Role> = client.get(&owned(route::ROLES.to_owned())).await?;
             output::show(json, &roles, |out| {
                 writeln!(out, "NAME\tACTIONS")?;
                 for role in &roles {
@@ -169,12 +179,12 @@ pub(crate) async fn run_role(
             })?;
         }
         RoleCommand::Inspect { name } => {
-            let role: Role = client.get(&route::role(name)).await?;
+            let role: Role = client.get(&owned(route::role(name))).await?;
             output::describe(json, &role)?;
         }
         RoleCommand::Rm { name } => {
             let role: Role = client
-                .post(&route::role_remove(name), &serde_json::json!({}))
+                .post(&owned(route::role_remove(name)), &serde_json::json!({}))
                 .await?;
             output::describe(json, &role)?;
         }

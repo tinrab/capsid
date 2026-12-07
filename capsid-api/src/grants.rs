@@ -5,7 +5,9 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    access::{AccessQuery, GrantRequest, PutRoleRequest, Relationship, RevokeRequest, Role},
+    access::{
+        AccessQuery, GrantRequest, OwnerQuery, PutRoleRequest, Relationship, RevokeRequest, Role,
+    },
     api::route,
 };
 
@@ -35,20 +37,63 @@ async fn revoke(state: ApiState, Json(request): Json<RevokeRequest>) -> Result<J
         .map(Json)
 }
 
-async fn roles(state: ApiState) -> Result<Json<Vec<Role>>> {
-    state.call(control::Roles).await.map(Json)
+async fn roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<Vec<Role>>> {
+    let caller = state.caller()?.clone();
+    state
+        .call(control::Roles {
+            caller,
+            owner: query.owner,
+        })
+        .await
+        .map(Json)
 }
 
-async fn role(state: ApiState, Path(name): Path<String>) -> Result<Json<Role>> {
-    state.call(control::GetRole { name }).await.map(Json)
+async fn role(
+    state: ApiState,
+    Path(name): Path<String>,
+    Query(query): Query<OwnerQuery>,
+) -> Result<Json<Role>> {
+    let caller = state.caller()?.clone();
+    state
+        .call(control::GetRole {
+            caller,
+            owner: query.owner,
+            name,
+        })
+        .await
+        .map(Json)
 }
 
-async fn put_role(state: ApiState, Json(request): Json<PutRoleRequest>) -> Result<Json<Role>> {
-    state.call(control::PutRole { request }).await.map(Json)
+async fn put_role(
+    state: ApiState,
+    Query(query): Query<OwnerQuery>,
+    Json(request): Json<PutRoleRequest>,
+) -> Result<Json<Role>> {
+    let caller = state.caller()?.clone();
+    state
+        .call(control::PutRole {
+            caller,
+            owner: query.owner,
+            request,
+        })
+        .await
+        .map(Json)
 }
 
-async fn remove_role(state: ApiState, Path(name): Path<String>) -> Result<Json<Role>> {
-    state.call(control::RemoveRole { name }).await.map(Json)
+async fn remove_role(
+    state: ApiState,
+    Path(name): Path<String>,
+    Query(query): Query<OwnerQuery>,
+) -> Result<Json<Role>> {
+    let caller = state.caller()?.clone();
+    state
+        .call(control::RemoveRole {
+            caller,
+            owner: query.owner,
+            name,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

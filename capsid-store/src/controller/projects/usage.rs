@@ -10,12 +10,15 @@ use capsid_model::{
 };
 use rusqlite::Connection;
 
-use crate::controller::{ControllerStore, projects::quota, workloads::revision};
+use crate::{
+    controller::{ControllerStore, projects::quota, workloads::revision},
+    scope::Scope,
+};
 
 // Children draw from their parent's budget, which the parent was charged for.
 const INSTANCES: &str = "
     SELECT record FROM instances
-    WHERE project = ?1 AND state <> 'removed'
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND state <> 'removed'
         AND creation_request NOT IN (SELECT l.request FROM workload_launches l
             JOIN guest_children g ON g.workload = l.workload)";
 
@@ -24,19 +27,20 @@ const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
 // Replicas the controller has yet to create are already promised.
 const WORKLOADS: &str = "
     SELECT record FROM workloads
-    WHERE project = ?1 AND id NOT IN (SELECT workload FROM guest_children)";
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND id NOT IN (SELECT workload FROM guest_children)";
 
 const RUNS: &str = "
     SELECT record FROM run_intents
-    WHERE project = ?1 AND request NOT IN (SELECT request FROM workload_launches)";
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND request NOT IN (SELECT request FROM workload_launches)";
 
-const VOLUMES: &str = "SELECT record FROM volumes WHERE project = ?1";
+const VOLUMES: &str =
+    "SELECT record FROM volumes WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const BACKUPS: &str = "SELECT record FROM volume_backups WHERE project = ?1";
+const BACKUPS: &str = "SELECT record FROM volume_backups WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const CHECKPOINTS: &str = "SELECT record FROM checkpoints WHERE project = ?1";
+const CHECKPOINTS: &str = "SELECT record FROM checkpoints WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const TEMPLATES: &str = "SELECT record FROM templates WHERE project = ?1";
+const TEMPLATES: &str = "SELECT record FROM templates WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
 // The live records a counted limit covers, in one project or, without one,
 // across the cluster. A removed record gives up its name.
@@ -44,45 +48,49 @@ fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
         Limit::Networks => {
             "SELECT COUNT(*) FROM private_networks
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Ledgers => {
             "SELECT COUNT(*) FROM ledgers
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Pools => {
             "SELECT COUNT(*) FROM sandbox_pools
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::DurableClasses => {
             "SELECT COUNT(*) FROM durable_classes
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Scripts => {
             "SELECT COUNT(*) FROM scripts
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Workloads => {
             "SELECT COUNT(*) FROM workloads
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::JobGroups => {
             "SELECT COUNT(*) FROM job_groups
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         // A template's name is optional, so its state tells a live one.
         Limit::Templates => {
             "SELECT COUNT(*) FROM templates
-            WHERE state <> 'deleted' AND (?1 IS NULL OR project = ?1)"
+            WHERE state <> 'deleted' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Workspaces => {
             "SELECT COUNT(*) FROM workspaces
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         // A cluster token has no project and counts only toward the cluster.
         Limit::Tokens => {
             "SELECT COUNT(*) FROM api_tokens
-            WHERE ?1 IS NULL OR project = ?1"
+            WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)"
+        }
+        // Every project in the subtree, the subtree's own project included.
+        Limit::Projects => {
+            "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1"
         }
         Limit::Vcpus
         | Limit::MemoryMib
@@ -94,15 +102,18 @@ fn counted(limit: Limit) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn count(
-    connection: &Connection,
-    project: Option<ProjectId>,
-    limit: Limit,
-) -> Result<u64> {
-    match counted(limit) {
-        Some(query) => records::count(connection, query, [project]),
-        None => Ok(0),
-    }
+// What the projects in `scope` hold of a counted limit. A subtree's
+// `projects` leaves out its own project, which its parent counts.
+pub(crate) fn count(connection: &Connection, scope: Scope, limit: Limit) -> Result<u64> {
+    let Some(query) = counted(limit) else {
+        return Ok(0);
+    };
+
+    let counted = records::count(connection, query, [scope.glob()])?;
+    Ok(match (limit, scope) {
+        (Limit::Projects, Scope::Subtree(_)) => counted.saturating_sub(1),
+        _ => counted,
+    })
 }
 
 fn instance_usage(usage: &mut Usage, instance: &Instance) {
@@ -113,22 +124,26 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     }
 }
 
+// What the project and every project below it hold.
 pub(crate) fn usage(connection: &Connection, project: ProjectId) -> Result<Usage> {
     usage_except(connection, project, None)
 }
 
-// The project's usage, leaving out the pending replica that `launch` creates.
+// The subtree's usage, leaving out the pending replica that `launch` creates.
 pub(crate) fn usage_except(
     connection: &Connection,
     project: ProjectId,
     launch: Option<RequestId>,
 ) -> Result<Usage> {
+    let scope = Scope::Subtree(project);
     let mut usage = Usage::default();
     for limit in Limit::ALL {
         if counted(limit).is_some() {
-            usage.set(limit, count(connection, Some(project), limit)?);
+            usage.set(limit, count(connection, scope, limit)?);
         }
     }
+
+    let project = &scope.glob();
 
     for instance in records::list::<Instance>(connection, INSTANCES, [project])? {
         instance_usage(&mut usage, &instance);

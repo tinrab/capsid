@@ -1,7 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, ProjectId, RelocationId,
+    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId,
     RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
@@ -17,6 +17,7 @@ use crate::{
         workloads::{self, moves},
     },
     named,
+    scope::Scope,
 };
 
 const INSERT: &str = "
@@ -159,7 +160,7 @@ fn first_step(
 // project's move reads as a request ID already used.
 fn replayed(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     request: RequestId,
 ) -> Result<Option<Relocation>> {
     let Some(record) = records::get::<Relocation>(connection, BY_REQUEST, [request])? else {

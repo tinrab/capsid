@@ -19,6 +19,7 @@ use crate::{
     },
     named,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const RESERVE_UIDS: &str = "
@@ -45,13 +46,13 @@ impl ControllerStore {
             },
         )?;
         if let Some(workspace) = replayed {
-            return find(&tx, None, workspace);
+            return find(&tx, Scope::All, workspace);
         }
 
         // The workspace and its receipt join the storage's project, which a
         // cluster admin who selected every project does not name.
         let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
-        check_catalogue(&tx, storage.project, input.name.as_str())?;
+        check_catalogue(&tx, self.home, storage.project, input.name.as_str())?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
         let uid = allocate_uid(&tx, &volume, &storage)?;
@@ -69,7 +70,7 @@ impl ControllerStore {
         };
         insert_receipt(
             &tx,
-            Some(storage.project),
+            Scope::Project(storage.project),
             input.request_id,
             &Receipt::Create {
                 input,
@@ -91,8 +92,13 @@ impl ControllerStore {
     }
 }
 
-fn check_catalogue(connection: &Connection, project: ProjectId, name: &str) -> Result<()> {
-    quota::admit_record(connection, project, Limit::Workspaces)?;
+fn check_catalogue(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    name: &str,
+) -> Result<()> {
+    quota::admit_record(connection, home, project, Limit::Workspaces)?;
     if records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)",
@@ -120,7 +126,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume>
                 "storage instance requires a writable quota volume mounted at /storage",
             )
         })?;
-    let volume = find_volume(connection, None, mount.volume)?;
+    let volume = find_volume(connection, Scope::All, mount.volume)?;
     if volume.spec.filesystem != Filesystem::Ext4Quota
         || volume.state != volume::State::Ready
         || volume.worker != storage.worker

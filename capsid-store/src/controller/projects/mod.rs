@@ -1,10 +1,10 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
-    profile::{self, LimitsUpdate, Terms},
+    profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Removal, Skipped,
-        Suspension, Transition, UpdateRequest,
+        CreateRequest, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Remaining, Removal,
+        Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -13,15 +13,20 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, access, profiles, tokens},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
 
-const BY_NAME: &str = "SELECT record FROM projects WHERE name = ?1";
+const BY_PATH: &str = "SELECT record FROM projects WHERE path = ?1";
 
-const LIST: &str = "SELECT record FROM projects ORDER BY name";
+const ANCESTRY: &str = "SELECT ancestry FROM projects WHERE id = ?1";
 
-const INSERT: &str = "INSERT INTO projects (id, name, record) VALUES (?1, ?2, ?3)";
+const LIST: &str = "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
+
+const INSERT: &str = "
+    INSERT INTO projects (id, parent, name, path, ancestry, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 const UPDATE: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
 
@@ -29,14 +34,22 @@ const DELETE: &str = "DELETE FROM projects WHERE id = ?1";
 
 const COUNT: &str = "SELECT COUNT(*) FROM projects";
 
+const CHILDREN: &str = "SELECT record FROM projects WHERE parent = ?1 ORDER BY name";
+
+const SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
+
 const RUNNING: &str = "
     SELECT record FROM instances
-    WHERE project = ?1 AND state <> 'removed'
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND state <> 'removed'
         AND json_extract(record, '$.desired') = 'running'";
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 17] = [
+const CONTENTS: [(&str, &str); 18] = [
+    (
+        "projects",
+        "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
+    ),
     (
         "instances",
         "SELECT COALESCE(name, id) FROM instances
@@ -136,9 +149,6 @@ const REMOVING: &str =
     "SELECT record FROM projects WHERE json_extract(record, '$.removal') IS NOT NULL ORDER BY name";
 
 pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>> {
-    if id == ProjectId::DEFAULT {
-        return Ok(Some(Project::default_project(UnixMillis::from_ms(0))));
-    }
     records::get(connection, BY_ID, [id])
 }
 
@@ -146,43 +156,251 @@ pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
     get(connection, id)?.ok_or_else(|| StoreError::not_found(Resource::Project, id.to_string()))
 }
 
-// What applies to the project: its profile with its restriction.
+// The `default` project, which every cluster has from its first leader.
+pub(crate) fn ensure_default(connection: &Connection) -> Result<()> {
+    if get(connection, ProjectId::DEFAULT)?.is_some() {
+        return Ok(());
+    }
+
+    insert(
+        connection,
+        &Project::default_project(UnixMillis::from_ms(0)),
+    )
+}
+
+fn insert(connection: &Connection, project: &Project) -> Result<()> {
+    let parent = match project.parent {
+        Some(parent) => ancestry(connection, parent)?,
+        None => "/".to_owned(),
+    };
+    connection.prepare_cached(INSERT)?.execute(params![
+        project.id,
+        project
+            .parent
+            .map(|parent| parent.to_string())
+            .unwrap_or_default(),
+        project.name,
+        project.path,
+        format!("{parent}{}/", project.id),
+        records::encode(project)?
+    ])?;
+    Ok(())
+}
+
+// The IDs from the top down to the project, each followed by `/`.
+fn ancestry(connection: &Connection, project: ProjectId) -> Result<String> {
+    records::value(connection, ANCESTRY, [project])?
+        .ok_or_else(|| StoreError::not_found(Resource::Project, project.to_string()))
+}
+
+// The IDs of the project's ancestors from the top down, then its own.
+pub(crate) fn path_ids(connection: &Connection, project: ProjectId) -> Result<Vec<ProjectId>> {
+    ancestry(connection, project)?
+        .split('/')
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            id.parse()
+                .map_err(|_| StoreError::invalid("invalid project ancestry"))
+        })
+        .collect()
+}
+
+// The project's ancestors from the top down, then the project.
+pub(crate) fn path_to(connection: &Connection, project: ProjectId) -> Result<Vec<Project>> {
+    path_ids(connection, project)?
+        .into_iter()
+        .map(|id| find(connection, id))
+        .collect()
+}
+
+// Whether a record of `project` is in `scope`.
+pub(crate) fn visible(connection: &Connection, scope: Scope, project: ProjectId) -> Result<bool> {
+    match scope {
+        Scope::All => Ok(true),
+        Scope::Project(scope) => Ok(scope == project),
+        Scope::Subtree(scope) => within(connection, project, scope),
+    }
+}
+
+// Whether `project` is `root` or below it.
+pub(crate) fn within(connection: &Connection, project: ProjectId, root: ProjectId) -> Result<bool> {
+    Ok(ancestry(connection, project)?.contains(&format!("/{root}/")))
+}
+
+// The projects directly below `project`.
+pub(crate) fn children(connection: &Connection, project: ProjectId) -> Result<Vec<Project>> {
+    records::list(connection, CHILDREN, [project.to_string()])
+}
+
+// `path` as a caller whose own project has `home` as its path sees it, or
+// `None` when it is above or beside that project.
+fn shown(path: &str, home: Option<&str>) -> Option<String> {
+    let Some(home) = home else {
+        return Some(path.to_owned());
+    };
+
+    let below = path == home || path.starts_with(&format!("{home}/"));
+    let prefix = home.rfind('/').map_or(0, |slash| slash + 1);
+    below.then(|| path[prefix..].to_owned())
+}
+
+// What applies to the project: every level from the top down, each its
+// profile and its restriction, with paths as `home`'s caller sees them.
+fn terms_seen(connection: &Connection, project: ProjectId, home: Option<&str>) -> Result<Terms> {
+    let path = path_to(connection, project)?;
+    let mut levels = Vec::with_capacity(path.len());
+    for level in &path {
+        let profile = level
+            .profile
+            .as_deref()
+            .map(|name| profiles::find(connection, level.parent, name))
+            .transpose()?;
+        levels.push(Level {
+            project: level.id,
+            path: shown(&level.path, home),
+            profile,
+            restriction: level.restriction.clone(),
+        });
+    }
+
+    let project = levels
+        .last()
+        .and_then(|level| level.path.clone())
+        .unwrap_or_default();
+    Ok(Terms { project, levels })
+}
+
+// What applies to the project, as the controller sees it.
 pub(crate) fn terms(connection: &Connection, project: ProjectId) -> Result<Terms> {
-    terms_of(connection, &find(connection, project)?)
+    terms_seen(connection, project, None)
+}
+
+// What applies to the project, as a caller whose own project is `home` sees
+// it.
+pub(crate) fn terms_for(
+    connection: &Connection,
+    project: ProjectId,
+    home: Option<ProjectId>,
+) -> Result<Terms> {
+    let home = home
+        .map(|home| find(connection, home).map(|project| project.path))
+        .transpose()?;
+    terms_seen(connection, project, home.as_deref())
 }
 
 pub(crate) fn terms_of(connection: &Connection, project: &Project) -> Result<Terms> {
-    Ok(project.terms(profiles::find(connection, &project.profile)?))
-}
-
-fn lookup(connection: &Connection, target: Target<ProjectId>) -> Result<Project> {
-    let found = match &target {
-        Target::Id(id) => get(connection, *id)?,
-        Target::Name(name) if name == capsid_model::project::DEFAULT => {
-            get(connection, ProjectId::DEFAULT)?
-        }
-        Target::Name(name) => records::get(connection, BY_NAME, [name])?,
-    };
-    found.ok_or_else(|| StoreError::not_found(Resource::Project, target.to_string()))
+    terms(connection, project.id)
 }
 
 impl ControllerStore {
+    // The path of the caller's own project, from which it names projects.
+    fn home_path(&self) -> Result<Option<String>> {
+        self.home
+            .map(|home| find(&self.connection, home).map(|project| project.path))
+            .transpose()
+    }
+
+    // The project as the caller sees it: its path starts at the caller's
+    // own project.
+    pub fn present(&self, mut project: Project) -> Result<Project> {
+        let home = self.home_path()?;
+        project.path = shown(&project.path, home.as_deref()).unwrap_or(project.name.clone());
+        if self.home == Some(project.id) {
+            project.parent = None;
+        }
+        Ok(project)
+    }
+
+    // A project by ID, or by path from the caller's own project; never one
+    // above or beside it.
+    fn lookup(&self, target: Target<ProjectId>) -> Result<Project> {
+        let home = self.home_path()?;
+        let found = match &target {
+            Target::Id(id) => get(&self.connection, *id)?,
+            Target::Name(path) => {
+                let full = match &home {
+                    Some(home) => match home.rfind('/') {
+                        Some(slash) => format!("{}/{path}", &home[..slash]),
+                        None => path.clone(),
+                    },
+                    None => path.clone(),
+                };
+                records::get(&self.connection, BY_PATH, [full])?
+            }
+        };
+        found
+            .filter(|project| shown(&project.path, home.as_deref()).is_some())
+            .ok_or_else(|| StoreError::not_found(Resource::Project, target.to_string()))
+    }
+
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
-        lookup(&self.connection, target.into())
+        let project = self.lookup(target.into())?;
+        self.present(project)
     }
 
+    // The project's parent, which `present` hides from a caller whose own
+    // project it is.
+    pub fn parent_of(&self, project: ProjectId) -> Result<Option<ProjectId>> {
+        Ok(find(&self.connection, project)?.parent)
+    }
+
+    // What applies in the project, with levels above the caller's own
+    // project unnamed.
     pub fn project_terms(&self, target: impl Into<Target<ProjectId>>) -> Result<Terms> {
-        terms_of(&self.connection, &lookup(&self.connection, target.into())?)
+        let project = self.lookup(target.into())?;
+        terms_for(&self.connection, project.id, self.home)
     }
 
+    // The project on the way down to `project` that is a child of the scope's
+    // project, or a top-level one for every project; the scope's project
+    // stands for itself.
+    pub(crate) fn child_within(&self, scope: Scope, project: ProjectId) -> Result<ProjectId> {
+        let path = path_ids(&self.connection, project)?;
+        let below = match scope.project() {
+            Some(root) => path
+                .iter()
+                .position(|on| *on == root)
+                .map_or(0, |index| index + 1),
+            None => 0,
+        };
+        Ok(path
+            .get(below)
+            .or(path.last())
+            .copied()
+            .unwrap_or(project))
+    }
+
+    // The projects the caller can name: its own project and everything below,
+    // or every project for root and tokens on the cluster.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let mut projects = vec![Project::default_project(UnixMillis::from_ms(0))];
-        projects.extend(records::list::<Project>(&self.connection, LIST, [])?);
-        Ok(projects)
+        let glob = self.home.map(|home| format!("*/{home}/*"));
+        records::list::<Project>(&self.connection, LIST, [glob])?
+            .into_iter()
+            .map(|project| self.present(project))
+            .collect()
     }
 
+    // Creates a project at `request.path` from the caller's own project; at
+    // the top of the tree only for a caller on the cluster.
     pub fn create_project(&mut self, request: &CreateRequest, now: UnixMillis) -> Result<Project> {
-        PROJECT_NAME.validate(&request.name)?;
+        let names = path_names(&request.path)?;
+        if let Some(kind) = &request.kind {
+            PROJECT_KIND.validate(kind)?;
+        }
+
+        let home = self.home_path()?;
+        let (name, parents) = names
+            .split_last()
+            .ok_or_else(|| StoreError::invalid("a project path names at least one project"))?;
+        let parent = match parents {
+            [] if home.is_some() => {
+                return Err(StoreError::denied(
+                    "only a caller on the cluster creates a project at the top; name a parent below your own project",
+                ));
+            }
+            [] => None,
+            parents => Some(self.lookup(Target::Name(parents.join("/")))?),
+        };
         let tx = self.connection.write()?;
         if let Some(project) = receipts::replay(
             &tx,
@@ -192,23 +410,41 @@ impl ControllerStore {
             |id: ProjectId| Some(id),
         )? {
             let project = find(&tx, project)?;
-            if project.name != request.name {
+            if shown(&project.path, home.as_deref()).as_deref() != Some(&request.path) {
                 return Err(RequestKind::Project.reused());
             }
-            return Ok(project);
+
+            drop(tx);
+            return self.present(project);
         }
 
-        if request.name == capsid_model::project::DEFAULT
-            || records::get::<Project>(&tx, BY_NAME, [&request.name])?.is_some()
-        {
-            return Err(StoreError::conflict(format!(
-                "project {} already exists",
-                request.name
+        let path = match &parent {
+            Some(parent) => format!("{}/{name}", parent.path),
+            None => (*name).to_owned(),
+        };
+        if path.split('/').count() > MAX_DEPTH {
+            return Err(StoreError::invalid(format!(
+                "a project is at most {MAX_DEPTH} levels deep"
             )));
         }
 
-        let profile = request.profile.as_deref().unwrap_or(profile::DEFAULT);
-        profiles::find(&tx, profile)?;
+        if records::get::<Project>(&tx, BY_PATH, [&path])?.is_some() {
+            return Err(StoreError::conflict(format!(
+                "project {} already exists",
+                request.path
+            )));
+        }
+
+        let parent_id = parent.as_ref().map(|parent| parent.id);
+        let profile = match (&request.profile, parent_id) {
+            (Some(profile), _) => Some(profile.clone()),
+            (None, None) => Some(profile::DEFAULT.to_owned()),
+            (None, Some(_)) => None,
+        };
+        if let Some(profile) = &profile {
+            profiles::find(&tx, parent_id, profile)?;
+        }
+
         records::ensure_capacity(
             &tx,
             COUNT,
@@ -216,20 +452,32 @@ impl ControllerStore {
             MAX_PROJECTS,
             StoreError::quota_exceeded("the cluster holds the maximum number of projects"),
         )?;
+        if let Some(parent) = parent_id {
+            quota::admit(
+                &tx,
+                self.home,
+                parent,
+                &Usage {
+                    projects: 1,
+                    ..Usage::default()
+                },
+            )?;
+        }
+
         let project = Project {
             id: ProjectId::new(),
-            name: request.name.clone(),
-            profile: profile.to_owned(),
+            name: (*name).to_owned(),
+            path,
+            parent: parent_id,
+            kind: request.kind.clone(),
+            profile,
             restriction: profile::Restriction::default(),
             labels: request.labels.clone(),
             suspension: None,
             removal: None,
             created_at: now,
         };
-        tx.execute(
-            INSERT,
-            params![project.id, project.name, records::encode(&project)?],
-        )?;
+        insert(&tx, &project)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -238,7 +486,7 @@ impl ControllerStore {
             &project.id,
         )?;
         tx.commit()?;
-        Ok(project)
+        self.present(project)
     }
 
     pub fn update_project(
@@ -246,16 +494,25 @@ impl ControllerStore {
         target: impl Into<Target<ProjectId>>,
         update: &UpdateRequest,
     ) -> Result<Project> {
+        let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = lookup(&tx, target.into())?;
+        let mut project = find(&tx, id)?;
         if project.is_default() {
             return Err(StoreError::invalid(
                 "the default project keeps the unrestricted profile and has no labels",
             ));
         }
 
-        if let Some(profile) = &update.profile {
-            profiles::find(&tx, profile)?;
+        match &update.profile {
+            Some(Some(profile)) => {
+                profiles::find(&tx, project.parent, profile)?;
+            }
+            Some(None) if project.parent.is_none() => {
+                return Err(StoreError::invalid(
+                    "a project at the top names a profile of the cluster",
+                ));
+            }
+            _ => {}
         }
 
         update.apply(&mut project)?;
@@ -267,7 +524,7 @@ impl ControllerStore {
             project.id,
         )?;
         tx.commit()?;
-        Ok(project)
+        self.present(project)
     }
 
     // Changes the selected project's restriction, which can only lower what
@@ -287,29 +544,47 @@ impl ControllerStore {
         restriction.validate()?;
         save(&tx, &project)?;
         tx.commit()?;
-        Ok(project)
+        self.present(project)
     }
 
-    // Refuses new compute in the project, then stops its running instances
-    // one at a time and records them for resume.
+    // Refuses new compute in the project and every project below it, then
+    // stops their running instances one at a time and records them for
+    // resume.
     pub fn suspend_project(
         &mut self,
         target: impl Into<Target<ProjectId>>,
         at: UnixMillis,
         reason: Option<String>,
     ) -> Result<Transition> {
-        let project = lookup(&self.connection, target.into())?;
+        let project = self.lookup(target.into())?;
         if project.suspension.is_some() {
-            return Ok(Transition::unchanged(project));
+            return Ok(Transition::unchanged(self.present(project)?));
         }
 
+        let scope = self.scope;
+        self.scope = Scope::Subtree(project.id);
+        let suspended = self.stop_subtree(&project, at, reason);
+        self.scope = scope;
+        suspended
+    }
+
+    fn stop_subtree(
+        &mut self,
+        project: &Project,
+        at: UnixMillis,
+        reason: Option<String>,
+    ) -> Result<Transition> {
         let suspension = |stopped| Suspension {
             at,
             reason: reason.clone(),
             stopped,
         };
         self.set_suspension(project.id, Some(suspension(Vec::new())))?;
-        let running: Vec<Instance> = records::list(&self.connection, RUNNING, [project.id])?;
+        let running: Vec<Instance> = records::list(
+            &self.connection,
+            RUNNING,
+            [Scope::Subtree(project.id).glob()],
+        )?;
         let (mut stopped, mut changed, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         for instance in running {
             let name = instance.spec.name.to_string();
@@ -327,13 +602,14 @@ impl ControllerStore {
 
         self.set_suspension(project.id, Some(suspension(stopped)))?;
         Ok(Transition {
-            project: find(&self.connection, project.id)?,
+            project: self.present(find(&self.connection, project.id)?)?,
             changed,
             skipped,
         })
     }
 
-    // Suspends each project past a budget that stops it.
+    // Suspends each project past a budget of its own that stops it, which
+    // suspends its subtree too.
     pub fn enforce_budgets(&mut self, now: UnixMillis) -> Result<Vec<Transition>> {
         let mut suspended = Vec::new();
         for project in self.list_projects()? {
@@ -341,15 +617,13 @@ impl ControllerStore {
                 continue;
             }
 
-            let terms = terms_of(&self.connection, &project)?;
-            let every_meter = |_| true;
-            if let Some(reason) = quota::spent(
-                &self.connection,
-                project.id,
-                &terms,
-                Overrun::Stop,
-                every_meter,
-            )? {
+            let terms = terms(&self.connection, project.id)?;
+            let own = terms.levels.len() - 1;
+            if let Some(reason) =
+                quota::spent(&self.connection, &terms, Overrun::Stop, |level, _| {
+                    level == own
+                })?
+            {
                 suspended.push(self.suspend_project(project.id, now, Some(reason))?);
             }
         }
@@ -362,8 +636,9 @@ impl ControllerStore {
         target: impl Into<Target<ProjectId>>,
         suspension: Option<Suspension>,
     ) -> Result<Project> {
+        let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = lookup(&tx, target.into())?;
+        let mut project = find(&tx, id)?;
         if project.is_default() {
             return Err(StoreError::invalid(
                 "the default project cannot be suspended",
@@ -387,8 +662,9 @@ impl ControllerStore {
 
     // Removes an empty project and its tokens; otherwise lists what remains.
     pub fn remove_project(&mut self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
+        let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let project = lookup(&tx, target.into())?;
+        let project = find(&tx, id)?;
         if project.is_default() {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
@@ -406,7 +682,7 @@ impl ControllerStore {
 
         delete(&tx, project.id)?;
         tx.commit()?;
-        Ok(project)
+        self.present(project)
     }
 
     // Starts removing the project and everything in it. The controller
@@ -417,24 +693,37 @@ impl ControllerStore {
         request_id: RequestId,
         now: UnixMillis,
     ) -> Result<Project> {
+        let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = lookup(&tx, target.into())?;
+        let mut project = find(&tx, id)?;
         if project.is_default() {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
 
         if project.removal.is_some() {
-            return Ok(project);
+            drop(tx);
+            return self.present(project);
         }
 
-        project.removal = Some(Removal {
+        // The projects below go first: a project is deleted once it holds
+        // nothing, its children included.
+        let removal = Removal {
             request_id,
             started_at: now,
             blocked: None,
-        });
-        save(&tx, &project)?;
+        };
+        let subtree: Vec<Project> =
+            records::list(&tx, SUBTREE, [Scope::Subtree(project.id).glob()])?;
+        for mut below in subtree {
+            if below.removal.is_none() {
+                below.removal = Some(removal.clone());
+                save(&tx, &below)?;
+            }
+        }
+
+        project.removal = Some(removal);
         tx.commit()?;
-        Ok(project)
+        self.present(project)
     }
 
     pub fn list_removing_projects(&self) -> Result<Vec<Project>> {
@@ -456,6 +745,7 @@ fn save(connection: &Connection, project: &Project) -> Result<()> {
 fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     tokens::remove_project_tokens(connection, project)?;
     access::remove_project(connection, project)?;
+    profiles::remove_owned(connection, project)?;
     for sql in LEFTOVERS {
         connection.prepare_cached(sql)?.execute([project])?;
     }

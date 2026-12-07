@@ -85,6 +85,8 @@ named_enum! {
         Meter = "meter",
         Resource = "resource",
         Hour = "hour",
+        // The project's children, with its own usage under its own name.
+        Child = "child",
     }
 }
 
@@ -93,7 +95,7 @@ impl FromStr for Grouping {
 
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value)
-            .ok_or_else(|| Error::invalid("usage is grouped by meter, resource, or hour"))
+            .ok_or_else(|| Error::invalid("usage is grouped by meter, resource, hour, or child"))
     }
 }
 

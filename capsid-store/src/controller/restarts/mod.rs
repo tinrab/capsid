@@ -48,6 +48,7 @@ impl ControllerStore {
         {
             request_in_transaction(
                 &tx,
+                self.home,
                 id,
                 plan.stop_request,
                 OperationKind::Stop,
@@ -120,7 +121,7 @@ pub(crate) fn start_again(
         moved = (target != node).then_some(target);
     }
 
-    request_in_transaction(tx, instance.id, request, OperationKind::Start, origin)?;
+    request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
     if let Some(target) = moved {
         dispatch::rehome(tx, instance.id, target)?;
     }

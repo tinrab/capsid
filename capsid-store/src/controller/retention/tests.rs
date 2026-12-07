@@ -71,6 +71,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         let tx = store.connection.write()?;
         let operation = request_in_transaction(
             &tx,
+            None,
             id,
             request,
             OperationKind::Start,

@@ -8,7 +8,7 @@ use capsid_model::{
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
 
-use crate::controller::projects::terms;
+use crate::controller::projects::{terms, terms_for};
 
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
@@ -43,20 +43,24 @@ impl<'a> From<&'a Launch> for Shape<'a> {
     }
 }
 
+// The policy is the narrowest of every level's profile, so the change goes to
+// whichever profile on the path refuses it.
 fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
-    let profile = &terms.profile.name;
     StoreError::denied(format!(
-        "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
+        "the policy of project {} {what}; every profile above it must allow it, as `capsid profile set PROFILE {change}` does",
         terms.project
     ))
 }
 
+// Refuses a shape the project's terms do not allow; `home` is the caller's
+// own project, which decides what refusals name.
 pub(crate) fn check<'a>(
     connection: &Connection,
+    home: Option<ProjectId>,
     project: ProjectId,
     shape: impl Into<Shape<'a>>,
 ) -> Result<()> {
-    allows(&terms(connection, project)?, &shape.into())
+    allows(&terms_for(connection, project, home)?, &shape.into())
 }
 
 fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {

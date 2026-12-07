@@ -271,6 +271,12 @@ routes! {
     CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
 }
 
+// A project path as one route segment: `x/acme` becomes `x%2Facme`, which
+// the router's path extractor decodes again.
+pub fn project_target(path: &str) -> String {
+    path.replace('/', "%2F")
+}
+
 // The image route captures the rest of the path, so its pattern is not a format string.
 pub fn image(name: impl Display) -> String {
     format!("{IMAGE_CATALOG}/{name}")

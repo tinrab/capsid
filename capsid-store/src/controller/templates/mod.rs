@@ -24,6 +24,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const OPERATION_BUSY: &str = "
@@ -46,7 +47,7 @@ const CONSUMERS: &str = "
         AND json_extract(r.record, '$.source.template') = ?1
         AND (json_extract(r.record, '$.state.kind') = 'pending'
             OR (i.id IS NOT NULL AND i.state <> 'removed'))
-        AND (?2 IS NULL OR r.project = ?2)
+        AND (?2 IS NULL OR r.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY r.request";
 
 const REVISION_CONSUMERS: &str = "
@@ -54,7 +55,7 @@ const REVISION_CONSUMERS: &str = "
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE json_extract(s.record, '$.state.template') = ?1
-        AND (?2 IS NULL OR w.project = ?2)
+        AND (?2 IS NULL OR w.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
         AND (w.name IS NOT NULL OR EXISTS(
             SELECT 1 FROM workload_launches l
             JOIN instances i ON i.creation_request = l.request
@@ -90,11 +91,9 @@ impl Named for Template {
 
     const RESOURCE: Resource = Resource::Template;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,20 +155,20 @@ fn reserved(connection: &Connection) -> Result<u64> {
 // controller's own work, which removes a template, sees them all.
 fn consumers(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     template: TemplateId,
 ) -> Result<Vec<RequestId>> {
-    records::values(connection, CONSUMERS, params![template, scope])
+    records::values(connection, CONSUMERS, params![template, scope.glob()])
 }
 
 fn revision_consumers(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     template: TemplateId,
 ) -> Result<Vec<RevisionConsumer>> {
     connection
         .prepare(REVISION_CONSUMERS)?
-        .query_map(params![template, scope], |row| {
+        .query_map(params![template, scope.glob()], |row| {
             Ok((row.get::<_, RevisionId>(0)?, row.get::<_, WorkloadId>(1)?))
         })?
         .map(|row| {
@@ -236,13 +235,18 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<()> {
 
 // Each template the project holds keeps room in its request history for the
 // request that removes it.
-fn check_capacity(connection: &Connection, project: ProjectId, reservation: u64) -> Result<()> {
-    quota::admit_record(connection, project, Limit::Templates)?;
+fn check_capacity(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    reservation: u64,
+) -> Result<()> {
+    quota::admit_record(connection, home, project, Limit::Templates)?;
     receipts::ensure_capacity(
         connection,
         RequestKind::Template,
-        Some(project),
-        usage::count(connection, Some(project), Limit::Templates)?,
+        Scope::Project(project),
+        usage::count(connection, Scope::Project(project), Limit::Templates)?,
         MAX_REQUESTS as u64,
     )?;
     if reservation == 0
@@ -291,8 +295,8 @@ impl ControllerStore {
     pub fn list_templates(&self) -> Result<Vec<Template>> {
         records::list(
             &self.connection,
-            "SELECT record FROM templates WHERE ?1 IS NULL OR project = ?1 ORDER BY rowid",
-            [self.scope],
+            "SELECT record FROM templates WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid",
+            [self.scope.glob()],
         )
     }
 
@@ -304,9 +308,12 @@ impl ControllerStore {
     pub fn find_template(&self, target: impl Into<Target<TemplateId>>) -> Result<Template> {
         let target = target.into();
         match named::find_named(&self.connection, self.scope, target.clone()) {
-            Err(StoreError::NotFound { .. }) if self.scope.is_some() => {
-                let shared: Template =
-                    named::find_named(&self.connection, Some(ProjectId::DEFAULT), target.clone())?;
+            Err(StoreError::NotFound { .. }) if self.scope != Scope::All => {
+                let shared: Template = named::find_named(
+                    &self.connection,
+                    Scope::Project(ProjectId::DEFAULT),
+                    target.clone(),
+                )?;
                 if shared.shared {
                     Ok(shared)
                 } else {
@@ -328,7 +335,8 @@ impl ControllerStore {
     ) -> Result<Template> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let mut record: Template = named::find_named(&tx, Some(ProjectId::DEFAULT), &target)?;
+        let mut record: Template =
+            named::find_named(&tx, Scope::Project(ProjectId::DEFAULT), &target)?;
         if record.shared != shared {
             record.shared = shared;
             update_template(&tx, &record)?;
@@ -403,9 +411,10 @@ impl ControllerStore {
 
         let instance: Instance = named::find_named(&tx, self.scope, &request.instance)?;
         check_source(&tx, &instance)?;
-        check_capacity(&tx, instance.project, reservation)?;
+        check_capacity(&tx, self.home, instance.project, reservation)?;
         quota::admit(
             &tx,
+            self.home,
             instance.project,
             &Usage {
                 snapshot_mib: reservation.div_ceil(MIB),

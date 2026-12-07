@@ -23,6 +23,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const INSERT_SCRIPT: &str =
@@ -32,7 +33,7 @@ const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = 
 
 const SCRIPTS: &str = "
     SELECT record FROM scripts
-    WHERE state <> 'removed' AND (?1 IS NULL OR project = ?1) ORDER BY name";
+    WHERE state <> 'removed' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name";
 
 const INSERT_VERSION: &str = "
     INSERT INTO script_versions (script, id, number, state, record, modules)
@@ -84,11 +85,9 @@ impl Named for Script {
 
     const RESOURCE: Resource = Resource::Script;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM scripts WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM scripts WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM scripts WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM scripts WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {
@@ -178,7 +177,7 @@ fn deploy_input(spec: &Spec, modules: &[Module]) -> Result<String> {
 
 fn replayed(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     request: RequestId,
     input: &str,
 ) -> Result<Option<Version>> {
@@ -195,7 +194,7 @@ fn replayed(
 
 impl ControllerStore {
     pub fn list_scripts(&self) -> Result<Vec<Script>> {
-        records::list(&self.connection, SCRIPTS, [self.scope])
+        records::list(&self.connection, SCRIPTS, [self.scope.glob()])
     }
 
     pub fn find_script(&self, target: impl Into<Target<ScriptId>>) -> Result<Script> {
@@ -240,11 +239,11 @@ impl ControllerStore {
         }
 
         let name = Target::Name(spec.name.as_str().to_owned());
-        let existing: Option<Script> = named::get_named(&tx, Some(project), &name)?;
+        let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
         let mut script = match existing {
             Some(script) => script,
             None => {
-                quota::admit_record(&tx, project, Limit::Scripts)?;
+                quota::admit_record(&tx, self.home, project, Limit::Scripts)?;
                 let script = Script {
                     created_by: self.actor.clone(),
                     id: ScriptId::new(),
@@ -413,13 +412,9 @@ impl ControllerStore {
             });
         }
 
-        let refused = quota::spent(
-            &self.connection,
-            project,
-            &terms,
-            Overrun::Refuse,
-            Meter::is_script,
-        )?;
+        let refused = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, meter| {
+            meter.is_script()
+        })?;
         Ok(HostView {
             scripts: view,
             refused,
@@ -447,7 +442,8 @@ impl ControllerStore {
         for meter in &report.scripts {
             let target = Target::Name(meter.script.as_str().to_owned());
             // A script removed since its invocations ran is not billed.
-            let Some(script) = named::get_named::<Script>(&tx, Some(project), &target)? else {
+            let Some(script) = named::get_named::<Script>(&tx, Scope::Project(project), &target)?
+            else {
                 continue;
             };
             let resource = format!("script/{}", script.id);

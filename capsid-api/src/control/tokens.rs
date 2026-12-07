@@ -7,6 +7,7 @@ use capsid_model::{
         Relationship, Subject, Token, Verb,
     },
 };
+use capsid_store::Scope;
 
 use crate::{
     control::access::{granted, resolve},
@@ -79,13 +80,13 @@ impl Request for Create {
     }
 }
 
-// The tokens a caller may see: those of its selected project, or every token
-// when it selected every project; both need `token.read` there.
-fn visible(context: &Context<'_>, caller: &Caller) -> Result<Option<ProjectId>> {
+// The tokens a caller may see: those of the projects it selected, with the
+// cluster's when it selected every project; both need `token.read` there.
+fn visible(context: &Context<'_>, caller: &Caller) -> Result<Scope> {
     if !caller.holds_here(context.store, READ, context.wall)? {
-        return Err(caller.denied(READ, &Object::scope(caller.scope())));
+        return Err(caller.denied(READ, &Object::scope(caller.acting())));
     }
-    Ok(caller.scope())
+    Ok(caller.scope)
 }
 
 pub(crate) struct List {
@@ -117,7 +118,7 @@ impl Request for Get {
             Principal::Token { id, .. } if id.to_string() == self.target
         );
         let scope = if own {
-            None
+            Scope::All
         } else {
             visible(&context, &self.caller)?
         };
@@ -137,7 +138,7 @@ impl Request for Revoke {
     fn run(self, context: Context<'_>) -> Result<Token> {
         let token = context
             .store
-            .find_token(&self.target, self.caller.scope())?;
+            .find_token(&self.target, self.caller.scope)?;
         self.caller.require(
             context.store,
             WRITE,
@@ -147,6 +148,6 @@ impl Request for Revoke {
         )?;
         Ok(context
             .store
-            .revoke_token(&self.target, self.caller.scope(), context.wall)?)
+            .revoke_token(&self.target, self.caller.scope, context.wall)?)
     }
 }

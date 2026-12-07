@@ -24,6 +24,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const INSERT_CLASS: &str = "
@@ -35,14 +36,14 @@ const UPDATE_CLASS: &str =
 
 const CLASSES: &str = "
     SELECT record FROM durable_classes
-    WHERE state <> 'removed' AND (?1 IS NULL OR project = ?1) ORDER BY name";
+    WHERE state <> 'removed' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name";
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM durable_classes
-    WHERE template = ?1 AND state <> 'removed' AND (?2 IS NULL OR project = ?2)
+    WHERE template = ?1 AND state <> 'removed' AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY id";
 
 const INSERT: &str =
@@ -109,11 +110,9 @@ impl Named for DurableClass {
 
     const RESOURCE: Resource = Resource::Durable;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM durable_classes WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM durable_classes WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM durable_classes WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM durable_classes WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
@@ -167,7 +166,7 @@ fn outdated(durable: &Durable, class: &DurableClass) -> bool {
 
 fn replayed(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     request: RequestId,
     input: &str,
 ) -> Result<Option<DurableClass>> {
@@ -184,10 +183,14 @@ fn replayed(
 
 pub(crate) fn template_consumers(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     template: TemplateId,
 ) -> Result<Vec<DurableClassId>> {
-    records::values(connection, TEMPLATE_CONSUMERS, params![template, scope])
+    records::values(
+        connection,
+        TEMPLATE_CONSUMERS,
+        params![template, scope.glob()],
+    )
 }
 
 // The request ID of one step of a sandbox's life, the same on every leader.
@@ -216,7 +219,7 @@ fn run_request(durable: &Durable) -> RequestId {
 
 impl ControllerStore {
     pub fn list_durable_classes(&self) -> Result<Vec<DurableClass>> {
-        records::list(&self.connection, CLASSES, [self.scope])
+        records::list(&self.connection, CLASSES, [self.scope.glob()])
     }
 
     pub fn find_durable_class(
@@ -252,8 +255,8 @@ impl ControllerStore {
             return Ok(class);
         }
 
-        quota::admit_record(&tx, project, Limit::DurableClasses)?;
-        admit_source(&tx, project, &spec, &source)?;
+        quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
+        admit_source(&tx, self.home, project, &spec, &source)?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("durable class name is already owned"));
         }
@@ -320,7 +323,7 @@ impl ControllerStore {
             ));
         }
 
-        admit_source(&tx, class.project, &spec, &source)?;
+        admit_source(&tx, self.home, class.project, &spec, &source)?;
         // When a sandbox stops and how long a request waits apply at once;
         // a change to what its instance runs makes a new revision.
         let mut runs = spec.clone();
@@ -539,7 +542,7 @@ impl ControllerStore {
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
         for id in pending {
             let durable = find(&self.connection, id)?;
-            self.set_scope(Some(durable.project));
+            self.set_scope(Scope::Project(durable.project));
             let advanced = self.advance_durable(id, now, &local);
             self.set_scope(scope);
             advanced?;
@@ -978,6 +981,7 @@ impl ControllerStore {
 
 fn admit_source(
     connection: &Connection,
+    home: Option<ProjectId>,
     project: ProjectId,
     spec: &ClassSpec,
     source: &ClassSource,
@@ -994,7 +998,7 @@ fn admit_source(
         spec: Box::new(source.sandbox.clone()),
     };
     templates::admit_source(connection, &run)?;
-    policy::check(connection, project, &source.sandbox)
+    policy::check(connection, home, project, &source.sandbox)
 }
 
 // Whether the instance serves a durable sandbox.

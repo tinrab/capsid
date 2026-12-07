@@ -13,6 +13,7 @@ use capsid_model::{
     },
 };
 use capsid_protocol::ContentDigest;
+use capsid_store::Scope;
 
 pub(crate) struct Pull {
     pub request: PullRequest,
@@ -40,7 +41,7 @@ impl Request for PullStatus {
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
         let operation = context.pulls.find(self.request_id)?;
         // Another project's pull reads as missing.
-        if let Some(project) = context.store.scope()
+        if let Some(project) = context.store.scope().project()
             && operation.request.project.unwrap_or(ProjectId::DEFAULT) != project
         {
             return Err(Error::not_found("registry pull not found"));
@@ -64,7 +65,7 @@ impl Request for Prune {
     // The cache is shared, so a prune protects what every project uses,
     // whichever project the cluster admin selected.
     fn run(self, context: Context<'_>) -> Result<PruneOperation> {
-        context.store.set_scope(None);
+        context.store.set_scope(Scope::All);
         context
             .pruner
             .start(self.request, context.store, context.images)
@@ -144,7 +145,7 @@ impl Request for List {
     type Reply = Vec<CatalogEntry>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<CatalogEntry>> {
-        context.images.list(context.store.scope())
+        context.images.list(context.store.scope().project())
     }
 }
 
@@ -186,7 +187,7 @@ impl Request for GetPreparation {
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
         // The caller sees a preparation only through a name its project sees.
-        if let Some(project) = context.store.scope()
+        if let Some(project) = context.store.scope().project()
             && !context.images.holds(project, self.id)?
         {
             return Err(Error::not_found("image preparation not found"));

@@ -10,45 +10,54 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::ApiState;
 
-// Open exec, TCP, copy, and upload sessions per project on this daemon.
+// Open exec, TCP, copy, and upload sessions on this daemon, counted at every
+// project on the path to the one they are in.
 #[derive(Default)]
 pub(crate) struct Sessions {
     open: Mutex<HashMap<ProjectId, u64>>,
 }
 
 impl Sessions {
+    // The sessions open in the project and below it.
     pub(crate) fn open(&self, project: ProjectId) -> u64 {
         let open = lock(&self.open);
         open.get(&project).copied().unwrap_or(0)
     }
 
-    fn take(self: &Arc<Self>, project: ProjectId, limit: u64) -> Option<Slot> {
+    // A session at every level, or the index of the first level that is at
+    // its limit.
+    fn take(self: &Arc<Self>, levels: &[(ProjectId, Option<u64>)]) -> Result<Slot, usize> {
         let mut open = lock(&self.open);
-        let count = open.entry(project).or_insert(0);
-        if *count >= limit {
-            return None;
+        if let Some(full) = levels.iter().position(|(project, limit)| {
+            limit.is_some_and(|limit| open.get(project).copied().unwrap_or(0) >= limit)
+        }) {
+            return Err(full);
         }
 
-        *count += 1;
-        Some(Slot {
+        for (project, _) in levels {
+            *open.entry(*project).or_insert(0) += 1;
+        }
+        Ok(Slot {
             sessions: Arc::clone(self),
-            project,
+            projects: levels.iter().map(|(project, _)| *project).collect(),
         })
     }
 }
 
 struct Slot {
     sessions: Arc<Sessions>,
-    project: ProjectId,
+    projects: Vec<ProjectId>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut open = lock(&self.sessions.open);
-        if let Some(count) = open.get_mut(&self.project) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                open.remove(&self.project);
+        for project in &self.projects {
+            if let Some(count) = open.get_mut(project) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    open.remove(project);
+                }
             }
         }
     }
@@ -68,19 +77,28 @@ impl ApiState {
         // Callers across every project, and `default` without a session
         // quota, share only the daemon-wide limit.
         let caller = self.caller()?;
-        let project = match (&caller.project, &caller.terms) {
-            (Some(project), Some(terms)) => terms
-                .limit(Limit::Sessions)
-                .map(|limit| {
-                    self.open_sessions.take(project.id, limit).ok_or_else(|| {
-                        Error::quota(format!(
-                            "project {} has {limit} sessions open, its limit",
-                            project.name
-                        ))
+        let project = match &caller.terms {
+            Some(terms) => {
+                let levels: Vec<(ProjectId, Option<u64>)> = terms
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(index, level)| {
+                        let limit = terms.level_limit(index, Limit::Sessions);
+                        (level.project, limit.map(|bound| bound.value))
                     })
-                })
-                .transpose()?,
-            _ => None,
+                    .collect();
+                let slot = self.open_sessions.take(&levels).map_err(|full| {
+                    let limit = levels[full].1.unwrap_or_default();
+                    let who = terms.levels[full].path.as_ref().map_or_else(
+                        || "a parent project".to_owned(),
+                        |path| format!("project {path}"),
+                    );
+                    Error::quota(format!("{who} has {limit} sessions open, its limit"))
+                })?;
+                Some(slot)
+            }
+            None => None,
         };
         Ok(Permit {
             _global: global,

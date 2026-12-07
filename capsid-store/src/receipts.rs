@@ -6,6 +6,8 @@ use rusqlite::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::scope::Scope;
+
 // A receipt lets a client retry a request and read what it made. After this
 // window the request ID is new again, and the receipt no longer counts toward
 // its project's request history.
@@ -122,8 +124,8 @@ pub(crate) fn horizon() -> UnixMillis {
 
 // Without a scope a record goes to `default`, as `ControllerStore::project`
 // says, so its receipt belongs there too.
-pub(crate) fn owner(project: Option<ProjectId>) -> ProjectId {
-    project.unwrap_or(ProjectId::DEFAULT)
+pub(crate) fn owner(scope: Scope) -> ProjectId {
+    scope.project().unwrap_or(ProjectId::DEFAULT)
 }
 
 // A request ID that another project used is reported as reused, the same way
@@ -131,7 +133,7 @@ pub(crate) fn owner(project: Option<ProjectId>) -> ProjectId {
 // A lookup outside any project matches every receipt.
 pub(crate) fn get<T: DeserializeOwned>(
     connection: &Connection,
-    project: Option<ProjectId>,
+    scope: Scope,
     kind: RequestKind,
     request: RequestId,
 ) -> Result<Option<T>> {
@@ -144,7 +146,7 @@ pub(crate) fn get<T: DeserializeOwned>(
     let Some((owner, record)) = row else {
         return Ok(None);
     };
-    if project.is_some_and(|project| project != owner) {
+    if scope.project().is_some_and(|project| project != owner) {
         return Err(kind.reused());
     }
     records::decode(&record).map(Some)
@@ -152,12 +154,12 @@ pub(crate) fn get<T: DeserializeOwned>(
 
 pub(crate) fn replay<R: DeserializeOwned, T>(
     connection: &Connection,
-    project: Option<ProjectId>,
+    scope: Scope,
     kind: RequestKind,
     request: RequestId,
     select: impl FnOnce(R) -> Option<T>,
 ) -> Result<Option<T>> {
-    match get(connection, project, kind, request)? {
+    match get(connection, scope, kind, request)? {
         None => Ok(None),
         Some(receipt) => select(receipt).map(Some).ok_or_else(|| kind.reused()),
     }
@@ -174,7 +176,7 @@ pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
 
 pub(crate) fn insert<T: Serialize + ?Sized>(
     connection: &Connection,
-    project: Option<ProjectId>,
+    scope: Scope,
     kind: RequestKind,
     request: RequestId,
     receipt: &T,
@@ -189,7 +191,7 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
     connection.prepare_cached(INSERT)?.execute(params![
         kind,
         request,
-        owner(project),
+        owner(scope),
         UnixMillis::now(),
         records::encode(receipt)?
     ])?;
@@ -197,12 +199,8 @@ pub(crate) fn insert<T: Serialize + ?Sized>(
 }
 
 // The project's receipts of `kind` within the retention window.
-pub(crate) fn count(
-    connection: &Connection,
-    kind: RequestKind,
-    project: Option<ProjectId>,
-) -> Result<u64> {
-    records::count(connection, COUNT, params![kind, owner(project), horizon()])
+pub(crate) fn count(connection: &Connection, kind: RequestKind, scope: Scope) -> Result<u64> {
+    records::count(connection, COUNT, params![kind, owner(scope), horizon()])
 }
 
 // Refuses a new request once the project's receipts of `kind`, with the
@@ -210,11 +208,11 @@ pub(crate) fn count(
 pub(crate) fn ensure_capacity(
     connection: &Connection,
     kind: RequestKind,
-    project: Option<ProjectId>,
+    scope: Scope,
     reserved: u64,
     maximum: u64,
 ) -> Result<()> {
-    if count(connection, kind, project)? + reserved >= maximum {
+    if count(connection, kind, scope)? + reserved >= maximum {
         return Err(StoreError::quota_exceeded(format!(
             "the project made {maximum} {} requests in the last day, its limit",
             kind.noun()

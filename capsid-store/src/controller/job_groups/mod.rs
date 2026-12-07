@@ -4,7 +4,7 @@ mod submit;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
+    Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
     job::group::{self, Group, State},
     workload::{Spec, Workload},
 };
@@ -18,6 +18,7 @@ use crate::{
     controller::{ControllerStore, dispatch::terminated, jobs, workloads},
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 pub use self::dispatch::Observation;
@@ -123,16 +124,14 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn insert_receipt(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     id: RequestId,
     receipt: &Request,
 ) -> Result<()> {
@@ -153,7 +152,7 @@ fn insert_receipt(
 
 pub(crate) fn find(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<JobGroupId>>,
 ) -> Result<Group> {
     named::find_named(connection, scope, target)
@@ -376,8 +375,8 @@ impl ControllerStore {
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {
         records::list(
             &self.connection,
-            "SELECT record FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
-            [self.scope],
+            "SELECT record FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            [self.scope.glob()],
         )
     }
 }

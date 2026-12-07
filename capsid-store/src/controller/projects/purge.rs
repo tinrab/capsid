@@ -12,9 +12,12 @@ use capsid_model::{
 use rusqlite::{Connection, types::FromSql};
 use uuid::Uuid;
 
-use crate::controller::{
-    ControllerStore,
-    projects::{delete, find, remaining, save},
+use crate::{
+    controller::{
+        ControllerStore,
+        projects::{delete, find, remaining, save},
+    },
+    scope::Scope,
 };
 
 const PENDING_RUNS: &str =
@@ -97,7 +100,7 @@ impl ControllerStore {
         let scope = self.scope;
         let mut removed = Vec::new();
         for project in self.list_removing_projects()? {
-            self.set_scope(Some(project.id));
+            self.set_scope(Scope::Project(project.id));
             let advanced = self.advance_removal(&project, now, boot, &busy);
             self.set_scope(scope);
             if let Some(project) = advanced? {

@@ -235,9 +235,22 @@ impl LimitArgs {
     }
 }
 
+// The profiles of one owner: a project, whose children take them, or the
+// cluster, whose top-level projects do.
+#[derive(Args)]
+pub(crate) struct ProfileArgs {
+    // The project that owns the profiles, by path from the caller's own;
+    // the caller's own project, or the cluster for root, when left out.
+    #[arg(long, global = true)]
+    owner: Option<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
 #[derive(Subcommand)]
-pub(crate) enum Command {
-    // Lists the profiles and how many projects use each.
+enum Command {
+    // Lists the profiles and how many child projects use each.
     Ls,
 
     Inspect {
@@ -267,14 +280,15 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
-    match command {
+pub(crate) async fn run(args: ProfileArgs, client: &Client, json: bool) -> Result<ExitCode> {
+    let owned = |path: String| owned(path, args.owner.as_deref());
+    match args.command {
         Command::Ls => {
-            let list: ProfileList = client.get(route::PROFILES).await?;
+            let list: ProfileList = client.get(&owned(route::PROFILES.to_owned())).await?;
             output::describe(json, &list)?;
         }
         Command::Inspect { name } => {
-            let profile: Profile = client.get(&route::profile(name)).await?;
+            let profile: Profile = client.get(&owned(route::profile(name))).await?;
             output::describe(json, &profile)?;
         }
         Command::Set {
@@ -288,15 +302,23 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 policy: policy.update()?,
                 defaults,
             };
-            let profile: Profile = client.post(&route::profile(name), &update).await?;
+            let profile: Profile = client.post(&owned(route::profile(name)), &update).await?;
             output::describe(json, &profile)?;
         }
         Command::Rm { name } => {
             let profile: Profile = client
-                .post(&route::profile_remove(name), &serde_json::json!({}))
+                .post(&owned(route::profile_remove(name)), &serde_json::json!({}))
                 .await?;
             output::describe(json, &profile)?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// A profile or role route for an owner other than the caller's own project.
+pub(crate) fn owned(path: String, owner: Option<&str>) -> String {
+    match owner {
+        Some(owner) => format!("{path}?owner={}", route::project_target(owner)),
+        None => path,
+    }
 }

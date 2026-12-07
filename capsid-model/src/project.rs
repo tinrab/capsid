@@ -19,7 +19,7 @@ use crate::{
     ledger,
     name::NameRule,
     pool, private_network,
-    profile::{self, Profile, Restriction, Terms},
+    profile::{self, Restriction, Terms},
     script, template,
     time::UnixMillis,
     usage::Meter,
@@ -28,21 +28,59 @@ use crate::{
 
 pub const DEFAULT: &str = "default";
 
-pub const MAX_PROJECTS: u64 = 1024;
+pub const MAX_PROJECTS: u64 = 16_384;
+
+// The most projects on a path from the cluster down, the project included.
+pub const MAX_DEPTH: usize = 5;
 
 pub const PROJECT_NAME: NameRule = NameRule::dns_label(
     "project names require 1 to 63 lowercase letters, digits, or hyphens and start with a letter or digit",
 );
+
+pub const PROJECT_KIND: NameRule = NameRule::dns_label(
+    "a project kind requires 1 to 63 lowercase letters, digits, or hyphens and starts with a letter or digit",
+);
+
+// The names of a project path, each checked, at most `MAX_DEPTH` of them.
+pub fn path_names(path: &str) -> Result<Vec<&str>> {
+    let names: Vec<&str> = path.split('/').collect();
+    if names.len() > MAX_DEPTH {
+        return Err(Error::invalid(format!(
+            "a project path has at most {MAX_DEPTH} names"
+        )));
+    }
+
+    for name in &names {
+        PROJECT_NAME.validate(name)?;
+    }
+    Ok(names)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub id: ProjectId,
 
+    // Unique among its siblings.
     pub name: String,
 
-    // The profile whose quota, policy, and ceilings apply.
-    pub profile: String,
+    // The names from the top down to this project, such as `x/acme/shop`.
+    // A caller sees it from its own project down.
+    pub path: String,
+
+    // `None` for a project at the top of the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ProjectId>,
+
+    // What the platform above calls this level, such as `team` or `app`;
+    // Capsid never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+
+    // A profile of its parent, or of the cluster at the top. A project below
+    // the top without one takes its ancestors' terms unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 
     // What the project's own admins set inside the profile.
     #[serde(default, skip_serializing_if = "Restriction::is_empty")]
@@ -66,7 +104,10 @@ impl Project {
         Self {
             id: ProjectId::DEFAULT,
             name: DEFAULT.to_owned(),
-            profile: profile::UNRESTRICTED.to_owned(),
+            path: DEFAULT.to_owned(),
+            parent: None,
+            kind: None,
+            profile: Some(profile::UNRESTRICTED.to_owned()),
             restriction: Restriction::default(),
             labels: Labels::default(),
             suspension: None,
@@ -79,18 +120,9 @@ impl Project {
         self.id == ProjectId::DEFAULT
     }
 
-    // What applies to the project under `profile`, the one it names. A limit
-    // the profile and the restriction leave unset is unlimited in `default`,
-    // which a cluster with one project uses, and the limit's default share of
-    // what the cluster or a daemon holds in any other project, so that no
-    // project takes all of it.
-    pub fn terms(&self, profile: Profile) -> Terms {
-        Terms {
-            project: self.name.clone(),
-            default_project: self.is_default(),
-            profile,
-            restriction: self.restriction.clone(),
-        }
+    // How deep the project is: 1 at the top.
+    pub fn depth(&self) -> usize {
+        self.path.split('/').count()
     }
 }
 
@@ -226,6 +258,10 @@ pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u32>,
 
+    // Projects below, counted through every level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<u32>,
+
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<Budget>,
 
@@ -359,6 +395,7 @@ named_enum! {
         Templates = "templates",
         Workspaces = "workspaces",
         Tokens = "tokens",
+        Projects = "projects",
     }
 }
 
@@ -394,7 +431,7 @@ pub fn queue_refusal(
 }
 
 impl Limit {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Vcpus,
         Self::MemoryMib,
         Self::Gpus,
@@ -412,6 +449,7 @@ impl Limit {
         Self::Templates,
         Self::Workspaces,
         Self::Tokens,
+        Self::Projects,
     ];
 
     pub fn unit(self) -> &'static str {
@@ -431,6 +469,7 @@ impl Limit {
             Self::Templates => "templates",
             Self::Workspaces => "workspaces",
             Self::Tokens => "tokens",
+            Self::Projects => "projects",
         }
     }
 
@@ -454,6 +493,7 @@ impl Limit {
             Self::Templates => "templates",
             Self::Workspaces => "workspaces",
             Self::Tokens => "tokens",
+            Self::Projects => "projects",
         }
     }
 
@@ -470,6 +510,7 @@ impl Limit {
             Self::Templates => Some(template::MAX_TEMPLATES as u64),
             Self::Workspaces => Some(workspace::MAX_WORKSPACES as u64),
             Self::Tokens => Some(access::MAX_TOKENS),
+            Self::Projects => Some(MAX_PROJECTS),
             Self::Vcpus
             | Self::MemoryMib
             | Self::Gpus
@@ -496,7 +537,7 @@ impl FromStr for Limit {
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, templates, workspaces, or tokens",
+                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, templates, workspaces, tokens, or projects",
                 )
             })
     }
@@ -522,6 +563,7 @@ impl Quota {
             Limit::Templates => self.templates.map(u64::from),
             Limit::Workspaces => self.workspaces.map(u64::from),
             Limit::Tokens => self.tokens.map(u64::from),
+            Limit::Projects => self.projects.map(u64::from),
         }
     }
 
@@ -568,6 +610,7 @@ impl Quota {
             Limit::Templates => self.templates = narrow(value)?,
             Limit::Workspaces => self.workspaces = narrow(value)?,
             Limit::Tokens => self.tokens = narrow(value)?,
+            Limit::Projects => self.projects = narrow(value)?,
         }
         Ok(())
     }
@@ -609,6 +652,8 @@ pub struct Usage {
     pub workspaces: u64,
 
     pub tokens: u64,
+
+    pub projects: u64,
 }
 
 impl Usage {
@@ -631,6 +676,7 @@ impl Usage {
             Limit::Templates => &mut self.templates,
             Limit::Workspaces => &mut self.workspaces,
             Limit::Tokens => &mut self.tokens,
+            Limit::Projects => &mut self.projects,
         }
     }
 
@@ -657,6 +703,7 @@ impl Usage {
             Limit::Templates => self.templates,
             Limit::Workspaces => self.workspaces,
             Limit::Tokens => self.tokens,
+            Limit::Projects => self.projects,
         }
     }
 
@@ -668,13 +715,16 @@ impl Usage {
     }
 
     // The first limit that `needed` would take past what the project allows.
-    pub fn exceeds(&self, needed: &Self, terms: &Terms) -> Option<Shortfall> {
+    // The first limit that `level` of `terms` sets and that `needed` more
+    // would pass, where `self` is what the level's subtree holds.
+    pub fn exceeds(&self, needed: &Self, terms: &Terms, level: usize) -> Option<Shortfall> {
         Limit::ALL.into_iter().find_map(|limit| {
-            let maximum = terms.limit(limit)?;
+            let maximum = terms.level_limit(level, limit)?.value;
             let wanted = needed.get(limit);
             let used = self.get(limit);
             (wanted > 0 && used.saturating_add(wanted) > maximum).then_some(Shortfall {
                 limit,
+                level,
                 used,
                 needed: wanted,
                 maximum,
@@ -686,6 +736,9 @@ impl Usage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortfall {
     pub limit: Limit,
+
+    // The level of the project's terms whose subtree is full.
+    pub level: usize,
 
     pub used: u64,
 
@@ -836,6 +889,31 @@ impl Default for Policy {
 }
 
 impl Policy {
+    // What both allow: a child level can only narrow its parent's policy.
+    // Placement labels accumulate, and the parent's value wins a conflict.
+    pub fn narrow(&self, child: &Self) -> Self {
+        let host_ports = match (self.host_ports, child.host_ports) {
+            (Some(parent), Some(child)) => {
+                let first = parent.first.max(child.first);
+                let last = parent.last.min(child.last);
+                (first <= last).then_some(PortRange { first, last })
+            }
+            _ => None,
+        };
+        Self {
+            runtimes: self
+                .runtimes
+                .intersection(&child.runtimes)
+                .copied()
+                .collect(),
+            gpus: self.gpus && child.gpus,
+            host_ports,
+            public_bind: self.public_bind && child.public_bind,
+            egress: self.egress.min(child.egress),
+            placement: self.placement.under(&child.placement),
+        }
+    }
+
     pub(crate) fn unrestricted() -> Self {
         Self {
             runtimes: [Runtime::Firecracker, Runtime::Docker]
@@ -863,9 +941,15 @@ impl Policy {
 pub struct CreateRequest {
     pub request_id: RequestId,
 
-    pub name: String,
+    // The new project's path from the caller's own project, such as
+    // `x/acme`; its last name is the new project's, and the rest names the
+    // parent.
+    pub path: String,
 
-    // `default` when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+
+    // A profile of the parent; at the top, `default` when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 
@@ -876,8 +960,14 @@ pub struct CreateRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    // `Some(None)` leaves a project below the top without a profile of its
+    // own.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub profile: Option<Option<String>>,
+
+    // `Some(None)` clears it.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub kind: Option<Option<String>>,
 
     // Labels to set; `None` removes one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -900,6 +990,13 @@ impl UpdateRequest {
     pub fn apply(&self, project: &mut Project) -> Result<()> {
         if let Some(profile) = &self.profile {
             project.profile.clone_from(profile);
+        }
+
+        if let Some(kind) = &self.kind {
+            if let Some(kind) = kind {
+                PROJECT_KIND.validate(kind)?;
+            }
+            project.kind.clone_from(kind);
         }
 
         if !self.labels.is_empty() {
@@ -939,7 +1036,10 @@ pub struct Remaining {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+    use crate::{
+        profile::{Level, Profile},
+        testing::Result,
+    };
 
     #[test]
     fn test_project_names_are_dns_labels() {
@@ -953,7 +1053,10 @@ mod tests {
         Project {
             id: ProjectId::new(),
             name: name.to_owned(),
-            profile: profile::DEFAULT.to_owned(),
+            path: name.to_owned(),
+            parent: None,
+            kind: None,
+            profile: Some(profile::DEFAULT.to_owned()),
             restriction: Restriction::default(),
             labels: Labels::default(),
             suspension: None,
@@ -962,11 +1065,32 @@ mod tests {
         }
     }
 
+    fn level(project: ProjectId, path: &str, profile: Profile) -> Level {
+        Level {
+            project,
+            path: Some(path.to_owned()),
+            profile: Some(profile),
+            restriction: Restriction::default(),
+        }
+    }
+
     fn terms(name: &str, quota: Quota) -> Terms {
-        project(name).terms(Profile {
+        let profile = Profile {
             quota,
             ..Profile::named("plan")
-        })
+        };
+        Terms {
+            project: name.to_owned(),
+            levels: vec![level(ProjectId::new(), name, profile)],
+        }
+    }
+
+    #[test]
+    fn test_paths_have_at_most_the_maximum_depth_of_valid_names() {
+        assert_eq!(path_names("x/acme").ok(), Some(vec!["x", "acme"]));
+        assert!(path_names("x//acme").is_err());
+        assert!(path_names("x/Acme").is_err());
+        assert!(path_names("a/b/c/d/e/f").is_err());
     }
 
     #[test]
@@ -988,13 +1112,13 @@ mod tests {
             memory_mib: 512,
             ..Usage::default()
         };
-        let shortfall = used.exceeds(&needed, &terms).ok_or("within the quota")?;
+        let shortfall = used.exceeds(&needed, &terms, 0).ok_or("within the quota")?;
         assert_eq!(shortfall.limit, Limit::Vcpus);
         assert_eq!(
             terms.describe(&shortfall),
             "project ci uses 14 of 16 vCPUs; this needs 4; the provider can raise it with `capsid profile set plan --vcpus` or give the project another profile"
         );
-        assert!(used.exceeds(&Usage::default(), &terms).is_none());
+        assert!(used.exceeds(&Usage::default(), &terms, 0).is_none());
         Ok(())
     }
 
@@ -1005,8 +1129,10 @@ mod tests {
         assert_eq!(team.limit(Limit::Networks), Some(16));
         assert_eq!(team.limit(Limit::Sessions), Some(8));
         assert_eq!(team.limit(Limit::Vcpus), None);
-        let default =
-            Project::default_project(UnixMillis::from_ms(1)).terms(Profile::unrestricted());
+        let default = Terms {
+            project: DEFAULT.to_owned(),
+            levels: vec![level(ProjectId::DEFAULT, DEFAULT, Profile::unrestricted())],
+        };
         assert_eq!(default.limit(Limit::Pools), None);
         assert_eq!(default.limit(Limit::Sessions), None);
 
@@ -1026,7 +1152,7 @@ mod tests {
             ..Usage::default()
         };
         let shortfall = used
-            .exceeds(&needed, &team)
+            .exceeds(&needed, &team, 0)
             .ok_or("within the default share")?;
         assert_eq!((shortfall.limit, shortfall.maximum), (Limit::Pools, 4));
         Ok(())

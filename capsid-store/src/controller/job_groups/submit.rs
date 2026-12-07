@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    JobGroupId, ProjectId, RequestId, Valid,
+    JobGroupId, RequestId, Valid,
     job::group::{self, Group, State},
     project::Limit,
     run::RunSource,
@@ -17,13 +17,14 @@ use crate::{
         workloads,
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
 fn submitted(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     target: &Target<JobGroupId>,
     id: RequestId,
     spec: &Spec,
@@ -78,7 +79,7 @@ impl ControllerStore {
             return find_by_id(&tx, group);
         }
 
-        quota::admit_record(&tx, project, Limit::JobGroups)?;
+        quota::admit_record(&tx, self.home, project, Limit::JobGroups)?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)",
@@ -180,6 +181,7 @@ impl ControllerStore {
 
         let workload = workloads::deploy_with_source(
             &tx,
+            self.home,
             group.project,
             id,
             spec.clone(),

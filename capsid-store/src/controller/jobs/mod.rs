@@ -1,7 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, ProjectId,
+    DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind,
     RequestId, WorkloadId,
     job::{
         Outcome, RetryPlan, RetryRequest, Run, State,
@@ -24,6 +24,7 @@ use crate::{
         workloads,
     },
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const UPDATE_RUN: &str =
@@ -208,7 +209,7 @@ pub(crate) fn needs_operator_stop(connection: &Connection, instance: &Instance) 
 
 fn replayed_retry(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     target: &Target<WorkloadId>,
     request: &RetryRequest,
 ) -> Result<Option<Workload>> {
@@ -484,6 +485,7 @@ impl ControllerStore {
 
         request_in_transaction(
             &tx,
+            self.home,
             instance,
             request,
             OperationKind::Stop,

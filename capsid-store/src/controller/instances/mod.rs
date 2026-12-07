@@ -14,18 +14,20 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    controller::projects,
     controller::{
         ControllerStore, PoolAccess, checkpoints, jobs, management, placement, pools,
         projects::quota, retention, templates, workloads, workspaces,
     },
     named::{self, Named},
+    scope::Scope,
 };
 
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
 const LIVE_INSTANCES: &str = "
-    SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name";
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
@@ -63,11 +65,9 @@ impl Named for Instance {
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn live_name(instance: &Instance) -> Option<&str> {
@@ -195,17 +195,17 @@ pub(crate) enum CreationLookup<'a> {
 // instance.
 pub(crate) fn get_creation(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     request: RequestId,
     input: CreationLookup<'_>,
 ) -> Result<Option<Creation>> {
-    let visible = |project: ProjectId| scope.is_none_or(|scope| scope == project);
+    let visible = |project: ProjectId| projects::visible(connection, scope, project);
     if let Some(intent) = get_intent(connection, request)? {
         let matches = match &input {
             CreationLookup::Named(run) => *run == &intent.run,
             CreationLookup::Resolved(_) => false,
         };
-        if !matches || !visible(intent.project) {
+        if !matches || !visible(intent.project)? {
             return Err(reused_creation());
         }
     }
@@ -218,7 +218,7 @@ pub(crate) fn get_creation(
         (Some(original), CreationLookup::Named(input)) => &original.run == input,
         (None, CreationLookup::Named(_)) | (Some(_), CreationLookup::Resolved(_)) => false,
     };
-    if !matches || !visible(old.project) {
+    if !matches || !visible(old.project)? {
         return Err(reused_creation());
     }
 
@@ -274,7 +274,7 @@ impl ControllerStore {
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>> {
-        records::list(&self.connection, LIVE_INSTANCES, [self.scope])
+        records::list(&self.connection, LIVE_INSTANCES, [self.scope.glob()])
     }
 
     // Every project's live instances, for capacity and reference checks that a
@@ -292,8 +292,8 @@ impl ControllerStore {
             &self.connection,
             "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
                 SELECT 1 FROM instances WHERE instances.id = operations.instance
-                AND instances.project = ?2))",
-            params![id, self.scope],
+                AND instances.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))",
+            params![id, self.scope.glob()],
             Resource::Operation,
             id,
         )
@@ -385,7 +385,8 @@ impl ControllerStore {
         action: OperationKind,
     ) -> Result<Operation> {
         let tx = self.connection.write()?;
-        let operation = request_in_transaction(&tx, id, request, action, Origin::Operator)?;
+        let operation =
+            request_in_transaction(&tx, self.home, id, request, action, Origin::Operator)?;
         tx.commit()?;
         Ok(operation)
     }
@@ -429,6 +430,7 @@ impl ControllerStore {
         if capture == Capture::AutoRemove {
             request_in_transaction(
                 &tx,
+                self.home,
                 id,
                 RequestId::new(),
                 OperationKind::Remove,
@@ -578,6 +580,7 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
 
 pub(crate) fn request_in_transaction(
     tx: &Transaction<'_>,
+    home: Option<ProjectId>,
     id: InstanceId,
     request: RequestId,
     action: OperationKind,
@@ -590,7 +593,7 @@ pub(crate) fn request_in_transaction(
 
     let mut instance = find_instance(tx, id)?;
     admit_owners(tx, &instance, action, origin)?;
-    admit_execution(tx, &instance, action, origin)?;
+    admit_execution(tx, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;
     if action == OperationKind::Start {
         begin_attempt(tx, &mut instance, origin, stopped)?;
@@ -739,6 +742,7 @@ fn admit_owners(
 
 fn admit_execution(
     tx: &Connection,
+    home: Option<ProjectId>,
     instance: &Instance,
     action: OperationKind,
     origin: Origin<'_>,
@@ -787,7 +791,7 @@ fn admit_execution(
         && !quota::counts_running(instance)
         && !quota::is_child_instance(tx, instance.id)?
     {
-        quota::admit(tx, instance.project, &quota::running(&instance.spec))?;
+        quota::admit(tx, home, instance.project, &quota::running(&instance.spec))?;
     }
     Ok(())
 }

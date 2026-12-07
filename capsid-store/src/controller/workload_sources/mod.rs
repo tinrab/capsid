@@ -16,7 +16,7 @@ const PENDING: &str = "
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
         AND s.state IN ('queued', 'acquiring')
-        AND (?1 IS NULL OR w.project = ?1)";
+        AND (?1 IS NULL OR w.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
 
 const LIVE: &str = "
     SELECT s.record FROM workload_sources s

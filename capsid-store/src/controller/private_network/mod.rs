@@ -18,6 +18,7 @@ use crate::{
     controller::{ControllerStore, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const WORKLOAD_OWNER: &str = "
@@ -46,7 +47,7 @@ const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
 const LIST: &str = "
-    SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+    SELECT record FROM private_networks WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name";
 
 const INSERT: &str = "
@@ -76,9 +77,9 @@ impl Named for Network {
 
     const RESOURCE: Resource = Resource::PrivateNetwork;
 
-    const BY_ID: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Clone, Copy, Default)]
@@ -100,7 +101,7 @@ pub(crate) fn validate_attachment(
     attachment: Option<&Attachment>,
 ) -> Result<()> {
     if let Some(attachment) = attachment {
-        named::find_named::<Network>(connection, Some(project), attachment.network)?
+        named::find_named::<Network>(connection, Scope::Project(project), attachment.network)?
             .validate_attachment(attachment)?;
     }
     Ok(())
@@ -388,7 +389,7 @@ impl ControllerStore {
     }
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(&self.connection, LIST, [self.scope])
+        records::list(&self.connection, LIST, [self.scope.glob()])
     }
 
     // Every project's networks, for the worker's catalogue.
@@ -427,7 +428,7 @@ impl ControllerStore {
             ));
         }
 
-        quota::admit_record(&tx, project, Limit::Networks)?;
+        quota::admit_record(&tx, self.home, project, Limit::Networks)?;
 
         let network = Network {
             project,

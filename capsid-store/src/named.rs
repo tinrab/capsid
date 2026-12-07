@@ -5,9 +5,10 @@ use capsid_database::{
     records::{get, list},
     target::Target,
 };
-use capsid_model::ProjectId;
 use rusqlite::{Connection, ToSql, params};
 use serde::de::DeserializeOwned;
+
+use crate::scope::Scope;
 
 // A record the controller finds by ID or by name within a project.
 pub(crate) trait Named: DeserializeOwned {
@@ -22,13 +23,13 @@ pub(crate) trait Named: DeserializeOwned {
 
 pub(crate) fn get_named<T: Named>(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: &Target<T::Id>,
 ) -> Result<Option<T>> {
     match target {
-        Target::Id(id) => get(connection, T::BY_ID, params![id, scope]),
+        Target::Id(id) => get(connection, T::BY_ID, params![id, scope.glob()]),
         Target::Name(name) => {
-            let mut found: Vec<T> = list(connection, T::BY_NAME, params![name, scope])?;
+            let mut found: Vec<T> = list(connection, T::BY_NAME, params![name, scope.glob()])?;
             if found.len() > 1 {
                 return Err(StoreError::conflict(format!(
                     "{name} exists in several projects; select a project"
@@ -41,7 +42,7 @@ pub(crate) fn get_named<T: Named>(
 
 pub(crate) fn find_named<T: Named>(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<T::Id>>,
 ) -> Result<T> {
     let target = target.into();
@@ -51,7 +52,7 @@ pub(crate) fn find_named<T: Named>(
 
 // By ID in every project, for the controller's own loops.
 pub(crate) fn get_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<Option<T>> {
-    get(connection, T::BY_ID, params![id, Option::<ProjectId>::None])
+    get(connection, T::BY_ID, params![id, Option::<String>::None])
 }
 
 pub(crate) fn find_id<T: Named>(connection: &Connection, id: &T::Id) -> Result<T> {

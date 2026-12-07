@@ -8,9 +8,8 @@ use capsid_model::{
 use crate::{ApiState, control::usage as control};
 
 async fn totals(state: ApiState, Query(query): Query<usage::Query>) -> Result<Json<Vec<Total>>> {
-    let project = state.caller()?.scope();
     state
-        .call(control::Totals { project, query })
+        .call(control::Totals { query })
         .await
         .map(Json)
 }

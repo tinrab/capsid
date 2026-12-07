@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, ProjectId,
+    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId,
     RequestId,
     pool::{
         self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
@@ -10,6 +10,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
+    controller::projects,
     controller::{
         ControllerStore,
         instances::find_instance,
@@ -21,6 +22,7 @@ use crate::{
     },
     named,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const OWNING_MEMBER: &str = "
@@ -31,7 +33,7 @@ const OWNING_MEMBER: &str = "
 const WAITING_CLAIMS: &str = "
     SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE json_extract(c.record, '$.state.kind') = 'waiting'
-        AND (?1 IS NULL OR p.project = ?1)";
+        AND (?1 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
 
 const CLAIMS: &str = "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid";
 
@@ -41,7 +43,7 @@ const SCOPED_CLAIM: &str = "
     SELECT record FROM pool_claims
     WHERE (request = ?1 OR id = ?1)
         AND (?2 IS NULL OR EXISTS(SELECT 1 FROM sandbox_pools
-            WHERE sandbox_pools.id = pool_claims.pool AND sandbox_pools.project = ?2))";
+            WHERE sandbox_pools.id = pool_claims.pool AND sandbox_pools.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
 
 const UPDATE_CLAIM: &str = "UPDATE pool_claims SET record = ?2 WHERE request = ?1";
 
@@ -68,13 +70,9 @@ fn get_claim(connection: &Connection, request: RequestId) -> Result<Option<Claim
     records::get(connection, CLAIM, [request])
 }
 
-fn find_claim(
-    connection: &Connection,
-    scope: Option<ProjectId>,
-    target: Target<RequestId>,
-) -> Result<Claim> {
+fn find_claim(connection: &Connection, scope: Scope, target: Target<RequestId>) -> Result<Claim> {
     let claim = match &target {
-        Target::Id(id) => records::get(connection, SCOPED_CLAIM, params![id, scope])?,
+        Target::Id(id) => records::get(connection, SCOPED_CLAIM, params![id, scope.glob()])?,
         Target::Name(_) => None,
     };
     claim.ok_or_else(|| StoreError::not_found(Resource::Pool, target.to_string()))
@@ -122,7 +120,7 @@ pub(crate) fn access(
             "pool member has no active caller lease",
         ));
     };
-    let selected = find_claim(connection, None, request.into())?;
+    let selected = find_claim(connection, Scope::All, request.into())?;
     if let ClaimState::Active { selection } = selected.state {
         let current = find_instance(connection, instance)?;
         if selection.instance == instance
@@ -229,7 +227,7 @@ impl ControllerStore {
             // Another project's claim reads the same as different input.
             if old.request != request
                 || !target.matches(&owner.id, owner.spec.name.as_ref())
-                || self.scope.is_some_and(|scope| scope != owner.project)
+                || !projects::visible(&tx, self.scope, owner.project)?
             {
                 return Err(StoreError::conflict(
                     "claim request ID already has different input or owner",

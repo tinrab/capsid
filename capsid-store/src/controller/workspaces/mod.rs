@@ -5,7 +5,7 @@ mod observations;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, ProjectId, RequestId, VolumeId,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
     WorkspaceAttachmentId, WorkspaceId,
     workspace::{
         self, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
@@ -20,6 +20,7 @@ use crate::{
     controller::{ControllerStore, workspaces::attachments::apply_detach},
     named::{self, Named},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const REFERENCES_ATTEMPT: &str = "
@@ -89,11 +90,9 @@ impl Named for Workspace {
 
     const RESOURCE: Resource = Resource::Workspace;
 
-    const BY_ID: &'static str =
-        "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_ID: &'static str = "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str =
-        "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+    const BY_NAME: &'static str = "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,7 +119,7 @@ enum Receipt {
 
 fn insert_receipt(
     connection: &Connection,
-    project: Option<ProjectId>,
+    project: Scope,
     id: RequestId,
     receipt: &Receipt,
     limit: usize,
@@ -167,7 +166,7 @@ pub(crate) fn references_attempt(connection: &Connection, attempt: AttemptId) ->
 
 fn find(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     target: impl Into<Target<WorkspaceId>>,
 ) -> Result<Workspace> {
     named::find_named(connection, scope, target)
@@ -175,15 +174,15 @@ fn find(
 
 fn attachment(
     connection: &Connection,
-    scope: Option<ProjectId>,
+    scope: Scope,
     id: WorkspaceAttachmentId,
 ) -> Result<Attachment> {
     records::find(
         connection,
         "SELECT record FROM workspace_attachments WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
             SELECT 1 FROM workspaces WHERE workspaces.id = workspace_attachments.workspace
-            AND workspaces.project = ?2))",
-        params![id, scope],
+            AND workspaces.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))",
+        params![id, scope.glob()],
         Resource::Workspace,
         id,
     )
@@ -250,8 +249,8 @@ impl ControllerStore {
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
         records::list(
             &self.connection,
-            "SELECT record FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1) ORDER BY rowid",
-            [self.scope],
+            "SELECT record FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            [self.scope.glob()],
         )
     }
 
@@ -305,7 +304,7 @@ impl ControllerStore {
             },
         )?;
         if let Some(workspace) = replayed {
-            return find(&tx, None, workspace);
+            return find(&tx, Scope::All, workspace);
         }
 
         let mut value = find(&tx, self.scope, &target)?;
@@ -374,7 +373,7 @@ pub(crate) fn instance_removing(connection: &Connection, owner: InstanceId) -> R
         apply_detach(&mut value, &input);
         insert_receipt(
             connection,
-            None,
+            Scope::All,
             input.request_id,
             &Receipt::Detach {
                 attachment: value.id,

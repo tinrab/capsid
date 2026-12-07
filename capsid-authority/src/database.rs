@@ -492,8 +492,12 @@ pub(crate) const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS activity_project ON activity(project, sequence);
     CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
-        name TEXT UNIQUE NOT NULL,
-        record TEXT NOT NULL
+        parent TEXT NOT NULL,
+        name TEXT NOT NULL,
+        path TEXT UNIQUE NOT NULL,
+        ancestry TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(parent, name)
     );
     CREATE TABLE IF NOT EXISTS api_tokens (
         id TEXT PRIMARY KEY,
@@ -518,12 +522,16 @@ pub(crate) const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS relationships_project ON relationships(project);
     CREATE INDEX IF NOT EXISTS relationships_role ON relationships(role);
     CREATE TABLE IF NOT EXISTS roles (
-        name TEXT PRIMARY KEY,
-        record TEXT NOT NULL
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY(owner, name)
     );
     CREATE TABLE IF NOT EXISTS profiles (
-        name TEXT PRIMARY KEY,
-        record TEXT NOT NULL
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY(owner, name)
     );
     CREATE TABLE IF NOT EXISTS script_meter_reports (
         attempt TEXT PRIMARY KEY,

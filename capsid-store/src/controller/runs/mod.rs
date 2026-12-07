@@ -11,24 +11,27 @@ use capsid_model::{
 use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore, bundles, checkpoints, egress,
-    instances::{
-        CreationLookup, INSTANCE_BY_CREATION, find_instance, find_operation_for_request,
-        get_creation, get_intent, insert_instance, insert_operation, update_instance,
-        update_intent,
+use crate::{
+    controller::projects,
+    controller::{
+        ControllerStore, bundles, checkpoints, egress,
+        instances::{
+            CreationLookup, INSTANCE_BY_CREATION, find_instance, find_operation_for_request,
+            get_creation, get_intent, insert_instance, insert_operation, update_instance,
+            update_intent,
+        },
+        job_groups, ledgers, placement, pools, private_network,
+        projects::{policy, quota},
+        templates,
+        volumes::{resolve_mounts, validate_placed_mounts},
+        workloads, workspaces,
     },
-    job_groups, ledgers, placement, pools, private_network,
-    projects::{policy, quota},
-    templates,
-    volumes::{resolve_mounts, validate_placed_mounts},
-    workloads, workspaces,
+    scope::Scope,
 };
 
 const MAX_PENDING_RUNS: u64 = 128;
 
-const PENDING_RUNS: &str =
-    "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)";
+const PENDING_RUNS: &str = "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
 
 pub struct NewInstance<'a> {
     pub request: RequestId,
@@ -159,14 +162,18 @@ impl ControllerStore {
     }
 
     pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>> {
-        Ok(get_intent(&self.connection, request)?.filter(|intent| self.sees(intent.project)))
+        match get_intent(&self.connection, request)? {
+            Some(intent) if self.sees(intent.project)? => Ok(Some(intent)),
+            _ => Ok(None),
+        }
     }
 
     pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>> {
         let tx = self.connection.snapshot()?;
-        let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])?
-            .filter(|instance| self.sees(instance.project))
-        else {
+        let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])? else {
+            return Ok(None);
+        };
+        if !self.sees(instance.project)? {
             return Ok(None);
         };
         Ok(Some(Creation {
@@ -221,9 +228,9 @@ impl ControllerStore {
             }
         } else {
             templates::admit_source(&tx, &source)?;
-            policy::check(&tx, project, &run.launch)?;
+            policy::check(&tx, self.home, project, &run.launch)?;
             bundles::check(&tx, project, &run.launch.bundles)?;
-            quota::admit(&tx, project, &quota::replicas(&run.launch, 1))?;
+            quota::admit(&tx, self.home, project, &quota::replicas(&run.launch, 1))?;
         }
 
         if let Some(node) = worker {
@@ -275,9 +282,9 @@ impl ControllerStore {
     pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>> {
         records::list(
             &self.connection,
-            "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)
+            "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
              ORDER BY rowid",
-            [self.scope],
+            [self.scope.glob()],
         )
     }
 
@@ -392,12 +399,18 @@ impl ControllerStore {
         // A replacement moves an instance the project already pays for and
         // allowed; only its new worker is checked, in placement.
         if replaces.is_none() {
-            policy::check(&tx, project, &spec)?;
+            policy::check(&tx, self.home, project, &spec)?;
             bundles::check(&tx, project, &spec.bundles)?;
         }
 
         if replaces.is_none() && !quota::is_child(&tx, request)? {
-            quota::admit_launch(&tx, project, Some(request), &quota::instance(&spec))?;
+            quota::admit_launch(
+                &tx,
+                self.home,
+                project,
+                Some(request),
+                &quota::instance(&spec),
+            )?;
         }
 
         let id = InstanceId::new();
@@ -591,7 +604,7 @@ fn launch_project(
     request: RequestId,
     replaces: Option<InstanceId>,
     explicit: Option<ProjectId>,
-    scope: Option<ProjectId>,
+    scope: Scope,
 ) -> Result<ProjectId> {
     let mut derived = explicit;
     for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT] {
@@ -608,13 +621,15 @@ fn launch_project(
         derived = Some(find_instance(tx, source)?.project);
     }
 
-    match (derived, scope) {
-        (Some(derived), Some(scope)) if derived != scope => Err(StoreError::conflict(
+    if let Some(derived) = derived
+        && !projects::visible(tx, scope, derived)?
+    {
+        return Err(StoreError::conflict(
             "the launch belongs to another project",
-        )),
-        (Some(project), _) | (None, Some(project)) => Ok(project),
-        (None, None) => Ok(ProjectId::DEFAULT),
+        ));
     }
+
+    Ok(derived.or(scope.project()).unwrap_or(ProjectId::DEFAULT))
 }
 
 #[cfg(test)]

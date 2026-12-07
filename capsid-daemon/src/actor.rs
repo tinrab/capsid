@@ -14,6 +14,7 @@ use capsid_placement::reservation::Reservations;
 use capsid_preparation::pull;
 use capsid_protocol::ErrorReport;
 use capsid_relocation::{self as relocation, capture, restart};
+use capsid_store::Requester;
 use capsid_supervisor::snapshot;
 use capsid_volume as volume;
 use capsid_workload::{self as workload, pool};
@@ -111,8 +112,7 @@ impl Actor {
             match receiver.recv_timeout(RECONCILE_INTERVAL) {
                 Ok(job) => {
                     job(self.core.context());
-                    self.core.store.set_scope(None);
-                    self.core.store.set_actor(None);
+                    self.core.store.act_for(Requester::controller());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

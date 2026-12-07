@@ -14,6 +14,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{ControllerStore, projects},
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 // The relationships the cluster holds, across every project.
@@ -33,7 +34,7 @@ const ON_OBJECT: &str = "
 
 const IN_PROJECT: &str = "
     SELECT record FROM relationships
-    WHERE (?1 IS NULL OR project = ?1) AND (expires_at IS NULL OR expires_at > ?2)
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) AND (expires_at IS NULL OR expires_at > ?2)
     ORDER BY object_kind, object_id, role, subject_id";
 
 const COUNT: &str = "SELECT COUNT(*) FROM relationships";
@@ -91,29 +92,32 @@ const PRUNE_ORPHANS: &str = "
                 WHERE t.id = r.subject_id))
         LIMIT ?1)";
 
-const ROLES: &str = "SELECT record FROM roles ORDER BY name";
+const ROLES: &str = "SELECT record FROM roles ORDER BY owner, name";
 
-const ROLE: &str = "SELECT record FROM roles WHERE name = ?1";
+const ROLE: &str = "SELECT record FROM roles WHERE owner = ?1 AND name = ?2";
 
-const ROLE_COUNT: &str = "SELECT COUNT(*) FROM roles";
+const ROLE_COUNT: &str = "SELECT COUNT(*) FROM roles WHERE owner = ?1";
 
 const PUT_ROLE: &str = "
-    INSERT INTO roles (name, record) VALUES (?1, ?2)
-    ON CONFLICT(name) DO UPDATE SET record = excluded.record";
+    INSERT INTO roles (owner, name, record) VALUES (?1, ?2, ?3)
+    ON CONFLICT(owner, name) DO UPDATE SET record = excluded.record";
 
-const DELETE_ROLE: &str = "DELETE FROM roles WHERE name = ?1";
+const DELETE_ROLE: &str = "DELETE FROM roles WHERE owner = ?1 AND name = ?2";
 
-const ROLE_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM relationships WHERE role = ?1)";
+const DELETE_OWNED_ROLES: &str = "DELETE FROM roles WHERE owner = ?1";
 
-const TOKEN_BY_ID: &str =
-    "SELECT id, name FROM api_tokens WHERE id = ?1 AND (?2 IS NULL OR project IS ?2)";
+// Grants of a role owned by a project can only be in its subtree.
+const ROLE_IN_USE: &str = "
+    SELECT EXISTS(SELECT 1 FROM relationships WHERE role = ?1
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
 
-const TOKEN_BY_NAME: &str =
-    "SELECT id, name FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IS ?2)";
+const TOKEN_BY_ID: &str = "SELECT id, name FROM api_tokens WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+
+const TOKEN_BY_NAME: &str = "SELECT id, name FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
 const CLAIM: &str = "
     SELECT p.id, p.project, p.name FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
-    WHERE (c.id = ?1 OR c.request = ?1) AND (?2 IS NULL OR p.project = ?2)";
+    WHERE (c.id = ?1 OR c.request = ?1) AND (?2 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
 // The query that finds a record of `kind` by ID or name, with its ID, project,
 // and name. An ID finds a record in any state, so that a client can follow a
@@ -124,73 +128,73 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
         ObjectKind::Instance => (
             Resource::Instance,
             "SELECT id, project, name FROM instances
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Workload => (
             Resource::Workload,
             "SELECT id, project, name FROM workloads
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::JobGroup => (
             Resource::JobGroup,
             "SELECT id, project, name FROM job_groups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Pool => (
             Resource::Pool,
             "SELECT id, project, name FROM sandbox_pools
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Durable => (
             Resource::Durable,
             "SELECT id, project, name FROM durable_classes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Script => (
             Resource::Script,
             "SELECT id, project, name FROM scripts
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Volume => (
             Resource::Volume,
             "SELECT id, project, name FROM volumes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Backup => (
             Resource::Backup,
             "SELECT id, project, name FROM volume_backups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Checkpoint => (
             Resource::Checkpoint,
             "SELECT id, project, name FROM checkpoints
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Template => (
             Resource::Template,
             "SELECT id, project, name FROM templates
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Network => (
             Resource::PrivateNetwork,
             "SELECT id, project, name FROM private_networks
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Ledger => (
             Resource::Ledger,
             "SELECT id, project, name FROM ledgers
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Workspace => (
             Resource::Workspace,
             "SELECT id, project, name FROM workspaces
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         // A secret is named, not numbered, within its project.
         ObjectKind::Secret => (
             Resource::Secret,
             "SELECT name, project, name FROM managed_secrets
-            WHERE name = ?1 AND (?2 IS NULL OR project = ?2)",
+            WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         _ => return None,
     })
@@ -217,21 +221,61 @@ pub struct Resolved {
     pub name: String,
 }
 
-fn roles(connection: &Connection) -> Result<BTreeMap<String, Role>> {
-    let custom: Vec<Role> = records::list(connection, ROLES, [])?;
-    Ok(Role::built_in()
-        .into_iter()
-        .chain(custom)
-        .map(|role| (role.name.clone(), role))
-        .collect())
+// The `owner` column: a project's ID, or empty for the cluster.
+fn owner_column(owner: Option<ProjectId>) -> String {
+    owner.map(|owner| owner.to_string()).unwrap_or_default()
 }
 
-fn find_role(connection: &Connection, name: &str) -> Result<Role> {
-    if let Some(role) = Role::get_built_in(name) {
-        return Ok(role);
+// Every role, built-in and custom, by owner and name.
+struct Roles(BTreeMap<(Option<ProjectId>, String), Role>);
+
+impl Roles {
+    fn load(connection: &Connection) -> Result<Self> {
+        let custom: Vec<Role> = records::list(connection, ROLES, [])?;
+        Ok(Self(
+            Role::built_in()
+                .into_iter()
+                .chain(custom)
+                .map(|role| ((role.owner, role.name.clone()), role))
+                .collect(),
+        ))
     }
 
-    records::get(connection, ROLE, [name])?
+    // The role a grant in the project at the end of `path` names: the
+    // nearest project's on the path, then the cluster's or a built-in one.
+    fn named(&self, name: &str, path: &[ProjectId]) -> Option<&Role> {
+        path.iter()
+            .rev()
+            .map(|project| Some(*project))
+            .chain([None])
+            .find_map(|owner| self.0.get(&(owner, name.to_owned())))
+    }
+}
+
+// The projects from the top down to `project`; none for the cluster.
+fn path(connection: &Connection, project: Option<ProjectId>) -> Result<Vec<ProjectId>> {
+    Ok(match project {
+        Some(project) => projects::path_ids(connection, project)?,
+        None => Vec::new(),
+    })
+}
+
+// The part of `path` down to the project a relationship was granted in,
+// whose roles it may name.
+fn granted_in<'p>(relationship: &Relationship, path: &'p [ProjectId]) -> &'p [ProjectId] {
+    match relationship.project {
+        Some(project) => path
+            .iter()
+            .position(|on| *on == project)
+            .map_or(&[], |index| &path[..=index]),
+        None => &[],
+    }
+}
+
+fn find_role(connection: &Connection, name: &str, project: Option<ProjectId>) -> Result<Role> {
+    Roles::load(connection)?
+        .named(name, &path(connection, project)?)
+        .cloned()
         .ok_or_else(|| StoreError::not_found(Resource::Role, name))
 }
 
@@ -243,14 +287,15 @@ fn held(connection: &Connection, subject: &Subject, now: UnixMillis) -> Result<V
     )
 }
 
-// Whether a relationship reaches `object` in `project`: it is on the object,
-// on the object's project, or on the cluster.
-fn reaches(relationship: &Relationship, object: &Object, project: Option<ProjectId>) -> bool {
+// Whether a relationship reaches `object`, in the project at the end of
+// `path`: it is on the object, on the object's project or a project above it,
+// or on the cluster.
+fn reaches(relationship: &Relationship, object: &Object, path: &[ProjectId]) -> bool {
     match relationship.object.kind {
         ObjectKind::Cluster => true,
-        ObjectKind::Project => {
-            project.is_some_and(|project| relationship.object == Object::project(project))
-        }
+        ObjectKind::Project => path
+            .iter()
+            .any(|project| relationship.object == Object::project(*project)),
         _ => relationship.object == *object,
     }
 }
@@ -263,11 +308,12 @@ fn patterns(
     project: Option<ProjectId>,
     now: UnixMillis,
 ) -> Result<Vec<ActionPattern>> {
-    let roles = roles(connection)?;
+    let roles = Roles::load(connection)?;
+    let path = path(connection, project)?;
     Ok(held(connection, subject, now)?
         .iter()
-        .filter(|relationship| reaches(relationship, object, project))
-        .filter_map(|relationship| roles.get(&relationship.role))
+        .filter(|relationship| reaches(relationship, object, &path))
+        .filter_map(|relationship| roles.named(&relationship.role, granted_in(relationship, &path)))
         .flat_map(|role| role.actions.iter().copied())
         .collect())
 }
@@ -301,7 +347,7 @@ pub(crate) fn insert(
     now: UnixMillis,
 ) -> Result<()> {
     prune(connection, now)?;
-    find_role(connection, &relationship.role)?;
+    find_role(connection, &relationship.role, relationship.project)?;
     records::ensure_capacity(
         connection,
         COUNT,
@@ -335,6 +381,9 @@ pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Res
     connection
         .prepare_cached(DELETE_PROJECT)?
         .execute([project])?;
+    connection
+        .prepare_cached(DELETE_OWNED_ROLES)?
+        .execute([project.to_string()])?;
     Ok(())
 }
 
@@ -352,10 +401,11 @@ impl ControllerStore {
             return Ok(Reach::Everything);
         };
 
-        let roles = roles(&self.connection)?;
+        let roles = Roles::load(&self.connection)?;
+        let path = path(&self.connection, project)?;
         let allows = |relationship: &Relationship| {
             roles
-                .get(&relationship.role)
+                .named(&relationship.role, granted_in(relationship, &path))
                 .is_some_and(|role| role.allows(action))
         };
         let mut objects = BTreeSet::new();
@@ -367,8 +417,9 @@ impl ControllerStore {
             match relationship.object.kind {
                 ObjectKind::Cluster => return Ok(Reach::Everything),
                 ObjectKind::Project
-                    if project
-                        .is_some_and(|project| relationship.object == Object::project(project)) =>
+                    if path
+                        .iter()
+                        .any(|on| relationship.object == Object::project(*on)) =>
                 {
                     return Ok(Reach::Everything);
                 }
@@ -402,8 +453,24 @@ impl ControllerStore {
         }
     }
 
+    // Whether the subject holds any role in the project, or above it.
+    pub fn reaches_project(
+        &self,
+        subject: Option<&Subject>,
+        project: ProjectId,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        let Some(reached) = self.reached_projects(subject, now)? else {
+            return Ok(true);
+        };
+
+        let path = projects::path_ids(&self.connection, project)?;
+        Ok(path.iter().any(|on| reached.contains(on)))
+    }
+
     // The projects a subject holds any role in, or `None` when it holds one
-    // on the cluster and so reaches every project.
+    // on the cluster and so reaches every project. A role in a project
+    // reaches every project below it too.
     pub fn reached_projects(
         &self,
         subject: Option<&Subject>,
@@ -474,7 +541,7 @@ impl ControllerStore {
     ) -> Result<Resolved> {
         let mut statement = self.connection.prepare_cached(query)?;
         let found: Vec<(String, ProjectId, Option<String>)> = statement
-            .query_map(params![target, self.scope], |row| {
+            .query_map(params![target, self.scope.glob()], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -502,7 +569,7 @@ impl ControllerStore {
         let scope = self.scope;
         let mut statement = self.connection.prepare_cached(query)?;
         let found: Vec<(TokenId, String)> = statement
-            .query_map(params![target.name, scope], |row| {
+            .query_map(params![target.name, scope.glob()], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -530,7 +597,7 @@ impl ControllerStore {
             return Ok(true);
         };
 
-        let role = find_role(&self.connection, role)?;
+        let role = find_role(&self.connection, role, resolved.project)?;
         let write = Action::new(ObjectKind::Access, Verb::Write);
         let held = patterns(
             &self.connection,
@@ -631,25 +698,31 @@ impl ControllerStore {
         held(&self.connection, subject, now)
     }
 
-    // Relationships in one project, or with `None` in every project and on
-    // the cluster.
-    pub fn relationships(
-        &self,
-        project: Option<ProjectId>,
-        now: UnixMillis,
-    ) -> Result<Vec<Relationship>> {
-        records::list(&self.connection, IN_PROJECT, params![project, now])
+    // Relationships in the scope's projects, or in every project and on the
+    // cluster.
+    pub fn relationships(&self, scope: Scope, now: UnixMillis) -> Result<Vec<Relationship>> {
+        records::list(&self.connection, IN_PROJECT, params![scope.glob(), now])
     }
 
-    pub fn roles(&self) -> Result<Vec<Role>> {
-        Ok(roles(&self.connection)?.into_values().collect())
+    // The roles grants in `owner`, or on the cluster, may name.
+    pub fn roles(&self, owner: Option<ProjectId>) -> Result<Vec<Role>> {
+        let path = path(&self.connection, owner)?;
+        Ok(Roles::load(&self.connection)?
+            .0
+            .into_values()
+            .filter(|role| role.owner.is_none_or(|owner| path.contains(&owner)))
+            .collect())
     }
 
-    pub fn find_role(&self, name: &str) -> Result<Role> {
-        find_role(&self.connection, name)
+    pub fn find_role(&self, owner: Option<ProjectId>, name: &str) -> Result<Role> {
+        find_role(&self.connection, name, owner)
     }
 
-    pub fn put_role(&mut self, role: &Role) -> Result<Role> {
+    pub fn put_role(&mut self, owner: Option<ProjectId>, role: &Role) -> Result<Role> {
+        let role = Role {
+            owner,
+            ..role.clone()
+        };
         let tx = self.connection.write()?;
         if Role::get_built_in(&role.name).is_some() {
             return Err(StoreError::conflict(format!(
@@ -658,26 +731,27 @@ impl ControllerStore {
             )));
         }
 
-        let exists = records::get::<Role>(&tx, ROLE, [&role.name])?.is_some();
+        let column = owner_column(owner);
+        let exists = records::get::<Role>(&tx, ROLE, params![column, role.name])?.is_some();
         if !exists {
             records::ensure_capacity(
                 &tx,
                 ROLE_COUNT,
-                [],
+                [&column],
                 MAX_ROLES,
                 StoreError::quota_exceeded(format!(
-                    "the cluster holds its maximum of {MAX_ROLES} custom roles"
+                    "a project or the cluster holds at most {MAX_ROLES} custom roles"
                 )),
             )?;
         }
 
         tx.prepare_cached(PUT_ROLE)?
-            .execute(params![role.name, records::encode(role)?])?;
+            .execute(params![column, role.name, records::encode(&role)?])?;
         tx.commit()?;
-        Ok(role.clone())
+        Ok(role)
     }
 
-    pub fn remove_role(&mut self, name: &str) -> Result<Role> {
+    pub fn remove_role(&mut self, owner: Option<ProjectId>, name: &str) -> Result<Role> {
         let tx = self.connection.write()?;
         if Role::get_built_in(name).is_some() {
             return Err(StoreError::conflict(format!(
@@ -685,15 +759,17 @@ impl ControllerStore {
             )));
         }
 
-        let role: Role = records::get(&tx, ROLE, [name])?
+        let column = owner_column(owner);
+        let role: Role = records::get(&tx, ROLE, params![column, name])?
             .ok_or_else(|| StoreError::not_found(Resource::Role, name))?;
-        if records::exists(&tx, ROLE_IN_USE, [name])? {
+        let scope = owner.and_then(|owner| Scope::Subtree(owner).glob());
+        if records::exists(&tx, ROLE_IN_USE, params![name, scope])? {
             return Err(StoreError::conflict(format!(
                 "role {name} is still granted; revoke it first"
             )));
         }
 
-        tx.prepare_cached(DELETE_ROLE)?.execute([name])?;
+        tx.prepare_cached(DELETE_ROLE)?.execute(params![column, name])?;
         tx.commit()?;
         Ok(role)
     }

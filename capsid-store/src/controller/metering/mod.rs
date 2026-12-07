@@ -14,7 +14,10 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, projects::quota};
+use crate::{
+    controller::{ControllerStore, projects::quota},
+    scope::Scope,
+};
 
 // How often the leader adds to the buckets.
 const SAMPLE_MS: u64 = 60 * 1000;
@@ -57,12 +60,13 @@ const TEMPLATES: &str = "SELECT record FROM templates";
 
 const BUCKETS: &str = "
     SELECT hour, project, meter, resource, name, milli FROM usage_buckets
-    WHERE (?1 IS NULL OR project = ?1) AND hour >= ?2 AND hour < ?3
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) AND hour >= ?2 AND hour < ?3
     ORDER BY hour, project, meter, resource";
 
 const SINCE: &str = "
     SELECT COALESCE(SUM(milli), 0) FROM usage_buckets
-    WHERE project = ?1 AND meter = ?2 AND hour >= ?3";
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+        AND meter = ?2 AND hour >= ?3";
 
 // What one resource holds of one meter while the sample lasts.
 struct Reading {
@@ -199,13 +203,13 @@ fn hours(from: u64, to: u64) -> Vec<(u64, u64)> {
 
 fn buckets(
     connection: &Connection,
-    project: Option<ProjectId>,
+    scope: Scope,
     from: UnixMillis,
     to: UnixMillis,
 ) -> Result<Vec<Bucket>> {
     let mut statement = connection.prepare_cached(BUCKETS)?;
     let rows = statement
-        .query_map(params![project, from, to], |row| {
+        .query_map(params![scope.glob(), from, to], |row| {
             Ok((
                 row.get::<_, UnixMillis>(0)?,
                 row.get::<_, ProjectId>(1)?,
@@ -266,21 +270,31 @@ impl ControllerStore {
         Ok(true)
     }
 
-    // Totals in one project, or with `None` in every project.
-    pub fn usage_totals(&self, project: Option<ProjectId>, query: &Query) -> Result<Vec<Total>> {
+    // Totals in the scope's projects.
+    pub fn usage_totals(&self, scope: Scope, query: &Query) -> Result<Vec<Total>> {
         let from = query.from.map_or_else(UnixMillis::default, hour_of);
         let to = query.to.unwrap_or(LATEST).min(LATEST);
         let mut totals: BTreeMap<(ProjectId, Meter, Option<String>, Option<UnixMillis>), u64> =
             BTreeMap::new();
-        for bucket in buckets(&self.connection, project, from, to)? {
-            let (name, hour) = match query.by {
-                Grouping::Meter => (None, None),
-                Grouping::Resource => (Some(bucket.name), None),
-                Grouping::Hour => (None, Some(bucket.hour)),
+        let mut children = BTreeMap::new();
+        for bucket in buckets(&self.connection, scope, from, to)? {
+            let (project, name, hour) = match query.by {
+                Grouping::Meter => (bucket.project, None, None),
+                Grouping::Resource => (bucket.project, Some(bucket.name), None),
+                Grouping::Hour => (bucket.project, None, Some(bucket.hour)),
+                Grouping::Child => {
+                    let child = match children.get(&bucket.project) {
+                        Some(child) => *child,
+                        None => {
+                            let child = self.child_within(scope, bucket.project)?;
+                            children.insert(bucket.project, child);
+                            child
+                        }
+                    };
+                    (child, Some(self.find_project(child)?.path), None)
+                }
             };
-            let total = totals
-                .entry((bucket.project, bucket.meter, name, hour))
-                .or_default();
+            let total = totals.entry((project, bucket.meter, name, hour)).or_default();
             *total = total.saturating_add(bucket.milli);
         }
         Ok(totals
@@ -299,7 +313,7 @@ impl ControllerStore {
     pub fn export_usage(&self, after: Option<UnixMillis>) -> Result<Export> {
         let closed_before = hour_of(sampled_at(&self.connection)?.unwrap_or_default());
         let from = after.map_or_else(UnixMillis::default, |after| hour_of(after).after(HOUR_MS));
-        let first = buckets(&self.connection, None, from, closed_before)?
+        let first = buckets(&self.connection, Scope::All, from, closed_before)?
             .first()
             .map(|bucket| bucket.hour);
         let Some(first) = first else {
@@ -311,7 +325,7 @@ impl ControllerStore {
         };
 
         let to = first.after(MAX_EXPORT_HOURS * HOUR_MS).min(closed_before);
-        let buckets = buckets(&self.connection, None, first, to)?;
+        let buckets = buckets(&self.connection, Scope::All, first, to)?;
         let next = buckets.last().map(|bucket| bucket.hour).or(after);
         Ok(Export {
             buckets,
@@ -351,14 +365,14 @@ pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> 
 // A project's use of one meter since `from`, in thousandths.
 pub(crate) fn metered_since(
     connection: &Connection,
-    project: ProjectId,
+    scope: Scope,
     meter: Meter,
     from: UnixMillis,
 ) -> Result<u64> {
     let milli: Option<i64> = records::value(
         connection,
         SINCE,
-        params![project, meter.as_str(), hour_of(from)],
+        params![scope.glob(), meter.as_str(), hour_of(from)],
     )?;
     records::unsigned(milli.unwrap_or_default())
 }

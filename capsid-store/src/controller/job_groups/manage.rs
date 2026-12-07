@@ -212,6 +212,7 @@ impl ControllerStore {
                 };
                 request_in_transaction(
                     &tx,
+                    self.home,
                     instance.id,
                     member.cancel,
                     OperationKind::Stop,

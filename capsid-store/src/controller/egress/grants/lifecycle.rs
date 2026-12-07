@@ -21,7 +21,7 @@ use crate::{
                 clock, current, deadline, execution, load, millis, owned_operation, policy,
                 previous, put_grant, put_grant_operation, release, target_limits,
             },
-            resolve, validate_selection,
+            resolve_any, validate_selection,
         },
     },
     receipts::{self, RequestKind},
@@ -76,7 +76,7 @@ impl ControllerStore {
         let policy = policy(&self.connection, &grant)?;
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
-            let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
+            let Definition::Broker(route) = resolve_any(&self.connection, *reference)?.definition
             else {
                 return Err(StoreError::corrupt("invalid broker revision"));
             };
@@ -113,7 +113,7 @@ impl ControllerStore {
             ));
         }
 
-        let Definition::Policy(policy) = resolve(&tx, None, reference)?.definition else {
+        let Definition::Policy(policy) = resolve_any(&tx, reference)?.definition else {
             return Err(StoreError::corrupt("invalid restricted policy"));
         };
         let grant = Grant {
@@ -232,11 +232,11 @@ impl ControllerStore {
             .brokers
             .get(&route)
             .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-        let Definition::Broker(route) = resolve(&self.connection, None, *reference)?.definition
+        let Definition::Broker(route) = resolve_any(&self.connection, *reference)?.definition
         else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
-        let value = self.resolve_secret(key, None, route.secret)?;
+        let value = self.resolve_secret(key, crate::scope::Scope::All, route.secret)?;
         if value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
             return Err(StoreError::invalid(
                 "broker credential must contain 1..4096 visible ASCII bytes",

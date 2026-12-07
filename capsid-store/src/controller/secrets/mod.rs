@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     controller::ControllerStore,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const KEY_CHECK: &[u8] = b"capsid-managed-secret-key-v1";
@@ -23,7 +24,7 @@ const KEY_ENVELOPE: &str = "SELECT envelope FROM managed_secret_key WHERE id = 1
 const REVISION_ENVELOPE: &str = "
     SELECT r.envelope FROM managed_secret_revisions r
     JOIN managed_secrets s ON s.id = r.secret
-    WHERE r.secret = ?1 AND r.revision = ?2 AND (?3 IS NULL OR s.project = ?3)";
+    WHERE r.secret = ?1 AND r.revision = ?2 AND (?3 IS NULL OR s.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
 
 const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
@@ -35,7 +36,7 @@ const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1
 
 const LIST: &str = "
     SELECT name, id, revision FROM managed_secrets
-    WHERE ?1 IS NULL OR project = ?1 ORDER BY name";
+    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY name";
 
 // Instances that still bind a secret, by the ID their spec carries.
 const BOUND: &str = "
@@ -105,12 +106,12 @@ fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMeta
     })
 }
 
-// With a project, a secret another project owns is unavailable.
+// A secret outside the scope is unavailable.
 fn resolve(
     connection: &Connection,
     key: &HostKey,
     authority: Uuid,
-    project: Option<ProjectId>,
+    scope: Scope,
     reference: SecretReference,
 ) -> Result<Value> {
     let envelope = records::value::<Vec<u8>>(
@@ -119,7 +120,7 @@ fn resolve(
         params![
             reference.id.to_string(),
             records::signed(reference.revision.get())?,
-            project
+            scope.glob()
         ],
     )?
     .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
@@ -174,7 +175,7 @@ impl ControllerStore {
                 ));
             }
             for (name, reference) in bindings {
-                let value = resolve(&self.connection, key, authority, Some(project), *reference)?;
+                let value = resolve(&self.connection, key, authority, Scope::Project(project), *reference)?;
                 environment.insert_secret(name, value.expose())?;
             }
         }
@@ -189,7 +190,7 @@ impl ControllerStore {
         let rows = self
             .connection
             .prepare_cached(LIST)?
-            .query_map([self.scope], |row| {
+            .query_map([self.scope.glob()], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -224,7 +225,7 @@ impl ControllerStore {
         {
             if receipt.result.name != name
                 || receipt.expected != expected
-                || !resolve(&tx, key, authority, Some(project), receipt.result.reference)?
+                || !resolve(&tx, key, authority, Scope::Project(project), receipt.result.reference)?
                     .matches(plaintext)
             {
                 return Err(RequestKind::ManagedSecret.reused());
@@ -317,7 +318,7 @@ impl ControllerStore {
     pub fn resolve_secret(
         &self,
         key: &HostKey,
-        project: Option<ProjectId>,
+        scope: Scope,
         reference: SecretReference,
     ) -> Result<Value> {
         let authority = self.authority_epoch()?.uuid();
@@ -326,7 +327,7 @@ impl ControllerStore {
                 "managed secret key is not initialized",
             ));
         }
-        resolve(&self.connection, key, authority, project, reference)
+        resolve(&self.connection, key, authority, scope, reference)
     }
 }
 

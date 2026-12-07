@@ -23,11 +23,19 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    // Creates a project, or with a path such as `x/acme` one below another:
+    // paths start at the caller's own project.
     Create {
-        name: String,
+        path: String,
 
-        // The profile whose quota, policy, and ceilings apply; `default`
-        // when left out.
+        // What the project stands for in the platform that makes it, such as
+        // `customer` or `team`; Capsid only stores it.
+        #[arg(long)]
+        kind: Option<String>,
+
+        // A profile of the parent whose quota, policy, and ceilings apply. A
+        // top-level project gets `default` without one; a project below
+        // another lives within its parent's terms.
         #[arg(long)]
         profile: Option<String>,
 
@@ -56,8 +64,18 @@ pub(crate) enum Command {
     Set {
         target: String,
 
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_profile")]
         profile: Option<String>,
+
+        // Drops the project's own profile, so only its parent's terms apply.
+        #[arg(long)]
+        no_profile: bool,
+
+        #[arg(long, conflicts_with = "no_kind")]
+        kind: Option<String>,
+
+        #[arg(long)]
+        no_kind: bool,
 
         #[arg(long = "label", value_parser = daemon::label)]
         labels: Vec<(String, String)>,
@@ -118,14 +136,16 @@ pub(crate) async fn current(client: &Client, target: Option<String>) -> Result<S
 pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
-            name,
+            path,
+            kind,
             profile,
             labels,
             request,
         } => {
             let request = CreateRequest {
                 request_id: request.announce("project", json),
-                name,
+                path,
+                kind,
                 profile,
                 labels: Labels::try_from(labels.into_iter().collect::<BTreeMap<_, _>>())?,
             };
@@ -142,17 +162,20 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Inspect { target } => {
             let target = current(client, target).await?;
-            let inspection: Inspection = client.get(&route::project(target)).await?;
+            let inspection: Inspection = client.get(&project_route(&target)).await?;
             output::describe(json, &Inspected::from(&inspection))?;
         }
         Command::Usage { target } => {
             let target = current(client, target).await?;
-            let inspection: Inspection = client.get(&route::project(target)).await?;
+            let inspection: Inspection = client.get(&project_route(&target)).await?;
             output::describe(json, &usage(&inspection))?;
         }
         Command::Set {
             target,
             profile,
+            no_profile,
+            kind,
+            no_kind,
             labels,
             unlabels,
         } => {
@@ -161,8 +184,12 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .map(|(key, value)| (key, Some(value)))
                 .chain(unlabels.into_iter().map(|key| (key, None)))
                 .collect();
-            let request = UpdateRequest { profile, labels };
-            let project: Project = client.post(&route::project(target), &request).await?;
+            let request = UpdateRequest {
+                profile: change(profile, no_profile),
+                kind: change(kind, no_kind),
+                labels,
+            };
+            let project: Project = client.post(&project_route(&target), &request).await?;
             output::describe(json, &project)?;
         }
         Command::Restrict { limits } => {
@@ -171,13 +198,19 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Suspend { target } => {
             let transition: Transition = client
-                .post(&route::project_suspend(target), &serde_json::json!({}))
+                .post(
+                    &route::project_suspend(route::project_target(&target)),
+                    &serde_json::json!({}),
+                )
                 .await?;
             output::describe(json, &transition)?;
         }
         Command::Resume { target } => {
             let transition: Transition = client
-                .post(&route::project_resume(target), &serde_json::json!({}))
+                .post(
+                    &route::project_resume(route::project_target(&target)),
+                    &serde_json::json!({}),
+                )
                 .await?;
             output::describe(json, &transition)?;
         }
@@ -192,7 +225,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 purge,
             };
             let project: Project = client
-                .post(&route::project_remove(target), &request)
+                .post(
+                    &route::project_remove(route::project_target(&target)),
+                    &request,
+                )
                 .await?;
             if wait {
                 purged(client, &project, json).await?;
@@ -202,6 +238,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn project_route(target: &str) -> String {
+    route::project(route::project_target(target))
+}
+
+// A field `set` changes, or `clear` drops; neither leaves it.
+fn change(set: Option<String>, clear: bool) -> Option<Option<String>> {
+    if clear { Some(None) } else { set.map(Some) }
 }
 
 // Waits until the controller has removed a project being purged, printing
@@ -285,7 +330,7 @@ pub(crate) async fn column(client: &Client) -> Result<Option<ProjectNames>> {
     Ok(Some(ProjectNames(
         projects
             .into_iter()
-            .map(|project| (project.id, project.name))
+            .map(|project| (project.id, project.path))
             .collect(),
     )))
 }
