@@ -213,8 +213,16 @@ def main():
         report["error"] = traceback.format_exc()
         raise
     finally:
-        session.stop_daemon()
-        registry.close()
+        try:
+            # Leave no VM behind when a check failed midway.
+            if not clean and session.daemon and session.daemon.poll() is None:
+                for workload in session.json("workload", "ls"):
+                    session.command("workload", "rm", workload["id"], timeout=300)
+        except Exception:
+            report["cleanup_error"] = traceback.format_exc()
+        finally:
+            session.stop_daemon()
+            registry.close()
         report["state_root"] = None if clean else str(root)
         report.save()
         if clean:

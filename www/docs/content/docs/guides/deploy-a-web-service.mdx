@@ -59,7 +59,8 @@ capsid deploy web.toml
 
 Each deploy creates a revision.
 By default Capsid rolls it out one replica at a time: it starts a new replica, waits until it is ready, then drains and stops an old one.
-If a new replica doesn't become ready within the update's timeout, the deploy fails with `rollout failed`, Capsid removes that replica, and the old ones keep serving.
+If a new replica doesn't become ready within the update's timeout, the update fails: Capsid removes that replica, starts no other, and the old ones keep serving.
+`capsid deploy` then exits with `rollout failed` and the reason.
 
 To watch the replicas move through an update, follow the service's events in another terminal:
 
@@ -67,16 +68,79 @@ To watch the replicas move through an update, follow the service's events in ano
 capsid events --follow --kind workload --name web
 ```
 
-Each line is one change: a new revision, a replica bound to its instance, and each rollout phase from `preparing` to `succeeded`.
+Each line is one change: a new revision, a replica bound to its instance, each rollout phase from `preparing` to `succeeded`, and the update's own state from `progressing` to `succeeded`, `paused`, `failed`, or `reverting`.
 
 Tune the rollout in an `[update]` table:
 
 ```toml
 [update]
-strategy = "rolling"      # or "stop_before_start" when two versions can't run at once
-ready_timeout_ms = 60000
+strategy = "rolling"            # or "stop_before_start" when two versions can't run at once
+ready_timeout_ms = 60000        # how long a new replica has to become ready
 drain_timeout_ms = 5000
+max_parallel = 2                # replicas replaced at once
+min_healthy_ms = 10000          # how long a new replica stays ready before it takes over
+progress_deadline_ms = 600000   # fail the update if no replica finishes for this long
+canary = 1                      # replace this many, then wait for promotion
+auto_revert = true              # go back to the last healthy revision when the update fails
 ```
+
+`max_parallel` applies to rolling updates; `stop_before_start` always replaces one replica at a time.
+A new replica that stops being ready during `min_healthy_ms` fails the update, which catches an application that starts and then crashes.
+Each replica that finishes moves the progress deadline forward, so a long update of many replicas fails only when it stalls.
+
+### Canaries
+
+With `canary`, an update replaces that many replicas and pauses.
+The canaries serve beside the old replicas and get their share of traffic.
+`capsid deploy` returns once they are ready and says how to continue:
+
+```sh
+capsid workload promote web     # replace the remaining replicas
+capsid workload rollback web REVISION   # or put the canaries back
+```
+
+`capsid deploy --plan` marks the replicas an update would replace first as `canary`.
+
+### Automatic revert
+
+Capsid remembers the last revision that finished an update with every replica on it and ready; `capsid workload inspect` shows it as `healthy`.
+With `auto_revert`, a failed update rolls the service back to that revision once the replicas it was replacing settle.
+`capsid deploy` then fails with `rollout failed: …; reverted to revision …`.
+Replicas that already run the healthy revision keep running, and the revert never reverts itself: if it fails too, the update stays failed.
+
+## Restart a replica that stops answering
+
+Readiness takes a replica out of traffic while its check fails and puts it back when the check passes.
+A liveness check restarts it instead:
+
+```toml
+restart = "on_failure"
+
+[liveness]
+kind = "http"
+port = 80
+path = "/healthz"
+interval_ms = 5000
+failure_threshold = 3
+```
+
+Liveness checks start once the replica is first ready, so a slow start is the ready timeout's concern.
+After `failure_threshold` failed checks in a row, the guest agent stops the application with its stop signal, then kills it after ten seconds.
+The instance's restart policy starts it again, so a manifest with `liveness` must set `restart` to `on_failure` or `unless_stopped`.
+The instance's event and `capsid inspect` say it ended with a failed liveness check.
+
+Readiness and liveness take the same kinds of check:
+
+| Kind      | Succeeds when                                                                       |
+| --------- | ----------------------------------------------------------------------------------- |
+| `http`    | `GET path` on `port` answers with a 2xx status                                      |
+| `tcp`     | a connection to `port` opens                                                        |
+| `command` | `argv` exits with status 0; it runs as the application's user, with its environment |
+| `file`    | `path` exists; readiness only                                                       |
+
+Each check except `file` takes `interval_ms`, `timeout_ms`, `success_threshold`, and `failure_threshold`.
+A command check defaults to every 5 seconds with a 2-second timeout; the others check every second with a 500 ms timeout.
+For a gRPC service, run a health probe binary from the image as a command check, such as `argv = ["/bin/grpc_health_probe", "-addr=:50051"]`.
 
 ## Plan a deploy
 
