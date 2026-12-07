@@ -182,3 +182,21 @@ fn test_an_update_that_clears_a_rate_or_ports_keeps_the_clear() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() -> Result {
+    let mut profile = free();
+    assert_eq!(project().terms(profile.clone()).job_timeout(None), None);
+    assert_eq!(
+        project().terms(profile.clone()).job_timeout(Some(500_000)),
+        Some(500_000)
+    );
+
+    profile.ceilings.set(Ceiling::JobTimeoutMs, Some(60_000));
+    profile.defaults.set(Ceiling::JobTimeoutMs, Some(10_000));
+    let terms = project().terms(profile);
+    assert_eq!(terms.job_timeout(None), Some(10_000));
+    // A job deployed before the ceiling fell is cut at its next attempt.
+    assert_eq!(terms.job_timeout(Some(500_000)), Some(60_000));
+    Ok(())
+}

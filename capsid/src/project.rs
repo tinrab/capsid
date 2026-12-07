@@ -236,7 +236,6 @@ async fn purged(client: &Client, project: &Project, json: bool) -> Result<()> {
 // A project with what applies in it and the layer that set each value.
 #[derive(Serialize)]
 struct Inspected<'a> {
-    #[serde(flatten)]
     project: &'a Project,
 
     effective: Summary,

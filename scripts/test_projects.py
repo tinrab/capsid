@@ -623,6 +623,17 @@ def main():
         session.refused("profile", "rm", "beta-plan", contains="projects still use")
         checked("a_profile_ceiling_and_a_tenant_restriction_cap_the_largest_sandbox")
 
+        # Moving a project to another profile changes its limits at once.
+        session.command("profile", "set", "small-plan", "--ceiling", "instance_vcpus=1")
+        session.command("project", "set", "beta", "--profile", "small-plan")
+        beta.refused(*large("--cpus", 2, "--memory-mib", 128), contains="small-plan")
+        session.command("project", "set", "beta", "--profile", "beta-plan")
+        listed = session.json("profile", "ls")
+        assert listed["projects"]["beta-plan"] == 1, listed
+        assert "small-plan" not in listed["projects"], listed
+        session.command("profile", "rm", "small-plan")
+        checked("moving_a_project_to_another_profile_changes_its_limits")
+
         # A rolling update's surge replica that would pass the quota waits
         # with a blocker, and goes ahead once the quota is lifted.
         def service(version):
