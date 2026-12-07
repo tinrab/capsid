@@ -83,10 +83,8 @@ def main():
     )
     checked = report.checked
 
-    def definition(source, name, *, events=False):
+    def definition(source, name):
         text = header + (EXAMPLES / source).read_text()
-        if events:
-            text = text.replace("\nkind = ", "\nevents = true\nkind = ", 1)
         if args.enrolled:
             text += '\n[placement]\nmode = "cluster"\n'
         path = root / name
@@ -204,9 +202,7 @@ def main():
             assert repeated["stdout"] == result["stdout"], summary
         checked("a_parent_follows_and_runs_commands_in_a_running_child")
 
-        coordinator = definition(
-            "swarm-coordinator.toml", "swarm-coordinator.toml", events=True
-        )
+        coordinator = definition("swarm-coordinator.toml", "swarm-coordinator.toml")
         text = coordinator.read_text()
         # The example's URLs, however the definition is formatted.
         text, replaced = re.subn(
@@ -251,9 +247,14 @@ def main():
         session.wait(workers_gone, 120)
         checked("children_end_with_their_coordinator")
 
-        events = entries("swarm-coordinator-events")
-        assert any(event["data"]["kind"] == "replica" for event in events), events
-        assert all(event["writer"]["kind"] == "controller" for event in events)
+        events = session.json(
+            "events", "--kind", "workload", "--name", "swarm-coordinator"
+        )
+        assert any(
+            detail["kind"] == "replica_bound"
+            for event in events
+            for detail in event.get("details", [])
+        ), events
         checked("workload_events_record_the_coordinator_binding")
 
         session.command("deploy", coordinator, timeout=60)

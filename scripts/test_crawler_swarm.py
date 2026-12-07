@@ -281,7 +281,7 @@ def swarm(args):
             'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
             f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
             f"argv = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
-            'egress = "public"\nevents = true\n'
+            'egress = "public"\n'
             'ledgers = [{ name = "tasks", access = "append" }, '
             '{ name = "claims", access = "append" }, { name = "reports", access = "append" }]\n'
             f'children = {{ max = 1, vcpus = {cpu}, memory_mib = {memory}, images = ["crawler"] }}\n\n'
@@ -330,7 +330,9 @@ def swarm(args):
         report["startup"] = startup(timelines, report["coordinator_logs"], reports)
         print(json.dumps(report["startup"], indent=1), flush=True)
         report["claims"] = len(entries("claims"))
-        report["events"] = [entry["data"] for entry in entries("coordinator-events")]
+        report["events"] = session.json(
+            "events", "--kind", "workload", "--name", "coordinator"
+        )
         for item in reports:
             print(
                 f"{'ok ' if item['ok'] else 'ERR'} {item['url']} "

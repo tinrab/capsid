@@ -48,3 +48,73 @@ fn object_kind(kind: Kind) -> ObjectKind {
         Kind::JobGroup => ObjectKind::JobGroup,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use capsid_controller::execute;
+    use capsid_model::{
+        RequestId, Valid,
+        access::{OPERATOR, VIEWER},
+        event::{Kind, Query},
+        project::CreateRequest,
+        time::UnixMillis,
+    };
+    use capsid_store::Scope;
+    use serde_json::json;
+
+    use super::List;
+    use crate::testing::{self, Result, caller};
+
+    #[test]
+    fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {
+        let directory = tempfile::tempdir()?;
+        let mut core = capsid_controller::testing::core(&directory.path().join("node"))?;
+        let team = core
+            .store
+            .create_project(
+                &CreateRequest {
+                    request_id: RequestId::new(),
+                    path: "team-a".into(),
+                    kind: None,
+                    profile: None,
+                    labels: Default::default(),
+                },
+                UnixMillis::from_ms(1),
+            )?
+            .id;
+        core.store.set_scope(Scope::Project(team));
+        core.store.deploy_workload(
+            RequestId::new(),
+            Valid::create(serde_json::from_value(json!({
+                "name": "web", "kind": "service", "image": "hello", "egress": "none",
+            }))?)?,
+            UnixMillis::now(),
+        )?;
+        let viewer = caller(&mut core.store, "viewer", team, VIEWER)?;
+        let operator = caller(&mut core.store, "operator", team, OPERATOR)?;
+        let query = Query {
+            kinds: Some(Kind::Workload.to_string()),
+            ..Query::default()
+        };
+
+        let seen = execute(
+            List {
+                caller: viewer,
+                query: query.clone(),
+            },
+            core.context()?,
+        )?;
+        assert!(!seen.events.is_empty());
+        assert!(seen.events.iter().all(|event| event.kind == Kind::Workload));
+        let hidden = execute(
+            List {
+                caller: operator,
+                query,
+            },
+            core.context()?,
+        )?;
+        assert!(hidden.events.is_empty());
+        assert_eq!(hidden.next, seen.next);
+        Ok(())
+    }
+}

@@ -315,6 +315,11 @@ test-secrets *args:
 test-plan *args:
     {{ python }} scripts/test_plan.py "$@"
 
+# The project event stream: follow, list, resume, and project isolation.
+[positional-arguments]
+test-events *args:
+    {{ python }} scripts/test_events.py "$@"
+
 # Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
 [positional-arguments]
 test-usage *args:
