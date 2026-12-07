@@ -1,6 +1,6 @@
 [package]
 name = "capsid-identity"
-description = "Cluster identity for Capsid: a certificate authority, member and grant certificates, and TLS configurations."
+description = "Cluster and workload identity for Capsid: a certificate authority, member and grant certificates, TLS configurations, and signed workload tokens and certificates."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true

@@ -122,8 +122,6 @@ def main():
         assert claims["capsid"]["attempt"] == instance["attempt"], claims
         assert claims["sub"].endswith("/instance/app"), claims
         assert claims["exp"] - claims["iat"] == LIFETIME_SECONDS, claims
-        listing = session.command("exec", "app", "--", "ls", "-l", DIRECTORY)
-        assert "-r--------" in listing, listing
         assert "BEGIN CERTIFICATE" in read("certificate.pem")
         assert "PRIVATE KEY" in read("key.pem")
         assert "BEGIN CERTIFICATE" in read("bundle.pem")

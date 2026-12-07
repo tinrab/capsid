@@ -232,6 +232,41 @@ While a controller is sealed, storing a secret, pulling with a registry login, l
 `capsid project rotate-key` gives a project a new key, and the leader reseals the project's stored values under it the same way.
 Neither changes the root key, so seal files and Shamir shares stay valid.
 
+## Workload identity
+
+A sandbox can carry credentials that name its current attempt and that services outside Capsid can check.
+`capsid run --identity-token aws=sts.amazonaws.com` asks for a JWT with that audience, and `--identity-certificate` for an X.509 certificate; a manifest asks for them in an `[identity]` table:
+
+```toml
+[identity]
+certificate = true
+
+[[identity.tokens]]
+name = "aws"
+audience = "sts.amazonaws.com"
+```
+
+The guest agent writes them to `/run/capsid/identity/` before the process starts: `aws.jwt` for the token, and `certificate.pem`, `key.pem`, and `bundle.pem` (the CA certificates that verify it) for the certificate.
+The files are readable only by the process's user, and the agent replaces each one at half its lifetime.
+Inside the sandbox, `POST /v1/identity` on the guest API, or `capsid.token(audience)` in the Python SDK, returns a token for any other audience.
+
+A token's subject is a SPIFFE ID: `spiffe://<trust domain>/project/<path>/workload/<name>` for a workload's replicas, and `/project/<path>/instance/<name>` for any other sandbox.
+Its `capsid` claim names the project, the workload, the instance, the attempt, and the worker.
+The certificate carries the same SPIFFE ID as a URI name and works for both TLS clients and servers.
+
+Credentials last 15 minutes unless the request or `capsid identity set --default-lifetime-seconds` says otherwise, and never longer than an hour.
+Only the instance's current running attempt gets new ones, so renewal stops when the attempt stops, fails, or is replaced.
+There is no revocation: a credential issued before then stays valid until it expires.
+
+The controller signs tokens with ES256 and certificates with a workload CA, separate from the CA that signs cluster members.
+Both keys are sealed under the keyring, so a sealed controller issues nothing: a sandbox that asks for credentials stays pending until the keyring is unsealed, and fails if its startup deadline passes first.
+The leader creates the keys once the keyring is unsealed and starts a rotation every 30 days.
+`capsid identity rotate` starts one by hand: the new key is published at once and signs an hour later, so verifiers that cache the key set see it first; `--now` signs with it at once, for a key that leaked.
+A replaced key stays published until every token it signed has expired.
+
+The trust domain defaults to the controller authority's ID, and the issuer to the trust domain's SPIFFE URI.
+`capsid identity set --issuer https://id.example.com` sets an issuer URL; Capsid then serves `/.well-known/openid-configuration` and `/.well-known/jwks.json` without a credential, and `capsid identity verify` checks a token against them.
+
 ## Usage
 
 The controller adds up what each project holds once a minute:

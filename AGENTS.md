@@ -88,6 +88,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-host`: durable and atomic files, file locks, the state layout, locks that survive poisoning in `sync`, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, host memory, output capture, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
+  Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.

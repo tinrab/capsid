@@ -100,6 +100,23 @@ mod tests {
     }
 
     #[test]
+    fn test_manifests_ask_for_identity_tokens_and_certificates() -> Result {
+        let spec: Spec = toml::from_str(
+            "name='web'\nkind='service'\nimage='hello'\n[identity]\ncertificate=true\n[[identity.tokens]]\nname='aws'\naudience='sts.amazonaws.com'\nlifetime_secs=600",
+        )?;
+        let identity = &spec.template.launch.identity;
+        assert!(identity.certificate);
+        assert_eq!(identity.tokens[0].name, "aws");
+        assert_eq!(identity.tokens[0].lifetime_secs, Some(600));
+        spec.validate()?;
+        let invalid: Spec = toml::from_str(
+            "name='web'\nkind='service'\nimage='hello'\n[[identity.tokens]]\nname='Bad Name'\naudience='x'",
+        )?;
+        assert!(invalid.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_definitions_normalize_defaults_quantities_and_port_spellings() -> Result {
         let first: Spec = toml::from_str(
             "name='web'\nkind='service'\nimage='hello'\npublished_ports=['8080:80']\n[resources]\nmemory_mib=1024",

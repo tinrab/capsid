@@ -12,6 +12,7 @@
     "run-javascript-handlers",
     "build-a-web-scraper",
     "restrict-outbound-traffic",
+    "verify-sandbox-identity",
     "schedule-cron-jobs",
     "build-a-platform"
   ]

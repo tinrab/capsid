@@ -22,12 +22,13 @@ async fn rotate(state: ApiState, Json(request): Json<RotateRequest>) -> Result<J
     state.call(control::Rotate { request }).await.map(Json)
 }
 
+// Open routes have no caller to act as.
 async fn discovery(state: ApiState) -> Result<Json<Discovery>> {
-    state.call(control::Discover).await.map(Json)
+    state.controller.call(control::Discover).await.map(Json)
 }
 
 async fn jwks(state: ApiState) -> Result<Json<Jwks>> {
-    state.call(control::Keys).await.map(Json)
+    state.controller.call(control::Keys).await.map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

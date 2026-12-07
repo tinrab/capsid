@@ -360,9 +360,13 @@ def main():
             ),
             120,
         )
+        current.wait(lambda: current.json("identity", "jwks")["keys"], 60)
+        published = current.json("identity", "jwks")
         pause("workload_created")
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
+        assert current.json("identity", "jwks") == published
+        checked("the_new_leader_publishes_the_same_identity_keys")
         with_token("project", "create", "after-failover")
         assert "after-failover" in projects(current)
         checked("a_token_created_before_the_leader_died_works_against_the_new_leader")
