@@ -98,10 +98,10 @@ def run(session, root, report, registry, binary):
     checks.append("a_script_reaches_a_broker_route_through_its_env")
     assert other.get("status") != 200, replies
     checks.append("a_script_cannot_reach_a_host_outside_the_policy")
-    token = (root / "broker.token").read_bytes()
+    token = (root / "broker.token").read_text()
     records = session.command("script", "logs", "egress", timeout=60)
-    assert token.decode() not in records
-    assert token.decode() not in json.dumps(session.json("script", "inspect", "egress"))
+    assert token not in records
+    assert token not in json.dumps(session.json("script", "inspect", "egress"))
     checks.append("broker_credentials_stay_out_of_script_records")
     session.json("script", "rm", "egress")
     session.command("stop", "script-host", timeout=120)

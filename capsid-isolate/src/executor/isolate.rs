@@ -1,7 +1,7 @@
-use std::time::Instant;
+use std::{env, ptr, time::Instant};
 
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::network::BROKER_URL;
+use capsid_protocol::{ErrorReport, network::BROKER_URL};
 
 use crate::executor::{
     failure::{FetchError, LoadError},
@@ -34,8 +34,11 @@ pub(crate) struct ScriptIsolate {
 }
 
 // A new isolate with its limits and its state, before any code runs in it.
-#[allow(unsafe_code)]
-pub(crate) fn isolate(
+#[expect(
+    unsafe_code,
+    reason = "an executor thread holds many isolates, which only a shared isolate allows"
+)]
+pub(crate) fn create(
     version: &LoadedVersion,
     state: State,
 ) -> Result<v8::SharedIsolate, LoadError> {
@@ -44,7 +47,7 @@ pub(crate) fn isolate(
         .saturating_mul(MIB);
     let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
-    isolate.add_near_heap_limit_callback(limits::near_heap_limit, std::ptr::null_mut());
+    isolate.add_near_heap_limit_callback(limits::near_heap_limit, ptr::null_mut());
     isolate.set_allow_wasm_code_generation_callback(limits::deny_wasm);
     isolate.set_slot(state);
     // SAFETY: the isolate was created on this thread and no other isolate is
@@ -89,8 +92,8 @@ impl ScriptIsolate {
         locker.get_slot_mut::<State>().map(f)
     }
 
-    // Runs one event of invocation `id`; false when its isolate was stopped.
-    pub(crate) fn dispatch(&self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) -> bool {
+    // Runs one event of invocation `id`.
+    pub(crate) fn dispatch(&self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) {
         let mut locker = self.isolate.lock();
         v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
@@ -99,7 +102,7 @@ impl ScriptIsolate {
         let marker = v8::Integer::new_from_unsigned(tc, id);
         let (Some(kind), Some(meta)) = (v8::String::new(tc, kind), v8::String::new(tc, meta))
         else {
-            return true;
+            return;
         };
         let body: v8::Local<v8::Value> = match body {
             Some(body) => match ops::uint8_array(tc, body) {
@@ -126,17 +129,16 @@ impl ScriptIsolate {
         let cleared = v8::undefined(tc).into();
         tc.set_continuation_preserved_embedder_data(cleared);
         tc.perform_microtask_checkpoint();
-        !tc.has_terminated()
     }
 
-    // Settles the promise of an async op; false when the isolate was stopped.
-    pub(crate) fn settle(&self, promise: u32, result: Result<Settled, FetchError>) -> bool {
+    // Settles the promise of an async op.
+    pub(crate) fn settle(&self, promise: u32, result: Result<Settled, FetchError>) {
         let mut locker = self.isolate.lock();
         let Some(state) = locker.get_slot_mut::<State>() else {
-            return true;
+            return;
         };
         let Some(resolver) = state.promises.remove(&promise) else {
-            return true;
+            return;
         };
         if matches!(result, Ok(Settled::Slept)) {
             state.timers = state.timers.saturating_sub(1);
@@ -161,7 +163,7 @@ impl ScriptIsolate {
                 }
             }
             Err(error) => {
-                if let Some(message) = v8::String::new(tc, &error.to_string()) {
+                if let Some(message) = v8::String::new(tc, &error.report().to_string()) {
                     let error = v8::Exception::type_error(tc, message);
                     resolver.reject(tc, error);
                 }
@@ -169,7 +171,6 @@ impl ScriptIsolate {
         }
 
         tc.perform_microtask_checkpoint();
-        !tc.has_terminated()
     }
 }
 
@@ -192,7 +193,7 @@ fn runtime<'s>(
     // A host under brokered egress names its broker in its environment, which
     // scripts reach only through `env`.
     let mut env = version.env.clone();
-    if let Ok(url) = std::env::var(BROKER_URL) {
+    if let Ok(url) = env::var(BROKER_URL) {
         env.insert(BROKER_URL.to_owned(), url);
     }
 

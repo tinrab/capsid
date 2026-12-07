@@ -4,7 +4,7 @@ use capsid_error::Result;
 use capsid_model::{Error as ModelError, Validate};
 use serde::de::DeserializeOwned;
 
-const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
 // Reads a workload, job-group, or pool definition from a TOML file.
 pub(crate) fn read_definition<T>(path: &Path) -> Result<T>

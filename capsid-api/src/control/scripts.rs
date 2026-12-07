@@ -18,14 +18,20 @@ impl Request for Deploy {
 
     fn run(self, context: Context<'_>) -> Result<Version> {
         let request = self.request;
+        if let Some(version) = context.store.replay_script_deploy(
+            request.request_id,
+            &request.spec,
+            &request.modules,
+        )? {
+            return Ok(version);
+        }
+
+        let spec = Valid::create(request.spec)?;
         // A host resolves the secrets each time it loads the version, so a
         // deploy checks now that they exist in the project.
-        context.store.check_secret_bindings(
-            context.secret_key,
-            &request.spec.secrets,
-            &request.spec.vars,
-        )?;
-        let spec = Valid::create(request.spec)?;
+        context
+            .store
+            .check_secret_bindings(context.secret_key, &spec.secrets, &spec.vars)?;
         Ok(context
             .store
             .deploy_script(request.request_id, spec, request.modules, context.wall)?)

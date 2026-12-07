@@ -1,4 +1,4 @@
-use std::{borrow::Cow, io};
+use std::io;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -14,5 +14,8 @@ pub(crate) enum Error {
     Refused { status: u16, message: String },
 
     #[error("{0}")]
-    Invalid(Cow<'static, str>),
+    Invalid(&'static str),
+
+    #[error("the script executor stopped")]
+    Stopped,
 }

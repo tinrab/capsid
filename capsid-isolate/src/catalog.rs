@@ -1,16 +1,17 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
+use capsid_guest::lock;
 use capsid_model::{
     job::schedule::Schedule,
     script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
     time::UnixMillis,
 };
 use capsid_protocol::{
-    ContentDigest,
+    ContentDigest, ErrorReport,
     guest::{LOOPBACK, PATH_PREFIX},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -67,7 +68,22 @@ impl Guest {
         Self::decode(response).await
     }
 
+    async fn send<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .json(body)
+            .send()
+            .await?;
+        Self::accepted(response).await?;
+        Ok(())
+    }
+
     async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
+        Ok(Self::accepted(response).await?.json().await?)
+    }
+
+    async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
         let status = response.status();
         if !status.is_success() {
             let message = response.text().await.unwrap_or_default();
@@ -76,7 +92,7 @@ impl Guest {
                 message,
             });
         }
-        Ok(response.json().await?)
+        Ok(response)
     }
 }
 
@@ -87,7 +103,7 @@ pub(crate) struct Catalog {
 
     pub(crate) pool: Pool,
 
-    scripts: RwLock<Arc<Vec<HostScript>>>,
+    scripts: Mutex<Arc<Vec<HostScript>>>,
 
     versions: Mutex<HashMap<ContentDigest, Arc<LoadedVersion>>>,
 
@@ -108,12 +124,21 @@ pub(crate) struct Target {
     pub(crate) active: Option<ContentDigest>,
 }
 
+impl From<&HostScript> for Target {
+    fn from(script: &HostScript) -> Self {
+        Self {
+            name: script.name.to_string(),
+            active: script.active.clone(),
+        }
+    }
+}
+
 impl Catalog {
     pub(crate) fn create(pool: Pool) -> Result<Self> {
         Ok(Self {
             guest: Guest::create()?,
             pool,
-            scripts: RwLock::new(Arc::new(Vec::new())),
+            scripts: Mutex::new(Arc::new(Vec::new())),
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
@@ -122,7 +147,7 @@ impl Catalog {
     }
 
     fn scripts(&self) -> Arc<Vec<HostScript>> {
-        Arc::clone(&self.scripts.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&lock(&self.scripts))
     }
 
     // The script whose route matches the request: a route with a host before
@@ -140,45 +165,29 @@ impl Catalog {
                     .map(move |route| ((route.host.is_some(), route.path.len()), script))
             })
             .max_by(|(a, left), (b, right)| a.cmp(b).then_with(|| right.name.cmp(&left.name)))
-            .map(|(_, script)| Target {
-                name: script.name.to_string(),
-                active: script.active.clone(),
-            })
+            .map(|(_, script)| Target::from(script))
     }
 
     pub(crate) fn named(&self, name: &str) -> Option<Target> {
         self.scripts()
             .iter()
             .find(|script| script.name.as_str() == name)
-            .map(|script| Target {
-                name: script.name.to_string(),
-                active: script.active.clone(),
-            })
+            .map(Target::from)
     }
 
     // A version's modules and env, read through the guest API on first use.
     pub(crate) async fn version(&self, id: ContentDigest) -> Result<Arc<LoadedVersion>> {
-        if let Some(version) = self
-            .versions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-        {
+        if let Some(version) = lock(&self.versions).get(&id) {
             return Ok(Arc::clone(version));
         }
 
-        let loaded: LoadedVersion = self.guest.get(&format!("/scripts/versions/{id}")).await?;
+        let loaded: LoadedVersion = self.guest.get(&format!("/script-versions/{id}")).await?;
         if loaded.id != id {
-            return Err(Error::Invalid(
-                "the guest API returned another version".into(),
-            ));
+            return Err(Error::Invalid("the guest API returned another version"));
         }
 
         let loaded = Arc::new(loaded);
-        self.versions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Arc::clone(&loaded));
+        lock(&self.versions).insert(id, Arc::clone(&loaded));
         Ok(loaded)
     }
 
@@ -194,38 +203,38 @@ impl Catalog {
             match self.guest.get::<Vec<HostScript>>("/scripts").await {
                 Ok(scripts) => {
                     self.retain(&scripts);
-                    *self.scripts.write().unwrap_or_else(PoisonError::into_inner) =
-                        Arc::new(scripts);
+                    *lock(&self.scripts) = Arc::new(scripts);
                     self.validate();
                     self.schedule();
                 }
-                Err(error) => eprintln!("capsid-isolate: reading the scripts failed: {error}"),
+                Err(error) => eprintln!(
+                    "capsid-isolate: reading the scripts failed: {}",
+                    error.report()
+                ),
             }
         }
     }
 
-    // Forgets versions no script uses.
+    // Forgets the versions and cron claims that no script uses any more.
     fn retain(&self, scripts: &[HostScript]) {
         let used: HashSet<ContentDigest> = scripts
             .iter()
             .flat_map(|script| script.active.iter().chain(&script.validating))
             .cloned()
             .collect();
-        self.versions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|id, _| used.contains(id));
+        lock(&self.versions).retain(|id, _| used.contains(id));
+        lock(&self.validating).retain(|id| used.contains(id));
+        lock(&self.claims).retain(|(name, index), _| {
+            scripts
+                .iter()
+                .any(|script| script.name.as_str() == name && *index < script.crons.len())
+        });
     }
 
     fn validate(self: &Arc<Self>) {
         let scripts = self.scripts();
         for id in scripts.iter().flat_map(|script| &script.validating) {
-            if !self
-                .validating
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone())
-            {
+            if !lock(&self.validating).insert(id.clone()) {
                 continue;
             }
 
@@ -233,12 +242,11 @@ impl Catalog {
             let id = id.clone();
             tokio::spawn(async move {
                 if let Err(error) = catalog.load(id.clone()).await {
-                    eprintln!("capsid-isolate: validating version {id} failed: {error}");
-                    catalog
-                        .validating
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&id);
+                    eprintln!(
+                        "capsid-isolate: validating version {id} failed: {}",
+                        error.report()
+                    );
+                    lock(&catalog.validating).remove(&id);
                 }
             });
         }
@@ -257,13 +265,12 @@ impl Catalog {
         )?;
         let error = match answer.await {
             Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(_) => return Err(Error::Invalid("the script executor stopped".into())),
+            Ok(Err(error)) => Some(error.report().to_string()),
+            Err(_) => return Err(Error::Stopped),
         };
-        let _: Claimed = self
-            .guest
-            .post(
-                &format!("/scripts/versions/{id}/validated"),
+        self.guest
+            .send(
+                &format!("/script-versions/{id}/validated"),
                 &Validation { error },
             )
             .await?;
@@ -292,7 +299,7 @@ impl Catalog {
                 };
                 let key = (script.name.to_string(), index);
                 {
-                    let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut claims = lock(&self.claims);
                     if claims.get(&key).is_some_and(|claimed| *claimed >= slot) {
                         continue;
                     }
@@ -306,7 +313,10 @@ impl Catalog {
                 let active = active.clone();
                 tokio::spawn(async move {
                     if let Err(error) = catalog.run_cron(&name, active, index, cron, slot).await {
-                        eprintln!("capsid-isolate: cron of script {name} failed: {error}");
+                        eprintln!(
+                            "capsid-isolate: cron of script {name} failed: {}",
+                            error.report()
+                        );
                     }
                 });
             }

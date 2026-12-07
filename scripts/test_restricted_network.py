@@ -1595,9 +1595,9 @@ def main():
     parser.add_argument(
         "--scripts",
         action="store_true",
-        help="also run a script host under the restricted policy (with --workloads)",
+        help="run a script host under the native policy; requires --workloads without --enrolled",
     )
-    parser.add_argument("--isolate", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--isolate", type=Path)
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--owner-failure", choices=["proxy", "supervisor"])
     parser.add_argument("--cleanup-outage", choices=["stop", "remove"])

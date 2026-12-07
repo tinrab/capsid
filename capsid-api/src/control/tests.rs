@@ -285,7 +285,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
     let script_spec: script::Spec =
         serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
-    let hello = core.store.deploy_script(
+    let hello_version = core.store.deploy_script(
         RequestId::new(),
         Valid::create(script_spec)?,
         vec![script::Module {
@@ -1411,21 +1411,16 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     cases.covered.insert(route::REGISTRY_LOGOUT);
     cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut core))?;
     cases.empty(&[route::SCRIPTS], dispatch(scripts::List, &mut core))?;
-    let hello_script = || "hello".to_owned();
+    let hello = || "hello".to_owned();
     cases.hidden(
         &[route::SCRIPT],
-        dispatch(
-            scripts::Get {
-                target: hello_script(),
-            },
-            &mut core,
-        ),
+        dispatch(scripts::Get { target: hello() }, &mut core),
     );
     cases.hidden(
         &[route::SCRIPT_ROLLBACK],
         dispatch(
             scripts::Rollback {
-                target: hello_script(),
+                target: hello(),
                 request: script::RollbackRequest {
                     request_id: RequestId::new(),
                     version: None,
@@ -1436,12 +1431,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     );
     cases.hidden(
         &[route::SCRIPT_REMOVE],
-        dispatch(
-            scripts::Remove {
-                target: hello_script(),
-            },
-            &mut core,
-        ),
+        dispatch(scripts::Remove { target: hello() }, &mut core),
     );
     let tasks = || ledger.id.to_string();
     cases.hidden(
@@ -1723,7 +1713,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert!(core.store.find_ledger("tasks").is_ok());
     assert_eq!(
         core.store.find_script("hello")?.next_version,
-        hello.number + 1
+        hello_version.number + 1
     );
     assert_eq!(core.store.find_workload("web")?.revision, workload.revision);
     assert!(core.store.find_job_group("batch").is_ok());

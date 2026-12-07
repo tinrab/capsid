@@ -157,6 +157,12 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
     Ok(())
 }
 
+// A retry sends the same modules in the same order, so the receipt keys on
+// them as sent, before validation sorts them.
+fn deploy_input(spec: &Spec, modules: &[Module]) -> Result<String> {
+    records::encode(&(&spec.name, script::version_digest(spec, modules)?))
+}
+
 fn replayed(
     connection: &Connection,
     scope: Option<ProjectId>,
@@ -193,6 +199,16 @@ impl ControllerStore {
     // before requests reach it; the script is made on its first deploy. A
     // deploy of a version the script already has returns that version, and
     // activates it when it is ready.
+    pub fn replay_script_deploy(
+        &self,
+        request: RequestId,
+        spec: &Spec,
+        modules: &[Module],
+    ) -> Result<Option<Version>> {
+        let input = deploy_input(spec, modules)?;
+        replayed(&self.connection, self.scope, request, &input)
+    }
+
     pub fn deploy_script(
         &mut self,
         request: RequestId,
@@ -202,16 +218,16 @@ impl ControllerStore {
     ) -> Result<Version> {
         let project = self.project();
         let spec = spec.into_inner();
+        let input = deploy_input(&spec, &modules)?;
         let modules = script::canonical_modules(&spec, modules)?;
         let id = script::version_digest(&spec, &modules)?;
-        let input = records::encode(&(&spec.name, &id))?;
         let tx = self.connection.write()?;
         if let Some(version) = replayed(&tx, self.scope, request, &input)? {
             return Ok(version);
         }
 
-        let existing: Option<Script> =
-            named::get_named(&tx, Some(project), &Target::parse(spec.name.as_str()))?;
+        let name = Target::Name(spec.name.as_str().to_owned());
+        let existing: Option<Script> = named::get_named(&tx, Some(project), &name)?;
         let mut script = match existing {
             Some(script) => script,
             None => {
@@ -269,7 +285,7 @@ impl ControllerStore {
                 tx.prepare_cached(INSERT_VERSION)?.execute(params![
                     script.id,
                     version.id,
-                    i64::try_from(version.number).unwrap_or(i64::MAX),
+                    records::signed(version.number)?,
                     version.state.as_str(),
                     records::encode(&version)?,
                     records::encode(&modules)?
@@ -350,10 +366,6 @@ impl ControllerStore {
 
         tx.commit()?;
         Ok(script)
-    }
-
-    pub(crate) fn remove_script_by_id(&mut self, id: ScriptId) -> Result<Script> {
-        self.remove_script(&id.to_string())
     }
 
     // What a script host of the project routes and runs.

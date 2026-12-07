@@ -1,11 +1,13 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
-    sync::{Arc, Mutex, PoisonError},
+    io, ptr,
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
+use capsid_guest::lock;
 use rustix::time::{ClockId, clock_gettime};
 
 // How often the watchdog asks a running isolate to check its CPU time.
@@ -36,7 +38,7 @@ thread_local! {
 }
 
 // CPU time this thread has used.
-pub(crate) fn thread_cpu() -> Duration {
+fn thread_cpu() -> Duration {
     let time = clock_gettime(ClockId::ThreadCPUTime);
     Duration::new(
         u64::try_from(time.tv_sec).unwrap_or_default(),
@@ -88,7 +90,7 @@ pub(crate) struct Watchdog {
 }
 
 impl Watchdog {
-    pub(crate) fn start(executors: usize) -> Arc<Self> {
+    pub(crate) fn start(executors: usize) -> io::Result<Arc<Self>> {
         let watchdog = Arc::new(Self {
             running: Mutex::new(vec![None; executors]),
         });
@@ -98,17 +100,12 @@ impl Watchdog {
             .spawn(move || {
                 loop {
                     thread::sleep(WATCH_INTERVAL);
-                    let running = watching
-                        .running
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for handle in running.iter().flatten() {
-                        handle.request_interrupt(check_cpu, std::ptr::null_mut());
+                    for handle in lock(&watching.running).iter().flatten() {
+                        handle.request_interrupt(check_cpu, ptr::null_mut());
                     }
                 }
-            })
-            .ok();
-        watchdog
+            })?;
+        Ok(watchdog)
     }
 
     // Starts a turn of JavaScript on executor `slot`, which may use `budget`
@@ -123,12 +120,7 @@ impl Watchdog {
         DEADLINE.set(Some(started.saturating_add(budget)));
         BREACH.set(None);
         HANDLE.set(Some(handle.clone()));
-        if let Some(entry) = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(slot)
-        {
+        if let Some(entry) = lock(&self.running).get_mut(slot) {
             *entry = Some(handle);
         }
         Turn {
@@ -141,7 +133,9 @@ impl Watchdog {
 
 pub(crate) struct Turn<'w> {
     watchdog: &'w Watchdog,
+
     slot: usize,
+
     started: Duration,
 }
 
@@ -154,13 +148,7 @@ impl Turn<'_> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        if let Some(entry) = self
-            .watchdog
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(self.slot)
-        {
+        if let Some(entry) = lock(&self.watchdog.running).get_mut(self.slot) {
             *entry = None;
         }
 

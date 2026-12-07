@@ -1,3 +1,4 @@
+mod clients;
 mod failure;
 mod isolate;
 mod limits;
@@ -8,13 +9,14 @@ mod state;
 use std::{
     collections::{HashMap, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
+    mem,
     sync::{Arc, Once},
     thread,
     time::{Duration, Instant},
 };
 
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::{ContentDigest, network::BROKER_URL};
+use capsid_protocol::{ContentDigest, ErrorReport};
 pub(crate) use failure::LoadError;
 pub(crate) use limits::Breach;
 pub(crate) use state::{Invocation, LogLine};
@@ -26,11 +28,12 @@ use tokio::{
 use crate::{
     error::{Error, Result},
     executor::{
+        clients::Clients,
         isolate::ScriptIsolate,
         limits::Watchdog,
-        state::{Clients, Completion, Signal, State},
+        state::{Completion, Signal, State},
     },
-    invocation::{self, Answer, Event, Record},
+    invocation::{Answer, Event, Outcome, Record},
 };
 
 // CPU time a version may use to evaluate its modules.
@@ -61,9 +64,8 @@ pub(crate) enum Job {
 
 // The executor threads. A version always runs on the same one, which owns its
 // isolate; V8 isolates do not move between threads.
-#[derive(Clone)]
 pub(crate) struct Pool {
-    senders: Arc<Vec<mpsc::UnboundedSender<Job>>>,
+    senders: Vec<mpsc::UnboundedSender<Job>>,
 }
 
 impl Pool {
@@ -75,7 +77,7 @@ impl Pool {
             v8::V8::initialize_platform(platform);
             v8::V8::initialize();
         });
-        let watchdog = Watchdog::start(executors);
+        let watchdog = Watchdog::start(executors)?;
         let mut senders = Vec::with_capacity(executors);
         for slot in 0..executors {
             let (sender, jobs) = mpsc::unbounded_channel();
@@ -85,67 +87,15 @@ impl Pool {
                 .spawn(move || run(slot, jobs, watchdog))?;
             senders.push(sender);
         }
-        Ok(Self {
-            senders: Arc::new(senders),
-        })
+        Ok(Self { senders })
     }
 
     pub(crate) fn submit(&self, version: &ContentDigest, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         version.hash(&mut hasher);
         let slot = usize::try_from(hasher.finish()).unwrap_or_default() % self.senders.len();
-        self.senders[slot]
-            .send(job)
-            .map_err(|_| Error::Invalid("the script executor stopped".into()))
+        self.senders[slot].send(job).map_err(|_| Error::Stopped)
     }
-}
-
-// Each executor has its own HTTP clients, so their connections live on its
-// event loop.
-fn clients() -> Result<Clients> {
-    let roots = roots();
-    Ok(Clients {
-        follow: client(&roots)?.build()?,
-        manual: client(&roots)?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?,
-    })
-}
-
-// The image's CA bundle, which may be absent: reqwest's platform verifier
-// refuses to build a client without one, while an empty set only fails HTTPS
-// requests.
-fn roots() -> Vec<reqwest::Certificate> {
-    rustls_native_certs::load_native_certs()
-        .certs
-        .iter()
-        .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
-        .collect()
-}
-
-// The broker listens on the egress proxy's own address, which is reached
-// directly rather than through the proxy, so its host joins `NO_PROXY`.
-fn client(roots: &[reqwest::Certificate]) -> Result<reqwest::ClientBuilder> {
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .tls_certs_only(roots.iter().cloned());
-    let Ok(proxy) = std::env::var("HTTP_PROXY") else {
-        return Ok(builder);
-    };
-
-    let mut bypass = std::env::var("NO_PROXY").unwrap_or_default();
-    let broker = std::env::var(BROKER_URL).ok();
-    if let Some(host) = broker
-        .as_deref()
-        .and_then(|value| url::Url::parse(value).ok())
-        .and_then(|value| value.host_str().map(str::to_owned))
-    {
-        bypass.push(',');
-        bypass.push_str(&host);
-    }
-
-    let proxy = reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&bypass));
-    Ok(builder.proxy(proxy))
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, watchdog: Arc<Watchdog>) {
@@ -153,11 +103,14 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, watchdog: Arc<Watchdog>)
         .enable_all()
         .build()
         .map_err(Error::from)
-        .and_then(|runtime| Ok((runtime, clients()?)));
+        .and_then(|runtime| Ok((runtime, Clients::create()?)));
     let (runtime, clients) = match started {
         Ok(started) => started,
         Err(error) => {
-            eprintln!("capsid-isolate: executor {slot} failed to start: {error}");
+            eprintln!(
+                "capsid-isolate: executor {slot} failed to start: {}",
+                error.report()
+            );
             return;
         }
     };
@@ -226,19 +179,8 @@ impl Executor {
         let isolate = match self.isolates.entry(version.id.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let state = State {
-                    key: version.id.clone(),
-                    script: version.script.to_string(),
-                    limits: version.limits,
-                    completions: self.completions.clone(),
-                    clients: self.clients.clone(),
-                    next_promise: 0,
-                    promises: HashMap::new(),
-                    invocations: HashMap::new(),
-                    signals: Vec::new(),
-                    timers: 0,
-                };
-                let raw = isolate::isolate(version, state)?;
+                let state = State::new(version, self.completions.clone(), self.clients.clone());
+                let raw = isolate::create(version, state)?;
                 let turn = self
                     .watchdog
                     .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
@@ -264,17 +206,17 @@ impl Executor {
 
         let idle = self
             .isolates
-            .iter_mut()
-            .filter_map(|(key, isolate)| {
+            .iter()
+            .filter_map(|(version, isolate)| {
                 let busy = isolate
                     .with_state(|state| !state.invocations.is_empty())
                     .unwrap_or_default();
-                (!busy).then_some((key.clone(), isolate.last_used))
+                (!busy).then_some((version.clone(), isolate.last_used))
             })
             .min_by_key(|(_, used)| *used)
-            .map(|(key, _)| key);
-        if let Some(key) = idle {
-            self.isolates.remove(&key);
+            .map(|(version, _)| version);
+        if let Some(version) = idle {
+            self.isolates.remove(&version);
         }
     }
 
@@ -285,14 +227,13 @@ impl Executor {
         let isolate = match self.prepare(version) {
             Ok(isolate) => isolate,
             Err(error) => {
-                Record::failed(version, kind, &error.to_string()).print();
+                Record::failed(version, kind, &error.report().to_string()).print();
                 let _ = reply.send(Answer::Unloadable(error));
                 return;
             }
         };
         let registered = isolate.with_state(|state| {
-            let id = state.next_promise;
-            state.next_promise = state.next_promise.wrapping_add(1);
+            let id = state.issue_id();
             state
                 .invocations
                 .insert(id, Invocation::new(kind, &version.limits, reply));
@@ -310,7 +251,7 @@ impl Executor {
     }
 
     fn complete(&mut self, completion: Completion) {
-        let Some(isolate) = self.isolates.get_mut(&completion.key) else {
+        let Some(isolate) = self.isolates.get_mut(&completion.version) else {
             return;
         };
         // A turn may use what is left of its invocation's CPU time, or a
@@ -328,32 +269,32 @@ impl Executor {
         let turn = self.watchdog.enter(self.slot, handle, remaining);
         isolate.settle(completion.promise, completion.result);
         let (used, breach) = turn.finish();
-        self.settle(&completion.key, completion.invocation, used, breach);
+        self.settle(&completion.version, completion.invocation, used, breach);
     }
 
-    // Applies what a turn of `key`'s isolate reported, charges its CPU time
-    // to `invocation`, and drops the isolate when it broke a limit.
+    // Applies what a turn of `version`'s isolate reported, charges its CPU
+    // time to `invocation`, and drops the isolate when it broke a limit.
     fn settle(
         &mut self,
-        key: &ContentDigest,
+        version: &ContentDigest,
         invocation: Option<u32>,
         used: Duration,
         breach: Option<Breach>,
     ) {
-        let Some(isolate) = self.isolates.get(key) else {
+        let Some(isolate) = self.isolates.get(version) else {
             return;
         };
-        let broken = isolate.with_state(|state| apply(state, key, invocation, used, breach));
+        let broken = isolate.with_state(|state| apply(state, invocation, used, breach));
         if broken == Some(true) {
-            self.isolates.remove(key);
+            self.isolates.remove(version);
         }
     }
 
     // Answers and drops invocations whose time ran out.
     fn sweep(&mut self) {
         let now = Instant::now();
-        for (key, isolate) in &self.isolates {
-            isolate.with_state(|state| expire(state, key, now));
+        for isolate in self.isolates.values() {
+            isolate.with_state(|state| expire(state, now));
         }
     }
 }
@@ -362,17 +303,15 @@ impl Executor {
 // all of them when the turn broke a limit; true when it did.
 fn apply(
     state: &mut State,
-    key: &ContentDigest,
     invocation: Option<u32>,
     used: Duration,
     breach: Option<Breach>,
 ) -> bool {
-    let script = state.script.clone();
     if let Some(current) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
         current.cpu = current.cpu.saturating_add(used);
     }
 
-    for signal in std::mem::take(&mut state.signals) {
+    for signal in mem::take(&mut state.signals) {
         match signal {
             Signal::Respond { id, response } => {
                 if let Some(current) = state.invocations.get_mut(&id) {
@@ -389,8 +328,12 @@ fn apply(
             Signal::Done { id } => {
                 if let Some(mut current) = state.invocations.remove(&id) {
                     current.answer(Answer::Completed);
-                    let outcome = invocation::outcome(None, current.error.is_some());
-                    Record::finished(&script, key, &current, outcome).print();
+                    let outcome = if current.error.is_some() {
+                        Outcome::Exception
+                    } else {
+                        Outcome::Ok
+                    };
+                    Record::finished(&state.script, &state.version, &current, outcome).print();
                 }
             }
         }
@@ -399,16 +342,16 @@ fn apply(
     let Some(breach) = breach else {
         return false;
     };
-    for (_, mut current) in std::mem::take(&mut state.invocations) {
+    let outcome = Outcome::from(breach);
+    for (_, mut current) in mem::take(&mut state.invocations) {
         current.answer(Answer::Exceeded(breach));
         current.error = Some(breach.describe().to_owned());
-        let outcome = invocation::outcome(Some(breach), true);
-        Record::finished(&script, key, &current, outcome).print();
+        Record::finished(&state.script, &state.version, &current, outcome).print();
     }
     true
 }
 
-fn expire(state: &mut State, key: &ContentDigest, now: Instant) {
+fn expire(state: &mut State, now: Instant) {
     let expired: Vec<u32> = state
         .invocations
         .iter()
@@ -421,7 +364,7 @@ fn expire(state: &mut State, key: &ContentDigest, now: Instant) {
             current
                 .error
                 .get_or_insert_with(|| "the invocation ran out of time".to_owned());
-            Record::finished(&state.script, key, &current, "timeout").print();
+            Record::finished(&state.script, &state.version, &current, Outcome::Timeout).print();
         }
     }
 }

@@ -17,16 +17,13 @@ use capsid_protocol::ErrorReport;
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::interval,
 };
 
-use crate::{cli::RequestArgs, definition::read_definition, output};
+use crate::{cli::RequestArgs, definition::read_definition, http, output};
 
 const MAX_CONNECTIONS: usize = 16;
-
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 // The shortest wait between two activations that keep a forwarded sandbox up.
 const MIN_RENEWAL: Duration = Duration::from_secs(1);
@@ -268,8 +265,6 @@ async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: 
     }
 }
 
-// HTTP/1.0 with `Connection: close`, so the response ends with the stream and
-// needs no chunked decoding.
 async fn fetch(
     client: &Client,
     target: &str,
@@ -277,69 +272,9 @@ async fn fetch(
     method: &str,
     data: Option<&str>,
 ) -> Result<ExitCode> {
-    if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
-        return Err(Error::invalid(
-            "the request path starts with / and has no spaces",
-        ));
-    }
-
-    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return Err(Error::invalid(
-            "the request method is an uppercase word such as GET",
-        ));
-    }
-
+    http::check_request(method, path)?;
     let class = find_class(client, target).await?;
     let mut remote = connect(client, target, &class).await?;
     let body = data.unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    remote.write_all(request.as_bytes()).await?;
-    remote.flush().await?;
-    let mut response = Vec::new();
-    (&mut remote)
-        .take(MAX_RESPONSE_BYTES)
-        .read_to_end(&mut response)
-        .await?;
-    let (status, body) = parse_response(&response)?;
-    std::io::stdout().write_all(body)?;
-    if (200..400).contains(&status) {
-        Ok(ExitCode::SUCCESS)
-    } else {
-        eprintln!("HTTP status {status}");
-        Ok(ExitCode::FAILURE)
-    }
-}
-
-pub(crate) fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
-    let malformed = || Error::invalid("the sandbox sent a malformed HTTP response");
-    let end = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(malformed)?;
-    let head = std::str::from_utf8(&response[..end]).map_err(|_| malformed())?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse().ok())
-        .ok_or_else(malformed)?;
-    Ok((status, &response[end + 4..]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::Result;
-
-    #[test]
-    fn test_a_response_splits_into_status_and_body() -> Result {
-        let (status, body) = parse_response(b"HTTP/1.0 404 Not Found\r\nA: b\r\n\r\nmissing")?;
-        assert_eq!((status, body), (404, &b"missing"[..]));
-        assert!(parse_response(b"HTTP/1.0 200 OK\r\n").is_err());
-        assert!(parse_response(b"garbage\r\n\r\n").is_err());
-        Ok(())
-    }
+    http::exchange(&mut remote, method, path, "Host: localhost\r\n", body).await
 }

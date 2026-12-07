@@ -1,6 +1,8 @@
 use capsid_model::{
     RequestId, Valid,
-    script::{CronClaim, MAX_VERSIONS, Module, ModuleKind, ScriptState, Spec, VersionState},
+    script::{
+        CronClaim, MAX_VERSIONS, Module, ModuleKind, ScriptState, Spec, Version, VersionState,
+    },
     time::UnixMillis,
 };
 
@@ -9,18 +11,15 @@ use crate::{
     testing::{Result, store},
 };
 
-fn spec(extra: serde_json::Value) -> Result<Valid<Spec>> {
-    let mut definition = serde_json::json!({
+fn spec() -> Result<Valid<Spec>> {
+    let spec: Spec = serde_json::from_value(serde_json::json!({
         "name": "hello",
         "main": "index.js",
         "routes": [{"path": "/"}],
         "vars": {"GREETING": "hi"},
         "crons": ["* * * * *"],
-    });
-    if let (Some(definition), Some(extra)) = (definition.as_object_mut(), extra.as_object()) {
-        definition.extend(extra.clone());
-    }
-    Ok(Valid::create(serde_json::from_value(definition)?)?)
+    }))?;
+    Ok(Valid::create(spec)?)
 }
 
 fn modules(body: &str) -> Vec<Module> {
@@ -31,13 +30,12 @@ fn modules(body: &str) -> Vec<Module> {
     }]
 }
 
-fn deploy(store: &mut ControllerStore, body: &str) -> Result<capsid_model::script::Version> {
-    Ok(store.deploy_script(
-        RequestId::new(),
-        spec(serde_json::json!({}))?,
-        modules(body),
-        UnixMillis::from_ms(0),
-    )?)
+fn deploy_as(store: &mut ControllerStore, request: RequestId, body: &str) -> Result<Version> {
+    Ok(store.deploy_script(request, spec()?, modules(body), UnixMillis::from_ms(0))?)
+}
+
+fn deploy(store: &mut ControllerStore, body: &str) -> Result<Version> {
+    deploy_as(store, RequestId::new(), body)
 }
 
 #[test]
@@ -49,7 +47,7 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     let view = store.script_host_view()?;
     assert_eq!(view.len(), 1);
     assert_eq!(view[0].active, None);
-    assert_eq!(view[0].validating, vec![first.id.clone()]);
+    assert_eq!(view[0].validating, std::slice::from_ref(&first.id));
 
     store.observe_script_version(first.id.clone(), None, UnixMillis::from_ms(10))?;
     let script = store.find_script("hello")?;
@@ -79,31 +77,12 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
 fn test_a_redeploy_and_a_replay_return_the_same_version() -> Result {
     let mut store = store()?;
     let request = RequestId::new();
-    let first = store.deploy_script(
-        request,
-        spec(serde_json::json!({}))?,
-        modules("one"),
-        UnixMillis::from_ms(0),
-    )?;
-    let replayed = store.deploy_script(
-        request,
-        spec(serde_json::json!({}))?,
-        modules("one"),
-        UnixMillis::from_ms(0),
-    )?;
-    assert_eq!(first.id.clone(), replayed.id);
-    assert!(
-        store
-            .deploy_script(
-                request,
-                spec(serde_json::json!({}))?,
-                modules("other"),
-                UnixMillis::from_ms(0)
-            )
-            .is_err()
-    );
+    let first = deploy_as(&mut store, request, "one")?;
+    let replayed = deploy_as(&mut store, request, "one")?;
+    assert_eq!(first.id, replayed.id);
+    assert!(deploy_as(&mut store, request, "other").is_err());
     let again = deploy(&mut store, "one")?;
-    assert_eq!(again.id, first.id.clone());
+    assert_eq!(again.id, first.id);
     assert_eq!(store.inspect_script("hello")?.versions.len(), 1);
     Ok(())
 }
@@ -151,7 +130,7 @@ fn test_a_script_keeps_a_bounded_number_of_versions() -> Result {
         inspection
             .versions
             .iter()
-            .any(|version| version.id.clone() == first.id.clone())
+            .any(|version| version.id == first.id)
     );
     Ok(())
 }
@@ -193,7 +172,7 @@ fn test_a_removed_script_frees_its_name_and_drops_its_versions() -> Result {
     let removed = store.remove_script("hello")?;
     assert_eq!(removed.state, ScriptState::Removed);
     assert!(store.list_scripts()?.is_empty());
-    assert!(store.load_script_version(None, first.id.clone()).is_err());
+    assert!(store.load_script_version(None, first.id).is_err());
     let again = deploy(&mut store, "one")?;
     assert_eq!(again.number, 1);
     assert_ne!(store.find_script("hello")?.id, removed.id);

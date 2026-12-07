@@ -1,5 +1,3 @@
-use std::error::Error as StdError;
-
 use crate::executor::ops::MAX_FETCH_BYTES;
 
 // Why a version did not load. A script's author reads these, in the failed
@@ -42,7 +40,8 @@ pub(crate) enum LoadError {
     Memory,
 }
 
-// Why a script's `fetch` failed; the script receives it as a TypeError.
+// Why a script's `fetch` failed; the script receives its report as a
+// TypeError.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FetchError {
     #[error("{0} is not a valid method")]
@@ -58,28 +57,14 @@ pub(crate) enum FetchError {
     #[error("fetch supports http and https, not {0}")]
     Scheme(String),
 
-    // The causes name what failed, such as a refused connection, and the
-    // script sees only this message.
-    #[error("fetch failed: {}", chain(.0))]
-    Send(reqwest::Error),
+    #[error("fetch failed")]
+    Send(#[source] reqwest::Error),
 
     #[error("the response body is larger than {MAX_FETCH_BYTES} bytes")]
     TooLarge,
 
     #[error("the response cannot be encoded")]
     Encode(#[from] serde_json::Error),
-}
-
-// An error with its causes, on one line.
-fn chain(error: &dyn StdError) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
 }
 
 #[derive(Debug, thiserror::Error)]

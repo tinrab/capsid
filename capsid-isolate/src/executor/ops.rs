@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use capsid_protocol::ContentDigest;
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use tokio::sync::mpsc;
@@ -17,7 +18,7 @@ use crate::{
 pub(crate) const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 // The longest single timer.
-const MAX_SLEEP_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_SLEEP_MS: i64 = 24 * 60 * 60 * 1000;
 
 const MAX_RANDOM_BYTES: usize = 65_536;
 
@@ -134,7 +135,7 @@ pub(crate) fn uint8_array<'s>(
 
 // The invocation whose code is running: the runtime sets it before each event
 // and promise continuations carry it.
-pub(crate) fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<u32> {
+fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<u32> {
     let marker = scope.get_continuation_preserved_embedder_data();
     marker
         .is_uint32()
@@ -159,7 +160,11 @@ fn log(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Ret
 
 fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
     let id = args.get(0).uint32_value(scope).unwrap_or_default();
-    let status = args.get(1).uint32_value(scope).unwrap_or(500);
+    let status = args
+        .get(1)
+        .uint32_value(scope)
+        .and_then(|status| u16::try_from(status).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR.as_u16());
     let headers = text(scope, args.get(2));
     let Ok(headers) = serde_json::from_str::<Vec<(String, String)>>(&headers) else {
         return throw(scope, "invalid response headers");
@@ -172,7 +177,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
         state.signals.push(Signal::Respond {
             id,
             response: HttpResponse {
-                status: u16::try_from(status).unwrap_or(500),
+                status,
                 headers,
                 body,
             },
@@ -196,31 +201,30 @@ fn done(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Re
 }
 
 // Registers a promise that an async op settles later, on the event loop.
-fn pending<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<(v8::Local<'s, v8::Promise>, u32, Reporter)> {
+fn pending<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<(v8::Local<'s, v8::Promise>, Reporter)> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let global = v8::Global::new(scope, resolver);
     let invocation = current(scope);
     let state = state(scope)?;
-    let id = state.next_promise;
-    state.next_promise = state.next_promise.wrapping_add(1);
+    let id = state.issue_id();
     state.promises.insert(id, global);
     Some((
         promise,
-        id,
         Reporter {
-            key: state.key.clone(),
+            version: state.version.clone(),
+            promise: id,
             invocation,
             completions: state.completions.clone(),
         },
     ))
 }
 
-// What a spawned op needs to report back.
+// What a spawned op needs to settle its promise.
 struct Reporter {
-    key: ContentDigest,
+    version: ContentDigest,
+
+    promise: u32,
 
     invocation: Option<u32>,
 
@@ -228,10 +232,10 @@ struct Reporter {
 }
 
 impl Reporter {
-    fn complete(self, promise: u32, result: Result<Settled, FetchError>) {
+    fn complete(self, result: Result<Settled, FetchError>) {
         let _ = self.completions.send(Completion {
-            key: self.key,
-            promise,
+            version: self.version,
+            promise: self.promise,
             invocation: self.invocation,
             result,
         });
@@ -243,13 +247,13 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         .get(0)
         .integer_value(scope)
         .unwrap_or_default()
-        .clamp(0, i64::try_from(MAX_SLEEP_MS).unwrap_or(i64::MAX));
+        .clamp(0, MAX_SLEEP_MS);
     let full = state(scope).is_some_and(|state| state.timers >= MAX_TIMERS);
     if full {
         return throw(scope, "too many timers are pending");
     }
 
-    let Some((promise, id, reporter)) = pending(scope) else {
+    let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     if let Some(state) = state(scope) {
@@ -258,7 +262,7 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 
     tokio::task::spawn_local(async move {
         tokio::time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
-        reporter.complete(id, Ok(Settled::Slept));
+        reporter.complete(Ok(Settled::Slept));
     });
     rv.set(promise.into());
 }
@@ -287,17 +291,12 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         invocation.subrequests += 1;
     }
 
-    let client = if outbound.redirect == "follow" {
-        state.clients.follow.clone()
-    } else {
-        state.clients.manual.clone()
-    };
-    let Some((promise, id, reporter)) = pending(scope) else {
+    let client = state.clients.client(outbound.redirect == "follow");
+    let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     tokio::task::spawn_local(async move {
-        let result = perform(client, outbound, body).await;
-        reporter.complete(id, result);
+        reporter.complete(perform(client, outbound, body).await);
     });
     rv.set(promise.into());
 }
@@ -387,7 +386,11 @@ fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 }
 
 fn random(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let length = args.get(0).uint32_value(scope).unwrap_or_default() as usize;
+    let length = args
+        .get(0)
+        .uint32_value(scope)
+        .and_then(|length| usize::try_from(length).ok())
+        .unwrap_or_default();
     if length > MAX_RANDOM_BYTES {
         return throw(scope, "too many random bytes");
     }

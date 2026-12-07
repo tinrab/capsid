@@ -32,7 +32,7 @@ fn source(module: &Module) -> String {
 
 // The module `specifier` names from the module `referrer`: a path relative to
 // the referrer's directory, or one from the version's root.
-pub(crate) fn resolve_name(referrer: &str, specifier: &str) -> Option<String> {
+fn resolve_name(referrer: &str, specifier: &str) -> Option<String> {
     if let Some(absolute) = specifier.strip_prefix('/') {
         return resolve_name("", &format!("./{absolute}"));
     }
@@ -186,7 +186,12 @@ pub(crate) fn describe(
 }
 
 // V8 asks for the module an import names while it links the main module.
-#[allow(unsafe_code)]
+// `callback_scope!` expands to unsafe blocks in the v8 crate, where this
+// crate's lint may not reach them, so an expectation could go unfulfilled.
+#[allow(
+    unsafe_code,
+    reason = "a module resolve callback opens its scope with callback_scope!"
+)]
 fn resolve<'s>(
     context: v8::Local<'s, v8::Context>,
     specifier: v8::Local<'s, v8::String>,

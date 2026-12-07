@@ -145,7 +145,7 @@ impl ControllerStore {
         for script in ids::<ScriptId>(&self.connection, SCRIPTS, id)? {
             refusals.note(
                 format_args!("script {script}"),
-                self.remove_script_by_id(script),
+                self.remove_script(&script.to_string()),
             );
         }
 

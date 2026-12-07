@@ -1296,6 +1296,7 @@ dependencies = [
 name = "capsid-isolate"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "capsid-guest",
  "capsid-model",
  "capsid-protocol",
  "clap",

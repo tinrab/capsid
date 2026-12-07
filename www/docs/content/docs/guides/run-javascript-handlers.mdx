@@ -23,7 +23,7 @@ capsid bundle push isolate
 ```
 
 `capsid bundle push` prints the bundle's ID.
-Run the host from any image, with the bundle mounted and port 8080 published:
+Run the host from an image without an entrypoint, here Python's, with the bundle mounted and port 8080 published:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
@@ -33,10 +33,10 @@ capsid run -d --name scripts --script-host --memory-mib 512 \
 ```
 
 `--script-host` lets the instance read the project's scripts and their secrets through the guest API, and opens the control port that `capsid script fetch` uses.
-The host's `--egress` or `--egress-policy` applies to every `fetch` its scripts make; this one has none.
+The host's `--egress` or `--egress-policy` applies to every `fetch` its scripts make; this one keeps the default, `--egress none`, so those calls fail.
 Under a brokered policy, scripts find the broker's address in `env.CAPSID_BROKER_URL`.
 HTTPS requests trust the CA certificates in the host's image, so a host on an image without them can fetch only plain HTTP.
-Start a second host the same way to share the load and keep scripts up while one restarts.
+A second host, started the same way on another published port, shares the load and keeps scripts up while one restarts.
 
 ## Write the script
 
@@ -63,6 +63,13 @@ import languages from './languages.json';
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/upstream') {
+      const target = url.searchParams.get('url');
+      if (!target) return new Response('pass ?url=\n', { status: 400 });
+      const response = await fetch(target);
+      return new Response(`${target} answered ${response.status}\n`);
+    }
+
     const name = url.searchParams.get('name') ?? 'world';
     const language = url.searchParams.get('lang') ?? 'en';
     const greeting = languages[language] ?? env.GREETING;
@@ -76,7 +83,7 @@ export default {
 };
 ```
 
-The example's `index.js` also has an `/upstream` path, left out above, that fetches a URL.
+The `/upstream` path fetches the URL given in `?url=` and reports its status; under `--egress none` the fetch throws and the request answers 500.
 
 Without a `modules` list, the deploy takes every `.js`, `.mjs`, `.json`, `.txt`, `.html`, `.css`, `.md`, and `.svg` file under the directory.
 A module imports others by relative path, and JSON and text modules import as their content.
@@ -108,7 +115,7 @@ capsid script logs hello
 
 ```json
 {
-  "time": 1796613656377,
+  "finished_at": 1796613656377,
   "script": "hello",
   "version": "sha256:c5d2…",
   "event": "fetch",

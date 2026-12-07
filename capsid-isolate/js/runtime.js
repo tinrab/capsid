@@ -4,7 +4,7 @@
   "use strict";
 
   const BYTES = Symbol("bytes");
-  const encoder = (text) => ops.encode(String(text));
+  const encodeText = (text) => ops.encode(String(text));
 
   const define = (name, value) =>
     Object.defineProperty(globalThis, name, {
@@ -81,18 +81,28 @@
     }),
   );
 
+  const report = (error) => console.error(error);
+
   // Text and base64
+
+  const viewBytes = (input) => {
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input))
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    throw new TypeError("expected an ArrayBuffer or a view of one");
+  };
 
   class TextEncoder {
     get encoding() {
       return "utf-8";
     }
     encode(input = "") {
-      return encoder(input);
+      return encodeText(input);
     }
     encodeInto(source, destination) {
-      const bytes = encoder(source);
-      const written = Math.min(bytes.length, destination.length);
+      const bytes = encodeText(source);
+      let written = Math.min(bytes.length, destination.length);
+      while (written < bytes.length && (bytes[written] & 0xc0) === 0x80) written--;
       destination.set(bytes.subarray(0, written));
       const read =
         written === bytes.length
@@ -130,13 +140,6 @@
       return ops.decode(bytes, this.#fatal);
     }
   }
-
-  const viewBytes = (input) => {
-    if (input instanceof ArrayBuffer) return new Uint8Array(input);
-    if (ArrayBuffer.isView(input))
-      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    throw new TypeError("expected an ArrayBuffer or a view of one");
-  };
 
   const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -249,7 +252,7 @@
           if (typeof entry.listener === "function") entry.listener.call(this, event);
           else entry.listener.handleEvent(event);
         } catch (error) {
-          console.error(error);
+          report(error);
         }
       }
       return !event.defaultPrevented;
@@ -260,7 +263,7 @@
 
   class AbortSignal extends EventTarget {
     #aborted = false;
-    #reason = undefined;
+    #reason;
     onabort = null;
     get aborted() {
       return this.#aborted;
@@ -320,8 +323,6 @@
 
   let nextTimer = 1;
   const timers = new Set();
-
-  const report = (error) => console.error(error);
 
   const setTimeout = (callback, milliseconds = 0, ...args) => {
     const id = nextTimer++;
@@ -463,7 +464,10 @@
 
   // URL
 
-  const parseUrl = (href, base) => JSON.parse(ops.url(href, base));
+  const parseUrl = (href, base, component, value) =>
+    JSON.parse(ops.url(href, base, component, value));
+
+  const LINK = Symbol("link");
 
   class URLSearchParams {
     #entries = [];
@@ -478,7 +482,7 @@
         }
       } else this.#entries = decodeForm(String(init));
     }
-    static [Symbol.for("capsid.link")](params, update, search) {
+    static [LINK](params, update, search) {
       params.#entries = decodeForm(search);
       params.#update = update;
     }
@@ -573,8 +577,6 @@
       .replace(/[!'()~]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
       .replace(/%20/g, "+");
 
-  const LINK = Symbol.for("capsid.link");
-
   class URL {
     #parts;
     #params = null;
@@ -596,26 +598,28 @@
         return null;
       }
     }
+    #apply(component, value) {
+      this.#parts = parseUrl(this.#parts.href, undefined, component, String(value));
+    }
     #set(component, value) {
-      this.#parts = JSON.parse(ops.url(this.#parts.href, undefined, component, String(value)));
-      if (component !== "search" && this.#params)
+      this.#apply(component, value);
+      this.#link();
+    }
+    #link() {
+      if (this.#params) {
         URLSearchParams[LINK](
           this.#params,
-          (search) => this.#set("search", search),
+          (search) => this.#apply("search", search),
           this.#parts.search,
         );
+      }
     }
     get href() {
       return this.#parts.href;
     }
     set href(value) {
       this.#parts = parseUrl(String(value));
-      if (this.#params)
-        URLSearchParams[LINK](
-          this.#params,
-          (search) => this.#set("search", search),
-          this.#parts.search,
-        );
+      this.#link();
     }
     get origin() {
       return this.#parts.origin;
@@ -667,12 +671,6 @@
     }
     set search(value) {
       this.#set("search", value);
-      if (this.#params)
-        URLSearchParams[LINK](
-          this.#params,
-          (search) => this.#set("search", search),
-          this.#parts.search,
-        );
     }
     get hash() {
       return this.#parts.hash;
@@ -683,11 +681,7 @@
     get searchParams() {
       if (!this.#params) {
         this.#params = new URLSearchParams();
-        URLSearchParams[LINK](
-          this.#params,
-          (search) => this.#set("search", search),
-          this.#parts.search,
-        );
+        this.#link();
       }
       return this.#params;
     }
@@ -717,7 +711,7 @@
 
   class Headers {
     #map = new Map();
-    constructor(init = undefined) {
+    constructor(init) {
       if (init == null) return;
       if (init instanceof Headers) {
         for (const [name, value] of init) this.append(name, value);
@@ -780,11 +774,11 @@
     };
     if (typeof body === "string") {
       contentType("text/plain;charset=UTF-8");
-      return encoder(body);
+      return encodeText(body);
     }
     if (body instanceof URLSearchParams) {
       contentType("application/x-www-form-urlencoded;charset=UTF-8");
-      return encoder(body.toString());
+      return encodeText(body.toString());
     }
     if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
     if (ArrayBuffer.isView(body))
@@ -793,7 +787,7 @@
       throw new TypeError("streaming bodies are not supported; pass a string or bytes");
     }
     contentType("text/plain;charset=UTF-8");
-    return encoder(String(body));
+    return encodeText(String(body));
   };
 
   class Body {
@@ -975,7 +969,7 @@
     }
   }
 
-  const fetch = async (input, init = undefined) => {
+  const fetch = async (input, init) => {
     const request = new Request(input, init);
     request.signal.throwIfAborted();
     const meta = JSON.stringify({
@@ -1045,7 +1039,7 @@
     const waits = [];
     const ctx = Object.freeze({
       waitUntil(promise) {
-        waits.push(Promise.resolve(promise).catch((error) => console.error(error)));
+        waits.push(Promise.resolve(promise).catch(report));
       },
       passThroughOnException() {},
     });

@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use capsid_authority::MAX_READ_WAIT;
@@ -107,9 +107,9 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/result", post(result))
         .route("/brokers", get(brokers))
         .route("/scripts", get(scripts))
-        .route("/scripts/versions/{version}", get(script_version))
+        .route("/script-versions/{version}", get(script_version))
         .route(
-            "/scripts/versions/{version}/validated",
+            "/script-versions/{version}/validated",
             post(script_validated),
         )
         .route("/scripts/{name}/crons", post(script_cron))
@@ -231,7 +231,7 @@ async fn script_validated(
     State(context): State<Arc<Context>>,
     Path(version): Path<ContentDigest>,
     body: Body,
-) -> Reply<Claimed> {
+) -> Result<StatusCode> {
     let validation: Validation =
         json_body(body, MAX_COMMAND_BYTES, "invalid script validation").await?;
     let operation = ScriptOperation::Validated {
@@ -239,7 +239,7 @@ async fn script_validated(
         validation,
     };
     match script(&context, operation).await? {
-        GuestReply::Done => Ok(Json(Claimed { claimed: true })),
+        GuestReply::Done => Ok(StatusCode::NO_CONTENT),
         _ => Err(unexpected()),
     }
 }
@@ -250,24 +250,17 @@ async fn script_cron(
     body: Body,
 ) -> Reply<Claimed> {
     let claim: CronClaim = json_body(body, MAX_COMMAND_BYTES, "invalid cron claim").await?;
-    match script(
-        &context,
-        ScriptOperation::Claim {
-            script: name,
-            claim,
-        },
-    )
-    .await?
-    {
+    let operation = ScriptOperation::Claim {
+        script: name,
+        claim,
+    };
+    match script(&context, operation).await? {
         GuestReply::Claimed(claimed) => Ok(Json(claimed)),
         _ => Err(unexpected()),
     }
 }
 
 async fn script(context: &Context, operation: ScriptOperation) -> Result<GuestReply> {
-    if !context.instance.spec.script_host {
-        return Err(Error::denied("only a script host loads scripts"));
-    }
     authority(context, GuestOperation::Script(operation)).await
 }
 

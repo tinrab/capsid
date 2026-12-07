@@ -11,6 +11,7 @@ mod doctor;
 mod durable;
 mod egress;
 mod exit;
+mod http;
 mod image;
 mod instance;
 mod job_group;

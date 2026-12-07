@@ -17,25 +17,22 @@ use capsid_model::{
         ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version, VersionState,
     },
 };
-use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
+use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
 use clap::Subcommand;
 use serde::Deserialize;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    time::{Instant, sleep},
-};
+use tokio::time::sleep;
 
-use crate::{cli::RequestArgs, durable::parse_response, output};
+use crate::{cli::RequestArgs, definition::MAX_DEFINITION_BYTES, http, output, wait};
 
 const DEFINITION: &str = "script.toml";
 
-const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
-
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
-
-const DEPLOY_POLL: Duration = Duration::from_millis(250);
-
 const LOG_POLL: Duration = Duration::from_secs(1);
+
+// Hex digits of a version's digest in a listing.
+const SHORT_DIGEST_LEN: usize = 12;
+
+const NO_SCRIPT_HOST: &str =
+    "no script host runs in this project; start one with `capsid run --script-host`";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -147,7 +144,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             timeout_seconds,
             request,
         } => {
-            let deploy = read(&path, request.resolve())?;
+            let deploy = read(&path, request.announce("script", json))?;
             let name = deploy.spec.name.clone();
             let mut version: Version = client.post(route::SCRIPTS, &deploy).await?;
             if !no_wait {
@@ -168,11 +165,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     version.state.as_str()
                 )
             })?;
-            match (version.state, &version.error) {
-                (VersionState::Failed, Some(error)) => Err(Error::invalid(format!(
+            if let (VersionState::Failed, Some(error)) = (version.state, &version.error) {
+                return Err(Error::invalid(format!(
                     "the script failed to load: {error}"
-                ))),
-                _ => Ok(ExitCode::SUCCESS),
+                )));
             }
         }
         Command::Ls => {
@@ -184,22 +180,17 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                         out,
                         "{}\t{}\t{}",
                         script.name,
-                        script
-                            .active
-                            .as_ref()
-                            .map_or_else(|| "-".to_owned(), |digest| short(&digest.to_string())),
+                        script.active.as_ref().map_or_else(|| "-".to_owned(), short),
                         script.next_version - 1
                     )?;
                 }
                 Ok(())
             })?;
-            Ok(ExitCode::SUCCESS)
         }
         Command::Inspect { name } => {
             let inspection: Inspection =
                 client.get(&route::script(route::selector(&name)?)).await?;
             output::show(json, &inspection, |out| describe(out, &inspection))?;
-            Ok(ExitCode::SUCCESS)
         }
         Command::Rollback {
             name,
@@ -210,30 +201,20 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 .post(
                     &route::script_rollback(route::selector(&name)?),
                     &RollbackRequest {
-                        request_id: request.resolve(),
+                        request_id: request.announce("script rollback", json),
                         version,
                     },
                 )
                 .await?;
             output::show(json, &script, |out| {
-                writeln!(
-                    out,
-                    "{} active {}",
-                    script.name,
-                    script
-                        .active
-                        .as_ref()
-                        .map_or_else(|| "-".to_owned(), |digest| digest.to_string())
-                )
+                writeln!(out, "{} active {}", script.name, active(&script))
             })?;
-            Ok(ExitCode::SUCCESS)
         }
         Command::Rm { name } => {
             let script: Script = client
                 .post(&route::script_remove(route::selector(&name)?), &())
                 .await?;
             output::describe(json, &script)?;
-            Ok(ExitCode::SUCCESS)
         }
         Command::Fetch {
             name,
@@ -241,31 +222,26 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             method,
             data,
             headers,
-        } => fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
-        Command::Logs { name, follow } => logs(client, &name, follow).await,
+        } => return fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
+        Command::Logs { name, follow } => logs(client, &name, follow).await?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-fn short(digest: &str) -> String {
-    digest
-        .strip_prefix("sha256:")
-        .unwrap_or(digest)
-        .chars()
-        .take(12)
-        .collect()
+fn short(digest: &ContentDigest) -> String {
+    digest.hex().chars().take(SHORT_DIGEST_LEN).collect()
+}
+
+fn active(script: &Script) -> String {
+    script
+        .active
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), ContentDigest::to_string)
 }
 
 fn describe(out: &mut impl Write, value: &Inspection) -> std::io::Result<()> {
     writeln!(out, "name: {}", value.script.name)?;
-    writeln!(
-        out,
-        "active: {}",
-        value
-            .script
-            .active
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |digest| digest.to_string())
-    )?;
+    writeln!(out, "active: {}", active(&value.script))?;
     writeln!(out, "VERSION\tSTATE\tDIGEST\tERROR")?;
     for version in &value.versions {
         writeln!(
@@ -278,7 +254,7 @@ fn describe(out: &mut impl Write, value: &Inspection) -> std::io::Result<()> {
                 ""
             },
             version.state.as_str(),
-            short(&version.id.to_string()),
+            short(&version.id),
             version.error.as_deref().unwrap_or("")
         )?;
     }
@@ -321,7 +297,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         let kind = ModuleKind::of(&name)
             .ok_or_else(|| Error::invalid(format!("module {name} has no known extension")))?;
         let source = fs::read_to_string(directory.join(&name))
-            .map_err(|error| Error::invalid(format!("module {name}: {error}")))?;
+            .map_err(|error| Error::from(error).context(format!("read module {name}")))?;
         total = total.saturating_add(source.len());
         if total > MAX_SOURCE_BYTES {
             return Err(Error::invalid(format!(
@@ -382,30 +358,28 @@ async fn settled(
     version: &Version,
     timeout: Duration,
 ) -> Result<Version> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let inspection: Inspection = client.get(&route::script(route::selector(name)?)).await?;
+    let path = route::script(route::selector(name)?);
+    let loaded = wait::poll(timeout, async || {
+        let inspection: Inspection = client.get(&path).await?;
         let current = inspection
             .versions
             .into_iter()
             .find(|candidate| candidate.id == version.id)
             .ok_or_else(|| Error::conflict("the deployed version was dropped"))?;
-        if current.state != VersionState::Validating {
-            return Ok(current);
-        }
-
-        if Instant::now() >= deadline {
-            let hosts = script_hosts(client).await?;
-            return Err(Error::timed_out(if hosts.is_empty() {
-                "no script host runs in this project; start one with `capsid run --script-host`"
-                    .to_owned()
-            } else {
-                format!("no script host loaded version {} in time", current.number)
-            }));
-        }
-
-        sleep(DEPLOY_POLL).await;
+        Ok((current.state != VersionState::Validating).then_some(current))
+    })
+    .await?;
+    if let Some(loaded) = loaded {
+        return Ok(loaded);
     }
+
+    if script_hosts(client).await?.is_empty() {
+        return Err(Error::timed_out(NO_SCRIPT_HOST));
+    }
+    Err(Error::timed_out(format!(
+        "no script host loaded version {} in time",
+        version.number
+    )))
 }
 
 // The project's script hosts that take traffic.
@@ -425,19 +399,8 @@ async fn fetch(
     data: Option<&str>,
     headers: &[String],
 ) -> Result<ExitCode> {
-    if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
-        return Err(Error::invalid(
-            "the request path starts with / and has no spaces",
-        ));
-    }
-
-    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return Err(Error::invalid(
-            "the request method is an uppercase word such as GET",
-        ));
-    }
-
-    let mut extra = String::new();
+    http::check_request(method, path)?;
+    let mut lines = format!("Host: {name}\r\n{SCRIPT_HEADER}: {name}\r\n");
     for header in headers {
         let (field, value) = header
             .split_once(':')
@@ -451,44 +414,21 @@ async fn fetch(
             return Err(Error::invalid(format!("invalid header {header:?}")));
         }
 
-        extra.push_str(&format!("{field}: {}\r\n", value.trim()));
+        lines.push_str(&format!("{field}: {}\r\n", value.trim()));
     }
 
     let host = script_hosts(client)
         .await?
         .into_iter()
         .next()
-        .ok_or_else(|| {
-            Error::conflict(
-                "no script host runs in this project; start one with `capsid run --script-host`",
-            )
-        })?;
+        .ok_or_else(|| Error::conflict(NO_SCRIPT_HOST))?;
     let mut remote = client.attach_tcp(host.id, CONTROL_PORT).await?;
-    let body = data.unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.0\r\nHost: {name}\r\n{SCRIPT_HEADER}: {name}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    remote.write_all(request.as_bytes()).await?;
-    remote.flush().await?;
-    let mut response = Vec::new();
-    (&mut remote)
-        .take(MAX_RESPONSE_BYTES)
-        .read_to_end(&mut response)
-        .await?;
-    let (status, body) = parse_response(&response)?;
-    std::io::stdout().write_all(body)?;
-    if (200..400).contains(&status) {
-        Ok(ExitCode::SUCCESS)
-    } else {
-        eprintln!("HTTP status {status}");
-        Ok(ExitCode::FAILURE)
-    }
+    http::exchange(&mut remote, method, path, &lines, data.unwrap_or_default()).await
 }
 
 // Prints the invocation records the script hosts logged for `name`; a host
 // keeps its recent output only.
-async fn logs(client: &Client, name: &str, follow: bool) -> Result<ExitCode> {
+async fn logs(client: &Client, name: &str, follow: bool) -> Result<()> {
     let mut stdout = output::stdout();
     // Where each host attempt's log was read up to, and its unfinished line.
     let mut cursors: HashMap<(InstanceId, AttemptId), (u64, Vec<u8>)> = HashMap::new();
@@ -540,7 +480,7 @@ async fn logs(client: &Client, name: &str, follow: bool) -> Result<ExitCode> {
 
         stdout.flush()?;
         if !follow {
-            return Ok(ExitCode::SUCCESS);
+            return Ok(());
         }
 
         sleep(LOG_POLL).await;
@@ -549,6 +489,8 @@ async fn logs(client: &Client, name: &str, follow: bool) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_model::script::canonical_modules;
+
     use super::*;
     use crate::testing::Result;
 
@@ -581,7 +523,7 @@ mod tests {
         let mut checked = 0;
         for directory in fs::read_dir(examples)? {
             let deploy = read(&directory?.path(), RequestId::new())?;
-            capsid_model::script::canonical_modules(&deploy.spec, deploy.modules)?;
+            canonical_modules(&deploy.spec, deploy.modules)?;
             checked += 1;
         }
         assert!(checked >= 1);

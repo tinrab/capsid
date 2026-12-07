@@ -3,13 +3,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_model::script::Limits;
+use capsid_model::script::{Limits, LoadedVersion};
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    executor::failure::FetchError,
+    executor::{clients::Clients, failure::FetchError},
     invocation::{Answer, HttpResponse},
 };
 
@@ -21,16 +21,16 @@ const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 // Timers one isolate may have pending.
 pub(crate) const MAX_TIMERS: usize = 10_000;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct LogLine {
-    pub(crate) level: String,
+    level: String,
 
-    pub(crate) message: String,
+    message: String,
 }
 
 // What an isolate's ops share with its executor, kept in an isolate slot.
 pub(crate) struct State {
-    pub(crate) key: ContentDigest,
+    pub(crate) version: ContentDigest,
 
     pub(crate) script: String,
 
@@ -40,7 +40,8 @@ pub(crate) struct State {
 
     pub(crate) clients: Clients,
 
-    pub(crate) next_promise: u32,
+    // The next ID of a promise or an invocation.
+    next_id: u32,
 
     pub(crate) promises: HashMap<u32, v8::Global<v8::PromiseResolver>>,
 
@@ -52,11 +53,31 @@ pub(crate) struct State {
     pub(crate) timers: usize,
 }
 
-#[derive(Clone)]
-pub(crate) struct Clients {
-    pub(crate) follow: reqwest::Client,
+impl State {
+    pub(crate) fn new(
+        version: &LoadedVersion,
+        completions: mpsc::UnboundedSender<Completion>,
+        clients: Clients,
+    ) -> Self {
+        Self {
+            version: version.id.clone(),
+            script: version.script.to_string(),
+            limits: version.limits,
+            completions,
+            clients,
+            next_id: 0,
+            promises: HashMap::new(),
+            invocations: HashMap::new(),
+            signals: Vec::new(),
+            timers: 0,
+        }
+    }
 
-    pub(crate) manual: reqwest::Client,
+    pub(crate) fn issue_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
 }
 
 pub(crate) struct Invocation {
@@ -140,7 +161,7 @@ pub(crate) enum Signal {
 
 // An async op that finished on the executor's event loop.
 pub(crate) struct Completion {
-    pub(crate) key: ContentDigest,
+    pub(crate) version: ContentDigest,
 
     pub(crate) promise: u32,
 

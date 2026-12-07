@@ -1,0 +1,70 @@
+use std::env;
+
+use capsid_protocol::network::BROKER_URL;
+
+use crate::error::Result;
+
+// The HTTP clients of one executor, so their connections live on its event
+// loop: one follows redirects and the other returns them to the script.
+#[derive(Clone)]
+pub(crate) struct Clients {
+    follow: reqwest::Client,
+
+    manual: reqwest::Client,
+}
+
+impl Clients {
+    pub(crate) fn create() -> Result<Self> {
+        let roots = roots();
+        Ok(Self {
+            follow: builder(&roots)?.build()?,
+            manual: builder(&roots)?
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        })
+    }
+
+    pub(crate) fn client(&self, follow_redirects: bool) -> reqwest::Client {
+        if follow_redirects {
+            self.follow.clone()
+        } else {
+            self.manual.clone()
+        }
+    }
+}
+
+// The image's CA bundle, which may be absent: reqwest's platform verifier
+// refuses to build a client without one, while an empty set only fails HTTPS
+// requests.
+fn roots() -> Vec<reqwest::Certificate> {
+    rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
+        .collect()
+}
+
+// The broker listens on the egress proxy's own address, which is reached
+// directly rather than through the proxy, so its host joins `NO_PROXY`.
+fn builder(roots: &[reqwest::Certificate]) -> Result<reqwest::ClientBuilder> {
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .tls_certs_only(roots.iter().cloned());
+    let Ok(proxy) = env::var("HTTP_PROXY") else {
+        return Ok(builder);
+    };
+
+    let mut bypass = env::var("NO_PROXY").unwrap_or_default();
+    let broker = env::var(BROKER_URL).ok();
+    if let Some(host) = broker
+        .as_deref()
+        .and_then(|value| url::Url::parse(value).ok())
+        .and_then(|value| value.host_str().map(str::to_owned))
+    {
+        bypass.push(',');
+        bypass.push_str(&host);
+    }
+
+    let proxy = reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&bypass));
+    Ok(builder.proxy(proxy))
+}

@@ -12,7 +12,7 @@ use crate::{
     validate_secret_bindings,
 };
 
-// The guest port where a script host takes requests that name their script,
+// Guest port 8788, where a script host takes requests that name their script,
 // from `capsid script fetch`; it is reached only through the API.
 pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
 
@@ -31,6 +31,8 @@ pub const MAX_MODULES: usize = 256;
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
 const MAX_MODULE_NAME_BYTES: usize = 256;
+
+const MAX_BINDING_NAME_BYTES: usize = 128;
 
 const MAX_ROUTES: usize = 16;
 
@@ -344,7 +346,7 @@ impl Limits {
 
 fn validate_binding_name(name: &str) -> Result<()> {
     if name.is_empty()
-        || name.len() > 128
+        || name.len() > MAX_BINDING_NAME_BYTES
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -364,7 +366,7 @@ fn validate_binding_name(name: &str) -> Result<()> {
 }
 
 // A module name is a relative path of plain segments, such as `lib/util.js`.
-pub fn validate_module_name(name: &str) -> Result<()> {
+fn validate_module_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > MAX_MODULE_NAME_BYTES
         || name.starts_with('/')
@@ -445,9 +447,7 @@ pub fn canonical_modules(spec: &Spec, mut modules: Vec<Module>) -> Result<Vec<Mo
 
 // A version's identity: the digest of its spec and its canonical modules.
 pub fn version_digest(spec: &Spec, modules: &[Module]) -> Result<ContentDigest> {
-    let encoded = serde_json::to_vec(&(spec, modules))
-        .map_err(|error| Error::invalid(format!("script cannot be encoded: {error}")))?;
-    Ok(ContentDigest::of(&encoded))
+    Ok(ContentDigest::of(&serde_json::to_vec(&(spec, modules))?))
 }
 
 pub fn manifest(modules: &[Module]) -> Vec<ModuleEntry> {

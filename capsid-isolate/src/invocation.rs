@@ -92,11 +92,37 @@ pub(crate) enum Answer {
     TimedOut,
 }
 
+// How an invocation ended, as its record names it.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Ok,
+
+    Exception,
+
+    ExceededCpu,
+
+    ExceededMemory,
+
+    Timeout,
+
+    LoadFailed,
+}
+
+impl From<Breach> for Outcome {
+    fn from(breach: Breach) -> Self {
+        match breach {
+            Breach::Cpu => Self::ExceededCpu,
+            Breach::Memory => Self::ExceededMemory,
+        }
+    }
+}
+
 // One line of a script host's output per invocation, which `capsid script
 // logs` reads.
 #[derive(Serialize)]
 pub(crate) struct Record<'a> {
-    time: UnixMillis,
+    finished_at: UnixMillis,
 
     script: &'a str,
 
@@ -104,7 +130,7 @@ pub(crate) struct Record<'a> {
 
     event: &'a str,
 
-    outcome: &'a str,
+    outcome: Outcome,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
@@ -130,10 +156,10 @@ impl<'a> Record<'a> {
         script: &'a str,
         version: &'a ContentDigest,
         invocation: &'a Invocation,
-        outcome: &'a str,
+        outcome: Outcome,
     ) -> Self {
         Self {
-            time: UnixMillis::now(),
+            finished_at: UnixMillis::now(),
             script,
             version,
             event: invocation.event,
@@ -151,11 +177,11 @@ impl<'a> Record<'a> {
     // An invocation whose version could not be loaded.
     pub(crate) fn failed(version: &'a LoadedVersion, event: &'a str, error: &'a str) -> Self {
         Self {
-            time: UnixMillis::now(),
+            finished_at: UnixMillis::now(),
             script: version.script.as_str(),
             version: &version.id,
             event,
-            outcome: "load_failed",
+            outcome: Outcome::LoadFailed,
             status: None,
             cpu_ms: 0,
             wall_ms: 0,
@@ -172,15 +198,5 @@ impl<'a> Record<'a> {
             let _ = writeln!(stdout, "{line}");
             let _ = stdout.flush();
         }
-    }
-}
-
-// The outcome a record names for an invocation that ended by `breach`.
-pub(crate) fn outcome(breach: Option<Breach>, failed: bool) -> &'static str {
-    match (breach, failed) {
-        (Some(Breach::Cpu), _) => "exceeded_cpu",
-        (Some(Breach::Memory), _) => "exceeded_memory",
-        (None, true) => "exception",
-        (None, false) => "ok",
     }
 }

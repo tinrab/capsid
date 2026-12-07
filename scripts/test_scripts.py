@@ -91,16 +91,29 @@ def main():
         subprocess.run(["strip", str(binary)], check=True)
         return directory
 
+    def scoped(project):
+        return ["--project", project] if project else []
+
+    def background(*argv, stderr=subprocess.PIPE):
+        return subprocess.Popen(
+            [str(session.capsid), "--socket", str(session.socket_path), *argv],
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            env=session.environment,
+        )
+
     def bundle(directory, project=None):
-        scope = ["--project", project] if project else []
-        return session.json(*scope, "bundle", "push", directory, timeout=300)["id"]
+        pushed = session.json(
+            *scoped(project), "bundle", "push", directory, timeout=300
+        )
+        return pushed["id"]
 
     def host(name, bundle_id, *extra, project=None, node=None):
-        scope = ["--project", project] if project else []
         if node:
             extra = ("--node", node, *extra)
         session.command(
-            *scope,
+            *scoped(project),
             "run",
             "-d",
             "--name",
@@ -132,9 +145,8 @@ def main():
         return directory
 
     def deploy(directory, *, project=None, expected=0):
-        scope = ["--project", project] if project else []
         return session.execute(
-            *scope,
+            *scoped(project),
             "--json",
             "script",
             "deploy",
@@ -146,9 +158,14 @@ def main():
         )
 
     def fetch(name, path="/", *, project=None, expected=0):
-        scope = ["--project", project] if project else []
         return session.execute(
-            *scope, "script", "fetch", name, path, expected=expected, timeout=60
+            *scoped(project),
+            "script",
+            "fetch",
+            name,
+            path,
+            expected=expected,
+            timeout=60,
         )
 
     def known(name, project=None):
@@ -281,12 +298,12 @@ def main():
             and ("500" in egress.stderr or "504" in egress.stderr),
         )
 
-        scoped = script(
+        routed = script(
             "scoped",
             "export default { fetch() { return new Response('scoped'); } };",
             settings='routes = [{ path = "/scoped" }, { host = "api.example", path = "/" }]\n',
         )
-        deploy(scoped)
+        deploy(routed)
         session.wait(lambda: published("/scoped/x")[1] == "scoped", timeout=30)
         check(
             "the longest matching route wins, then a host route",
@@ -343,28 +360,15 @@ def main():
         )
         deploy(slow)
         known("slow")
-        pending = subprocess.Popen(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "script",
-                "fetch",
-                "slow",
-                "/",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=session.environment,
-        )
+        pending = background("script", "fetch", "slow", "/")
         # Give the request time to reach a host before the next version.
         time.sleep(2)
-        script(
-            "slow",
-            "export default { fetch() { return new Response('second'); } };",
+        deploy(
+            script(
+                "slow",
+                "export default { fetch() { return new Response('second'); } };",
+            )
         )
-        deploy(base / "scripts" / "default" / "slow")
         session.wait(lambda: fetch("slow").stdout == "second", timeout=30)
         stdout, _ = pending.communicate(timeout=60)
         check(
@@ -408,34 +412,23 @@ def main():
             and "thrown on purpose" not in thrown.stdout,
         )
 
-        outcomes = session.wait(
-            lambda: (
-                {record["outcome"] for record in records("limited")}
-                >= {"exceeded_cpu", "exceeded_memory", "exception", "ok"}
-                and records("limited")
-            ),
-            timeout=30,
-        )
+        def every_outcome():
+            found = records("limited")
+            kinds = {record["outcome"] for record in found}
+            return (
+                kinds >= {"exceeded_cpu", "exceeded_memory", "exception", "ok"}
+                and found
+            )
+
+        outcomes = session.wait(every_outcome, timeout=30)
         exception = next(r for r in outcomes if r["outcome"] == "exception")
         check(
             "logs hold one record per invocation with the exception",
             "thrown on purpose" in exception["error"],
         )
 
-        follower = subprocess.Popen(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "script",
-                "logs",
-                "limited",
-                "--follow",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            env=session.environment,
+        follower = background(
+            "script", "logs", "limited", "--follow", stderr=subprocess.DEVNULL
         )
         try:
             # The earlier records print first; a new invocation follows them.
@@ -463,6 +456,7 @@ def main():
             lambda: [r for r in records("ticker") if r["event"] == "scheduled"] or None,
             timeout=150,
         )
+        # Give a second host time to run the same slot if it would.
         time.sleep(5)
         slots = [r["logs"][0]["message"] for r in records("ticker") if r.get("logs")]
         check(
@@ -549,7 +543,6 @@ def main():
                     (output / f"{instance['spec']['name']}.json").write_text(
                         json.dumps(instance, indent=2)
                     )
-                    time.sleep(3)
                     logs = session.execute(
                         "--all-projects", "logs", instance["id"], expected=None
                     )

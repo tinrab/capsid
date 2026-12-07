@@ -3,14 +3,23 @@ mod error;
 mod executor;
 mod invocation;
 mod server;
+#[cfg(test)]
+mod testing;
 
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
 use capsid_model::script::CONTROL_PORT;
+use capsid_protocol::ErrorReport;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 
-use crate::{catalog::Catalog, error::Result, executor::Pool};
+use crate::{catalog::Catalog, error::Result, executor::Pool, server::Port};
+
+const DEFAULT_PORT: u16 = 8080;
+
+// Tokio threads for the listeners and the guest API; scripts run on the
+// executor threads.
+const SERVER_THREADS: usize = 2;
 
 #[derive(Parser)]
 #[command(
@@ -26,7 +35,7 @@ struct Arguments {
 enum Mode {
     // Serves the project's scripts on the published port and the control port.
     Serve {
-        #[arg(long, default_value_t = 8080)]
+        #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
 
         // Threads that run isolates; one per CPU by default.
@@ -40,7 +49,7 @@ fn main() -> ExitCode {
     match serve(port, executors) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("capsid-isolate: {error}");
+            eprintln!("capsid-isolate: {}", error.report());
             ExitCode::FAILURE
         }
     }
@@ -59,25 +68,22 @@ fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
         .map_or(1, NonZeroUsize::get);
     let pool = Pool::start(executors)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(SERVER_THREADS)
         .enable_all()
         .build()?;
     runtime.block_on(async move {
         let catalog = Arc::new(Catalog::create(pool)?);
-        let public = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
+        let published = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
         eprintln!("capsid-isolate: serving scripts on port {port} with {executors} executors");
         tokio::spawn(Arc::clone(&catalog).refresh());
         tokio::try_join!(
-            server::serve(public, Arc::clone(&catalog), false),
-            server::serve(control, catalog, true),
+            server::serve(published, Arc::clone(&catalog), Port::Published),
+            server::serve(control, catalog, Port::Control),
         )?;
         Ok(())
     })
 }
-
-#[cfg(test)]
-mod testing;
 
 #[cfg(test)]
 mod tests;
