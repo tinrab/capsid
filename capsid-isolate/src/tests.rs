@@ -1,0 +1,386 @@
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use capsid_model::{
+    script::{Limits, LoadedVersion, Module, ModuleKind},
+    time::UnixMillis,
+};
+use capsid_protocol::ContentDigest;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpListener,
+    sync::oneshot,
+};
+
+use crate::{
+    executor::{Breach, Job, Pool},
+    invocation::{Answer, Event, HttpRequest, HttpResponse},
+};
+
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn esm(name: &str, source: &str) -> Module {
+    Module {
+        name: name.to_owned(),
+        kind: ModuleKind::of(name).expect("a module kind"),
+        source: source.to_owned(),
+    }
+}
+
+fn version(modules: Vec<Module>, limits: Limits) -> Arc<LoadedVersion> {
+    let mut digest = String::new();
+    for module in &modules {
+        digest.push_str(&module.name);
+        digest.push_str(&module.source);
+    }
+    let mut env = BTreeMap::new();
+    env.insert("GREETING".to_owned(), "hello".to_owned());
+    Arc::new(LoadedVersion {
+        id: ContentDigest::of(digest.as_bytes()),
+        script: "test".parse().expect("valid name"),
+        main: "index.js".to_owned(),
+        modules,
+        env,
+        limits,
+    })
+}
+
+fn get(path: &str) -> Event {
+    Event::Fetch(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!("http://scripts.example{path}"),
+        headers: vec![("accept".to_owned(), "text/plain".to_owned())],
+        body: Vec::new(),
+    })
+}
+
+async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Answer {
+    let (reply, answer) = oneshot::channel();
+    pool.submit(
+        &version.id,
+        Job::Invoke {
+            version: Arc::clone(version),
+            event,
+            reply,
+        },
+    )
+    .expect("submit");
+    tokio::time::timeout(ANSWER_TIMEOUT, answer)
+        .await
+        .expect("an answer in time")
+        .expect("the executor answers")
+}
+
+async fn respond(pool: &Pool, source: &str, path: &str) -> HttpResponse {
+    let version = version(vec![esm("index.js", source)], Limits::default());
+    match invoke(pool, &version, get(path)).await {
+        Answer::Response(response) => response,
+        Answer::Failed => panic!("the handler threw"),
+        Answer::Unloadable(error) => panic!("the version did not load: {error}"),
+        Answer::Exceeded(breach) => panic!("{}", breach.describe()),
+        Answer::Completed => panic!("no response"),
+        Answer::TimedOut => panic!("timed out"),
+    }
+}
+
+fn body(response: &HttpResponse) -> String {
+    String::from_utf8_lossy(&response.body).into_owned()
+}
+
+fn pool() -> Pool {
+    Pool::start(2).expect("pool")
+}
+
+#[tokio::test]
+async fn test_a_fetch_handler_answers_with_its_response() {
+    let pool = pool();
+    let response = respond(
+        &pool,
+        r#"export default {
+            async fetch(request, env) {
+                const url = new URL(request.url);
+                return new Response(`${env.GREETING} ${url.pathname} ${request.headers.get("accept")}`, {
+                    status: 201,
+                    headers: { "x-answer": "42" },
+                });
+            },
+        };"#,
+        "/path?q=1",
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    assert_eq!(body(&response), "hello /path text/plain");
+    assert!(
+        response
+            .headers
+            .contains(&("x-answer".to_owned(), "42".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn test_the_runtime_provides_the_web_apis() {
+    let pool = pool();
+    let response = respond(
+        &pool,
+        r#"export default {
+            async fetch() {
+                const checks = [];
+                const check = (name, ok) => { if (!ok) checks.push(name); };
+                const url = new URL("https://example.com/a/b?x=1#h");
+                url.searchParams.append("y", "2 3");
+                check("url", url.href === "https://example.com/a/b?x=1&y=2+3#h");
+                check("relative", new URL("../c", "https://example.com/a/b").href === "https://example.com/c");
+                check("params", new URLSearchParams({ a: "1", b: "x y" }).toString() === "a=1&b=x+y");
+                const bytes = new TextEncoder().encode("héllo");
+                check("encode", bytes.length === 6);
+                check("decode", new TextDecoder().decode(bytes) === "héllo");
+                check("base64", btoa("hello") === "aGVsbG8=" && atob("aGVsbG8=") === "hello");
+                const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc")));
+                check("digest", digest[0] === 0xba && digest[31] === 0xad);
+                check("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()));
+                check("random", crypto.getRandomValues(new Uint8Array(16)).length === 16);
+                const clone = structuredClone({ a: [1, { b: 2 }], d: new Date(0), m: new Map([[1, 2]]) });
+                check("clone", clone.a[1].b === 2 && clone.d.getTime() === 0 && clone.m.get(1) === 2);
+                const headers = new Headers([["Set-Cookie", "a=1"], ["set-cookie", "b=2"], ["X-A", "1"]]);
+                check("headers", headers.getSetCookie().length === 2 && headers.get("x-a") === "1");
+                const order = [];
+                await new Promise((resolve) => {
+                    setTimeout(() => { order.push("late"); resolve(); }, 20);
+                    setTimeout(() => order.push("early"), 5);
+                    queueMicrotask(() => order.push("micro"));
+                });
+                check("timers", order.join() === "micro,early,late");
+                const controller = new AbortController();
+                controller.abort();
+                check("abort", controller.signal.aborted && controller.signal.reason.name === "AbortError");
+                const request = new Request("https://example.com", { method: "post", body: "{\"a\":1}" });
+                check("request", request.method === "POST" && (await request.json()).a === 1);
+                const json = Response.json({ ok: true });
+                check("json", json.headers.get("content-type") === "application/json" && (await json.json()).ok);
+                let evaluated = false;
+                try { eval("1"); evaluated = true; } catch {}
+                check("eval", !evaluated);
+                return new Response(checks.join(","));
+            },
+        };"#,
+        "/",
+    )
+    .await;
+    assert_eq!(body(&response), "");
+}
+
+#[tokio::test]
+async fn test_modules_import_each_other_by_relative_path() {
+    let pool = pool();
+    let version = version(
+        vec![
+            esm(
+                "index.js",
+                r#"import { greet } from "./lib/greet.js";
+                import config from "./config.json";
+                import banner from "./banner.txt";
+                export default {
+                    fetch() { return new Response(`${greet(config.name)} ${banner.trim()}`); },
+                };"#,
+            ),
+            esm(
+                "lib/greet.js",
+                r#"import { suffix } from "../suffix.js";
+                export const greet = (name) => `hi ${name}${suffix}`;"#,
+            ),
+            esm("suffix.js", r#"export const suffix = "!";"#),
+            esm("config.json", r#"{ "name": "capsid" }"#),
+            esm("banner.txt", "banner\n"),
+        ],
+        Limits::default(),
+    );
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
+        panic!("no response");
+    };
+    assert_eq!(body(&response), "hi capsid! banner");
+}
+
+#[tokio::test]
+async fn test_a_bare_import_fails_the_load() {
+    let pool = pool();
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"import _ from "lodash"; export default { fetch() { return new Response(""); } };"#,
+        )],
+        Limits::default(),
+    );
+    let Answer::Unloadable(error) = invoke(&pool, &version, get("/")).await else {
+        panic!("the version loaded");
+    };
+    assert!(error.contains("cannot import lodash"), "{error}");
+}
+
+#[tokio::test]
+async fn test_an_exception_fails_the_invocation() {
+    let pool = pool();
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"export default { fetch() { throw new Error("boom"); } };"#,
+        )],
+        Limits::default(),
+    );
+    assert!(matches!(
+        invoke(&pool, &version, get("/")).await,
+        Answer::Failed
+    ));
+    let Answer::Failed = invoke(&pool, &version, get("/")).await else {
+        panic!("the isolate did not survive the exception");
+    };
+}
+
+#[tokio::test]
+async fn test_a_busy_loop_exceeds_the_cpu_limit() {
+    let pool = pool();
+    let limits = Limits {
+        cpu_ms: 50,
+        ..Limits::default()
+    };
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"export default { fetch(request) {
+                if (new URL(request.url).pathname === "/spin") { for (;;) {} }
+                return new Response("fine");
+            } };"#,
+        )],
+        limits,
+    );
+    assert!(matches!(
+        invoke(&pool, &version, get("/spin")).await,
+        Answer::Exceeded(Breach::Cpu)
+    ));
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
+        panic!("the version did not reload after the breach");
+    };
+    assert_eq!(body(&response), "fine");
+}
+
+#[tokio::test]
+async fn test_allocating_without_bound_exceeds_the_memory_limit() {
+    let pool = pool();
+    let limits = Limits {
+        memory_mib: 32,
+        ..Limits::default()
+    };
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"export default { fetch() {
+                const kept = [];
+                for (let i = 0; ; i++) { kept.push({ i, text: "x".repeat(64) + i }); }
+            } };"#,
+        )],
+        limits,
+    );
+    assert!(matches!(
+        invoke(&pool, &version, get("/")).await,
+        Answer::Exceeded(Breach::Memory)
+    ));
+}
+
+#[tokio::test]
+async fn test_wait_until_work_runs_after_the_response() {
+    let pool = pool();
+    let response = respond(
+        &pool,
+        r#"let finished = 0;
+        export default {
+            fetch(request, env, ctx) {
+                ctx.waitUntil(new Promise((resolve) => setTimeout(() => { finished++; resolve(); }, 10)));
+                return new Response(String(finished));
+            },
+        };"#,
+        "/",
+    )
+    .await;
+    assert_eq!(body(&response), "0");
+}
+
+#[tokio::test]
+async fn test_a_scheduled_handler_completes() {
+    let pool = pool();
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"export default { async scheduled(event) {
+                if (event.cron !== "* * * * *" || event.scheduledTime !== 60000) throw new Error("wrong event");
+            } };"#,
+        )],
+        Limits::default(),
+    );
+    let event = Event::Scheduled {
+        cron: "* * * * *".to_owned(),
+        slot: UnixMillis::from_ms(60_000),
+    };
+    assert!(matches!(
+        invoke(&pool, &version, event).await,
+        Answer::Completed
+    ));
+}
+
+// A server that answers one request with the request line it read.
+async fn echo() -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut buffer = vec![0; 4096];
+        let read = stream.read(&mut buffer).await.expect("read");
+        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+        let line = request.lines().next().unwrap_or_default().to_owned();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{line}",
+            line.len()
+        );
+        stream.write_all(reply.as_bytes()).await.expect("write");
+    });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn test_fetch_reaches_a_server() {
+    let pool = pool();
+    let target = echo().await;
+    let source = format!(
+        r#"export default {{
+            async fetch() {{
+                const response = await fetch("{target}/upstream?x=1", {{ method: "POST", body: "data" }});
+                return new Response(`${{response.status}} ${{await response.text()}}`);
+            }},
+        }};"#
+    );
+    let response = respond(&pool, &source, "/").await;
+    assert_eq!(body(&response), "200 POST /upstream?x=1 HTTP/1.1");
+}
+
+#[tokio::test]
+async fn test_fetch_stops_at_the_subrequest_limit() {
+    let pool = pool();
+    let limits = Limits {
+        subrequests: 0,
+        ..Limits::default()
+    };
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"export default { async fetch() {
+                try { await fetch("http://127.0.0.1:9/"); return new Response("sent"); }
+                catch (error) { return new Response(error.message); }
+            } };"#,
+        )],
+        limits,
+    );
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
+        panic!("no response");
+    };
+    assert_eq!(
+        body(&response),
+        "the script made more subrequests than its limit"
+    );
+}

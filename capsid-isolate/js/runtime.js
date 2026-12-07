@@ -1,0 +1,1005 @@
+// The Web APIs a script sees, built on the host's ops. Evaluated once per
+// isolate, it returns the function that runs one invocation.
+((ops, values) => {
+  "use strict";
+
+  const BYTES = Symbol("bytes");
+  const encoder = (text) => ops.encode(String(text));
+
+  const define = (name, value) =>
+    Object.defineProperty(globalThis, name, {
+      value,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+
+  class DOMException extends Error {
+    #name;
+    constructor(message = "", name = "Error") {
+      super(message);
+      this.#name = String(name);
+    }
+    get name() {
+      return this.#name;
+    }
+  }
+
+  // console
+
+  const inspect = (value, depth = 0, seen = new Set()) => {
+    if (typeof value === "string") return depth === 0 ? value : JSON.stringify(value);
+    if (typeof value === "function") return `[Function ${value.name || "anonymous"}]`;
+    if (typeof value === "bigint") return `${value}n`;
+    if (typeof value === "symbol") return value.toString();
+    if (value === null || typeof value !== "object") return String(value);
+    if (value instanceof Error) return value.stack || `${value.name}: ${value.message}`;
+    if (seen.has(value)) return "[Circular]";
+    if (depth > 3) return Array.isArray(value) ? "[Array]" : "[Object]";
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return `[ ${value.map((item) => inspect(item, depth + 1, seen)).join(", ")} ]`;
+      }
+      if (value instanceof Map) {
+        const entries = [...value].map(
+          ([key, item]) => `${inspect(key, depth + 1, seen)} => ${inspect(item, depth + 1, seen)}`,
+        );
+        return `Map(${value.size}) { ${entries.join(", ")} }`;
+      }
+      if (value instanceof Set) {
+        const entries = [...value].map((item) => inspect(item, depth + 1, seen));
+        return `Set(${value.size}) { ${entries.join(", ")} }`;
+      }
+      if (ArrayBuffer.isView(value)) return `${value.constructor.name}(${value.length ?? value.byteLength})`;
+      const entries = Object.entries(value).map(
+        ([key, item]) => `${key}: ${inspect(item, depth + 1, seen)}`,
+      );
+      const name = value.constructor && value.constructor !== Object ? `${value.constructor.name} ` : "";
+      return entries.length === 0 ? `${name}{}` : `${name}{ ${entries.join(", ")} }`;
+    } finally {
+      seen.delete(value);
+    }
+  };
+
+  const format = (args) => args.map((arg) => inspect(arg)).join(" ");
+  const logger = (level) => (...args) => ops.log(level, format(args));
+  define(
+    "console",
+    Object.freeze({
+      log: logger("log"),
+      info: logger("info"),
+      debug: logger("debug"),
+      warn: logger("warn"),
+      error: logger("error"),
+      trace: logger("trace"),
+    }),
+  );
+
+  // Text and base64
+
+  class TextEncoder {
+    get encoding() {
+      return "utf-8";
+    }
+    encode(input = "") {
+      return encoder(input);
+    }
+    encodeInto(source, destination) {
+      const bytes = encoder(source);
+      const written = Math.min(bytes.length, destination.length);
+      destination.set(bytes.subarray(0, written));
+      const read = written === bytes.length ? String(source).length : ops.decode(bytes.subarray(0, written), false).length;
+      return { read, written };
+    }
+  }
+
+  class TextDecoder {
+    #fatal;
+    #ignoreBOM;
+    constructor(label = "utf-8", options = {}) {
+      const normalized = String(label).trim().toLowerCase();
+      if (!["utf-8", "utf8", "unicode-1-1-utf-8"].includes(normalized)) {
+        throw new RangeError(`the ${label} encoding is not supported`);
+      }
+      this.#fatal = Boolean(options.fatal);
+      this.#ignoreBOM = Boolean(options.ignoreBOM);
+    }
+    get encoding() {
+      return "utf-8";
+    }
+    get fatal() {
+      return this.#fatal;
+    }
+    get ignoreBOM() {
+      return this.#ignoreBOM;
+    }
+    decode(input = new Uint8Array()) {
+      let bytes = viewBytes(input);
+      if (!this.#ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        bytes = bytes.subarray(3);
+      }
+      return ops.decode(bytes, this.#fatal);
+    }
+  }
+
+  const viewBytes = (input) => {
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    throw new TypeError("expected an ArrayBuffer or a view of one");
+  };
+
+  const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+  const btoa = (input) => {
+    const text = String(input);
+    let output = "";
+    for (let index = 0; index < text.length; index += 3) {
+      const codes = [text.charCodeAt(index), text.charCodeAt(index + 1), text.charCodeAt(index + 2)];
+      for (const code of codes) {
+        if (code > 0xff) throw new DOMException("the string has characters outside Latin-1", "InvalidCharacterError");
+      }
+      const [a, b, c] = codes;
+      output += ALPHABET[a >> 2];
+      output += ALPHABET[((a & 3) << 4) | (Number.isNaN(b) ? 0 : b >> 4)];
+      output += Number.isNaN(b) ? "=" : ALPHABET[((b & 15) << 2) | (Number.isNaN(c) ? 0 : c >> 6)];
+      output += Number.isNaN(c) ? "=" : ALPHABET[c & 63];
+    }
+    return output;
+  };
+
+  const atob = (input) => {
+    let text = String(input).replace(/[\t\n\f\r ]/g, "");
+    if (text.length % 4 === 0) text = text.replace(/==?$/, "");
+    if (text.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(text)) {
+      throw new DOMException("the string is not valid base64", "InvalidCharacterError");
+    }
+    let output = "";
+    let buffer = 0;
+    let bits = 0;
+    for (const character of text) {
+      buffer = (buffer << 6) | ALPHABET.indexOf(character);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        output += String.fromCharCode((buffer >> bits) & 0xff);
+      }
+    }
+    return output;
+  };
+
+  // Events and aborts
+
+  class Event {
+    #type;
+    #defaultPrevented = false;
+    #cancelable;
+    constructor(type, init = {}) {
+      this.#type = String(type);
+      this.#cancelable = Boolean(init.cancelable);
+      this.target = null;
+      this.timeStamp = Date.now();
+    }
+    get type() {
+      return this.#type;
+    }
+    get defaultPrevented() {
+      return this.#defaultPrevented;
+    }
+    get cancelable() {
+      return this.#cancelable;
+    }
+    preventDefault() {
+      if (this.#cancelable) this.#defaultPrevented = true;
+    }
+    stopPropagation() {}
+    stopImmediatePropagation() {}
+  }
+
+  class EventTarget {
+    #listeners = new Map();
+    addEventListener(type, listener, options = {}) {
+      if (listener == null) return;
+      const list = this.#listeners.get(type) ?? [];
+      if (list.some((entry) => entry.listener === listener)) return;
+      list.push({ listener, once: typeof options === "object" && Boolean(options.once) });
+      this.#listeners.set(type, list);
+    }
+    removeEventListener(type, listener) {
+      const list = this.#listeners.get(type);
+      if (list) this.#listeners.set(type, list.filter((entry) => entry.listener !== listener));
+    }
+    dispatchEvent(event) {
+      event.target = this;
+      for (const entry of [...(this.#listeners.get(event.type) ?? [])]) {
+        if (entry.once) this.removeEventListener(event.type, entry.listener);
+        try {
+          if (typeof entry.listener === "function") entry.listener.call(this, event);
+          else entry.listener.handleEvent(event);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      return !event.defaultPrevented;
+    }
+  }
+
+  const ABORT = Symbol("abort");
+
+  class AbortSignal extends EventTarget {
+    #aborted = false;
+    #reason = undefined;
+    onabort = null;
+    get aborted() {
+      return this.#aborted;
+    }
+    get reason() {
+      return this.#reason;
+    }
+    throwIfAborted() {
+      if (this.#aborted) throw this.#reason;
+    }
+    [ABORT](reason) {
+      if (this.#aborted) return;
+      this.#aborted = true;
+      this.#reason = reason === undefined ? new DOMException("the operation was aborted", "AbortError") : reason;
+      const event = new Event("abort");
+      if (typeof this.onabort === "function") this.onabort(event);
+      this.dispatchEvent(event);
+    }
+    static abort(reason) {
+      const signal = new AbortSignal();
+      signal[ABORT](reason);
+      return signal;
+    }
+    static timeout(milliseconds) {
+      const signal = new AbortSignal();
+      setTimeout(
+        () => signal[ABORT](new DOMException("the operation timed out", "TimeoutError")),
+        milliseconds,
+      );
+      return signal;
+    }
+    static any(signals) {
+      const signal = new AbortSignal();
+      for (const source of signals) {
+        if (source.aborted) {
+          signal[ABORT](source.reason);
+          break;
+        }
+        source.addEventListener("abort", () => signal[ABORT](source.reason), { once: true });
+      }
+      return signal;
+    }
+  }
+
+  class AbortController {
+    #signal = new AbortSignal();
+    get signal() {
+      return this.#signal;
+    }
+    abort(reason) {
+      this.#signal[ABORT](reason);
+    }
+  }
+
+  // Timers
+
+  let nextTimer = 1;
+  const timers = new Set();
+
+  const report = (error) => console.error(error);
+
+  const setTimeout = (callback, milliseconds = 0, ...args) => {
+    const id = nextTimer++;
+    timers.add(id);
+    ops.sleep(Math.max(0, Number(milliseconds) || 0)).then(() => {
+      if (!timers.delete(id)) return;
+      try {
+        callback(...args);
+      } catch (error) {
+        report(error);
+      }
+    });
+    return id;
+  };
+
+  const setInterval = (callback, milliseconds = 0, ...args) => {
+    const id = nextTimer++;
+    timers.add(id);
+    const delay = Math.max(1, Number(milliseconds) || 0);
+    const tick = () => {
+      ops.sleep(delay).then(() => {
+        if (!timers.has(id)) return;
+        try {
+          callback(...args);
+        } catch (error) {
+          report(error);
+        }
+        tick();
+      });
+    };
+    tick();
+    return id;
+  };
+
+  const clearTimeout = (id) => {
+    timers.delete(id);
+  };
+
+  const queueMicrotask = (callback) => {
+    Promise.resolve().then(() => {
+      try {
+        callback();
+      } catch (error) {
+        report(error);
+      }
+    });
+  };
+
+  // structuredClone
+
+  const structuredClone = (value) => {
+    const seen = new Map();
+    const clone = (item) => {
+      if (item === null || typeof item !== "object") {
+        if (typeof item === "function" || typeof item === "symbol") {
+          throw new DOMException(`${String(item)} could not be cloned`, "DataCloneError");
+        }
+        return item;
+      }
+      if (seen.has(item)) return seen.get(item);
+      let copy;
+      if (item instanceof Date) copy = new Date(item.getTime());
+      else if (item instanceof RegExp) copy = new RegExp(item.source, item.flags);
+      else if (item instanceof ArrayBuffer) copy = item.slice(0);
+      else if (ArrayBuffer.isView(item)) {
+        copy = new item.constructor(item.buffer.slice(item.byteOffset, item.byteOffset + item.byteLength));
+      } else if (item instanceof Map) {
+        copy = new Map();
+        seen.set(item, copy);
+        for (const [key, entry] of item) copy.set(clone(key), clone(entry));
+        return copy;
+      } else if (item instanceof Set) {
+        copy = new Set();
+        seen.set(item, copy);
+        for (const entry of item) copy.add(clone(entry));
+        return copy;
+      } else if (item instanceof Error) {
+        copy = new item.constructor(item.message);
+      } else if (Array.isArray(item)) {
+        copy = [];
+        seen.set(item, copy);
+        item.forEach((entry, index) => {
+          copy[index] = clone(entry);
+        });
+        return copy;
+      } else {
+        copy = {};
+        seen.set(item, copy);
+        for (const key of Object.keys(item)) copy[key] = clone(item[key]);
+        return copy;
+      }
+      seen.set(item, copy);
+      return copy;
+    };
+    return clone(value);
+  };
+
+  // crypto
+
+  const INTEGER_ARRAYS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
+
+  const getRandomValues = (view) => {
+    if (!INTEGER_ARRAYS.some((type) => view instanceof type)) {
+      throw new DOMException("getRandomValues takes an integer typed array", "TypeMismatchError");
+    }
+    if (view.byteLength > 65536) {
+      throw new DOMException("getRandomValues takes at most 65536 bytes", "QuotaExceededError");
+    }
+    new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(ops.random(view.byteLength));
+    return view;
+  };
+
+  const randomUUID = () => {
+    const bytes = ops.random(16);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  };
+
+  const subtle = Object.freeze({
+    digest: async (algorithm, data) => {
+      const name = typeof algorithm === "string" ? algorithm : algorithm?.name;
+      return ops.digest(String(name).toUpperCase(), viewBytes(data)).buffer;
+    },
+  });
+
+  // URL
+
+  const parseUrl = (href, base) => JSON.parse(ops.url(href, base));
+
+  class URLSearchParams {
+    #entries = [];
+    #update = null;
+    constructor(init = "") {
+      if (init instanceof URLSearchParams) this.#entries = [...init];
+      else if (typeof init === "object" && init !== null) {
+        const pairs = Symbol.iterator in init ? [...init] : Object.entries(init);
+        for (const pair of pairs) {
+          if (pair.length !== 2) throw new TypeError("each search parameter is a name and a value");
+          this.#entries.push([String(pair[0]), String(pair[1])]);
+        }
+      } else this.#entries = decodeForm(String(init));
+    }
+    static [Symbol.for("capsid.link")](params, update, search) {
+      params.#entries = decodeForm(search);
+      params.#update = update;
+    }
+    #changed() {
+      if (this.#update) this.#update(this.toString());
+    }
+    get size() {
+      return this.#entries.length;
+    }
+    append(name, value) {
+      this.#entries.push([String(name), String(value)]);
+      this.#changed();
+    }
+    delete(name, value) {
+      this.#entries = this.#entries.filter(([key, entry]) => key !== String(name) || (value !== undefined && entry !== String(value)));
+      this.#changed();
+    }
+    get(name) {
+      return this.#entries.find(([key]) => key === String(name))?.[1] ?? null;
+    }
+    getAll(name) {
+      return this.#entries.filter(([key]) => key === String(name)).map(([, value]) => value);
+    }
+    has(name, value) {
+      return this.#entries.some(([key, entry]) => key === String(name) && (value === undefined || entry === String(value)));
+    }
+    set(name, value) {
+      const key = String(name);
+      const index = this.#entries.findIndex(([entry]) => entry === key);
+      if (index === -1) this.#entries.push([key, String(value)]);
+      else {
+        this.#entries[index] = [key, String(value)];
+        this.#entries = this.#entries.filter(([entry], position) => entry !== key || position === index);
+      }
+      this.#changed();
+    }
+    sort() {
+      this.#entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      this.#changed();
+    }
+    forEach(callback, thisArg) {
+      for (const [name, value] of this.#entries) callback.call(thisArg, value, name, this);
+    }
+    *entries() {
+      yield* this.#entries.map(([name, value]) => [name, value]);
+    }
+    *keys() {
+      for (const [name] of this.#entries) yield name;
+    }
+    *values() {
+      for (const [, value] of this.#entries) yield value;
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+    toString() {
+      return this.#entries.map(([name, value]) => `${encodeForm(name)}=${encodeForm(value)}`).join("&");
+    }
+  }
+
+  const decodeForm = (text) => {
+    const query = text.startsWith("?") ? text.slice(1) : text;
+    const decode = (part) => {
+      const spaced = part.replace(/\+/g, " ");
+      try {
+        return decodeURIComponent(spaced);
+      } catch {
+        return spaced;
+      }
+    };
+    return query
+      .split("&")
+      .filter((part) => part !== "")
+      .map((part) => {
+        const index = part.indexOf("=");
+        return index === -1 ? [decode(part), ""] : [decode(part.slice(0, index)), decode(part.slice(index + 1))];
+      });
+  };
+
+  const encodeForm = (text) =>
+    encodeURIComponent(text)
+      .replace(/[!'()~]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
+      .replace(/%20/g, "+");
+
+  const LINK = Symbol.for("capsid.link");
+
+  class URL {
+    #parts;
+    #params = null;
+    constructor(url, base) {
+      this.#parts = parseUrl(String(url), base === undefined ? undefined : String(base));
+    }
+    static canParse(url, base) {
+      try {
+        new URL(url, base);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    static parse(url, base) {
+      try {
+        return new URL(url, base);
+      } catch {
+        return null;
+      }
+    }
+    #set(component, value) {
+      this.#parts = JSON.parse(ops.url(this.#parts.href, undefined, component, String(value)));
+      if (component !== "search" && this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+    }
+    get href() {
+      return this.#parts.href;
+    }
+    set href(value) {
+      this.#parts = parseUrl(String(value));
+      if (this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+    }
+    get origin() {
+      return this.#parts.origin;
+    }
+    get protocol() {
+      return this.#parts.protocol;
+    }
+    set protocol(value) {
+      this.#set("protocol", value);
+    }
+    get username() {
+      return this.#parts.username;
+    }
+    set username(value) {
+      this.#set("username", value);
+    }
+    get password() {
+      return this.#parts.password;
+    }
+    set password(value) {
+      this.#set("password", value);
+    }
+    get host() {
+      return this.#parts.host;
+    }
+    set host(value) {
+      this.#set("host", value);
+    }
+    get hostname() {
+      return this.#parts.hostname;
+    }
+    set hostname(value) {
+      this.#set("hostname", value);
+    }
+    get port() {
+      return this.#parts.port;
+    }
+    set port(value) {
+      this.#set("port", value);
+    }
+    get pathname() {
+      return this.#parts.pathname;
+    }
+    set pathname(value) {
+      this.#set("pathname", value);
+    }
+    get search() {
+      return this.#parts.search;
+    }
+    set search(value) {
+      this.#set("search", value);
+      if (this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+    }
+    get hash() {
+      return this.#parts.hash;
+    }
+    set hash(value) {
+      this.#set("hash", value);
+    }
+    get searchParams() {
+      if (!this.#params) {
+        this.#params = new URLSearchParams();
+        URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+      }
+      return this.#params;
+    }
+    toString() {
+      return this.href;
+    }
+    toJSON() {
+      return this.href;
+    }
+  }
+
+  // Headers, Request, and Response
+
+  const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+  const headerName = (name) => {
+    const text = String(name);
+    if (!TOKEN.test(text)) throw new TypeError(`${text} is not a valid header name`);
+    return text.toLowerCase();
+  };
+
+  const headerValue = (value) => {
+    const text = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+    if (/[\0\r\n]/.test(text)) throw new TypeError("a header value cannot hold NUL, CR, or LF");
+    return text;
+  };
+
+  class Headers {
+    #map = new Map();
+    constructor(init = undefined) {
+      if (init == null) return;
+      if (init instanceof Headers) {
+        for (const [name, value] of init) this.append(name, value);
+      } else if (typeof init === "object" && Symbol.iterator in init) {
+        for (const pair of init) {
+          const entry = [...pair];
+          if (entry.length !== 2) throw new TypeError("each header is a name and a value");
+          this.append(entry[0], entry[1]);
+        }
+      } else if (typeof init === "object") {
+        for (const [name, value] of Object.entries(init)) this.append(name, value);
+      } else throw new TypeError("headers are an object or a list of pairs");
+    }
+    append(name, value) {
+      const key = headerName(name);
+      const list = this.#map.get(key);
+      if (list) list.push(headerValue(value));
+      else this.#map.set(key, [headerValue(value)]);
+    }
+    delete(name) {
+      this.#map.delete(headerName(name));
+    }
+    get(name) {
+      const list = this.#map.get(headerName(name));
+      return list ? list.join(", ") : null;
+    }
+    getSetCookie() {
+      return [...(this.#map.get("set-cookie") ?? [])];
+    }
+    has(name) {
+      return this.#map.has(headerName(name));
+    }
+    set(name, value) {
+      this.#map.set(headerName(name), [headerValue(value)]);
+    }
+    forEach(callback, thisArg) {
+      for (const [name, value] of this) callback.call(thisArg, value, name, this);
+    }
+    *entries() {
+      for (const name of [...this.#map.keys()].sort()) {
+        if (name === "set-cookie") for (const value of this.#map.get(name)) yield [name, value];
+        else yield [name, this.get(name)];
+      }
+    }
+    *keys() {
+      for (const [name] of this.entries()) yield name;
+    }
+    *values() {
+      for (const [, value] of this.entries()) yield value;
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+  }
+
+  const bodyBytes = (body, headers) => {
+    if (body == null) return null;
+    const contentType = (type) => {
+      if (!headers.has("content-type")) headers.set("content-type", type);
+    };
+    if (typeof body === "string") {
+      contentType("text/plain;charset=UTF-8");
+      return encoder(body);
+    }
+    if (body instanceof URLSearchParams) {
+      contentType("application/x-www-form-urlencoded;charset=UTF-8");
+      return encoder(body.toString());
+    }
+    if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+    if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    if (typeof body === "object" && typeof body.getReader === "function") {
+      throw new TypeError("streaming bodies are not supported; pass a string or bytes");
+    }
+    contentType("text/plain;charset=UTF-8");
+    return encoder(String(body));
+  };
+
+  class Body {
+    #used = false;
+    constructor(bytes) {
+      this[BYTES] = bytes;
+    }
+    get body() {
+      return null;
+    }
+    get bodyUsed() {
+      return this.#used;
+    }
+    #consume() {
+      if (this.#used) return Promise.reject(new TypeError("the body was already read"));
+      this.#used = true;
+      return Promise.resolve(this[BYTES] ?? new Uint8Array());
+    }
+    async arrayBuffer() {
+      const bytes = await this.#consume();
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }
+    async bytes() {
+      return new Uint8Array(await this.arrayBuffer());
+    }
+    async text() {
+      return ops.decode(await this.#consume(), false);
+    }
+    async json() {
+      return JSON.parse(await this.text());
+    }
+    async formData() {
+      throw new TypeError("formData is not supported");
+    }
+    async blob() {
+      throw new TypeError("blob is not supported");
+    }
+  }
+
+  const METHODS = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"];
+
+  class Request extends Body {
+    #url;
+    #method;
+    #headers;
+    #signal;
+    #redirect;
+    constructor(input, init = {}) {
+      let url;
+      let method = "GET";
+      let headers;
+      let bytes = null;
+      let signal;
+      let redirect = "follow";
+      if (input instanceof Request) {
+        url = input.url;
+        method = input.method;
+        headers = new Headers(input.headers);
+        bytes = input[BYTES];
+        signal = input.signal;
+        redirect = input.redirect;
+      } else {
+        url = new URL(String(input)).href;
+      }
+      if (init.method !== undefined) {
+        const upper = String(init.method).toUpperCase();
+        method = METHODS.includes(upper) ? upper : String(init.method);
+        if (!TOKEN.test(method)) throw new TypeError(`${method} is not a valid method`);
+      }
+      if (init.headers !== undefined) headers = new Headers(init.headers);
+      headers ??= new Headers();
+      if (init.body !== undefined) bytes = bodyBytes(init.body, headers);
+      if (bytes !== null && (method === "GET" || method === "HEAD")) {
+        throw new TypeError(`a ${method} request cannot have a body`);
+      }
+      if (init.redirect !== undefined) redirect = String(init.redirect);
+      super(bytes);
+      this.#url = url;
+      this.#method = method;
+      this.#headers = headers;
+      this.#signal = init.signal ?? signal ?? new AbortController().signal;
+      this.#redirect = redirect;
+    }
+    get url() {
+      return this.#url;
+    }
+    get method() {
+      return this.#method;
+    }
+    get headers() {
+      return this.#headers;
+    }
+    get signal() {
+      return this.#signal;
+    }
+    get redirect() {
+      return this.#redirect;
+    }
+    clone() {
+      if (this.bodyUsed) throw new TypeError("the body was already read");
+      return new Request(this);
+    }
+  }
+
+  const NULL_BODY = [101, 204, 205, 304];
+  const RESPONSE = Symbol("response");
+
+  class Response extends Body {
+    #status;
+    #statusText;
+    #headers;
+    #type = "default";
+    #url = "";
+    #redirected = false;
+    constructor(body = null, init = {}) {
+      const status = init.status ?? 200;
+      if (!Number.isInteger(status) || status < 200 || status > 599) {
+        throw new RangeError(`${status} is not a response status`);
+      }
+      const headers = new Headers(init.headers);
+      const bytes = bodyBytes(body, headers);
+      if (bytes !== null && NULL_BODY.includes(status)) {
+        throw new TypeError(`a ${status} response cannot have a body`);
+      }
+      super(bytes);
+      this.#status = status;
+      this.#statusText = String(init.statusText ?? "");
+      this.#headers = headers;
+    }
+    [RESPONSE](type, url, redirected, status) {
+      this.#type = type;
+      this.#url = url;
+      this.#redirected = redirected;
+      if (status !== undefined) this.#status = status;
+      return this;
+    }
+    get status() {
+      return this.#status;
+    }
+    get statusText() {
+      return this.#statusText;
+    }
+    get ok() {
+      return this.#status >= 200 && this.#status < 300;
+    }
+    get headers() {
+      return this.#headers;
+    }
+    get type() {
+      return this.#type;
+    }
+    get url() {
+      return this.#url;
+    }
+    get redirected() {
+      return this.#redirected;
+    }
+    clone() {
+      if (this.bodyUsed) throw new TypeError("the body was already read");
+      const copy = new Response(this[BYTES], {
+        status: this.#status,
+        statusText: this.#statusText,
+        headers: this.#headers,
+      });
+      return copy[RESPONSE](this.#type, this.#url, this.#redirected);
+    }
+    static json(data, init = {}) {
+      const headers = new Headers(init.headers);
+      if (!headers.has("content-type")) headers.set("content-type", "application/json");
+      return new Response(JSON.stringify(data), { ...init, headers });
+    }
+    static redirect(url, status = 302) {
+      if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`${status} is not a redirect status`);
+      return new Response(null, { status, headers: { location: new URL(url).href } });
+    }
+    static error() {
+      return new Response(null, { status: 200 })[RESPONSE]("error", "", false, 0);
+    }
+  }
+
+  const fetch = async (input, init = undefined) => {
+    const request = new Request(input, init);
+    request.signal.throwIfAborted();
+    const meta = JSON.stringify({
+      method: request.method,
+      url: request.url,
+      headers: [...request.headers],
+      redirect: request.redirect,
+    });
+    const [answer, bytes] = await ops.fetch(meta, request[BYTES]);
+    request.signal.throwIfAborted();
+    const parsed = JSON.parse(answer);
+    const response = new Response(NULL_BODY.includes(parsed.status) ? null : bytes, {
+      status: parsed.status < 200 ? 200 : parsed.status,
+      statusText: parsed.statusText,
+      headers: parsed.headers,
+    });
+    return response[RESPONSE]("basic", parsed.url, parsed.redirected, parsed.status);
+  };
+
+  const start = Date.now();
+  const performance = Object.freeze({
+    timeOrigin: start,
+    now: () => Date.now() - start,
+  });
+
+  for (const [name, value] of Object.entries({
+    DOMException,
+    TextEncoder,
+    TextDecoder,
+    atob,
+    btoa,
+    Event,
+    EventTarget,
+    AbortSignal,
+    AbortController,
+    setTimeout,
+    setInterval,
+    clearTimeout,
+    clearInterval: clearTimeout,
+    queueMicrotask,
+    structuredClone,
+    URL,
+    URLSearchParams,
+    Headers,
+    Request,
+    Response,
+    fetch,
+    performance,
+    navigator: Object.freeze({ userAgent: "Capsid" }),
+    crypto: Object.freeze({ getRandomValues, randomUUID, subtle }),
+  })) {
+    define(name, value);
+  }
+  define("self", globalThis);
+
+  const describe = (error) =>
+    error instanceof Error ? error.stack || `${error.name}: ${error.message}` : `Uncaught ${inspect(error)}`;
+
+  const env = Object.freeze({ ...values });
+
+  // Runs one event for invocation `id` and reports through the ops: the
+  // response or the failure, then the end of its `waitUntil` work.
+  return (id, kind, meta, body, handler) => {
+    const waits = [];
+    const ctx = Object.freeze({
+      waitUntil(promise) {
+        waits.push(Promise.resolve(promise).catch((error) => console.error(error)));
+      },
+      passThroughOnException() {},
+    });
+    (async () => {
+      try {
+        const event = JSON.parse(meta);
+        if (kind === "fetch") {
+          if (typeof handler?.fetch !== "function") throw new TypeError("the script exports no fetch handler");
+          const request = new Request(event.url, {
+            method: event.method,
+            headers: event.headers,
+            body: body === null || body.length === 0 ? undefined : body,
+          });
+          const response = await handler.fetch(request, env, ctx);
+          if (!(response instanceof Response)) throw new TypeError("the fetch handler did not return a Response");
+          ops.respond(id, response.status, JSON.stringify([...response.headers]), response[BYTES]);
+        } else {
+          if (typeof handler?.scheduled !== "function") throw new TypeError("the script exports no scheduled handler");
+          await handler.scheduled(
+            Object.freeze({ cron: event.cron, scheduledTime: event.scheduledTime, noRetry() {} }),
+            env,
+            ctx,
+          );
+        }
+      } catch (error) {
+        ops.fail(id, describe(error));
+      }
+      for (let settled = 0; settled < waits.length; ) {
+        const pending = waits.length;
+        await Promise.allSettled(waits.slice(settled));
+        settled = pending;
+      }
+      ops.done(id);
+    })();
+  };
+});

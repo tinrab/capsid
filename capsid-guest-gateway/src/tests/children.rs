@@ -50,6 +50,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         root.path(),
         store,
         None,
+        None,
         call,
         UnixMillis::from_ms(1000),
     ) {

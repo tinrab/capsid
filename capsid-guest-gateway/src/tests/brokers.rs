@@ -78,6 +78,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
             root.path(),
             &mut store,
             None,
+            None,
             &call,
             UnixMillis::from_ms(1000)
         )
@@ -107,6 +108,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let GuestReply::Brokers(routes) = execute(
         root.path(),
         &mut store,
+        None,
         None,
         &call,
         UnixMillis::from_ms(1000),

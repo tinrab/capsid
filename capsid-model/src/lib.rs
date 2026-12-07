@@ -30,6 +30,7 @@ pub mod relocation;
 pub mod restart;
 mod revision;
 pub mod run;
+pub mod script;
 mod runtime;
 mod secrets;
 mod spec;
@@ -51,7 +52,7 @@ pub use capsid_protocol::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, DurableClassId,
     DurableId, EgressGrantId, InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
     NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
-    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId,
+    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId, ServiceId, TemplateId, TicketId,
     TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
     WorkspaceId,
 };

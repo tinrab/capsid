@@ -31,6 +31,7 @@ members = [
     "capsid-identity",
     "capsid-image",
     "capsid-image-catalog",
+    "capsid-isolate",
     "capsid-job",
     "capsid-membership",
     "capsid-model",
@@ -233,6 +234,7 @@ tokio-util = "0.7"
 toml = { version = "1.1.8", default-features = false }
 url = "2"
 uuid = "1"
+v8 = "158"
 vsock = "0.5.4"
 x509-parser = "0.18"
 yamux = "0.14.1"

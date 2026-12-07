@@ -93,6 +93,11 @@ pub(crate) struct RunArgs {
     #[arg(long = "expose")]
     exposed_ports: Vec<NonZeroU16>,
 
+    // Run the project's scripts: the instance loads them through the guest
+    // API, and `capsid script fetch` reaches it.
+    #[arg(long)]
+    script_host: bool,
+
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
 
@@ -183,6 +188,7 @@ struct Settings {
     bundles: Vec<bundle::Mount>,
     published_ports: Vec<PublishedPort>,
     exposed_ports: Vec<NonZeroU16>,
+    script_host: bool,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -341,6 +347,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         bundles: args.bundles,
         published_ports: args.published_ports,
         exposed_ports: args.exposed_ports,
+        script_host: args.script_host,
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -382,6 +389,7 @@ fn run_spec(
             bundles: settings.bundles,
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
+            script_host: settings.script_host,
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -447,6 +455,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         egress: settings.egress,
         published_ports: settings.published_ports,
         exposed_ports: settings.exposed_ports,
+        script_host: settings.script_host,
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {

@@ -376,6 +376,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 exposed_ports: Vec::new(),
+                script_host: false,
                 name: valid_name("cleanup"),
                 image: capsid_store::testing::image_id('0'),
                 argv: vec!["/app/hello".to_owned()],

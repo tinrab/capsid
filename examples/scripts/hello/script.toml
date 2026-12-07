@@ -1,0 +1,11 @@
+name = "hello"
+main = "index.js"
+routes = [{ path = "/" }]
+crons = ["*/5 * * * *"]
+
+[vars]
+GREETING = "Hello"
+
+[limits]
+cpu_ms = 1000
+memory_mib = 64

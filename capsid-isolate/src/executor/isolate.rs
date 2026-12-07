@@ -1,0 +1,188 @@
+use std::time::Instant;
+
+use capsid_model::script::LoadedVersion;
+
+use crate::executor::{
+    modules, ops,
+    state::{Settled, State},
+};
+
+const RUNTIME: &str = include_str!("../../js/runtime.js");
+
+const MIB: usize = 1024 * 1024;
+
+// One version of a script in its own isolate, with the runtime layer and the
+// script's modules evaluated.
+pub(crate) struct ScriptIsolate {
+    // The context and functions are dropped before the isolate they live in.
+    context: v8::Global<v8::Context>,
+
+    dispatch: v8::Global<v8::Function>,
+
+    handler: v8::Global<v8::Object>,
+
+    isolate: v8::OwnedIsolate,
+
+    pub(crate) last_used: Instant,
+}
+
+// A new isolate with its limits and its state, before any code runs in it.
+pub(crate) fn isolate(version: &LoadedVersion, state: State) -> v8::OwnedIsolate {
+    let memory = usize::try_from(version.limits.memory_mib)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(MIB);
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
+    isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.add_near_heap_limit_callback(crate::executor::limits::near_heap_limit, std::ptr::null_mut());
+    isolate.set_allow_wasm_code_generation_callback(crate::executor::limits::deny_wasm);
+    isolate.set_slot(state);
+    isolate
+}
+
+impl ScriptIsolate {
+    // Evaluates the runtime layer and the version's modules in `isolate`.
+    pub(crate) fn load(mut isolate: v8::OwnedIsolate, version: &LoadedVersion) -> Result<Self, String> {
+        let (context, dispatch, handler) = {
+            v8::scope!(let scope, &mut isolate);
+            let context = v8::Context::new(scope, Default::default());
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let (dispatch, context) = runtime(scope, context, version)?;
+            context.set_allow_generation_from_strings(false);
+            let handler = modules::evaluate(scope, &version.modules, &version.main)?;
+            (v8::Global::new(scope, context), dispatch, handler)
+        };
+        Ok(Self {
+            context,
+            dispatch,
+            handler,
+            isolate,
+            last_used: Instant::now(),
+        })
+    }
+
+    pub(crate) fn handle(&self) -> v8::IsolateHandle {
+        self.isolate.thread_safe_handle()
+    }
+
+    pub(crate) fn state(&mut self) -> Option<&mut State> {
+        self.isolate.get_slot_mut::<State>()
+    }
+
+    // Runs one event of invocation `id`; false when its isolate was stopped.
+    pub(crate) fn dispatch(&mut self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) -> bool {
+        v8::scope!(let scope, &mut self.isolate);
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        v8::tc_scope!(let tc, scope);
+        let marker = v8::Integer::new_from_unsigned(tc, id);
+        let (Some(kind), Some(meta)) = (v8::String::new(tc, kind), v8::String::new(tc, meta)) else {
+            return true;
+        };
+        let body: v8::Local<v8::Value> = match body {
+            Some(body) => match ops::uint8_array(tc, body) {
+                Some(array) => array.into(),
+                None => v8::null(tc).into(),
+            },
+            None => v8::null(tc).into(),
+        };
+        let handler = v8::Local::new(tc, &self.handler);
+        let dispatch = v8::Local::new(tc, &self.dispatch);
+        tc.set_continuation_preserved_embedder_data(marker.into());
+        let receiver = v8::undefined(tc).into();
+        dispatch.call(
+            tc,
+            receiver,
+            &[marker.into(), kind.into(), meta.into(), body, handler.into()],
+        );
+        let cleared = v8::undefined(tc).into();
+        tc.set_continuation_preserved_embedder_data(cleared);
+        tc.perform_microtask_checkpoint();
+        !tc.has_terminated()
+    }
+
+    // Settles the promise of an async op; false when the isolate was stopped.
+    pub(crate) fn settle(&mut self, promise: u32, result: Result<Settled, String>) -> bool {
+        let Some(resolver) = self
+            .state()
+            .and_then(|state| state.promises.remove(&promise))
+        else {
+            return true;
+        };
+        if matches!(result, Ok(Settled::Slept))
+            && let Some(state) = self.state()
+        {
+            state.timers = state.timers.saturating_sub(1);
+        }
+        v8::scope!(let scope, &mut self.isolate);
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        v8::tc_scope!(let tc, scope);
+        let resolver = v8::Local::new(tc, &resolver);
+        match result {
+            Ok(Settled::Slept) => {
+                let value = v8::undefined(tc).into();
+                resolver.resolve(tc, value);
+            }
+            Ok(Settled::Fetched { meta, body }) => {
+                if let (Some(meta), Some(body)) =
+                    (v8::String::new(tc, &meta), ops::uint8_array(tc, body))
+                {
+                    let pair = v8::Array::new_with_elements(tc, &[meta.into(), body.into()]);
+                    resolver.resolve(tc, pair.into());
+                }
+            }
+            Err(message) => {
+                if let Some(message) = v8::String::new(tc, &message) {
+                    let error = v8::Exception::type_error(tc, message);
+                    resolver.reject(tc, error);
+                }
+            }
+        }
+        tc.perform_microtask_checkpoint();
+        !tc.has_terminated()
+    }
+}
+
+// Evaluates the runtime layer, which defines the Web APIs and returns the
+// function that runs one invocation.
+fn runtime<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Context>,
+    version: &LoadedVersion,
+) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), String> {
+    v8::tc_scope!(let tc, scope);
+    let failed = |tc: &mut v8::PinScope<'_, '_>, exception: Option<v8::Local<v8::Value>>| match exception {
+        Some(exception) => format!("the runtime failed to start: {}", modules::describe(tc, exception)),
+        None => "the runtime failed to start".to_owned(),
+    };
+    let ops = ops::install(tc).ok_or_else(|| "the runtime failed to start".to_owned())?;
+    let values = serde_json::to_string(&version.env).map_err(|error| error.to_string())?;
+    let (Some(source), Some(values)) = (v8::String::new(tc, RUNTIME), v8::String::new(tc, &values))
+    else {
+        return Err("the runtime failed to start".to_owned());
+    };
+    let Some(values) = v8::json::parse(tc, values) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Some(script) = v8::Script::compile(tc, source, None) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Some(factory) = script.run(tc) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Ok(factory) = v8::Local::<v8::Function>::try_from(factory) else {
+        return Err("the runtime did not return its factory".to_owned());
+    };
+    let receiver = v8::undefined(tc).into();
+    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values]) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Ok(dispatch) = v8::Local::<v8::Function>::try_from(dispatch) else {
+        return Err("the runtime did not return its dispatch function".to_owned());
+    };
+    Ok((v8::Global::new(tc, dispatch), context))
+}

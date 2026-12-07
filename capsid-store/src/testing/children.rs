@@ -44,6 +44,7 @@ pub fn parent_on(
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
+        script_host: false,
         name: valid_name("coordinator"),
         image: image_id('0'),
         argv: vec!["/app/run".to_owned()],

@@ -38,6 +38,10 @@ pub const CHUNK_BYTES: usize = 1024 * 1024;
 
 pub const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 
+// A loaded script version: its modules, escaped in JSON, with its vars and
+// secrets.
+pub const GUEST_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+
 // An upload step carries one extent of at most CHUNK_BYTES in base64.
 pub const UPLOAD_BODY_LIMIT: usize = 2 * 1024 * 1024;
 

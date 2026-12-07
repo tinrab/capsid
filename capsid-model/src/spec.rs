@@ -21,7 +21,7 @@ use crate::{
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
-    template, validate_secret_bindings,
+    script, template, validate_secret_bindings,
 };
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
@@ -200,6 +200,11 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
+    // The instance runs the project's scripts: it may load them through the
+    // guest API, and the API reaches it on `script::CONTROL_PORT`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub script_host: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -242,6 +247,7 @@ impl Launch {
             bundles: Vec::new(),
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
+            script_host: false,
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
@@ -299,6 +305,7 @@ impl Validate for Launch {
         tcp_ports(
             &self.published_ports,
             &self.exposed_ports,
+            self.script_host,
             self.private_network.as_ref(),
         )?;
         self.resources.validate()?;
@@ -385,6 +392,7 @@ impl RunSpec {
             template: None,
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
+            script_host: launch.script_host,
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
@@ -460,6 +468,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub script_host: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -493,14 +504,16 @@ impl InstanceSpec {
         tcp_ports(
             &self.published_ports,
             &self.exposed_ports,
+            self.script_host,
             self.private_network.as_ref(),
         )
     }
 
     // Whether a client may open `port` through the API: a published or an
-    // exposed port.
+    // exposed port, or a script host's control port.
     pub fn declares_port(&self, port: NonZeroU16) -> bool {
-        self.exposed_ports.contains(&port)
+        (self.script_host && port == script::CONTROL_PORT)
+            || self.exposed_ports.contains(&port)
             || self
                 .published_ports
                 .iter()

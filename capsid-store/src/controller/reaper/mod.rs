@@ -19,7 +19,7 @@ const REAP_BATCH: u32 = 64;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 15] = [
+const STAMPS: [&str; 16] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -29,6 +29,7 @@ const STAMPS: [&str; 15] = [
     "UPDATE sandbox_pools SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE durables SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE durable_classes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE scripts SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE job_groups SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE ledgers SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE private_networks SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
@@ -53,7 +54,7 @@ struct Kind {
 // sandbox before its class, a class before its template, a job group before
 // its member workloads, a workspace before its storage instance and volume, a
 // checkpoint and a template before their source instance.
-const KINDS: [Kind; 16] = [
+const KINDS: [Kind; 17] = [
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
         children: &[],
@@ -67,6 +68,11 @@ const KINDS: [Kind; 16] = [
             LIMIT ?2",
         children: &[],
         parent: "DELETE FROM durable_classes WHERE id = ?1",
+    },
+    Kind {
+        expired: "SELECT id FROM scripts WHERE removed_at <= ?1 LIMIT ?2",
+        children: &["DELETE FROM script_versions WHERE script = ?1"],
+        parent: "DELETE FROM scripts WHERE id = ?1",
     },
     Kind {
         expired: "SELECT id FROM job_groups WHERE removed_at <= ?1 LIMIT ?2",

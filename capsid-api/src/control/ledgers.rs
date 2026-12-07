@@ -128,6 +128,13 @@ impl Request for Guest {
     type Reply = GuestReply;
 
     fn run(self, context: Context<'_>) -> Result<GuestReply> {
-        guest::execute(context.root, context.store, None, &self.call, context.wall)
+        guest::execute(
+            context.root,
+            context.store,
+            context.secret_key,
+            None,
+            &self.call,
+            context.wall,
+        )
     }
 }

@@ -25,6 +25,7 @@ mod project;
 mod proxy;
 mod recovery;
 mod registry;
+mod script;
 mod secret;
 mod service;
 mod session;
@@ -129,6 +130,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Durable(command) => connected(target, async |client| {
             durable::run(command, client, json).await
+        }),
+        Commands::Script(command) => connected(target, async |client| {
+            script::run(command, client, json).await
         }),
         Commands::Image(command) => connected(target, async |client| {
             image::run(command, client, json).await

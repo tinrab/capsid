@@ -1,0 +1,470 @@
+use std::collections::BTreeMap;
+
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_host::secret::HostKey;
+use capsid_model::{
+    ProjectId, RequestId, ScriptId, Valid,
+    project::Limit,
+    script::{
+        self, CronClaim, HostScript, Inspection, LoadedVersion, MAX_VERSIONS, Module, Script,
+        ScriptState, Spec, Version, VersionState,
+    },
+    time::UnixMillis,
+};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    controller::{ControllerStore, projects::quota},
+    named::{self, Named},
+    receipts::{self, RequestKind},
+};
+
+const INSERT_SCRIPT: &str =
+    "INSERT INTO scripts (id, project, name, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
+
+const SCRIPTS: &str = "
+    SELECT record FROM scripts
+    WHERE state <> 'removed' AND (?1 IS NULL OR project = ?1) ORDER BY name";
+
+const INSERT_VERSION: &str = "
+    INSERT INTO script_versions (script, id, number, state, record, modules)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+const UPDATE_VERSION: &str =
+    "UPDATE script_versions SET state = ?3, record = ?4 WHERE script = ?1 AND id = ?2";
+
+const VERSIONS: &str = "SELECT record FROM script_versions WHERE script = ?1 ORDER BY number";
+
+const VERSION: &str = "SELECT record FROM script_versions WHERE script = ?1 AND id = ?2";
+
+const VERSION_MODULES: &str = "SELECT modules FROM script_versions WHERE script = ?1 AND id = ?2";
+
+// A version of a live script in the project, by its digest.
+const PROJECT_VERSION: &str = "
+    SELECT v.script FROM script_versions v JOIN scripts s ON s.id = v.script
+    WHERE v.id = ?1 AND s.project = ?2 AND s.state <> 'removed'";
+
+const DROP_VERSION: &str = "DELETE FROM script_versions WHERE script = ?1 AND id = ?2";
+
+const DROP_VERSIONS: &str = "DELETE FROM script_versions WHERE script = ?1";
+
+// How far in the future a cron claim may be, for a script host's clock that
+// runs ahead of the controller's.
+const CLAIM_SKEW_MS: u64 = 60_000;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    script: ScriptId,
+
+    version: ContentDigest,
+
+    input: String,
+}
+
+impl Named for Script {
+    type Id = ScriptId;
+
+    const RESOURCE: Resource = Resource::Script;
+
+    const BY_ID: &'static str =
+        "SELECT record FROM scripts WHERE id = ?1 AND (?2 IS NULL OR project = ?2)";
+
+    const BY_NAME: &'static str =
+        "SELECT record FROM scripts WHERE name = ?1 AND (?2 IS NULL OR project = ?2)";
+}
+
+fn save(connection: &Connection, script: &Script) -> Result<()> {
+    let live = script.state != ScriptState::Removed;
+    records::update(
+        connection,
+        UPDATE_SCRIPT,
+        params![
+            script.id,
+            live.then_some(&script.name),
+            script.state.as_str(),
+            records::encode(script)?
+        ],
+        Resource::Script,
+        script.id,
+    )
+}
+
+fn save_version(connection: &Connection, version: &Version) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_VERSION,
+        params![
+            version.script,
+            version.id,
+            version.state.as_str(),
+            records::encode(version)?
+        ],
+        Resource::Script,
+        version.id.clone(),
+    )
+}
+
+fn versions(connection: &Connection, script: ScriptId) -> Result<Vec<Version>> {
+    records::list(connection, VERSIONS, [script])
+}
+
+fn find_version(connection: &Connection, script: ScriptId, id: &ContentDigest) -> Result<Version> {
+    records::find(connection, VERSION, params![script, id], Resource::Script, id.clone())
+}
+
+// The live script in the project that holds version `id`.
+fn version_owner(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<Script> {
+    let script: ScriptId = records::value(connection, PROJECT_VERSION, params![id, project])?
+        .ok_or_else(|| StoreError::not_found(Resource::Script, format!("version {id}")))?;
+    named::find_id(connection, &script)
+}
+
+// Makes `version` the one requests reach, and starts its crons at `now`, so
+// a new version never runs the slots before it.
+fn activate(script: &mut Script, version: &Version, now: UnixMillis) {
+    script.active = Some(version.id.clone());
+    script.cron_slots = vec![now; version.spec.crons.len()];
+}
+
+// Drops the oldest versions past `MAX_VERSIONS`, never the active one.
+fn prune(connection: &Connection, script: &Script) -> Result<()> {
+    let all = versions(connection, script.id)?;
+    let excess = all.len().saturating_sub(MAX_VERSIONS);
+    for version in all
+        .iter()
+        .filter(|version| script.active.as_ref() != Some(&version.id))
+        .take(excess)
+    {
+        connection
+            .prepare_cached(DROP_VERSION)?
+            .execute(params![script.id, version.id])?;
+    }
+    Ok(())
+}
+
+fn replayed(
+    connection: &Connection,
+    scope: Option<ProjectId>,
+    request: RequestId,
+    input: &str,
+) -> Result<Option<Version>> {
+    receipts::replay(
+        connection,
+        scope,
+        RequestKind::Script,
+        request,
+        |old: Receipt| (old.input == input).then_some((old.script, old.version)),
+    )?
+    .map(|(script, version)| find_version(connection, script, &version))
+    .transpose()
+}
+
+impl ControllerStore {
+    pub fn list_scripts(&self) -> Result<Vec<Script>> {
+        records::list(&self.connection, SCRIPTS, [self.scope])
+    }
+
+    pub fn find_script(&self, target: impl Into<Target<ScriptId>>) -> Result<Script> {
+        named::find_named(&self.connection, self.scope, target)
+    }
+
+    pub fn inspect_script(&self, target: impl Into<Target<ScriptId>>) -> Result<Inspection> {
+        let script = self.find_script(target)?;
+        let versions = versions(&self.connection, script.id)?;
+        Ok(Inspection { script, versions })
+    }
+
+    // A new version of the script named in `spec`, which a script host loads
+    // before requests reach it; the script is made on its first deploy. A
+    // deploy of a version the script already has returns that version, and
+    // activates it when it is ready.
+    pub fn deploy_script(
+        &mut self,
+        request: RequestId,
+        spec: Valid<Spec>,
+        modules: Vec<Module>,
+        now: UnixMillis,
+    ) -> Result<Version> {
+        let project = self.project();
+        let spec = spec.into_inner();
+        let modules = script::canonical_modules(&spec, modules)?;
+        let id = script::version_digest(&spec, &modules)?;
+        let input = records::encode(&(&spec.name, &id))?;
+        let tx = self.connection.write()?;
+        if let Some(version) = replayed(&tx, self.scope, request, &input)? {
+            return Ok(version);
+        }
+
+        let existing: Option<Script> =
+            named::get_named(&tx, Some(project), &Target::parse(spec.name.as_str()))?;
+        let mut script = match existing {
+            Some(script) => script,
+            None => {
+                quota::admit_record(&tx, project, Limit::Scripts)?;
+                let script = Script {
+                    created_by: self.actor.clone(),
+                    id: ScriptId::new(),
+                    project,
+                    name: spec.name.clone(),
+                    active: None,
+                    next_version: 1,
+                    cron_slots: Vec::new(),
+                    state: ScriptState::Active,
+                    created_at: now,
+                };
+                tx.prepare_cached(INSERT_SCRIPT)?.execute(params![
+                    script.id,
+                    project,
+                    script.name,
+                    script.state.as_str(),
+                    records::encode(&script)?
+                ])?;
+                script
+            }
+        };
+
+        let version = match records::get::<Version>(&tx, VERSION, params![script.id, id])? {
+            Some(mut version) => {
+                match version.state {
+                    // A failed load may have been the host's; try again.
+                    VersionState::Failed => {
+                        version.state = VersionState::Validating;
+                        version.error = None;
+                        save_version(&tx, &version)?;
+                    }
+                    VersionState::Ready if script.active.as_ref() != Some(&version.id) => {
+                        activate(&mut script, &version, now);
+                        save(&tx, &script)?;
+                    }
+                    VersionState::Ready | VersionState::Validating => {}
+                }
+                version
+            }
+            None => {
+                let version = Version {
+                    id,
+                    script: script.id,
+                    number: script.next_version,
+                    spec,
+                    modules: script::manifest(&modules),
+                    state: VersionState::Validating,
+                    error: None,
+                    created_at: now,
+                };
+                tx.prepare_cached(INSERT_VERSION)?.execute(params![
+                    script.id,
+                    version.id,
+                    i64::try_from(version.number).unwrap_or(i64::MAX),
+                    version.state.as_str(),
+                    records::encode(&version)?,
+                    records::encode(&modules)?
+                ])?;
+                script.next_version += 1;
+                save(&tx, &script)?;
+                prune(&tx, &script)?;
+                version
+            }
+        };
+        let receipt = Receipt {
+            script: script.id,
+            version: version.id.clone(),
+            input,
+        };
+        receipts::insert(&tx, self.scope, RequestKind::Script, request, &receipt)?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    // Makes an earlier ready version the one requests reach: the numbered one,
+    // or else the latest ready version before the active one.
+    pub fn rollback_script(
+        &mut self,
+        target: &str,
+        version: Option<u64>,
+        now: UnixMillis,
+    ) -> Result<Script> {
+        let tx = self.connection.write()?;
+        let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let all = versions(&tx, script.id)?;
+        let active = all
+            .iter()
+            .find(|candidate| script.active.as_ref() == Some(&candidate.id))
+            .map(|candidate| candidate.number);
+        let chosen = match version {
+            Some(number) => all
+                .iter()
+                .find(|candidate| candidate.number == number)
+                .ok_or_else(|| {
+                    StoreError::not_found(Resource::Script, format!("{target} version {number}"))
+                })?,
+            None => all
+                .iter()
+                .rev()
+                .find(|candidate| {
+                    candidate.state == VersionState::Ready
+                        && active.is_some_and(|active| candidate.number < active)
+                })
+                .ok_or_else(|| {
+                    StoreError::conflict("the script has no ready version before the active one")
+                })?,
+        };
+        if chosen.state != VersionState::Ready {
+            return Err(StoreError::conflict(
+                "only a version a script host loaded can be activated",
+            ));
+        }
+
+        if script.active.as_ref() != Some(&chosen.id) {
+            activate(&mut script, chosen, now);
+            save(&tx, &script)?;
+        }
+        tx.commit()?;
+        Ok(script)
+    }
+
+    pub fn remove_script(&mut self, target: &str) -> Result<Script> {
+        let tx = self.connection.write()?;
+        let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        if script.state != ScriptState::Removed {
+            script.state = ScriptState::Removed;
+            script.active = None;
+            save(&tx, &script)?;
+            tx.prepare_cached(DROP_VERSIONS)?.execute([script.id])?;
+        }
+        tx.commit()?;
+        Ok(script)
+    }
+
+    pub(crate) fn remove_script_by_id(&mut self, id: ScriptId) -> Result<Script> {
+        self.remove_script(&id.to_string())
+    }
+
+    // What a script host of the project routes and runs.
+    pub fn script_host_view(&self) -> Result<Vec<HostScript>> {
+        let mut view = Vec::new();
+        for script in self.list_scripts()? {
+            let all = versions(&self.connection, script.id)?;
+            let active = all
+                .iter()
+                .find(|version| script.active.as_ref() == Some(&version.id));
+            view.push(HostScript {
+                name: script.name.clone(),
+                active: script.active.clone(),
+                routes: active
+                    .map(|version| version.spec.routes.clone())
+                    .unwrap_or_default(),
+                crons: active
+                    .map(|version| version.spec.crons.clone())
+                    .unwrap_or_default(),
+                cron_slots: script.cron_slots.clone(),
+                validating: all
+                    .iter()
+                    .filter(|version| version.state == VersionState::Validating)
+                    .map(|version| version.id.clone())
+                    .collect(),
+            });
+        }
+        Ok(view)
+    }
+
+    // A version of a script in the project, with its vars and secrets.
+    pub fn load_script_version(
+        &self,
+        key: Option<&HostKey>,
+        id: ContentDigest,
+    ) -> Result<LoadedVersion> {
+        let project = self.project();
+        let script = version_owner(&self.connection, project, &id)?;
+        let version = find_version(&self.connection, script.id, &id)?;
+        let encoded: String =
+            records::value(&self.connection, VERSION_MODULES, params![script.id, id])?
+                .ok_or_else(|| StoreError::not_found(Resource::Script, id.to_string()))?;
+        let modules: Vec<Module> = records::decode(&encoded)?;
+        let mut env: BTreeMap<String, String> = self
+            .secret_values(key, project, &version.spec.secrets, &version.spec.vars)?
+            .expose()
+            .clone();
+        env.extend(version.spec.vars.clone());
+        Ok(LoadedVersion {
+            id,
+            script: script.name,
+            main: version.spec.main,
+            modules,
+            env,
+            limits: version.spec.limits,
+        })
+    }
+
+    // A script host's report on loading a version: it is ready, and active
+    // when it is newer than the active one, or it failed with `error`.
+    pub fn observe_script_version(
+        &mut self,
+        id: ContentDigest,
+        error: Option<String>,
+        now: UnixMillis,
+    ) -> Result<()> {
+        let project = self.project();
+        let tx = self.connection.write()?;
+        let mut script = version_owner(&tx, project, &id)?;
+        let mut version = find_version(&tx, script.id, &id)?;
+        if version.state != VersionState::Validating {
+            return Ok(());
+        }
+
+        match error {
+            Some(error) => {
+                version.state = VersionState::Failed;
+                version.error = Some(error);
+            }
+            None => {
+                version.state = VersionState::Ready;
+                let newer = match &script.active {
+                    None => true,
+                    Some(active) => find_version(&tx, script.id, active)?.number < version.number,
+                };
+                if newer {
+                    activate(&mut script, &version, now);
+                    save(&tx, &script)?;
+                }
+            }
+        }
+        save_version(&tx, &version)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Claims one slot of a script's cron for the calling script host; a slot
+    // runs once, on the host that claims it first.
+    pub fn claim_script_cron(
+        &mut self,
+        target: &str,
+        claim: &CronClaim,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        let tx = self.connection.write()?;
+        let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        if claim.slot.as_ms() > now.as_ms().saturating_add(CLAIM_SKEW_MS) {
+            return Err(StoreError::invalid("a cron slot cannot be in the future"));
+        }
+
+        let Some(last) = script.cron_slots.get_mut(claim.cron) else {
+            return Ok(false);
+        };
+        if claim.slot <= *last {
+            return Ok(false);
+        }
+
+        *last = claim.slot;
+        save(&tx, &script)?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

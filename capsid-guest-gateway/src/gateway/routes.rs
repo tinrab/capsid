@@ -19,6 +19,7 @@ use capsid_model::{
     },
     logs::LogStream,
     run::MAX_RESULT_BYTES,
+    script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
@@ -30,7 +31,7 @@ use tokio::time::Instant;
 
 use crate::{
     Broker, Child, ChildCommand, ChildLogs, ChildOperation, GuestOperation, GuestReply,
-    MAX_DECISION_WAIT,
+    MAX_DECISION_WAIT, ScriptOperation,
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
         authority,
@@ -105,6 +106,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/self", get(identity))
         .route("/result", post(result))
         .route("/brokers", get(brokers))
+        .route("/scripts", get(scripts))
+        .route("/scripts/versions/{version}", get(script_version))
+        .route("/scripts/versions/{version}/validated", post(script_validated))
+        .route("/scripts/{name}/crons", post(script_cron))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/snapshot", post(snapshot))
@@ -200,6 +205,59 @@ async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
         GuestReply::Brokers(brokers) => Ok(Json(brokers)),
         _ => Err(unexpected()),
     }
+}
+
+async fn scripts(State(context): State<Arc<Context>>) -> Reply<Vec<HostScript>> {
+    match script(&context, ScriptOperation::List).await? {
+        GuestReply::Scripts(scripts) => Ok(Json(scripts)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn script_version(
+    State(context): State<Arc<Context>>,
+    Path(version): Path<ContentDigest>,
+) -> Reply<LoadedVersion> {
+    match script(&context, ScriptOperation::Load { version }).await? {
+        GuestReply::ScriptVersion(loaded) => Ok(Json(*loaded)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn script_validated(
+    State(context): State<Arc<Context>>,
+    Path(version): Path<ContentDigest>,
+    body: Body,
+) -> Reply<Claimed> {
+    let validation: Validation =
+        json_body(body, MAX_COMMAND_BYTES, "invalid script validation").await?;
+    let operation = ScriptOperation::Validated {
+        version,
+        validation,
+    };
+    match script(&context, operation).await? {
+        GuestReply::Done => Ok(Json(Claimed { claimed: true })),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn script_cron(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Claimed> {
+    let claim: CronClaim = json_body(body, MAX_COMMAND_BYTES, "invalid cron claim").await?;
+    match script(&context, ScriptOperation::Claim { script: name, claim }).await? {
+        GuestReply::Claimed(claimed) => Ok(Json(claimed)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn script(context: &Context, operation: ScriptOperation) -> Result<GuestReply> {
+    if !context.instance.spec.script_host {
+        return Err(Error::denied("only a script host loads scripts"));
+    }
+    authority(context, GuestOperation::Script(operation)).await
 }
 
 async fn ledgers(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>> {

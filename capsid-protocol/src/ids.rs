@@ -96,6 +96,7 @@ identity!(
     PoolId,
     DurableClassId,
     DurableId,
+    ScriptId,
     LeaseId,
     ProjectId,
     TokenId,

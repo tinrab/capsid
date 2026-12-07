@@ -239,8 +239,8 @@ impl WorkerCall for SecretEnvironmentRequest {
 impl WorkerCall for GuestCallRequest {
     type Reply = GuestReply;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<GuestReply> {
-        guest(worker, self)
+    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<GuestReply> {
+        guest(worker, self, secret_key)
     }
 }
 
@@ -356,7 +356,11 @@ impl Request for ConfigurePeer {
     }
 }
 
-fn guest(worker: Worker<'_>, request: GuestCallRequest) -> Result<GuestReply> {
+fn guest(
+    worker: Worker<'_>,
+    request: GuestCallRequest,
+    secret_key: Option<&HostKey>,
+) -> Result<GuestReply> {
     let Worker {
         root,
         registry,
@@ -369,6 +373,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest) -> Result<GuestReply> {
         guest::execute(
             root,
             store,
+            secret_key,
             Some(request.session.node),
             &request.call,
             now.wall,

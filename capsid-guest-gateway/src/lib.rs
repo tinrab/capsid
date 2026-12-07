@@ -15,10 +15,12 @@ use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply},
     logs::LogStream,
+    script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
     time::UnixMillis,
     workload::Spec,
 };
-use capsid_protocol::network::PROXY_ADDRESS;
+use capsid_host::secret::HostKey;
+use capsid_protocol::{ContentDigest, network::PROXY_ADDRESS};
 use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -49,6 +51,31 @@ pub enum GuestOperation {
     Child(ChildOperation),
 
     Brokers,
+
+    // What a script host serves; only a script host may ask.
+    Script(ScriptOperation),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptOperation {
+    List,
+
+    Load {
+        version: ContentDigest,
+    },
+
+    Validated {
+        version: ContentDigest,
+
+        validation: Validation,
+    },
+
+    Claim {
+        script: String,
+
+        claim: CronClaim,
+    },
 }
 
 impl GuestOperation {
@@ -81,6 +108,14 @@ pub enum GuestReply {
     Attach(Box<children::Attachment>),
 
     Result(capsid_protocol::GuestResult),
+
+    Scripts(Vec<HostScript>),
+
+    ScriptVersion(Box<LoadedVersion>),
+
+    Claimed(Claimed),
+
+    Done,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +205,7 @@ pub enum ChildOperation {
 pub fn execute(
     root: &Path,
     store: &mut ControllerStore,
+    secret_key: Option<&HostKey>,
     node: Option<NodeId>,
     call: &GuestCall,
     now: UnixMillis,
@@ -196,6 +232,9 @@ pub fn execute(
             .map_err(Error::from),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
+        GuestOperation::Script(operation) => {
+            script(store, secret_key, &instance, operation, now)
+        }
     };
     store.set_scope(previous);
     reply
@@ -247,6 +286,37 @@ where
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),
     }
+}
+
+fn script(
+    store: &mut ControllerStore,
+    secret_key: Option<&HostKey>,
+    instance: &Instance,
+    operation: &ScriptOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    // A script host gets every script of its project with its secrets, so
+    // no other instance may ask.
+    if !instance.spec.script_host {
+        return Err(Error::denied("only a script host loads scripts"));
+    }
+
+    Ok(match operation {
+        ScriptOperation::List => GuestReply::Scripts(store.script_host_view()?),
+        ScriptOperation::Load { version } => GuestReply::ScriptVersion(Box::new(
+            store.load_script_version(secret_key, version.clone())?,
+        )),
+        ScriptOperation::Validated {
+            version,
+            validation,
+        } => {
+            store.observe_script_version(version.clone(), validation.error.clone(), now)?;
+            GuestReply::Done
+        }
+        ScriptOperation::Claim { script, claim } => GuestReply::Claimed(Claimed {
+            claimed: store.claim_script_cron(script, claim, now)?,
+        }),
+    })
 }
 
 fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Vec<Broker>> {

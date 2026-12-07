@@ -156,7 +156,7 @@ impl ControllerStore {
             .map(drop)
     }
 
-    fn secret_values(
+    pub(crate) fn secret_values(
         &self,
         key: Option<&HostKey>,
         project: ProjectId,

@@ -146,6 +146,11 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
             "SELECT id, project, name FROM durable_classes
             WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
         ),
+        ObjectKind::Script => (
+            Resource::Script,
+            "SELECT id, project, name FROM scripts
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project = ?2)",
+        ),
         ObjectKind::Volume => (
             Resource::Volume,
             "SELECT id, project, name FROM volumes

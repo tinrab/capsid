@@ -8,6 +8,7 @@ mod cluster;
 mod control;
 mod delegations;
 mod durables;
+mod scripts;
 mod egress;
 mod files;
 mod grants;

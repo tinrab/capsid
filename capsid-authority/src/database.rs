@@ -275,6 +275,27 @@ pub(crate) const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS durables_removed ON durables(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS durables_project ON durables(project);
     CREATE INDEX IF NOT EXISTS durables_state ON durables(state);
+    CREATE TABLE IF NOT EXISTS scripts (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        name TEXT,
+        state TEXT NOT NULL,
+        record TEXT NOT NULL,
+        removed_at INTEGER,
+        UNIQUE(project, name)
+    );
+    CREATE INDEX IF NOT EXISTS scripts_removed ON scripts(removed_at) WHERE removed_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS scripts_project ON scripts(project);
+    CREATE TABLE IF NOT EXISTS script_versions (
+        script TEXT NOT NULL REFERENCES scripts(id),
+        id TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        record TEXT NOT NULL,
+        modules TEXT NOT NULL,
+        PRIMARY KEY (script, id),
+        UNIQUE(script, number)
+    );
     CREATE TABLE IF NOT EXISTS pool_members (
         request TEXT PRIMARY KEY,
         pool TEXT NOT NULL REFERENCES sandbox_pools(id),

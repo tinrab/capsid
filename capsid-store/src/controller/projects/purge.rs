@@ -4,7 +4,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, InstanceId,
     JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
-    ProjectId, RequestId, TemplateId, VolumeId, WorkloadId, WorkspaceId,
+    ProjectId, RequestId, ScriptId, TemplateId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::{BootTime, UnixMillis},
@@ -27,6 +27,8 @@ const DURABLE_CLASSES: &str = "
     SELECT id FROM durable_classes c
     WHERE project = ?1 AND state <> 'removed'
         AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id AND d.state <> 'removed')";
+
+const SCRIPTS: &str = "SELECT id FROM scripts WHERE project = ?1 AND state <> 'removed'";
 
 const WORKLOADS: &str = "SELECT id FROM workloads WHERE project = ?1 AND state = 'active'";
 
@@ -137,6 +139,13 @@ impl ControllerStore {
             refusals.note(
                 format_args!("durable class {class}"),
                 self.remove_durable_class(&class.to_string()),
+            );
+        }
+
+        for script in ids::<ScriptId>(&self.connection, SCRIPTS, id)? {
+            refusals.note(
+                format_args!("script {script}"),
+                self.remove_script_by_id(script),
             );
         }
 

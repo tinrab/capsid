@@ -1,0 +1,706 @@
+use std::{collections::BTreeMap, num::NonZeroU16};
+
+use capsid_protocol::{ContentDigest, named_enum};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Name, ProjectId, RequestId, ScriptId, SecretBindings, Validate,
+    access::Principal,
+    error::{Error, Result},
+    job::schedule::Schedule,
+    time::UnixMillis,
+    validate_secret_bindings,
+};
+
+// The guest port where a script host takes requests that name their script,
+// from `capsid script fetch`; it is reached only through the API.
+pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
+
+// The request header that names the script on the control port.
+pub const SCRIPT_HEADER: &str = "x-capsid-script";
+
+// The most scripts the cluster holds across every project.
+pub const MAX_SCRIPTS: u32 = 1024;
+
+// The versions a script keeps; deploying past this drops the oldest ones
+// that are not active.
+pub const MAX_VERSIONS: usize = 16;
+
+pub const MAX_MODULES: usize = 256;
+
+pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+
+const MAX_MODULE_NAME_BYTES: usize = 256;
+
+const MAX_ROUTES: usize = 16;
+
+const MAX_HOST_BYTES: usize = 253;
+
+const MAX_PATH_BYTES: usize = 1024;
+
+// Vars and secrets together, as open-compute bounds a Worker's `env`.
+const MAX_BINDINGS: usize = 128;
+
+const MAX_VAR_BYTES: usize = 5 * 1024;
+
+const MAX_CRONS: usize = 4;
+
+// Names that `env` keeps for the platform.
+const RESERVED_PREFIX: &str = "CAPSID_";
+
+const MAX_CPU_MS: u64 = 300_000;
+
+const MAX_MEMORY_MIB: u32 = 512;
+
+const MIN_MEMORY_MIB: u32 = 16;
+
+const MAX_WALL_MS: u64 = 600_000;
+
+const MAX_SUBREQUESTS: u32 = 10_000;
+
+fn cpu_default() -> u64 {
+    30_000
+}
+
+fn memory_default() -> u32 {
+    128
+}
+
+fn wall_default() -> u64 {
+    60_000
+}
+
+fn subrequests_default() -> u32 {
+    1000
+}
+
+fn wait_until_default() -> u64 {
+    30_000
+}
+
+fn path_default() -> String {
+    "/".to_owned()
+}
+
+// How a script is reached and what its handlers see. The modules travel
+// beside it in a deploy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub name: Name,
+
+    // The module whose default export holds the handlers.
+    pub main: String,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, String>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: SecretBindings,
+
+    #[serde(default)]
+    pub limits: Limits,
+
+    // Five-field cron expressions in UTC; each slot runs `scheduled` once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crons: Vec<String>,
+}
+
+// A request whose host and path match reaches the script on the script
+// host's published port. Without a host, any host matches.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+
+    #[serde(default = "path_default")]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    // CPU time one invocation may use, not counting time spent waiting.
+    #[serde(default = "cpu_default")]
+    pub cpu_ms: u64,
+
+    // The heap of the script's isolate.
+    #[serde(default = "memory_default")]
+    pub memory_mib: u32,
+
+    // How long a request waits for the response.
+    #[serde(default = "wall_default")]
+    pub wall_ms: u64,
+
+    // Outbound fetches one invocation may make.
+    #[serde(default = "subrequests_default")]
+    pub subrequests: u32,
+
+    // How long `ctx.waitUntil` work may run after the response.
+    #[serde(default = "wait_until_default")]
+    pub wait_until_ms: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            cpu_ms: cpu_default(),
+            memory_mib: memory_default(),
+            wall_ms: wall_default(),
+            subrequests: subrequests_default(),
+            wait_until_ms: wait_until_default(),
+        }
+    }
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ModuleKind {
+        Esm = "esm",
+        Text = "text",
+        Json = "json",
+    }
+}
+
+impl ModuleKind {
+    // The kind a module file's extension stands for.
+    pub fn of(name: &str) -> Option<Self> {
+        let extension = name.rsplit_once('.')?.1;
+        match extension {
+            "js" | "mjs" => Some(Self::Esm),
+            "txt" | "html" | "css" | "md" | "svg" => Some(Self::Text),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Module {
+    pub name: String,
+
+    pub kind: ModuleKind,
+
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleEntry {
+    pub name: String,
+
+    pub kind: ModuleKind,
+
+    pub digest: ContentDigest,
+
+    pub size: u64,
+}
+
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
+        validate_module_name(&self.main)?;
+        if self.routes.len() > MAX_ROUTES {
+            return Err(Error::invalid(format!(
+                "a script has at most {MAX_ROUTES} routes"
+            )));
+        }
+
+        for route in &self.routes {
+            route.validate()?;
+        }
+
+        let mut routes = self.routes.clone();
+        routes.sort();
+        routes.dedup();
+        if routes.len() != self.routes.len() {
+            return Err(Error::invalid("a script lists a route twice"));
+        }
+
+        if self.vars.len() + self.secrets.len() > MAX_BINDINGS {
+            return Err(Error::invalid(format!(
+                "a script has at most {MAX_BINDINGS} vars and secrets"
+            )));
+        }
+
+        for (name, value) in &self.vars {
+            validate_binding_name(name)?;
+            if value.len() > MAX_VAR_BYTES {
+                return Err(Error::invalid(format!(
+                    "script var {name} is longer than {MAX_VAR_BYTES} bytes"
+                )));
+            }
+        }
+
+        for name in self.secrets.keys() {
+            validate_binding_name(name)?;
+        }
+        validate_secret_bindings(&self.secrets, &self.vars)?;
+        self.limits.validate()?;
+        if self.crons.len() > MAX_CRONS {
+            return Err(Error::invalid(format!(
+                "a script has at most {MAX_CRONS} crons"
+            )));
+        }
+
+        for cron in &self.crons {
+            Schedule::create(cron, None)?;
+        }
+        Ok(())
+    }
+}
+
+impl Route {
+    fn validate(&self) -> Result<()> {
+        if let Some(host) = &self.host
+            && (host.is_empty()
+                || host.len() > MAX_HOST_BYTES
+                || !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)))
+        {
+            return Err(Error::invalid(
+                "a route host is a lowercase DNS name without a port",
+            ));
+        }
+
+        if !self.path.starts_with('/')
+            || self.path.len() > MAX_PATH_BYTES
+            || self.path.bytes().any(|byte| byte.is_ascii_control() || byte == b' ')
+        {
+            return Err(Error::invalid(
+                "a route path starts with / and has no spaces",
+            ));
+        }
+        Ok(())
+    }
+
+    // Whether a request for `host` and `path` reaches this route: the host is
+    // the same, without its port, and the path starts with the route's path at
+    // a segment boundary.
+    pub fn matches(&self, host: Option<&str>, path: &str) -> bool {
+        let host_matches = match (&self.host, host) {
+            (None, _) => true,
+            (Some(route), Some(host)) => {
+                let host = host.rsplit_once(':').map_or(host, |(name, port)| {
+                    if port.bytes().all(|byte| byte.is_ascii_digit()) {
+                        name
+                    } else {
+                        host
+                    }
+                });
+                route.eq_ignore_ascii_case(host)
+            }
+            (Some(_), None) => false,
+        };
+        let prefix = self.path.trim_end_matches('/');
+        host_matches
+            && (prefix.is_empty()
+                || path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with(['/', '?'])))
+    }
+}
+
+impl Limits {
+    fn validate(&self) -> Result<()> {
+        if !(1..=MAX_CPU_MS).contains(&self.cpu_ms) {
+            return Err(Error::invalid(format!(
+                "limits.cpu_ms must be between 1 and {MAX_CPU_MS}"
+            )));
+        }
+
+        if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib) {
+            return Err(Error::invalid(format!(
+                "limits.memory_mib must be between {MIN_MEMORY_MIB} and {MAX_MEMORY_MIB}"
+            )));
+        }
+
+        if !(1..=MAX_WALL_MS).contains(&self.wall_ms) || self.wait_until_ms > MAX_WALL_MS {
+            return Err(Error::invalid(format!(
+                "limits.wall_ms and limits.wait_until_ms must be at most {MAX_WALL_MS}"
+            )));
+        }
+
+        if self.subrequests > MAX_SUBREQUESTS {
+            return Err(Error::invalid(format!(
+                "limits.subrequests must be at most {MAX_SUBREQUESTS}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn validate_binding_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || name.as_bytes()[0].is_ascii_digit()
+    {
+        return Err(Error::invalid(format!(
+            "script binding {name:?} is not an identifier"
+        )));
+    }
+
+    if name.starts_with(RESERVED_PREFIX) {
+        return Err(Error::invalid(format!(
+            "script binding names starting with {RESERVED_PREFIX} are reserved"
+        )));
+    }
+    Ok(())
+}
+
+// A module name is a relative path of plain segments, such as `lib/util.js`.
+pub fn validate_module_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > MAX_MODULE_NAME_BYTES
+        || name.starts_with('/')
+        || name
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        || name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b'\\' || byte == b' ')
+    {
+        return Err(Error::invalid(format!(
+            "module name {name:?} is not a relative path"
+        )));
+    }
+
+    if ModuleKind::of(name).is_none() {
+        return Err(Error::invalid(format!(
+            "module {name:?} has no known extension: .js, .mjs, .json, or a text file"
+        )));
+    }
+    Ok(())
+}
+
+// Checks a deploy's modules and puts them in their canonical order, sorted
+// by name, which the version's digest covers.
+pub fn canonical_modules(spec: &Spec, mut modules: Vec<Module>) -> Result<Vec<Module>> {
+    if modules.is_empty() || modules.len() > MAX_MODULES {
+        return Err(Error::invalid(format!(
+            "a script has between 1 and {MAX_MODULES} modules"
+        )));
+    }
+
+    modules.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut total = 0usize;
+    for (index, module) in modules.iter().enumerate() {
+        validate_module_name(&module.name)?;
+        if ModuleKind::of(&module.name) != Some(module.kind) && module.kind != ModuleKind::Text {
+            return Err(Error::invalid(format!(
+                "module {} does not match its kind",
+                module.name
+            )));
+        }
+
+        if index > 0 && modules[index - 1].name == module.name {
+            return Err(Error::invalid(format!(
+                "module {} is listed twice",
+                module.name
+            )));
+        }
+
+        if module.kind == ModuleKind::Json && serde_json::from_str::<serde_json::Value>(&module.source).is_err() {
+            return Err(Error::invalid(format!(
+                "module {} is not valid JSON",
+                module.name
+            )));
+        }
+        total = total.saturating_add(module.source.len());
+    }
+
+    if total > MAX_SOURCE_BYTES {
+        return Err(Error::invalid(format!(
+            "a script's modules hold at most {MAX_SOURCE_BYTES} bytes"
+        )));
+    }
+
+    let main = modules
+        .iter()
+        .find(|module| module.name == spec.main)
+        .ok_or_else(|| Error::invalid(format!("main module {} is not in the deploy", spec.main)))?;
+    if main.kind != ModuleKind::Esm {
+        return Err(Error::invalid("the main module is a JavaScript module"));
+    }
+    Ok(modules)
+}
+
+// A version's identity: the digest of its spec and its canonical modules.
+pub fn version_digest(spec: &Spec, modules: &[Module]) -> Result<ContentDigest> {
+    let encoded = serde_json::to_vec(&(spec, modules))
+        .map_err(|error| Error::invalid(format!("script cannot be encoded: {error}")))?;
+    Ok(ContentDigest::of(&encoded))
+}
+
+pub fn manifest(modules: &[Module]) -> Vec<ModuleEntry> {
+    modules
+        .iter()
+        .map(|module| ModuleEntry {
+            name: module.name.clone(),
+            kind: module.kind,
+            digest: ContentDigest::of(module.source.as_bytes()),
+            size: module.source.len() as u64,
+        })
+        .collect()
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ScriptState {
+        Active = "active",
+        Removed = "removed",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Script {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Principal>,
+
+    pub id: ScriptId,
+
+    pub project: ProjectId,
+
+    pub name: Name,
+
+    // The version requests reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<ContentDigest>,
+
+    // The number the next version takes.
+    pub next_version: u64,
+
+    // The last slot each cron ran, by its index in the active spec.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cron_slots: Vec<UnixMillis>,
+
+    pub state: ScriptState,
+
+    pub created_at: UnixMillis,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum VersionState {
+        // Waiting for a script host to load it.
+        Validating = "validating",
+        Ready = "ready",
+        Failed = "failed",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    pub id: ContentDigest,
+
+    pub script: ScriptId,
+
+    pub number: u64,
+
+    pub spec: Spec,
+
+    pub modules: Vec<ModuleEntry>,
+
+    pub state: VersionState,
+
+    // Why the script host could not load it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+
+    pub created_at: UnixMillis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeployRequest {
+    pub request_id: RequestId,
+
+    pub spec: Spec,
+
+    pub modules: Vec<Module>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackRequest {
+    pub request_id: RequestId,
+
+    // The version number to activate; without one, the ready version before
+    // the active one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inspection {
+    pub script: Script,
+
+    pub versions: Vec<Version>,
+}
+
+// What a script host needs to route a script's requests and run its crons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostScript {
+    pub name: Name,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<ContentDigest>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crons: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cron_slots: Vec<UnixMillis>,
+
+    // Versions waiting for a script host to load them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validating: Vec<ContentDigest>,
+}
+
+// A version as a script host loads it, with its secrets resolved into `env`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadedVersion {
+    pub id: ContentDigest,
+
+    pub script: Name,
+
+    pub main: String,
+
+    pub modules: Vec<Module>,
+
+    pub env: BTreeMap<String, String>,
+
+    pub limits: Limits,
+}
+
+// What a script host learned from loading a version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Validation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+// A script host's claim on one cron slot; only the first claim runs it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CronClaim {
+    pub cron: usize,
+
+    pub slot: UnixMillis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claimed {
+    pub claimed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Result;
+
+    fn spec() -> Result<Spec> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "name": "hello",
+            "main": "index.js",
+            "routes": [{"host": "hello.example", "path": "/api"}],
+            "vars": {"GREETING": "hi"},
+            "crons": ["*/5 * * * *"],
+        }))?)
+    }
+
+    fn module(name: &str, source: &str) -> Module {
+        Module {
+            name: name.to_owned(),
+            kind: ModuleKind::of(name).unwrap_or(ModuleKind::Text),
+            source: source.to_owned(),
+        }
+    }
+
+    #[test]
+    fn test_a_spec_checks_its_routes_bindings_limits_and_crons() -> Result {
+        spec()?.validate()?;
+        let mut bad = spec()?;
+        bad.vars.insert("CAPSID_X".to_owned(), "1".to_owned());
+        assert!(bad.validate().is_err());
+        let mut bad = spec()?;
+        bad.crons = vec!["not a cron".to_owned()];
+        assert!(bad.validate().is_err());
+        let mut bad = spec()?;
+        bad.routes.push(Route {
+            host: Some("Upper.Example".to_owned()),
+            path: "/".to_owned(),
+        });
+        assert!(bad.validate().is_err());
+        let mut bad = spec()?;
+        bad.limits.memory_mib = 1;
+        assert!(bad.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_route_matches_its_host_and_path_prefix() {
+        let route = Route {
+            host: Some("hello.example".to_owned()),
+            path: "/api".to_owned(),
+        };
+        assert!(route.matches(Some("hello.example"), "/api"));
+        assert!(route.matches(Some("hello.example:8080"), "/api/users"));
+        assert!(route.matches(Some("HELLO.example"), "/api?x=1"));
+        assert!(!route.matches(Some("hello.example"), "/apix"));
+        assert!(!route.matches(Some("other.example"), "/api"));
+        assert!(!route.matches(None, "/api"));
+        let any = Route {
+            host: None,
+            path: "/".to_owned(),
+        };
+        assert!(any.matches(None, "/anything"));
+    }
+
+    #[test]
+    fn test_modules_are_sorted_checked_and_digested_the_same_each_time() -> Result {
+        let spec = spec()?;
+        let modules = vec![
+            module("lib/util.js", "export const x = 1;"),
+            module("index.js", "export default {}"),
+        ];
+        let sorted = canonical_modules(&spec, modules.clone())?;
+        assert_eq!(sorted[0].name, "index.js");
+        let reversed = canonical_modules(&spec, modules.into_iter().rev().collect())?;
+        assert_eq!(
+            version_digest(&spec, &sorted)?,
+            version_digest(&spec, &reversed)?
+        );
+        assert!(canonical_modules(&spec, vec![module("lib.js", "")]).is_err());
+        assert!(canonical_modules(&spec, vec![module("../index.js", "")]).is_err());
+        assert!(
+            canonical_modules(
+                &spec,
+                vec![module("index.js", ""), module("data.json", "{nope")]
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}

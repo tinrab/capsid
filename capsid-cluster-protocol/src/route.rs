@@ -4,7 +4,7 @@ use hyper::http::Method;
 
 use crate::{
     BODY_LIMIT, CONTROLLER_BODY_LIMIT, EGRESS_BODY_LIMIT, EGRESS_RESPONSE_LIMIT,
-    EXECUTION_BODY_LIMIT, UPLOAD_BODY_LIMIT,
+    EXECUTION_BODY_LIMIT, GUEST_RESPONSE_LIMIT, UPLOAD_BODY_LIMIT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +194,11 @@ impl Route {
                 )
             },
             Self::Private => leader("/worker/v1/private"),
-            Self::Guest => post("/worker/v1/guest", Leader, Bulk, BODY_LIMIT),
+            // A script host loads a whole script version in one reply.
+            Self::Guest => Attributes {
+                response_limit: GUEST_RESPONSE_LIMIT,
+                ..post("/worker/v1/guest", Leader, Bulk, BODY_LIMIT)
+            },
             Self::DirectAttachment => leader("/worker/v1/direct-attachment"),
             Self::Attachments => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,

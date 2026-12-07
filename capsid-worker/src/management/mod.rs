@@ -326,6 +326,7 @@ impl Controller {
         spec.egress = EgressPolicy::None;
         spec.published_ports.clear();
         spec.exposed_ports.clear();
+        spec.script_host = false;
         spec.resources.vcpus = 1;
         spec.resources.memory_mib = MEMORY_MIB;
         worker.admit_management(

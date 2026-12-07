@@ -4,6 +4,7 @@ pub(crate) mod bundles;
 pub(crate) mod checkpoints;
 pub(crate) mod cluster;
 pub(crate) mod durables;
+pub(crate) mod scripts;
 pub(crate) mod egress;
 pub(crate) mod groups;
 pub(crate) mod images;

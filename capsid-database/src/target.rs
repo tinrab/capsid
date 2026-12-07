@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use capsid_model::{
     BackupId, CheckpointId, DurableClassId, InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId,
-    PoolId, ProjectId, RequestId, RevisionId, TemplateId, TokenId, VolumeId, WorkloadId,
+    PoolId, ProjectId, RequestId, RevisionId, ScriptId, TemplateId, TokenId, VolumeId, WorkloadId,
     WorkspaceId,
 };
 
@@ -97,6 +97,7 @@ target!(
     ProjectId,
     RequestId,
     RevisionId,
+    ScriptId,
     TemplateId,
     TokenId,
     VolumeId,

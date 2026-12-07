@@ -23,6 +23,7 @@ use capsid_model::{
     image::{ImportRequest, pull::PullRequest},
     job::{RetryRequest, group},
     ledger::{self, AppendRequest, SnapshotRequest},
+    script,
     logs::LogStream,
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::NetworkSpec,
@@ -50,7 +51,7 @@ use crate::{
     access::{Rule, rule},
     control::{
         access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers,
-        networks, pools, projects, registry_logins, relocations, secrets,
+        networks, pools, projects, registry_logins, relocations, scripts, secrets,
         templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
@@ -283,6 +284,17 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let entry =
         core.store
             .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
+    let script_spec: script::Spec = serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
+    let hello = core.store.deploy_script(
+        RequestId::new(),
+        Valid::create(script_spec)?,
+        vec![script::Module {
+            name: "index.js".to_owned(),
+            kind: script::ModuleKind::Esm,
+            source: "export default {}".to_owned(),
+        }],
+        UnixMillis::now(),
+    )?;
     let deploy_request = RequestId::new();
     let service: workload::Spec = serde_json::from_value(json!({
         "name":"web","kind":"service","image":"fixture","egress":"none"
@@ -1398,6 +1410,29 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert!(!logout.removed);
     cases.covered.insert(route::REGISTRY_LOGOUT);
     cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut core))?;
+    cases.empty(&[route::SCRIPTS], dispatch(scripts::List, &mut core))?;
+    let hello_script = || "hello".to_owned();
+    cases.hidden(
+        &[route::SCRIPT],
+        dispatch(scripts::Get { target: hello_script() }, &mut core),
+    );
+    cases.hidden(
+        &[route::SCRIPT_ROLLBACK],
+        dispatch(
+            scripts::Rollback {
+                target: hello_script(),
+                request: script::RollbackRequest {
+                    request_id: RequestId::new(),
+                    version: None,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::SCRIPT_REMOVE],
+        dispatch(scripts::Remove { target: hello_script() }, &mut core),
+    );
     let tasks = || ledger.id.to_string();
     cases.hidden(
         &[route::LEDGER],
@@ -1676,6 +1711,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert!(core.store.find_backup(backup.id).is_ok());
     assert!(core.store.find_private_network("app").is_ok());
     assert!(core.store.find_ledger("tasks").is_ok());
+    assert_eq!(core.store.find_script("hello")?.next_version, hello.number + 1);
     assert_eq!(core.store.find_workload("web")?.revision, workload.revision);
     assert!(core.store.find_job_group("batch").is_ok());
     assert!(core.store.find_checkpoint(checkpoint.id).is_ok());

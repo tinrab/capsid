@@ -58,6 +58,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
+        script_host: false,
         name: valid_name(name),
         image: capsid_store::testing::image_id('0'),
         argv: vec!["/app/hello".to_owned()],
@@ -92,6 +93,7 @@ fn execute(
     match crate::execute(
         Path::new("/nonexistent"),
         store,
+        None,
         node,
         call,
         UnixMillis::from_ms(now),

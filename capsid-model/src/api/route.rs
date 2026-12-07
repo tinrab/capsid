@@ -66,6 +66,8 @@ pub const POOLS: &str = "/v1/pools";
 
 pub const DURABLE_CLASSES: &str = "/v1/durable-classes";
 
+pub const SCRIPTS: &str = "/v1/scripts";
+
 pub const WORKLOADS: &str = "/v1/workloads";
 
 pub const JOB_GROUPS: &str = "/v1/job-groups";
@@ -208,6 +210,10 @@ routes! {
     DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
     DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
     DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
+
+    SCRIPT, script = "/v1/scripts/{target}" (target);
+    SCRIPT_ROLLBACK, script_rollback = "/v1/scripts/{target}/rollback" (target);
+    SCRIPT_REMOVE, script_remove = "/v1/scripts/{target}/remove" (target);
 
     WORKLOAD, workload = "/v1/workloads/{target}" (target);
     WORKLOAD_REVISIONS, workload_revisions = "/v1/workloads/{target}/revisions" (target);

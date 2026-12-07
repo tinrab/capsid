@@ -57,6 +57,9 @@ pub(crate) struct QuotaArgs {
     durable_classes: Option<u64>,
 
     #[arg(long)]
+    scripts: Option<u64>,
+
+    #[arg(long)]
     workloads: Option<u64>,
 
     #[arg(long)]
@@ -86,6 +89,7 @@ impl QuotaArgs {
             (Limit::Ledgers, self.ledgers),
             (Limit::Pools, self.pools),
             (Limit::DurableClasses, self.durable_classes),
+            (Limit::Scripts, self.scripts),
             (Limit::Workloads, self.workloads),
             (Limit::JobGroups, self.job_groups),
             (Limit::Templates, self.templates),

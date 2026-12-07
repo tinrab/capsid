@@ -16,7 +16,7 @@ use crate::{
     error::{Error, Result},
     is_default,
     job::group,
-    ledger,
+    ledger, script,
     name::NameRule,
     pool, private_network, template,
     time::UnixMillis,
@@ -205,6 +205,9 @@ pub struct Quota {
     pub durable_classes: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workloads: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +349,7 @@ named_enum! {
         Ledgers = "ledgers",
         Pools = "pools",
         DurableClasses = "durable_classes",
+        Scripts = "scripts",
         Workloads = "workloads",
         JobGroups = "job_groups",
         Templates = "templates",
@@ -386,7 +390,7 @@ pub fn queue_refusal(
 }
 
 impl Limit {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Vcpus,
         Self::MemoryMib,
         Self::Gpus,
@@ -398,6 +402,7 @@ impl Limit {
         Self::Ledgers,
         Self::Pools,
         Self::DurableClasses,
+        Self::Scripts,
         Self::Workloads,
         Self::JobGroups,
         Self::Templates,
@@ -416,6 +421,7 @@ impl Limit {
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
             Self::DurableClasses => "durable classes",
+            Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job groups",
             Self::Templates => "templates",
@@ -438,6 +444,7 @@ impl Limit {
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
             Self::DurableClasses => "durable-classes",
+            Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job-groups",
             Self::Templates => "templates",
@@ -453,6 +460,7 @@ impl Limit {
             Self::Ledgers => Some(ledger::MAX_LEDGERS as u64),
             Self::Pools => Some(u64::from(pool::MAX_POOLS)),
             Self::DurableClasses => Some(u64::from(durable::MAX_CLASSES)),
+            Self::Scripts => Some(u64::from(script::MAX_SCRIPTS)),
             Self::Workloads => Some(workload::MAX_WORKLOADS as u64),
             Self::JobGroups => Some(group::MAX_GROUPS as u64),
             Self::Templates => Some(template::MAX_TEMPLATES as u64),
@@ -484,7 +492,7 @@ impl FromStr for Limit {
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, workloads, job_groups, templates, workspaces, or tokens",
+                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, scripts, workloads, job_groups, templates, workspaces, or tokens",
                 )
             })
     }
@@ -504,6 +512,7 @@ impl Quota {
             Limit::Ledgers => self.ledgers.map(u64::from),
             Limit::Pools => self.pools.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
+            Limit::Scripts => self.scripts.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
             Limit::JobGroups => self.job_groups.map(u64::from),
             Limit::Templates => self.templates.map(u64::from),
@@ -549,6 +558,7 @@ impl Quota {
             Limit::Ledgers => self.ledgers = narrow(value)?,
             Limit::Pools => self.pools = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
+            Limit::Scripts => self.scripts = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
             Limit::JobGroups => self.job_groups = narrow(value)?,
             Limit::Templates => self.templates = narrow(value)?,
@@ -584,6 +594,8 @@ pub struct Usage {
 
     pub durable_classes: u64,
 
+    pub scripts: u64,
+
     pub workloads: u64,
 
     pub job_groups: u64,
@@ -609,6 +621,7 @@ impl Usage {
             Limit::Ledgers => &mut self.ledgers,
             Limit::Pools => &mut self.pools,
             Limit::DurableClasses => &mut self.durable_classes,
+            Limit::Scripts => &mut self.scripts,
             Limit::Workloads => &mut self.workloads,
             Limit::JobGroups => &mut self.job_groups,
             Limit::Templates => &mut self.templates,
@@ -634,6 +647,7 @@ impl Usage {
             Limit::Ledgers => self.ledgers,
             Limit::Pools => self.pools,
             Limit::DurableClasses => self.durable_classes,
+            Limit::Scripts => self.scripts,
             Limit::Workloads => self.workloads,
             Limit::JobGroups => self.job_groups,
             Limit::Templates => self.templates,

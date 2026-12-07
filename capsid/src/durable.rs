@@ -313,7 +313,7 @@ async fn fetch(
     }
 }
 
-fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
+pub(crate) fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
     let malformed = || Error::invalid("the sandbox sent a malformed HTTP response");
     let end = response
         .windows(4)

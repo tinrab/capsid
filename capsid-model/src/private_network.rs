@@ -7,6 +7,7 @@ use crate::{
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
     PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
+    script,
 };
 
 pub const MAX_PORTS: usize = 16;
@@ -277,12 +278,14 @@ pub struct CreateRequest {
 pub fn tcp_ports(
     published_ports: &[PublishedPort],
     exposed_ports: &[NonZeroU16],
+    script_host: bool,
     attachment: Option<&Attachment>,
 ) -> Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
         .iter()
         .map(|p| p.guest_port)
         .chain(exposed_ports.iter().copied())
+        .chain(script_host.then_some(script::CONTROL_PORT))
         .chain(
             attachment
                 .into_iter()

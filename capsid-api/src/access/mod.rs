@@ -181,6 +181,8 @@ fn entry(pattern: &str) -> Option<Entry> {
         // A sandbox is reached through its class, which grants cover.
         DURABLE_CLASS | DURABLE_CLASS_UPDATE | DURABLE_CLASS_REMOVE | DURABLES | DURABLE
         | DURABLE_ACTIVATE | DURABLE_RESTART | DURABLE_REMOVE => record(ObjectKind::Durable),
+        SCRIPTS => collection(ObjectKind::Script),
+        SCRIPT | SCRIPT_ROLLBACK | SCRIPT_REMOVE => record(ObjectKind::Script),
         WORKLOADS => collection(ObjectKind::Workload),
         WORKLOAD
         | WORKLOAD_REVISIONS
