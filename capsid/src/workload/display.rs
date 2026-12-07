@@ -1,10 +1,14 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 use capsid_error::Result;
 use capsid_model::{
     job::{Outcome, Run, State as JobState},
     workload::{
-        AcquisitionState, Inspection, Lifecycle, RevisionInspection, State, UpdatePhase, Workload,
+        AcquisitionState, Action, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection,
+        State, UpdatePhase, UpdateStrategy, Workload,
     },
 };
 use capsid_protocol::ExitOutcome;
@@ -14,6 +18,75 @@ use crate::{output, project::ProjectNames};
 pub(crate) fn workload(inspection: &Inspection, json: bool) -> Result<()> {
     output::show(json, inspection, |out| describe(out, inspection))?;
     Ok(())
+}
+
+pub(crate) fn plan(plan: &DeployPlan, file: &Path, json: bool) -> Result<()> {
+    output::show(json, plan, |out| describe_plan(out, plan, file))?;
+    Ok(())
+}
+
+fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Result<()> {
+    let action = match plan.action {
+        Action::Create => "create",
+        Action::Update => "update",
+        Action::Scale => "scale",
+        Action::Unchanged => "unchanged",
+    };
+    let strategy = match plan.strategy {
+        UpdateStrategy::Rolling => "rolling",
+        UpdateStrategy::StopBeforeStart => "stop-before-start",
+    };
+    let generation = plan
+        .generation
+        .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
+    writeln!(
+        out,
+        "{}\t{action}\tgeneration={generation}\treplicas={}->{}\tstrategy={strategy}",
+        plan.name, plan.replicas_before, plan.replicas_after
+    )?;
+    for path in &plan.changes {
+        writeln!(out, "change\t{path}")?;
+    }
+
+    for replica in &plan.replicas {
+        let change = match replica.change {
+            Change::Keep => "keep",
+            Change::Launch => "launch",
+            Change::Replace => "replace",
+            Change::Retire => "retire",
+        };
+        write!(out, "replica\t{}\t{change}", replica.ordinal)?;
+        if let Some(instance) = replica.instance {
+            write!(out, "\tinstance={instance}")?;
+        }
+        if let Some(worker) = replica.worker {
+            write!(out, "\tworker={worker}")?;
+        }
+        writeln!(out)?;
+        if let Some(blocked) = &replica.blocked {
+            writeln!(out, "blocked\t{}\t{}", replica.ordinal, blocked.reason)?;
+            for worker in &blocked.workers {
+                writeln!(
+                    out,
+                    "refused\t{}\tworker={}\t{}",
+                    replica.ordinal, worker.node, worker.rejection
+                )?;
+            }
+        }
+    }
+
+    if plan.image_unresolved {
+        writeln!(out, "image\tresolved when deployed")?;
+    }
+
+    let expect = plan
+        .generation
+        .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
+    writeln!(
+        out,
+        "apply\tcapsid deploy --expect {expect} {}",
+        file.display()
+    )
 }
 
 pub(crate) fn job(run: &Run, json: bool) -> Result<()> {

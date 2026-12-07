@@ -1,4 +1,5 @@
 mod inspection;
+mod plan;
 mod rollout;
 
 use std::collections::BTreeMap;
@@ -24,6 +25,10 @@ use crate::{
 pub use self::{
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
+    },
+    plan::{
+        Action, Change, DeployPlan, Expectation, MAX_CHANGES, PlanRequest, PlannedReplica,
+        changed_paths,
     },
     rollout::{
         Migration, RollbackRequest, Rollout, Selection, UpdatePhase, UpdateSettings, UpdateStrategy,
@@ -282,6 +287,9 @@ pub struct DeployRequest {
     pub request_id: RequestId,
 
     pub spec: Spec,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expectation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

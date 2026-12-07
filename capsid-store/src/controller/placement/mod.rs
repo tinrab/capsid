@@ -83,24 +83,36 @@ fn select_for<'a>(
     placement::score(&inputs, &request).map_err(StoreError::unplaced)
 }
 
-// Where each of `count` new replicas of a workload would go, in order, each
-// counting the replicas placed before it, as the scheduler would launch them.
+// Where each new replica of a workload would go, in the order the scheduler
+// launches them, each counting the ones placed before it. A replica that
+// replaces `Some(instance)` frees it before its launch when `stop_first`, as
+// a stop-before-start update does, and after it otherwise.
 pub(crate) fn preview(
     connection: &Connection,
     workload: WorkloadId,
     demand: &Demand,
     mounts: &[VolumeMount],
-    candidates: &[Candidate],
-    count: usize,
+    candidates: &[&Candidate],
+    replacing: &[Option<InstanceId>],
+    stop_first: bool,
 ) -> Result<Vec<Result<NodeId, Refusal>>> {
-    let mut inputs = gather(connection, mounts, candidates, None)?;
+    let mut inputs = gather(connection, mounts, candidates.iter().copied(), None)?;
     let request = Request {
         demand,
         workload: Some(workload),
         restarting: None,
     };
-    let mut placed = Vec::with_capacity(count);
-    for _ in 0..count {
+    let mut placed = Vec::with_capacity(replacing.len());
+    for old in replacing {
+        let retire = |inputs: &mut Inputs<'_>| {
+            if let Some(old) = old {
+                inputs.residents.retain(|resident| resident.id != Some(*old));
+            }
+        };
+        if stop_first {
+            retire(&mut inputs);
+        }
+
         let choice = placement::score(&inputs, &request);
         if let Ok(worker) = choice {
             inputs.residents.push(Resident {
@@ -111,6 +123,8 @@ pub(crate) fn preview(
                 dormant: false,
             });
         }
+
+        retire(&mut inputs);
         placed.push(choice);
     }
     Ok(placed)

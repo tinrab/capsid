@@ -7,7 +7,8 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
     workload::{
-        AcquisitionState, Kind, Lifecycle, Placement, Revision, Spec, Template, UpdateStrategy,
+        AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, Template,
+        UpdateStrategy,
         Workload,
     },
 };
@@ -316,6 +317,52 @@ pub(crate) fn deploy_with_source(
     Ok(workload)
 }
 
+pub(crate) fn existing(
+    connection: &Connection,
+    project: ProjectId,
+    name: &str,
+) -> Result<Option<Workload>> {
+    match find(connection, Scope::Project(project), name) {
+        Ok(workload) => Ok(Some(workload)),
+        Err(StoreError::NotFound {
+            resource: Resource::Workload,
+            ..
+        }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_expectation(expect: Expectation, current: Option<&Workload>) -> Result<()> {
+    let generation = current.map(|workload| workload.generation);
+    if expect.holds(generation) {
+        return Ok(());
+    }
+
+    Err(StoreError::conflict(match generation {
+        Some(generation) => format!("the workload changed since the plan: it is at generation {generation}"),
+        None => "the workload no longer exists".to_owned(),
+    }))
+}
+
+// Charges the replicas a deploy adds against the project's quota.
+pub(crate) fn admit_replicas(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    spec: &Spec,
+    current: Option<&Workload>,
+) -> Result<()> {
+    let added = spec
+        .replicas
+        .saturating_sub(current.map_or(0, |workload| workload.desired_replicas));
+    quota::admit(
+        connection,
+        home,
+        project,
+        &quota::replicas(&spec.template.launch, added),
+    )
+}
+
 fn rollback_template(
     tx: &Transaction<'_>,
     workload: &Workload,
@@ -362,7 +409,7 @@ impl ControllerStore {
         spec: Valid<Spec>,
         wall: UnixMillis,
     ) -> Result<Workload> {
-        self.deploy_workload_with_source(id, spec, None, wall)
+        self.deploy_workload_with_source(id, spec, None, None, wall)
     }
 
     pub fn deploy_workload_with_source(
@@ -370,24 +417,19 @@ impl ControllerStore {
         id: RequestId,
         spec: Valid<Spec>,
         source: Option<RunSource>,
+        expect: Option<Expectation>,
         wall: UnixMillis,
     ) -> Result<Workload> {
         let project = self.project();
         let by = self.requester();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
-            let before = match find(&tx, Scope::Project(project), &spec.template.name) {
-                Ok(old) => old.desired_replicas,
-                Err(StoreError::NotFound { .. }) => 0,
-                Err(error) => return Err(error),
-            };
-            let added = spec.replicas.saturating_sub(before);
-            quota::admit(
-                &tx,
-                self.home,
-                project,
-                &quota::replicas(&spec.template.launch, added),
-            )?;
+            let before = existing(&tx, project, &spec.template.name)?;
+            if let Some(expect) = expect {
+                check_expectation(expect, before.as_ref())?;
+            }
+
+            admit_replicas(&tx, self.home, project, &spec, before.as_ref())?;
         }
 
         let workload = deploy_with_source(&tx, &by, project, id, spec, source.as_ref(), wall)?;

@@ -70,6 +70,10 @@ pub const SCRIPTS: &str = "/v1/scripts";
 
 pub const WORKLOADS: &str = "/v1/workloads";
 
+// What a deploy would do. Kept apart from `/v1/workloads/{name}` so a
+// workload named "plan" stays reachable.
+pub const WORKLOAD_PLANS: &str = "/v1/workload-plans";
+
 pub const JOB_GROUPS: &str = "/v1/job-groups";
 
 pub const WORKSPACES: &str = "/v1/workspaces";

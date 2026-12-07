@@ -192,6 +192,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         accepted,
         Valid::create(definition.clone())?,
         Some(selection),
+        None,
         UnixMillis::now(),
     )?;
     let pinned = store.find_revision_source(first.revision)?;
@@ -214,6 +215,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
             RequestId::new(),
             Valid::create(rejected)?,
             Some(selection),
+            None,
             UnixMillis::now(),
         ),
         Err(StoreError::Conflict(_))
@@ -234,6 +236,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
         RequestId::new(),
         Valid::create(definition)?,
         Some(selection),
+        None,
         UnixMillis::now(),
     )?;
     assert_ne!(updated.revision, first.revision);
@@ -373,6 +376,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
         request,
         Valid::create(definition)?,
         Some(selection),
+        None,
         UnixMillis::now(),
     )?;
     let revision = store.find_workload_revision(workload.revision)?;

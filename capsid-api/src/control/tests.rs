@@ -34,7 +34,7 @@ use capsid_model::{
         self, Filesystem,
         backup::{self, PolicyRequest, RestoreRequest},
     },
-    workload::{self, DeployRequest, RollbackRequest, ScaleRequest},
+    workload::{self, Action, DeployRequest, PlanRequest, RollbackRequest, ScaleRequest},
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest_assets};
@@ -1129,12 +1129,23 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
             workloads::Deploy {
                 request: DeployRequest {
                     request_id: deploy_request,
-                    spec: service,
+                    spec: service.clone(),
+                    expect: None,
                 },
             },
             &mut core,
         ),
     );
+    // A plan sees only its own project, so A's service reads as a new one.
+    let planned = dispatch(
+        workloads::Plan {
+            request: PlanRequest { spec: service },
+        },
+        &mut core,
+    )?;
+    assert_eq!(planned.action, Action::Create);
+    assert!(planned.generation.is_none());
+    cases.covered.insert(route::WORKLOAD_PLANS);
     let web = || "web".to_owned();
     cases.hidden(
         &[route::WORKLOAD],

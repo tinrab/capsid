@@ -258,6 +258,7 @@ mod tests {
             RequestId::new(),
             Valid::create(definition)?,
             Some(selection),
+            None,
             UnixMillis::now(),
         )?;
         fs::create_dir_all(root.image(&record.image))?;

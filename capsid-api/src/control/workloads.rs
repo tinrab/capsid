@@ -8,11 +8,14 @@ use capsid_model::{
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
+    run::RunSource,
     workload::{
-        DeployRequest, Inspection, Kind, Placement, RevisionInspection, RollbackRequest,
-        ScaleRequest, Workload,
+        Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
+        RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
     },
 };
+use capsid_cluster_registry::placement::placement_candidates;
+use capsid_placement::reservation::Footprint;
 use capsid_network as network;
 use capsid_store::ControllerStore;
 use capsid_workload::{inspect, sources};
@@ -56,11 +59,9 @@ impl Request for Deploy {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Inspection> {
+    fn run(self, mut context: Context<'_>) -> Result<Inspection> {
         let request = self.request;
         let spec = Valid::create(request.spec)?;
-        let template = &spec.template;
-        context.worker.validate_egress(template.launch.egress)?;
         if let Some(workload) = context
             .store
             .replay_deploy_workload(request.request_id, &spec)?
@@ -68,50 +69,105 @@ impl Request for Deploy {
             return submission(context.root, context.store, workload, request.request_id);
         }
 
-        context
-            .store
-            .validate_private_attachment(template.launch.private_network.as_ref())?;
-        if template.launch.private_network.is_some()
-            && matches!(template.placement, Placement::Local)
-        {
-            network::preflight_private()?;
-        }
-
-        if template.kind == Kind::Job {
-            require_no_restart(&template.launch.secrets)?;
-        }
-
-        context
-            .store
-            .check_secret_bindings(template.launch.secrets.bindings())?;
-
-        if !template.launch.published_ports.is_empty() {
-            match context.store.find_workload(&template.name) {
-                Ok(_) => {}
-                Err(StoreError::NotFound {
-                    resource: Resource::Workload,
-                    ..
-                }) => {
-                    context
-                        .worker
-                        .reserve_publications(context.store.publication_memory_mib()?);
-                    context.worker.admit_publication(
-                        &context.store.all_instances()?,
-                        template.http.as_ref().map_or(0, Http::memory_mib),
-                    )?;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-
-        let source = sources::select_template(&context, &spec)?;
+        let source = admit(&mut context, &spec)?;
         let workload = context.store.deploy_workload_with_source(
             request.request_id,
             spec,
             source,
+            request.expect,
             context.wall,
         )?;
         submission(context.root, context.store, workload, request.request_id)
+    }
+}
+
+// What a deploy checks before the store accepts it, with the template source
+// it resolves; a plan checks the same.
+fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<Option<RunSource>> {
+    let template = &spec.template;
+    context.worker.validate_egress(template.launch.egress)?;
+    context
+        .store
+        .validate_private_attachment(template.launch.private_network.as_ref())?;
+    if template.launch.private_network.is_some() && matches!(template.placement, Placement::Local)
+    {
+        network::preflight_private()?;
+    }
+
+    if template.kind == Kind::Job {
+        require_no_restart(&template.launch.secrets)?;
+    }
+
+    context
+        .store
+        .check_secret_bindings(template.launch.secrets.bindings())?;
+
+    if !template.launch.published_ports.is_empty() {
+        match context.store.find_workload(&template.name) {
+            Ok(_) => {}
+            Err(StoreError::NotFound {
+                resource: Resource::Workload,
+                ..
+            }) => {
+                context
+                    .worker
+                    .reserve_publications(context.store.publication_memory_mib()?);
+                context.worker.admit_publication(
+                    &context.store.all_instances()?,
+                    template.http.as_ref().map_or(0, Http::memory_mib),
+                )?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    sources::select_template(context, spec)
+}
+
+pub(crate) struct Plan {
+    pub request: PlanRequest,
+}
+
+impl Request for Plan {
+    type Reply = DeployPlan;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
+        let spec = Valid::create(self.request.spec)?;
+        let source = admit(&mut context, &spec)?;
+        let launch = spec.template.launch.clone();
+        let candidates = match &spec.template.placement {
+            Placement::Local => None,
+            Placement::Cluster { labels } => {
+                match placement_candidates(context.store, context.root, labels) {
+                    Ok(candidates) => Some(candidates),
+                    Err(error) if error.is_infrastructure() => return Err(error),
+                    // Without an inventory there is no worker to place on,
+                    // which the plan reports for each replica.
+                    Err(_) => Some(Vec::new()),
+                }
+            }
+        };
+        let mut plan =
+            context
+                .store
+                .plan_workload(spec, source, candidates.as_deref(), context.wall)?;
+        if candidates.is_none() {
+            let instances = context.store.all_instances()?;
+            if let Err(error) = context
+                .worker
+                .admit_replacement(Footprint::from(&launch), &instances)
+            {
+                let blocked = error.blocked();
+                for replica in &mut plan.replicas {
+                    if matches!(replica.change, Change::Launch | Change::Replace) {
+                        replica.blocked = Some(blocked.clone());
+                    }
+                }
+            }
+        }
+        Ok(plan)
     }
 }
 

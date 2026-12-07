@@ -189,7 +189,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         | DURABLE_ACTIVATE | DURABLE_RESTART | DURABLE_REMOVE => record(ObjectKind::Durable),
         SCRIPTS => collection(ObjectKind::Script),
         SCRIPT | SCRIPT_ROLLBACK | SCRIPT_REMOVE => record(ObjectKind::Script),
-        WORKLOADS => collection(ObjectKind::Workload),
+        WORKLOADS | WORKLOAD_PLANS => collection(ObjectKind::Workload),
         WORKLOAD
         | WORKLOAD_REVISIONS
         | WORKLOAD_RUNS

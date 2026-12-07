@@ -12,8 +12,8 @@ use capsid_model::{
     job::{RetryRequest, Run as JobRun},
     relocation::{MoveRequest, Relocation},
     workload::{
-        DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
-        Spec, Workload,
+        DeployPlan, DeployRequest, Expectation, Inspection, MAX_REPLICAS, PlanRequest,
+        RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -44,8 +44,29 @@ pub(crate) struct DeployArgs {
     #[arg(short = 'd', long)]
     detach: bool,
 
+    // Show what the deploy would change, and where each replica would go,
+    // without deploying.
+    #[arg(long, conflicts_with_all = ["detach", "expect"])]
+    plan: bool,
+
+    // `new`, or the generation a plan printed: the deploy fails if the
+    // workload changed since.
+    #[arg(long, value_parser = parse_expectation)]
+    expect: Option<Expectation>,
+
     #[command(flatten)]
     request: RequestArgs,
+}
+
+fn parse_expectation(value: &str) -> Result<Expectation, String> {
+    if value == "new" {
+        return Ok(Expectation::New);
+    }
+
+    value
+        .parse()
+        .map(|generation| Expectation::Generation { generation })
+        .map_err(|_| "expected `new` or a workload generation".to_owned())
 }
 
 #[derive(Args)]
@@ -145,9 +166,18 @@ async fn deploy(client: &Client, args: DeployArgs, json: bool) -> Result<ExitCod
         spec.template.launch.egress = egress::selection(client, &selector).await?;
     }
 
+    if args.plan {
+        let plan: DeployPlan = client
+            .post(route::WORKLOAD_PLANS, &PlanRequest { spec })
+            .await?;
+        display::plan(&plan, &args.file, json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let request = DeployRequest {
         request_id: args.request.announce("deploy", json),
         spec,
+        expect: args.expect,
     };
     let inspection: Inspection = client.post(route::WORKLOADS, &request).await?;
     if inspection.job_submission.is_some() {

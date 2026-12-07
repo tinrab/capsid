@@ -10,7 +10,8 @@ use capsid_model::{
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     workload::{
-        DeployRequest, Inspection, RevisionInspection, RollbackRequest, ScaleRequest, Workload,
+        DeployPlan, DeployRequest, Inspection, PlanRequest, RevisionInspection, RollbackRequest,
+        ScaleRequest, Workload,
     },
 };
 
@@ -21,6 +22,13 @@ pub(crate) async fn deploy(
     Json(request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
     state.call(control::Deploy { request }).await.map(Json)
+}
+
+pub(crate) async fn plan(
+    state: ApiState,
+    Json(request): Json<PlanRequest>,
+) -> Result<Json<DeployPlan>> {
+    state.call(control::Plan { request }).await.map(Json)
 }
 
 pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<Workload>>> {
@@ -139,6 +147,7 @@ pub(crate) async fn queue_report(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::WORKLOADS, get(list).post(deploy))
+        .route(route::WORKLOAD_PLANS, post(plan))
         .route(route::WORKLOAD, get(inspect))
         .route(route::WORKLOAD_REVISIONS, get(revisions))
         .route(route::WORKLOAD_RUNS, get(runs))
