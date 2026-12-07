@@ -11,10 +11,7 @@ use capsid_model::{
 };
 use rusqlite::params;
 
-use crate::{
-    controller::ControllerStore,
-    scope::Scope,
-};
+use crate::{controller::ControllerStore, scope::Scope};
 
 // Which entries a reader sees; the API narrows it to what the caller's role
 // allows before the store runs it.

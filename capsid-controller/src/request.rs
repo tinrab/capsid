@@ -40,11 +40,7 @@ pub trait Request: Send + Sized + 'static {
 
 // The actor clears the scope after every job, so the controller's own loops see
 // every project.
-pub(crate) fn job<R: Request>(
-    requester: Requester,
-    request: R,
-    reply: Reply<R::Reply>,
-) -> Job {
+pub(crate) fn job<R: Request>(requester: Requester, request: R, reply: Reply<R::Reply>) -> Job {
     Box::new(move |context: Result<Context<'_>>| {
         let context = context.and_then(|mut context| {
             context.store.act_for(requester);

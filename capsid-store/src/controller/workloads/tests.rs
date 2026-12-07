@@ -801,7 +801,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     for index in 0..25 {
         record_event(
             &tx,
-            ProjectId::DEFAULT,
+            capsid_model::ProjectId::DEFAULT,
             "small",
             json!(index),
             UnixMillis::from_ms(1),

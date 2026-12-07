@@ -40,10 +40,11 @@ pub fn limited_project(
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(name, &profile)?;
+    store.put_profile(None, name, &profile)?;
     let request = CreateRequest {
         request_id: RequestId::new(),
-        name: name.into(),
+        path: name.into(),
+        kind: None,
         profile: Some(name.into()),
         labels: Default::default(),
     };

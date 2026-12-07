@@ -294,7 +294,9 @@ impl ControllerStore {
                     (child, Some(self.find_project(child)?.path), None)
                 }
             };
-            let total = totals.entry((project, bucket.meter, name, hour)).or_default();
+            let total = totals
+                .entry((project, bucket.meter, name, hour))
+                .or_default();
             *total = total.saturating_add(bucket.milli);
         }
         Ok(totals

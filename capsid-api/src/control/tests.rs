@@ -41,7 +41,7 @@ use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
-    ClassSource, NewInstance,
+    ClassSource, NewInstance, Scope,
     testing::{boot, spec, templates, valid_name},
 };
 use serde_json::json;
@@ -50,7 +50,7 @@ use crate::{
     access::{Rule, rule},
     control::{
         access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers,
-        networks, pools, projects, registry_logins, relocations, scripts, secrets,
+        networks, pools, profiles, projects, registry_logins, relocations, scripts, secrets,
         templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
@@ -67,14 +67,6 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         route::CLUSTER,
         "cluster status holds no project's records, and changing it needs a cluster admin",
-    ),
-    (
-        route::ROLES,
-        "roles are cluster-wide definitions that grant nothing until a relationship names them",
-    ),
-    (
-        route::ROLE,
-        "reads one role definition, as `ROLES` lists them",
     ),
     (
         route::RESTRICTION,
@@ -128,7 +120,8 @@ fn project(core: &mut Core, name: &str) -> Result<project::Project> {
     Ok(core.store.create_project(
         &project::CreateRequest {
             request_id: RequestId::new(),
-            name: name.into(),
+            path: name.into(),
+            kind: None,
             profile: None,
             labels: Default::default(),
         },
@@ -239,7 +232,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let b = project(&mut core, "team-b")?;
 
     // Project A's records.
-    core.store.set_scope(Some(a.id));
+    core.store.set_scope(Scope::Project(a.id));
     let creation_request = RequestId::new();
     let created = core
         .store
@@ -452,8 +445,9 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let before = core.store.find_instance("app")?;
 
     // Project B's admin.
-    core.store.set_scope(Some(b.id));
+    core.store.set_scope(Scope::Project(b.id));
     let caller = testing::caller(&mut core.store, "intruder", b.id, ADMIN)?;
+    core.store.set_home(Some(b.id));
     core.store.set_actor(Some(caller.principal.clone()));
     let mut cases = Coverage::default();
 
@@ -1570,6 +1564,109 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         hidden.to_string().replace(&a.id.to_string(), "team-z"),
         missing.to_string()
     );
+    // B's admin changes projects below B only, and names no profile or role
+    // that A owns.
+    let other = || "team-a".to_owned();
+    let owner = || Some("team-a".to_owned());
+    cases.hidden(
+        &[route::PROJECT_REMOVE],
+        dispatch(
+            projects::Remove {
+                caller: caller.clone(),
+                target: other(),
+                request: project::RemoveRequest {
+                    request_id: RequestId::new(),
+                    purge: true,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROJECT_SUSPEND],
+        dispatch(
+            projects::Suspend {
+                caller: caller.clone(),
+                target: other(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROJECT_RESUME],
+        dispatch(
+            projects::Resume {
+                caller: caller.clone(),
+                target: other(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROFILES],
+        dispatch(
+            profiles::List {
+                caller: caller.clone(),
+                owner: owner(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROFILE],
+        dispatch(
+            profiles::Put {
+                caller: caller.clone(),
+                owner: owner(),
+                name: "plan".into(),
+                update: Default::default(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROFILE_REMOVE],
+        dispatch(
+            profiles::Remove {
+                caller: caller.clone(),
+                owner: owner(),
+                name: "plan".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::ROLES],
+        dispatch(
+            access::Roles {
+                caller: caller.clone(),
+                owner: owner(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::ROLE],
+        dispatch(
+            access::GetRole {
+                caller: caller.clone(),
+                owner: owner(),
+                name: "reader".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::ROLE_REMOVE],
+        dispatch(
+            access::RemoveRole {
+                caller: caller.clone(),
+                owner: owner(),
+                name: "reader".into(),
+            },
+            &mut core,
+        ),
+    );
     cases.hidden(
         &[route::TOKENS],
         dispatch(
@@ -1624,19 +1721,20 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let sampled = UnixMillis::now();
     core.store.sample_usage(sampled)?;
     core.store.sample_usage(sampled.after(60_000))?;
+    let scope = core.store.scope();
+    core.store.set_scope(Scope::Project(a.id));
     let metered = dispatch(
         usage::Totals {
-            project: Some(a.id),
             query: Default::default(),
         },
         &mut core,
     )?;
+    core.store.set_scope(scope);
     assert!(!metered.is_empty(), "project A accrued no usage");
     cases.empty(
         &[route::USAGE],
         dispatch(
             usage::Totals {
-                project: caller.scope(),
                 query: Default::default(),
             },
             &mut core,
@@ -1705,7 +1803,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     );
 
     // Nothing of project A changed.
-    core.store.set_scope(Some(a.id));
+    core.store.set_scope(Scope::Project(a.id));
     let unchanged = core.store.find_instance("app")?;
     assert_eq!(unchanged.desired, before.desired);
     assert_eq!(unchanged.attempt, before.attempt);
@@ -1729,7 +1827,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert_eq!(core.store.list_bundles()?, vec![bundle]);
     assert!(
         core.store
-            .find_token(token.id.to_string(), Some(a.id))
+            .find_token(token.id.to_string(), Scope::Project(a.id))
             .is_ok()
     );
 

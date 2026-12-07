@@ -4,6 +4,7 @@ use capsid_placement::node::Capability;
 use crate::{
     NewInstance, Placement,
     controller::jobs::*,
+    scope::Scope,
     testing::{self, Result, valid_name},
 };
 
@@ -413,7 +414,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert!(
         receipts::get::<workloads::Request>(
             &store.connection,
-            None,
+            Scope::All,
             RequestKind::Workload,
             rejected
         )?

@@ -60,6 +60,7 @@ mod tests {
         project::CreateRequest,
         time::UnixMillis,
     };
+    use capsid_store::Scope;
 
     use super::List;
     use crate::{
@@ -85,6 +86,7 @@ mod tests {
 
     fn root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
         Ok(Caller {
+            scope: selected.map_or(Scope::All, Scope::Project),
             project: selected.map(|id| core.store.find_project(id)).transpose()?,
             terms: selected
                 .map(|id| core.store.project_terms(id))
@@ -107,7 +109,8 @@ mod tests {
             .create_project(
                 &CreateRequest {
                     request_id: RequestId::new(),
-                    name: "team-a".into(),
+                    path: "team-a".into(),
+                    kind: None,
                     profile: None,
                     labels: Default::default(),
                 },

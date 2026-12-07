@@ -7,6 +7,7 @@ use capsid_model::{
 
 use crate::{
     controller::activity::Filter,
+    scope::Scope,
     testing::{self, Result},
 };
 
@@ -44,7 +45,8 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
         .create_project(
             &capsid_model::project::CreateRequest {
                 request_id: capsid_model::RequestId::new(),
-                name: "team-a".into(),
+                path: "team-a".into(),
+                kind: None,
                 profile: None,
                 labels: Default::default(),
             },
@@ -66,7 +68,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
     assert_eq!(listed[2].project_name.as_deref(), Some("team-a"));
 
     let project = store.list_activity(&Filter {
-        project: Some(ProjectId::DEFAULT),
+        scope: Scope::Project(ProjectId::DEFAULT),
         ..all()
     })?;
     assert_eq!(project.len(), 2);
@@ -76,7 +78,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
     })?;
     assert_eq!(by_token.len(), 2);
     let own = store.list_activity(&Filter {
-        project: Some(ProjectId::DEFAULT),
+        scope: Scope::Project(ProjectId::DEFAULT),
         principal: Some(token),
         ..all()
     })?;

@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    ProjectId, TokenId, Validate,
+    TokenId, Validate,
     access::{
         Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
         Relationship, Subject, Token, Verb,
@@ -136,9 +136,7 @@ impl Request for Revoke {
     type Reply = Token;
 
     fn run(self, context: Context<'_>) -> Result<Token> {
-        let token = context
-            .store
-            .find_token(&self.target, self.caller.scope)?;
+        let token = context.store.find_token(&self.target, self.caller.scope)?;
         self.caller.require(
             context.store,
             WRITE,

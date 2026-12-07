@@ -9,6 +9,7 @@ use capsid_model::{
 use super::*;
 use crate::{
     NewInstance,
+    scope::Scope,
     testing::{self, Result},
 };
 
@@ -21,7 +22,8 @@ fn at(ms: u64) -> UnixMillis {
 fn team(store: &mut ControllerStore) -> Result<ProjectId> {
     let request = CreateRequest {
         request_id: RequestId::new(),
-        name: "team".into(),
+        path: "team".into(),
+        kind: None,
         profile: None,
         labels: Default::default(),
     };
@@ -55,7 +57,7 @@ fn total(totals: &[Total], meter: Meter) -> u64 {
 fn test_samples_bill_running_compute_and_split_at_hours() -> Result {
     let mut store = testing::store()?;
     let project = team(&mut store)?;
-    store.set_scope(Some(project));
+    store.set_scope(Scope::Project(project));
     let instance = running(&mut store, "app")?;
     let vcpus = u64::from(instance.spec.resources.vcpus);
     // The first sample starts the clock; the next ones add what ran since.
@@ -67,7 +69,7 @@ fn test_samples_bill_running_compute_and_split_at_hours() -> Result {
         ..Query::default()
     };
     let hours: Vec<(Option<UnixMillis>, u64)> = store
-        .usage_totals(Some(project), &query)?
+        .usage_totals(Scope::Project(project), &query)?
         .into_iter()
         .filter(|total| total.meter == Meter::VcpuSeconds)
         .map(|total| (total.hour, total.milli))
@@ -79,7 +81,7 @@ fn test_samples_bill_running_compute_and_split_at_hours() -> Result {
             (Some(at(HOUR_MS)), 30_000 * vcpus),
         ]
     );
-    let totals = store.usage_totals(None, &Query::default())?;
+    let totals = store.usage_totals(Scope::All, &Query::default())?;
     assert_eq!(total(&totals, Meter::InstanceSeconds), 60_000);
     assert_eq!(
         total(&totals, Meter::DiskMibSeconds),
@@ -94,7 +96,7 @@ fn test_a_long_gap_bills_only_its_last_minutes() -> Result {
     running(&mut store, "app")?;
     store.sample_usage(at(0))?;
     store.sample_usage(at(5 * HOUR_MS))?;
-    let totals = store.usage_totals(None, &Query::default())?;
+    let totals = store.usage_totals(Scope::All, &Query::default())?;
     assert_eq!(total(&totals, Meter::InstanceSeconds), MAX_GAP_MS);
     Ok(())
 }
@@ -124,7 +126,7 @@ fn test_exports_return_closed_hours_once_in_order() -> Result {
 fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result {
     let mut store = testing::store()?;
     let project = team(&mut store)?;
-    store.set_scope(Some(project));
+    store.set_scope(Scope::Project(project));
     running(&mut store, "app")?;
     let now = at(120_000);
     store.sample_usage(at(0))?;
@@ -180,7 +182,7 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
         by: Grouping::Resource,
         ..Query::default()
     };
-    let totals = store.usage_totals(None, &query)?;
+    let totals = store.usage_totals(Scope::All, &query)?;
     let volume = totals
         .iter()
         .find(|total| total.name.as_deref() == Some("volume/data"))

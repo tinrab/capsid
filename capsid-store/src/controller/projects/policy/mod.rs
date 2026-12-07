@@ -43,11 +43,24 @@ impl<'a> From<&'a Launch> for Shape<'a> {
     }
 }
 
-// The policy is the narrowest of every level's profile, so the change goes to
-// whichever profile on the path refuses it.
+// The policy is the narrowest of every level's profile. With one profile on
+// the path the refusal names it; otherwise each must allow the change.
 fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
+    let profiles: Vec<_> = terms
+        .levels
+        .iter()
+        .filter_map(|level| Some((level.path.as_ref(), level.profile.as_ref()?)))
+        .collect();
+    if let [(Some(_), profile)] = profiles.as_slice() {
+        let profile = &profile.name;
+        return StoreError::denied(format!(
+            "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
+            terms.project
+        ));
+    }
+
     StoreError::denied(format!(
-        "the policy of project {} {what}; every profile above it must allow it, as `capsid profile set PROFILE {change}` does",
+        "the policy of project {} {what}; every profile on its path must allow it, as `capsid profile set PROFILE {change}` does",
         terms.project
     ))
 }

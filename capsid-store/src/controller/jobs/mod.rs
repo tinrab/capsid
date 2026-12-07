@@ -1,8 +1,8 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind,
-    RequestId, WorkloadId,
+    DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
+    WorkloadId,
     job::{
         Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},

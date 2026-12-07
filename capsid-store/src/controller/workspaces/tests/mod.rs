@@ -11,6 +11,7 @@ use capsid_model::workspace::{
 use crate::{
     NewInstance,
     controller::workspaces::*,
+    scope::Scope,
     testing::{Result, valid_name, workspace::Fixture},
 };
 
@@ -261,7 +262,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     for _ in 2..workspace::MAX_NEW_REQUESTS {
         receipts::insert(
             &tx,
-            None,
+            Scope::All,
             RequestKind::Workspace,
             RequestId::new(),
             &receipt,

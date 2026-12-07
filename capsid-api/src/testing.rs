@@ -1,11 +1,11 @@
 use capsid_model::{
     ProjectId, RequestId, TokenId,
     access::{Object, Principal, Relationship, Subject, Token},
-    profile::Profile,
+    profile::{Level, Profile, Terms},
     project::Project,
     time::UnixMillis,
 };
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Scope};
 
 use crate::tokens::Caller;
 
@@ -14,10 +14,21 @@ pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Re
 // The owner of the daemon's Unix socket, acting in the default project.
 pub(crate) fn root() -> Caller {
     let project = Project::default_project(UnixMillis::from_ms(0));
+    let terms = Terms {
+        project: project.path.clone(),
+        levels: vec![Level {
+            project: project.id,
+            path: Some(project.path.clone()),
+            profile: Some(Profile::unrestricted()),
+            restriction: project.restriction.clone(),
+        }],
+    };
     Caller {
         principal: Principal::Root,
         subject: None,
-        terms: Some(project.terms(Profile::unrestricted())),
+        home: None,
+        scope: Scope::Project(project.id),
+        terms: Some(terms),
         project: Some(project),
         expires_at: None,
     }
@@ -59,6 +70,8 @@ pub(crate) fn caller(
             name: name.into(),
         },
         subject: Some(Subject::Token { id }),
+        home: Some(project),
+        scope: Scope::Project(project),
         project: Some(store.find_project(project)?),
         terms: Some(store.project_terms(project)?),
         expires_at: None,

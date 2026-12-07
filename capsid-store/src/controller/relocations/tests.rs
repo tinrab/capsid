@@ -10,6 +10,7 @@ use capsid_model::{
 use crate::{
     NewInstance, Placement,
     controller::relocations::*,
+    scope::Scope,
     testing::{self, Result, spec},
 };
 
@@ -357,7 +358,7 @@ fn test_a_move_passes_at_the_project_quota() -> Result {
             (capsid_model::project::Limit::SnapshotMib, Some(1)),
         ],
     )?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     let (from, to) = (NodeId::new(), NodeId::new());
     running_on(&mut store, from, "session")?;
     let request = MoveRequest {

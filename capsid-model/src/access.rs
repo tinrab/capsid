@@ -866,7 +866,7 @@ mod tests {
         let read: Action = "instance.read".parse()?;
         let output: Action = "instance.output".parse()?;
         let tokens: Action = "token.write".parse()?;
-        let quota: Action = "project.write".parse()?;
+        let projects: Action = "project.write".parse()?;
         let viewer = role(VIEWER)?;
         let member = role(MEMBER)?;
         let admin = role(ADMIN)?;
@@ -875,15 +875,17 @@ mod tests {
         assert!(member.allows(output) && !member.allows(tokens));
         // Every kind a project holds, egress policies included.
         assert!(member.allows("egress.write".parse()?));
-        assert!(admin.allows(tokens) && !admin.allows(quota));
-        assert!(operator.allows(quota) && !operator.allows(read));
+        // An admin writes the projects below its own: a project is written
+        // from its parent, so no admin raises its own project's terms.
+        assert!(admin.allows(tokens) && admin.allows(projects) && !member.allows(projects));
+        assert!(operator.allows(projects) && !operator.allows(read));
         assert!(role(CLUSTER_ADMIN)?.allows("cluster.write".parse()?));
-        // The provider writes profiles; a tenant's admins write only their
-        // restriction, and nobody below reads a profile.
+        // Profiles are written where they are owned: an admin sells its own
+        // project's profiles to the projects below it.
         let profiles: Action = "profile.write".parse()?;
         let restrict: Action = "restriction.write".parse()?;
         assert!(operator.allows(profiles) && operator.allows("profile.read".parse()?));
-        assert!(!admin.allows(profiles) && !admin.allows("profile.read".parse()?));
+        assert!(admin.allows(profiles) && !member.allows("profile.read".parse()?));
         assert!(admin.allows(restrict) && !member.allows(restrict));
         assert!(viewer.allows("restriction.read".parse()?));
         Ok(())

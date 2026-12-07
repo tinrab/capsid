@@ -1,8 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId,
-    RequestId,
+    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
     checkpoint::CreateRequest,
     drain::Mode,
     relocation::{MoveRequest, Relocation, State, VolumeMove},

@@ -229,8 +229,8 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         // themselves; project and role lists show what the caller can see.
         // Projects, profiles, and roles check the project they hang from:
         // a project's parent, or the owner of a profile or role.
-        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE | TOKENS | TOKEN
-        | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
+        WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE | TOKENS
+        | TOKEN | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
         | PROJECT_RESUME | PROFILES | PROFILE | PROFILE_REMOVE => Rule::Authenticated,
         CLUSTER if read => Rule::Authenticated,
         CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),

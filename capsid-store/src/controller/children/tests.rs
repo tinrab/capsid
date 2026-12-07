@@ -6,6 +6,7 @@ use capsid_model::{
 
 use crate::{
     controller::children::*,
+    scope::Scope,
     testing::{
         self, Result,
         children::{bind, budget, child, parent, parent_on},
@@ -366,7 +367,7 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
         "team-a",
         vec![(capsid_model::project::Limit::Instances, Some(1))],
     )?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
         Valid::create(capsid_model::ledger::Spec {
@@ -390,13 +391,14 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     let team = store.create_project(
         &capsid_model::project::CreateRequest {
             request_id: RequestId::new(),
-            name: "team-a".into(),
+            path: "team-a".into(),
+            kind: None,
             profile: None,
             labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),
     )?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
         Valid::create(capsid_model::ledger::Spec {

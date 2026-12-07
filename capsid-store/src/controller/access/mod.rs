@@ -745,8 +745,11 @@ impl ControllerStore {
             )?;
         }
 
-        tx.prepare_cached(PUT_ROLE)?
-            .execute(params![column, role.name, records::encode(&role)?])?;
+        tx.prepare_cached(PUT_ROLE)?.execute(params![
+            column,
+            role.name,
+            records::encode(&role)?
+        ])?;
         tx.commit()?;
         Ok(role)
     }
@@ -769,7 +772,8 @@ impl ControllerStore {
             )));
         }
 
-        tx.prepare_cached(DELETE_ROLE)?.execute(params![column, name])?;
+        tx.prepare_cached(DELETE_ROLE)?
+            .execute(params![column, name])?;
         tx.commit()?;
         Ok(role)
     }

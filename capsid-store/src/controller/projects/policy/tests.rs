@@ -19,26 +19,29 @@ use capsid_placement::{
 
 use crate::{
     ControllerStore, NewInstance,
+    scope::Scope,
     testing::{self, Result},
 };
 
 fn project(store: &mut ControllerStore) -> Result {
-    store.put_profile("plan", &ProfileUpdate::default())?;
+    store.put_profile(None, "plan", &ProfileUpdate::default())?;
     let team = store.create_project(
         &CreateRequest {
             request_id: RequestId::new(),
-            name: "team-a".into(),
+            path: "team-a".into(),
+            kind: None,
             profile: Some("plan".into()),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
     )?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     Ok(())
 }
 
 fn update(store: &mut ControllerStore, policy: PolicyUpdate) -> Result {
     store.put_profile(
+        None,
         "plan",
         &ProfileUpdate {
             policy,
@@ -227,6 +230,7 @@ fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result
     create(&mut store, big.clone())?;
 
     store.put_profile(
+        None,
         "plan",
         &ProfileUpdate {
             limits: LimitsUpdate {

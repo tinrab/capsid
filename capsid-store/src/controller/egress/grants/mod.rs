@@ -8,8 +8,7 @@ use capsid_egress::{
     grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
 };
 use capsid_model::{
-    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId,
-    time::UnixMillis,
+    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId, time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};

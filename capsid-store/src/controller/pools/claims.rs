@@ -1,7 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId,
-    RequestId,
+    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
     pool::{
         self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
     },

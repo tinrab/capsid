@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(failed.status, 404);
         assert_eq!(failed.category, Some(Category::NotFound));
         assert_eq!(failed.path, path);
-        assert_eq!(failed.project, caller.scope());
+        assert_eq!(failed.project, caller.acting());
         let denied = entry(&caller, &Method::POST, answered(route::VOLUMES, 403));
         assert_eq!(denied.category, Some(Category::PermissionDenied));
         let done = entry(&caller, &Method::POST, answered(route::VOLUMES, 200));

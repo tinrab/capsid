@@ -1,12 +1,16 @@
 use capsid_model::{access::Principal, project::CreateRequest};
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::{
+    scope::Scope,
+    testing::{self, Result},
+};
 
 fn team(store: &mut ControllerStore) -> Result<ProjectId> {
     let request = CreateRequest {
         request_id: RequestId::new(),
-        name: "team".into(),
+        path: "team".into(),
+        kind: None,
         profile: None,
         labels: Default::default(),
     };
@@ -42,8 +46,12 @@ fn test_a_token_authenticates_only_with_its_digest_until_expiry_or_revocation() 
         store.authenticate_token(issued.id, "aa", UnixMillis::from_ms(1000))?,
         None
     );
-    assert!(store.find_token("ci", Some(ProjectId::new())).is_err());
-    store.revoke_token("ci", Some(project), now)?;
+    assert!(
+        store
+            .find_token("ci", Scope::Project(ProjectId::new()))
+            .is_err()
+    );
+    store.revoke_token("ci", Scope::Project(project), now)?;
     assert_eq!(store.authenticate_token(issued.id, "aa", now)?, None);
     Ok(())
 }

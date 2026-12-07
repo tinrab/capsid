@@ -11,6 +11,7 @@ use capsid_model::{
 
 use crate::{
     ControllerStore,
+    scope::Scope,
     testing::{self, Result, store},
 };
 
@@ -186,7 +187,7 @@ fn test_a_removed_script_frees_its_name_and_drops_its_versions() -> Result {
 fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Result {
     let mut store = store()?;
     let team = testing::limited_project(&mut store, "team", Vec::new())?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     deploy(&mut store, "one")?;
     let start = UnixMillis::from_ms(100 * HOUR_MS);
     store.sample_usage(start)?;
@@ -207,7 +208,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
     store.report_script_meters(attempt, &report, start)?;
     // A host that did not hear the answer sends the same report again.
     store.report_script_meters(attempt, &report, start)?;
-    let totals = store.usage_totals(Some(team.id), &Query::default())?;
+    let totals = store.usage_totals(Scope::Project(team.id), &Query::default())?;
     let total = |meter| {
         totals
             .iter()
@@ -250,8 +251,8 @@ fn test_a_version_takes_the_profile_defaults_and_hosts_see_lower_ceilings() -> R
         defaults: vec![(Ceiling::ScriptCpuMs, Some(10))],
         ..ProfileUpdate::default()
     };
-    store.put_profile("team", &free)?;
-    store.set_scope(Some(team.id));
+    store.put_profile(None, "team", &free)?;
+    store.set_scope(Scope::Project(team.id));
     let version = deploy(&mut store, "one")?;
     assert_eq!(version.limits.cpu_ms, 10);
 

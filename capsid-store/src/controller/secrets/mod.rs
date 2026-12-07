@@ -175,7 +175,13 @@ impl ControllerStore {
                 ));
             }
             for (name, reference) in bindings {
-                let value = resolve(&self.connection, key, authority, Scope::Project(project), *reference)?;
+                let value = resolve(
+                    &self.connection,
+                    key,
+                    authority,
+                    Scope::Project(project),
+                    *reference,
+                )?;
                 environment.insert_secret(name, value.expose())?;
             }
         }
@@ -225,8 +231,14 @@ impl ControllerStore {
         {
             if receipt.result.name != name
                 || receipt.expected != expected
-                || !resolve(&tx, key, authority, Scope::Project(project), receipt.result.reference)?
-                    .matches(plaintext)
+                || !resolve(
+                    &tx,
+                    key,
+                    authority,
+                    Scope::Project(project),
+                    receipt.result.reference,
+                )?
+                .matches(plaintext)
             {
                 return Err(RequestKind::ManagedSecret.reused());
             }

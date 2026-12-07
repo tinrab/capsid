@@ -40,9 +40,10 @@ fn test_routes_need_the_action_their_method_implies() {
         rule(&Method::GET, route::PROJECTS),
         Some(Rule::Authenticated)
     );
+    // A project is written from its parent, which the handler checks.
     assert_eq!(
         rule(&Method::POST, route::PROJECTS),
-        on_cluster(ObjectKind::Project, Verb::Write)
+        Some(Rule::Authenticated)
     );
     assert_eq!(
         rule(&Method::GET, route::CLUSTER_NODES),

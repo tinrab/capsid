@@ -5,6 +5,7 @@ use capsid_model::{Valid, time::UnixMillis, workload::Kind};
 use crate::{
     NewInstance,
     controller::job_groups::*,
+    scope::Scope,
     testing::{self, Result, valid_name},
 };
 
@@ -306,11 +307,11 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     store.reconcile_job_groups(&[], &boot)?;
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
-    let count = receipts::count(&tx, RequestKind::JobGroup, None)?;
+    let count = receipts::count(&tx, RequestKind::JobGroup, Scope::All)?;
     for _ in count..group::MAX_REQUESTS as u64 - 2 {
         insert_receipt(
             &tx,
-            None,
+            Scope::All,
             RequestId::new(),
             &Request::Remove {
                 target: retired.id.to_string(),
@@ -331,8 +332,13 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             .is_err()
     );
     assert!(
-        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, rejected)?
-            .is_none()
+        receipts::get::<Request>(
+            &store.connection,
+            Scope::All,
+            RequestKind::JobGroup,
+            rejected
+        )?
+        .is_none()
     );
     assert!(
         store
@@ -379,7 +385,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     );
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
-        receipts::count(&store.connection, RequestKind::JobGroup, None)?,
+        receipts::count(&store.connection, RequestKind::JobGroup, Scope::All)?,
         group::MAX_REQUESTS as u64
     );
     Ok(())
@@ -409,7 +415,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     assert!(
         receipts::get::<workloads::Request>(
             &store.connection,
-            None,
+            Scope::All,
             RequestKind::Workload,
             refused
         )?
@@ -500,7 +506,8 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
             .is_err()
     );
     assert!(
-        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, excess)?.is_none()
+        receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, excess)?
+            .is_none()
     );
     assert_eq!(store.list_workloads()?.len(), group::MAX_MEMBERS);
     assert_eq!(
@@ -574,7 +581,8 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
             .is_err()
     );
     assert!(
-        receipts::get::<Request>(&store.connection, None, RequestKind::JobGroup, id)?.is_none()
+        receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, id)?
+            .is_none()
     );
     assert!(store.list_workloads()?.is_empty());
     let original = RequestId::new();

@@ -2,7 +2,10 @@ use capsid_database::StoreError;
 use capsid_model::bundle::Bundle;
 use capsid_protocol::ContentDigest;
 
-use crate::testing::{self, Result};
+use crate::{
+    scope::Scope,
+    testing::{self, Result},
+};
 
 #[test]
 fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
@@ -30,7 +33,8 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
     let team = store.create_project(
         &capsid_model::project::CreateRequest {
             request_id: capsid_model::RequestId::new(),
-            name: "team-a".into(),
+            path: "team-a".into(),
+            kind: None,
             profile: None,
             labels: Default::default(),
         },
@@ -44,18 +48,18 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
         bundle: bundle.id.clone(),
         target: "/app".into(),
     }];
-    store.set_scope(Some(capsid_model::ProjectId::DEFAULT));
+    store.set_scope(Scope::Project(capsid_model::ProjectId::DEFAULT));
     store.record_bundle(&bundle)?;
     super::check(&store.connection, capsid_model::ProjectId::DEFAULT, &mounts)?;
     assert!(matches!(
         super::check(&store.connection, team.id, &mounts),
         Err(StoreError::NotFound { .. })
     ));
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     assert!(store.list_bundles()?.is_empty());
     store.record_bundle(&bundle)?;
     assert!(store.remove_bundle(&bundle.id)?);
-    store.set_scope(None);
+    store.set_scope(Scope::All);
     assert_eq!(store.list_bundles()?, vec![bundle]);
     Ok(())
 }

@@ -5,6 +5,7 @@ use capsid_model::{InstanceSpec, Name, OperationKind, RunSpec, Valid, time::Unix
 use crate::{
     NewInstance,
     controller::templates::*,
+    scope::Scope,
     testing::{
         self, Result,
         templates::{capture, job_source, ready, stopped},
@@ -471,23 +472,24 @@ fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
     let team = store.create_project(
         &capsid_model::project::CreateRequest {
             request_id: RequestId::new(),
-            name: "team-a".into(),
+            path: "team-a".into(),
+            kind: None,
             profile: None,
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
     )?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     assert!(store.find_template("python").is_err());
     assert!(store.find_template(record.id).is_err());
-    store.set_scope(None);
+    store.set_scope(Scope::All);
     assert!(store.share_template("python", true)?.shared);
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     assert_eq!(store.find_template("python")?.id, record.id);
     assert!(store.inspect_template("python")?.record.shared);
-    store.set_scope(None);
+    store.set_scope(Scope::All);
     store.share_template("python", false)?;
-    store.set_scope(Some(team.id));
+    store.set_scope(Scope::Project(team.id));
     assert!(store.find_template("python").is_err());
     Ok(())
 }

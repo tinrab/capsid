@@ -115,13 +115,32 @@ mod tests {
     fn test_a_project_holds_at_most_its_limit_and_closing_frees_a_slot() {
         let sessions = Arc::new(Sessions::default());
         let (team, other) = (ProjectId::new(), ProjectId::new());
-        let first = sessions.take(team, 2);
-        let second = sessions.take(team, 2);
-        assert!(first.is_some() && second.is_some());
-        assert!(sessions.take(team, 2).is_none());
-        assert!(sessions.take(other, 2).is_some());
+        let first = sessions.take(&[(team, Some(2))]);
+        let second = sessions.take(&[(team, Some(2))]);
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(sessions.take(&[(team, Some(2))]).err(), Some(0));
+        assert!(sessions.take(&[(other, Some(2))]).is_ok());
         drop(first);
         assert_eq!(sessions.open(team), 1);
-        assert!(sessions.take(team, 2).is_some());
+        assert!(sessions.take(&[(team, Some(2))]).is_ok());
+    }
+
+    #[test]
+    fn test_a_session_counts_at_every_level_and_a_full_parent_refuses_it() {
+        let sessions = Arc::new(Sessions::default());
+        let (parent, shop, blog) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
+        let first = sessions.take(&[(parent, Some(2)), (shop, None)]);
+        let second = sessions.take(&[(parent, Some(2)), (blog, Some(5))]);
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(sessions.open(parent), 2);
+        assert_eq!(sessions.open(shop), 1);
+        assert_eq!(
+            sessions.take(&[(parent, Some(2)), (blog, Some(5))]).err(),
+            Some(0)
+        );
+        // The refused session took no place in `blog`.
+        assert_eq!(sessions.open(blog), 1);
+        drop(second);
+        assert_eq!((sessions.open(parent), sessions.open(blog)), (1, 0));
     }
 }

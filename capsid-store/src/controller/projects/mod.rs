@@ -34,8 +34,6 @@ const DELETE: &str = "DELETE FROM projects WHERE id = ?1";
 
 const COUNT: &str = "SELECT COUNT(*) FROM projects";
 
-const CHILDREN: &str = "SELECT record FROM projects WHERE parent = ?1 ORDER BY name";
-
 const SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
 
 const RUNNING: &str = "
@@ -227,11 +225,6 @@ pub(crate) fn within(connection: &Connection, project: ProjectId, root: ProjectI
     Ok(ancestry(connection, project)?.contains(&format!("/{root}/")))
 }
 
-// The projects directly below `project`.
-pub(crate) fn children(connection: &Connection, project: ProjectId) -> Result<Vec<Project>> {
-    records::list(connection, CHILDREN, [project.to_string()])
-}
-
 // `path` as a caller whose own project has `home` as its path sees it, or
 // `None` when it is above or beside that project.
 fn shown(path: &str, home: Option<&str>) -> Option<String> {
@@ -286,10 +279,6 @@ pub(crate) fn terms_for(
         .map(|home| find(connection, home).map(|project| project.path))
         .transpose()?;
     terms_seen(connection, project, home.as_deref())
-}
-
-pub(crate) fn terms_of(connection: &Connection, project: &Project) -> Result<Terms> {
-    terms(connection, project.id)
 }
 
 impl ControllerStore {
@@ -363,11 +352,7 @@ impl ControllerStore {
                 .map_or(0, |index| index + 1),
             None => 0,
         };
-        Ok(path
-            .get(below)
-            .or(path.last())
-            .copied()
-            .unwrap_or(project))
+        Ok(path.get(below).or(path.last()).copied().unwrap_or(project))
     }
 
     // The projects the caller can name: its own project and everything below,

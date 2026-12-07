@@ -8,8 +8,8 @@ mod scaling;
 use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId,
-    VolumeId, WorkloadId,
+    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
+    WorkloadId,
     autoscale::Action,
     publication::Http,
     restart::Origin,

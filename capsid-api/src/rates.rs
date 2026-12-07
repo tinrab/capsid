@@ -81,7 +81,10 @@ impl Rates {
             bucket.at = now;
             if bucket.held < REQUEST {
                 let missing = REQUEST - bucket.held;
-                return Err((index, missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1))));
+                return Err((
+                    index,
+                    missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1)),
+                ));
             }
         }
 
@@ -116,8 +119,16 @@ mod tests {
             assert!(rates.take(&[(key, 60)], start).is_ok());
         }
         assert_eq!(rates.take(&[(key, 60)], start), Err((0, 1000)));
-        assert!(rates.take(&[(key, 60)], start + Duration::from_secs(1)).is_ok());
-        assert!(rates.take(&[(key, 60)], start + Duration::from_secs(1)).is_err());
+        assert!(
+            rates
+                .take(&[(key, 60)], start + Duration::from_secs(1))
+                .is_ok()
+        );
+        assert!(
+            rates
+                .take(&[(key, 60)], start + Duration::from_secs(1))
+                .is_err()
+        );
         let other = Key::Token(TokenId::new());
         assert!(rates.take(&[(other, 1)], start).is_ok());
         assert_eq!(rates.take(&[(other, 1)], start), Err((0, 60_000)));
@@ -126,10 +137,16 @@ mod tests {
     #[test]
     fn test_a_request_takes_from_every_level_or_from_none() {
         let rates = Rates::default();
-        let (parent, child) = (Key::Project(ProjectId::new()), Key::Project(ProjectId::new()));
+        let (parent, child) = (
+            Key::Project(ProjectId::new()),
+            Key::Project(ProjectId::new()),
+        );
         let start = Instant::now();
         assert!(rates.take(&[(parent, 2), (child, 1)], start).is_ok());
-        assert_eq!(rates.take(&[(parent, 2), (child, 1)], start), Err((1, 60_000)));
+        assert_eq!(
+            rates.take(&[(parent, 2), (child, 1)], start),
+            Err((1, 60_000))
+        );
         // The refused request left the parent's second request in its bucket.
         assert!(rates.take(&[(parent, 2)], start).is_ok());
         assert_eq!(rates.take(&[(parent, 2)], start), Err((0, 30_000)));

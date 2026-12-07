@@ -8,10 +8,7 @@ use capsid_model::{
 use crate::{ApiState, control::usage as control};
 
 async fn totals(state: ApiState, Query(query): Query<usage::Query>) -> Result<Json<Vec<Total>>> {
-    state
-        .call(control::Totals { query })
-        .await
-        .map(Json)
+    state.call(control::Totals { query }).await.map(Json)
 }
 
 async fn export(state: ApiState, Query(query): Query<ExportQuery>) -> Result<Json<Export>> {

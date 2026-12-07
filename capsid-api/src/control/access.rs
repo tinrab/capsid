@@ -166,7 +166,11 @@ const ROLE_WRITE: Action = Action::new(ObjectKind::Role, Verb::Write);
 
 // The project whose roles a request names: a named project, else the
 // caller's own, else the cluster.
-fn role_owner(context: &Context<'_>, caller: &Caller, owner: Option<&str>) -> Result<Option<ProjectId>> {
+fn role_owner(
+    context: &Context<'_>,
+    caller: &Caller,
+    owner: Option<&str>,
+) -> Result<Option<ProjectId>> {
     Ok(match owner {
         Some(path) => Some(context.store.find_project(path)?.id),
         None => caller.home,

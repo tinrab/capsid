@@ -162,7 +162,10 @@ pub(crate) async fn run_role(args: RoleArgs, client: &Client, json: bool) -> Res
     match args.command {
         RoleCommand::Create { name, actions } => {
             let role: Role = client
-                .post(&owned(route::ROLES.to_owned()), &PutRoleRequest { name, actions })
+                .post(
+                    &owned(route::ROLES.to_owned()),
+                    &PutRoleRequest { name, actions },
+                )
                 .await?;
             output::describe(json, &role)?;
         }

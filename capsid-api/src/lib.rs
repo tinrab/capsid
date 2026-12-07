@@ -142,9 +142,7 @@ impl ApiState {
         if let Some(id) = request.request_id() {
             activity::note_request(id);
         }
-        self.controller
-            .call_as(caller.requester(), request)
-            .await
+        self.controller.call_as(caller.requester(), request).await
     }
 
     // The request's transfer, claimed for its caller.

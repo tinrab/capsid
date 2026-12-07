@@ -6,6 +6,7 @@ use capsid_model::{ProjectId, SecretReference};
 
 use crate::{
     controller::secrets::*,
+    scope::Scope,
     testing::{self, Result},
 };
 
@@ -44,13 +45,17 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     );
     assert_eq!(store.get_secret("database")?, Some(second.clone()));
     assert_eq!(
-        store.resolve_secret(&key, None, first.reference)?.expose(),
+        store
+            .resolve_secret(&key, Scope::All, first.reference)?
+            .expose(),
         b"first-credential"
     );
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
-        store.resolve_secret(&key, None, second.reference)?.expose(),
+        store
+            .resolve_secret(&key, Scope::All, second.reference)?
+            .expose(),
         b"second-credential"
     );
     drop(store);
@@ -72,7 +77,9 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
         second
     );
     assert_eq!(
-        store.resolve_secret(&key, None, first.reference)?.expose(),
+        store
+            .resolve_secret(&key, Scope::All, first.reference)?
+            .expose(),
         b"first-credential"
     );
     Ok(())
@@ -180,7 +187,11 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
             .put_secret(request, &wrong, "credential", None, b"value")
             .is_err()
     );
-    assert!(store.resolve_secret(&wrong, None, first.reference).is_err());
+    assert!(
+        store
+            .resolve_secret(&wrong, Scope::All, first.reference)
+            .is_err()
+    );
     assert_eq!(store.get_secret("another")?, None);
     assert_eq!(store.get_secret("credential")?, Some(first));
     Ok(())
@@ -196,7 +207,9 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
     let marker = b"CAPSID-PRIVATE-SENTINEL-670f367d-6c6e-45b3-8319-27401403d2f8";
     let item = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
     assert_eq!(
-        store.resolve_secret(&key, None, item.reference)?.expose(),
+        store
+            .resolve_secret(&key, Scope::All, item.reference)?
+            .expose(),
         marker
     );
     assert!(
@@ -232,11 +245,19 @@ fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
         "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
         [],
     )?;
-    assert!(store.resolve_secret(&key, None, item.reference).is_err());
+    assert!(
+        store
+            .resolve_secret(&key, Scope::All, item.reference)
+            .is_err()
+    );
     store
         .connection
         .execute_unreplicated("DELETE FROM managed_secret_key", [])?;
-    assert!(store.resolve_secret(&key, None, item.reference).is_err());
+    assert!(
+        store
+            .resolve_secret(&key, Scope::All, item.reference)
+            .is_err()
+    );
     assert!(
         store
             .put_secret(RequestId::new(), &key, "another", None, b"value")

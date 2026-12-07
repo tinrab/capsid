@@ -6,14 +6,18 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::testing::{self, Result};
+use crate::{
+    scope::Scope,
+    testing::{self, Result},
+};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 
 fn team(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
     let request = CreateRequest {
         request_id: RequestId::new(),
-        name: name.into(),
+        path: name.into(),
+        kind: None,
         profile: None,
         labels: Default::default(),
     };
@@ -226,13 +230,13 @@ fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result 
     );
 
     let Subject::Token { id } = lasting;
-    store.revoke_token(id, Some(a), NOW)?;
+    store.revoke_token(id, Scope::Project(a), NOW)?;
     assert!(store.relationships_of(&lasting, NOW)?.is_empty());
 
     let other = token(&mut store, "other", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &other)?;
     store.remove_project("team-a")?;
-    assert!(store.relationships(None, NOW)?.is_empty());
+    assert!(store.relationships(Scope::All, NOW)?.is_empty());
     Ok(())
 }
 
@@ -241,30 +245,92 @@ fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
     let mut store = testing::store()?;
     let reader = Role {
         name: "reader".into(),
+        owner: None,
         actions: vec!["instance.read".parse()?, "*.output".parse()?],
         built_in: false,
     };
-    store.put_role(&reader)?;
-    assert!(store.find_role("reader")?.allows(INSTANCE_READ));
+    store.put_role(None, &reader)?;
+    assert!(store.find_role(None, "reader")?.allows(INSTANCE_READ));
     assert!(matches!(
-        store.put_role(&Role {
-            name: MEMBER.into(),
-            ..reader.clone()
-        }),
+        store.put_role(
+            None,
+            &Role {
+                name: MEMBER.into(),
+                owner: None,
+                ..reader.clone()
+            }
+        ),
         Err(StoreError::Conflict(_))
     ));
     let subject = token(&mut store, "ci", None)?;
     grant(&mut store, Object::cluster(), None, "reader", &subject)?;
     assert!(matches!(
-        store.remove_role("reader"),
+        store.remove_role(None, "reader"),
         Err(StoreError::Conflict(_))
     ));
     store.revoke(&Object::cluster(), "reader", &subject, NOW)?;
-    store.remove_role("reader")?;
-    assert!(store.find_role("reader").is_err());
+    store.remove_role(None, "reader")?;
+    assert!(store.find_role(None, "reader").is_err());
     assert!(
         grant(&mut store, Object::cluster(), None, "reader", &subject).is_err(),
         "a missing role was granted"
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
+    let mut store = testing::store()?;
+    let x = team(&mut store, "x")?;
+    let acme = team(&mut store, "x/acme")?;
+    let y = team(&mut store, "y")?;
+    let admin = token(&mut store, "admin", Some(x))?;
+    grant(&mut store, Object::project(x), Some(x), MEMBER, &admin)?;
+    let subject = Some(&admin);
+    assert_eq!(
+        store.reach(subject, INSTANCE_WRITE, Some(acme), NOW)?,
+        Reach::Everything
+    );
+    assert!(store.reaches_project(subject, acme, NOW)?);
+    assert!(!store.reaches_project(subject, y, NOW)?);
+
+    // A role owned by `x` is named by grants in its subtree only.
+    let reader = Role {
+        name: "reader".into(),
+        owner: None,
+        actions: vec![ActionPattern::exact(ObjectKind::Instance, Verb::Read)],
+        built_in: false,
+    };
+    store.put_role(Some(x), &reader)?;
+    assert_eq!(store.find_role(Some(acme), "reader")?.owner, Some(x));
+    assert!(store.find_role(Some(y), "reader").is_err());
+    assert!(store.find_role(None, "reader").is_err());
+    let viewer = token(&mut store, "viewer", Some(acme))?;
+    grant(
+        &mut store,
+        Object::project(acme),
+        Some(acme),
+        "reader",
+        &viewer,
+    )?;
+    assert!(store.holds(
+        Some(&viewer),
+        INSTANCE_READ,
+        &Object::project(acme),
+        Some(acme),
+        NOW
+    )?);
+    assert!(!store.holds(
+        Some(&viewer),
+        INSTANCE_WRITE,
+        &Object::project(acme),
+        Some(acme),
+        NOW
+    )?);
+    assert!(grant(&mut store, Object::project(y), Some(y), "reader", &viewer).is_err());
+    assert!(matches!(
+        store.remove_role(Some(x), "reader"),
+        Err(StoreError::Conflict(_))
+    ));
     Ok(())
 }

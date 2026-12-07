@@ -114,7 +114,8 @@ pub(crate) fn validate_selection(
     selection: EgressPolicy,
 ) -> Result<()> {
     if let Some(reference) = selection.policy() {
-        let Definition::Policy(policy) = resolve(connection, Scope::Project(project), reference)?.definition
+        let Definition::Policy(policy) =
+            resolve(connection, Scope::Project(project), reference)?.definition
         else {
             return Err(StoreError::conflict(
                 "restricted and brokered egress require a policy revision, not a broker route",
@@ -125,11 +126,7 @@ pub(crate) fn validate_selection(
     Ok(())
 }
 
-fn validate_brokers(
-    connection: &Connection,
-    project: Scope,
-    policy: &Policy,
-) -> Result<()> {
+fn validate_brokers(connection: &Connection, project: Scope, policy: &Policy) -> Result<()> {
     for reference in policy.brokers.values() {
         if !matches!(
             resolve(connection, project, *reference)?.definition,
