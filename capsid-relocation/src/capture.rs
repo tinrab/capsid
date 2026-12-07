@@ -185,6 +185,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,
+                in_place: record.in_place,
             },
         )?;
     }

@@ -340,7 +340,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         UnixMillis::now(),
     )?;
     core.store
-        .activate_durable("chat", "room-1", UnixMillis::now())?;
+        .activate_durable("chat", "room-1", UnixMillis::now(), &|_| true)?;
     let shared = core.store.create_volume(
         RequestId::new(),
         Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,

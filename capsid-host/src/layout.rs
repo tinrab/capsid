@@ -96,6 +96,8 @@ pub trait StateLayout {
 
     fn checkpoints(&self) -> PathBuf;
 
+    fn checkpoint_lock(&self) -> PathBuf;
+
     fn checkpoint(&self, id: CheckpointId) -> PathBuf;
 
     fn snapshots(&self) -> PathBuf;
@@ -343,6 +345,10 @@ impl StateLayout for Path {
 
     fn checkpoints(&self) -> PathBuf {
         self.join("checkpoints")
+    }
+
+    fn checkpoint_lock(&self) -> PathBuf {
+        self.join("checkpoints.lock")
     }
 
     fn checkpoint(&self, id: CheckpointId) -> PathBuf {

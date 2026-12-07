@@ -48,6 +48,8 @@ pub struct CaptureIntent {
     pub id: CheckpointId,
     pub instance: InstanceId,
     pub source_attempt: AttemptId,
+
+    pub in_place: bool,
 }
 
 pub fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> Result<()> {
@@ -75,14 +77,16 @@ pub fn verify_manifest(manifest: &Manifest, root: &Path, firecracker: &Path) -> 
     Ok(())
 }
 
-pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
+// Volumes stay with their instance, so only a checkpoint that resumes in
+// place may include them.
+pub(crate) fn validate(config: &SupervisorConfig, in_place: bool) -> Result<()> {
     if !matches!(config.purpose, Purpose::Application) || config.publisher.is_some() {
         return Err(Error::unsupported(
             "checkpoints require a standalone application instance",
         ));
     }
 
-    if !config.spec.mounts.is_empty() {
+    if !in_place && !config.spec.mounts.is_empty() {
         return Err(Error::unsupported(
             "checkpoints with named volumes are not supported",
         ));

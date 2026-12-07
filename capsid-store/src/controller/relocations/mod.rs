@@ -128,6 +128,7 @@ fn first_step(
             },
             instance,
             None,
+            false,
         )?;
         return Ok((Some(checkpoint.id), Vec::new(), State::Checkpointing));
     }
@@ -243,6 +244,7 @@ impl ControllerStore {
         }
 
         let (checkpoint, volumes, state) = first_step(&tx, &instance, workload.as_ref(), lost)?;
+        checkpoints::discard_in_place(&tx, instance.id, lost)?;
         let record = Relocation {
             id: RelocationId::new(),
             request_id: request.request_id,

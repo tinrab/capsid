@@ -4,9 +4,9 @@ use capsid_protocol::{ContentDigest, ReadinessProbe, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId, InstanceSpec,
-    Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source,
-    TemplateId, Validate, VolumeId, VolumeMountRequest,
+    CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
+    InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
+    SELECTOR, Source, TemplateId, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     error::{Error, Result},
     time::UnixMillis,
@@ -53,6 +53,9 @@ pub struct ClassSpec {
     #[serde(default = "idle_default")]
     pub idle_ms: u64,
 
+    #[serde(default, skip_serializing_if = "crate::is_default")]
+    pub idle: Idle,
+
     // How long a request waits for a sandbox to start and become ready.
     #[serde(default = "ready_timeout_default")]
     pub ready_timeout_ms: u64,
@@ -79,6 +82,17 @@ pub struct ClassSpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeSpec>,
+}
+
+// What an idle sandbox does. A checkpointed one resumes with its memory on the
+// next request; when a capture or a restore fails, it stops or boots instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Idle {
+    #[default]
+    Stop,
+
+    Checkpoint,
 }
 
 // The volume each sandbox of a class owns.
@@ -239,8 +253,8 @@ pub struct Durable {
     // How many instances have served it; a move or a replacement adds one.
     pub generation: u64,
 
-    // How many times it has started from a stop, for the start and stop
-    // request IDs.
+    // How many times its instance has started again after a stop or a
+    // crash; with the generation, it keys the request IDs of its operations.
     pub cycle: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +262,16 @@ pub struct Durable {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<InstanceId>,
+
+    // The idle checkpoint its instance resumes from, until it is restored or
+    // discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CheckpointId>,
+
+    // Why its last idle checkpoint or restore failed; it stopped or booted
+    // instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_error: Option<String>,
 
     pub state: State,
 

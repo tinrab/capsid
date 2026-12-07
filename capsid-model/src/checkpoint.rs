@@ -131,6 +131,12 @@ pub struct Checkpoint {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<Export>,
+
+    // A durable sandbox's idle checkpoint, which may include volumes: it
+    // restores only into its own instance before that instance runs again,
+    // and is never forked, exported, or moved.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub in_place: bool,
 }
 
 // A copy of a worker's checkpoint on the controllers, from which any

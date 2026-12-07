@@ -230,9 +230,12 @@ impl Actor {
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
         if due(durables, DURABLE_INTERVAL) {
+            let worker = &context.worker;
             report(
                 "durable sandboxes",
-                context.store.advance_durables(context.wall),
+                context.store.advance_durables(context.wall, &|instance| {
+                    worker.restart_ready(instance).unwrap_or(false)
+                }),
             );
         }
 

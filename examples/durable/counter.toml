@@ -1,5 +1,7 @@
 # A counter per key: each sandbox of the class keeps its own count on its own
 # volume, stops after 30 idle seconds, and starts again on the next request.
+# `/hits` counts requests in memory since the server started, so it starts
+# over after a stop unless the class sets `idle = "checkpoint"`.
 #
 # capsid pull docker.io/library/python:3.13-slim
 # capsid run -d --name python-base --writable-mib 256 --egress none \
@@ -17,14 +19,19 @@ argv = ["python3", "-c", '''
 import http.server, os, pathlib
 
 count = pathlib.Path("/data/count")
+hits = 0
 
 
 class Counter(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        global hits
         if self.path == "/count":
             value = int(count.read_text()) + 1 if count.exists() else 1
             count.write_text(str(value))
             body = str(value)
+        elif self.path == "/hits":
+            hits += 1
+            body = str(hits)
         elif self.path == "/greeting":
             body = os.environ.get("GREETING", "")
         else:

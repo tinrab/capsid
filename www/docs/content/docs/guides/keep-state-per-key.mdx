@@ -39,14 +39,19 @@ argv = [
 import http.server, pathlib
 
 count = pathlib.Path("/data/count")
+hits = 0
 
 
 class Counter(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        global hits
         if self.path == "/count":
             value = int(count.read_text()) + 1 if count.exists() else 1
             count.write_text(str(value))
             body = str(value).encode()
+        elif self.path == "/hits":
+            hits += 1
+            body = str(hits).encode()
         else:
             body = b"ok"
         self.send_response(200)
@@ -121,6 +126,29 @@ capsid durable inspect counter/room-42
 Thirty seconds after the last request, the state turns from `running` to `stopped` and the instance stops.
 The next `fetch` boots it again, and the count continues from where it was, because it is on the volume.
 
+## Resume instead of booting
+
+A stop loses what the program held in memory.
+The `/hits` route counts requests in memory, so it starts over after each stop.
+Add `idle = "checkpoint"` to the class to capture an idle sandbox's memory instead of stopping it:
+
+```toml title="counter.toml"
+idle_ms = 30000
+idle = "checkpoint"
+```
+
+```sh
+capsid durable class update counter counter.toml
+capsid durable fetch counter/room-42 /hits   # 1
+# wait 30 seconds
+capsid durable fetch counter/room-42 /hits   # 2
+```
+
+An update that changes only `idle`, `idle_ms`, or `ready_timeout_ms` keeps the revision, so it applies to running sandboxes without replacing them.
+The request after the idle time resumes the server where it paused, with its memory, rather than booting it.
+`capsid durable inspect` shows the checkpoint while the sandbox waits, and the checkpoint is discarded once the sandbox resumes from it.
+Checkpoints need the Firecracker runtime and count toward the project's snapshot quota.
+
 ## Update the class
 
 Edit `counter.toml`, for example to raise `memory_mib`, and apply it:
@@ -129,7 +157,7 @@ Edit `counter.toml`, for example to raise `memory_mib`, and apply it:
 capsid durable class update counter counter.toml
 ```
 
-The update makes a new revision.
+The update makes a new revision, unless it changes only `idle`, `idle_ms`, or `ready_timeout_ms`.
 A running sandbox finishes on the revision it started with; the first request after it stops boots an instance of the new revision with the same volume.
 To replace one sandbox's instance without waiting, run `capsid durable restart counter/room-42`.
 An update cannot change the volume or the node; make a new class for that.

@@ -54,7 +54,7 @@ pub fn capture(
     vm: &Path,
     intent: &CaptureIntent,
 ) -> Result<Manifest> {
-    validate(config)?;
+    validate(config, intent.in_place)?;
     if intent.version != versions::STATE_RECORD
         || intent.instance != config.instance
         || intent.source_attempt != config.attempt
@@ -66,6 +66,9 @@ pub fn capture(
 
     let disk = root.instance(config.instance).private_disk();
     let private_bytes = open_file(&disk)?.metadata()?.len();
+    // Captures on one host take turns, so that two cannot both reserve the
+    // same free space.
+    let _capturing = capsid_host::lock_file(&root.checkpoint_lock())?;
     reserve(root, config, private_bytes)?;
     let destination = root.checkpoint(intent.id);
     if destination.try_exists()? {
@@ -77,6 +80,12 @@ pub fn capture(
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent)?;
     snapshot_machine(config, vm, &stage, &destination)?;
+    // The paused guest's memory expects the volumes as they are now; they
+    // must reach the disk with it.
+    for index in 0..config.spec.mounts.len() {
+        open_file(&vm.join(firecracker::volume_disk(index)))?.sync_all()?;
+    }
+
     let private_disk = copy_private_disk(&disk, &destination.join(PRIVATE_DISK), private_bytes)?;
     let manifest = Manifest {
         mode: config.mode,

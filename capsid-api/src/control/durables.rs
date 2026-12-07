@@ -150,9 +150,12 @@ impl Request for Activate {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let worker = &context.worker;
         Ok(context
             .store
-            .activate_durable(&self.class, &self.key, context.wall)?)
+            .activate_durable(&self.class, &self.key, context.wall, &|instance| {
+                worker.restart_ready(instance).unwrap_or(false)
+            })?)
     }
 }
 

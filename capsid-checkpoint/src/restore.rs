@@ -60,11 +60,11 @@ pub fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
 }
 
 pub fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> {
-    validate(config)?;
     let restore = config
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
+    validate(config, !restore.fork)?;
     let directory = root.checkpoint(restore.checkpoint);
     let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
     // A fork runs the captured spec under its own name.

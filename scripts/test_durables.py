@@ -7,6 +7,9 @@ key keeps its own state on its own volume, that an idle sandbox stops and the
 next request starts it with its state, that a class update replaces a stopped
 sandbox and keeps its volume, that concurrent first requests to one key make
 one sandbox, and that removal takes the instance and the volume.
+A second class checkpoints idle sandboxes, and the suite checks that they
+resume with their memory and their volume, several at once, and that removal
+discards the checkpoint.
 """
 
 import concurrent.futures
@@ -57,30 +60,36 @@ def main():
         assert condition, name
         report.checked(name)
 
-    def definition(name, *, greeting=None):
+    def definition(name, *, greeting=None, resume=False):
         text = EXAMPLE.read_text()
         text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
         extra = "ready_timeout_ms = 180000\n"
         if greeting:
             extra += f'environment = {{ GREETING = "{greeting}" }}\n'
+        if resume:
+            text = text.replace('name = "counter"', 'name = "resume"')
+            extra += 'idle = "checkpoint"\n'
         text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
         path = root / name
         path.write_text(text)
         return path
 
-    def fetch(key, path="/count"):
+    def fetch(key, path="/count", *, cls="counter"):
         return session.command(
-            "durable", "fetch", f"counter/{key}", path, timeout=240
+            "durable", "fetch", f"{cls}/{key}", path, timeout=240
         ).strip()
 
-    def inspect(key):
-        return session.json("durable", "inspect", f"counter/{key}")
+    def inspect(key, *, cls="counter"):
+        return session.json("durable", "inspect", f"{cls}/{key}")
 
-    def state(key):
-        return inspect(key)["durable"]["state"]
+    def state(key, *, cls="counter"):
+        return inspect(key, cls=cls)["durable"]["state"]
 
-    def stopped(key):
-        return session.wait(lambda: state(key) == "stopped", timeout=120)
+    def stopped(key, *, cls="counter"):
+        return session.wait(lambda: state(key, cls=cls) == "stopped", timeout=120)
+
+    def checkpoint_state(identifier):
+        return kind(session.json("checkpoint", "inspect", identifier)["state"])
 
     def volumes():
         return {
@@ -223,6 +232,79 @@ def main():
             "a class without sandboxes is removed",
             session.json("durable", "class", "ls") == [],
         )
+
+        session.json(
+            "durable", "class", "create", definition("resume.toml", resume=True)
+        )
+        keys = ["room-1", "room-2"]
+        for key in keys:
+            fetch(key, "/hits", cls="resume")
+            fetch(key, cls="resume")
+        before = {key: inspect(key, cls="resume") for key in keys}
+        for key in keys:
+            stopped(key, cls="resume")
+        checkpoints = {
+            key: inspect(key, cls="resume")["durable"].get("checkpoint") for key in keys
+        }
+        check(
+            "every idle sandbox of a checkpoint class is captured",
+            all(checkpoints.values())
+            and all(
+                session.wait(
+                    lambda identifier=identifier: (
+                        checkpoint_state(identifier) == "ready"
+                    ),
+                    timeout=120,
+                )
+                for identifier in checkpoints.values()
+            ),
+        )
+        check(
+            "a checkpointed sandbox resumes with its memory and its volume",
+            fetch("room-1", "/hits", cls="resume") == "2"
+            and fetch("room-1", cls="resume") == "2",
+        )
+        resumed = inspect("room-1", cls="resume")
+        check(
+            "a resume keeps the instance and discards the used checkpoint",
+            resumed["instance"]["id"] == before["room-1"]["instance"]["id"]
+            and session.wait(
+                lambda: checkpoint_state(checkpoints["room-1"]) == "deleted",
+                timeout=120,
+            )
+            and "checkpoint_error" not in resumed["durable"],
+        )
+        stopped("room-1", cls="resume")
+        check(
+            "a resumed sandbox is checkpointed again when idle",
+            fetch("room-1", "/hits", cls="resume") == "3",
+        )
+
+        session.refused(
+            "checkpoint",
+            "fork",
+            checkpoints["room-2"],
+            "--name",
+            "copy",
+            contains="only into its own sandbox",
+        )
+        removed_name = before["room-2"]["durable"]["instance_name"]
+        session.json("durable", "rm", "resume/room-2")
+        session.wait(
+            lambda: all(
+                entry["key"] != "room-2"
+                for entry in session.json("durable", "ls", "resume")
+            ),
+            timeout=180,
+        )
+        check(
+            "removing a checkpointed sandbox discards its checkpoint",
+            checkpoint_state(checkpoints["room-2"]) == "deleted"
+            and removed_name not in volumes(),
+        )
+        session.json("durable", "rm", "resume/room-1")
+        session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
+        session.json("durable", "class", "rm", "resume")
         session.command("rm", "python-base", timeout=60)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)

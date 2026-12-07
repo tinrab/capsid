@@ -148,7 +148,7 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
     }
 
     for (index, (mount, backing)) in launch.spec.mounts.iter().zip(&files.volumes).enumerate() {
-        let name = format!("volume-{index}.ext4");
+        let name = volume_disk(index);
         if !fs::symlink_metadata(backing)?.is_file() {
             return Err(Error::internal("volume backing is not a regular file"));
         }
@@ -217,6 +217,11 @@ impl Firecracker {
         }
         command
     }
+}
+
+// The VM root's link to the backing file of the instance's volume `index`.
+pub fn volume_disk(index: usize) -> String {
+    format!("volume-{index}.ext4")
 }
 
 pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {

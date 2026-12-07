@@ -45,12 +45,6 @@ enum Receipt {
     },
 }
 
-const CATALOG_BUSY: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM checkpoints
-        WHERE state IN ('creating', 'captured', 'restoring', 'deleting')
-    )";
-
 const ALL: &str = "SELECT record FROM checkpoints ORDER BY rowid";
 
 const WORKER_WORK: &str = "
@@ -67,15 +61,28 @@ const PINS_INSTANCE: &str = "
         WHERE instance = ?1 AND state <> 'deleted'
     )";
 
+const IN_PLACE: &str = "
+    SELECT record FROM checkpoints
+    WHERE instance = ?1 AND state <> 'deleted' AND json_extract(record, '$.in_place')
+    ORDER BY rowid";
+
+// An idle checkpoint is deleted after its sandbox resumed from it, so its
+// deletion leaves the running instance alone; it still pins the instance
+// until the files are gone.
 const OPERATION_BUSY: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
-        WHERE instance = ?1 AND state IN ('creating', 'captured', 'restoring', 'deleting')
+        WHERE instance = ?1 AND (
+            state IN ('creating', 'captured', 'restoring')
+            OR (state = 'deleting' AND COALESCE(json_extract(record, '$.in_place'), 0) = 0)
+        )
     )";
 
 const INSERT_CHECKPOINT: &str =
     "INSERT INTO checkpoints (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
+
+const OF_INSTANCE: &str = "SELECT record FROM checkpoints WHERE instance = ?1 ORDER BY rowid";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
@@ -141,9 +148,15 @@ fn validate_name(name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_source(connection: &Connection, instance: &Instance) -> Result<()> {
+// Volumes stay attached to their instance, so only an in-place checkpoint
+// may include them.
+pub(crate) fn check_source(
+    connection: &Connection,
+    instance: &Instance,
+    in_place: bool,
+) -> Result<()> {
     check_standalone(connection, instance)?;
-    if !instance.spec.mounts.is_empty() {
+    if !in_place && !instance.spec.mounts.is_empty() {
         return Err(StoreError::conflict(
             "checkpoints with named volumes are not supported",
         ));
@@ -264,6 +277,12 @@ pub(crate) fn admit_fork(
         return Err(StoreError::conflict("checkpoint is not ready to fork"));
     }
 
+    if record.in_place {
+        return Err(StoreError::conflict(
+            "an idle checkpoint restores only into its own sandbox",
+        ));
+    }
+
     let source = find_instance(connection, record.instance)?;
     if source.worker != fork.worker && record.export.is_none() {
         request_export(&mut record, &source)?;
@@ -274,6 +293,12 @@ pub(crate) fn admit_fork(
 }
 
 fn request_export(record: &mut Checkpoint, source: &Instance) -> Result<()> {
+    if record.in_place {
+        return Err(StoreError::conflict(
+            "an idle checkpoint never leaves its worker",
+        ));
+    }
+
     if source.worker.is_none() {
         return Err(StoreError::conflict(
             "a checkpoint captured on the controller host is restored only there",
@@ -366,6 +391,7 @@ pub(crate) fn insert(
     request: &CreateRequest,
     instance: &Instance,
     created_by: Option<Principal>,
+    in_place: bool,
 ) -> Result<Checkpoint> {
     if records::exists(tx, OPERATION_EXISTS, [request.request_id])? {
         return Err(StoreError::conflict(
@@ -374,10 +400,10 @@ pub(crate) fn insert(
     }
 
     validate_name(request.name.as_deref())?;
-    check_source(tx, instance)?;
-    if records::exists(tx, CATALOG_BUSY, [])? {
+    check_source(tx, instance, in_place)?;
+    if operation_busy(tx, instance.id)? {
         return Err(StoreError::busy(
-            "another checkpoint operation is still in progress",
+            "another checkpoint operation of the instance is still in progress",
         ));
     }
 
@@ -386,7 +412,12 @@ pub(crate) fn insert(
         instance.id,
         request.request_id,
         OperationKind::Stop,
-        Origin::Operator,
+        // The controller captures an idle checkpoint on its own.
+        if in_place {
+            Origin::Rollout
+        } else {
+            Origin::Operator
+        },
     )?;
     let record = Checkpoint {
         created_by,
@@ -401,6 +432,7 @@ pub(crate) fn insert(
         manifest: None,
         restores: Vec::new(),
         export: None,
+        in_place,
     };
     tx.prepare_cached(INSERT_CHECKPOINT)?.execute(params![
         record.id,
@@ -429,6 +461,26 @@ pub(crate) fn pins_instance(connection: &Connection, instance: InstanceId) -> Re
 
 pub(crate) fn operation_busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, OPERATION_BUSY, [instance])
+}
+
+// Discards the instance's in-place checkpoints once something other than a
+// restore changes what it would resume into: a move, or a volume restored
+// from a backup. A lost worker took their files with it.
+pub(crate) fn discard_in_place(tx: &Connection, instance: InstanceId, lost: bool) -> Result<()> {
+    let records: Vec<Checkpoint> = records::list(tx, IN_PLACE, [instance])?;
+    for mut record in records {
+        if lost {
+            record.manifest = None;
+            record.state = State::Deleted;
+        } else if matches!(record.state, State::Ready) {
+            record.state = State::Deleting;
+        } else {
+            continue;
+        }
+
+        update_checkpoint(tx, &record)?;
+    }
+    Ok(())
 }
 
 impl ControllerStore {
@@ -530,7 +582,43 @@ impl ControllerStore {
             instance.project,
             &quota::capture_estimate(&instance.spec),
         )?;
-        let record = insert(&tx, request, &instance, self.actor.clone())?;
+        let record = insert(&tx, request, &instance, self.actor.clone(), false)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    // A durable sandbox's idle checkpoint, held to the snapshot quota as an
+    // operator's is, since it stays until the next request.
+    pub(crate) fn create_idle_checkpoint(
+        &mut self,
+        request: RequestId,
+        instance: &Instance,
+    ) -> Result<Checkpoint> {
+        let tx = self.connection.write()?;
+        let existing: Vec<Checkpoint> = records::list(&tx, OF_INSTANCE, [instance.id])?;
+        if let Some(record) = existing
+            .into_iter()
+            .find(|record| record.create_request == request)
+        {
+            return Ok(record);
+        }
+
+        quota::admit(
+            &tx,
+            instance.project,
+            &quota::capture_estimate(&instance.spec),
+        )?;
+        let record = insert(
+            &tx,
+            &CreateRequest {
+                request_id: request,
+                instance: instance.id.to_string(),
+                name: None,
+            },
+            instance,
+            None,
+            true,
+        )?;
         tx.commit()?;
         Ok(record)
     }
@@ -540,7 +628,24 @@ impl ControllerStore {
         target: impl Into<Target<CheckpointId>>,
         request: RequestId,
     ) -> Result<Checkpoint> {
-        let target = target.into();
+        self.restore(target.into(), request, Origin::Operator)
+    }
+
+    // The restore a durable sandbox's next request asks for.
+    pub(crate) fn restore_idle_checkpoint(
+        &mut self,
+        id: CheckpointId,
+        request: RequestId,
+    ) -> Result<Checkpoint> {
+        self.restore(id.into(), request, Origin::Rollout)
+    }
+
+    fn restore(
+        &mut self,
+        target: Target<CheckpointId>,
+        request: RequestId,
+        origin: Origin<'_>,
+    ) -> Result<Checkpoint> {
         let tx = self.connection.write()?;
         let (mut record, replayed) =
             mutation_target(&tx, self.scope, &target, request, MutationKind::Restore)?;
@@ -558,19 +663,21 @@ impl ControllerStore {
             return Err(StoreError::conflict("checkpoint is not ready for restore"));
         }
 
-        if records::exists(&tx, CATALOG_BUSY, [])? {
+        if operation_busy(&tx, record.instance)? {
             return Err(StoreError::busy(
-                "another checkpoint operation is still in progress",
+                "another checkpoint operation of the instance is still in progress",
             ));
         }
 
-        let operation = request_in_transaction(
-            &tx,
-            record.instance,
-            request,
-            OperationKind::Start,
-            Origin::Operator,
-        )?;
+        if record.in_place && find_instance(&tx, record.instance)?.attempt != record.source_attempt
+        {
+            return Err(StoreError::conflict(
+                "the sandbox ran again after its idle checkpoint",
+            ));
+        }
+
+        let operation =
+            request_in_transaction(&tx, record.instance, request, OperationKind::Start, origin)?;
         let instance = find_instance(&tx, record.instance)?;
         if operation.instance != instance.id {
             return Err(StoreError::conflict(
@@ -615,12 +722,6 @@ impl ControllerStore {
         if record.state.busy() {
             return Err(StoreError::conflict(
                 "checkpoint operation still owns its files",
-            ));
-        }
-
-        if records::exists(&tx, CATALOG_BUSY, [])? {
-            return Err(StoreError::busy(
-                "another checkpoint operation is still in progress",
             ));
         }
 

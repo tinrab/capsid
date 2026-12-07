@@ -17,6 +17,7 @@ fn test_a_workers_checkpoint_copy_gives_way_to_a_record_that_asks_for_the_next_s
         manifest: None,
         restores: Vec::new(),
         export,
+        in_place: false,
     };
     let captured = record(State::Captured, None);
     assert!(continues(&record(State::Creating, None), &captured));

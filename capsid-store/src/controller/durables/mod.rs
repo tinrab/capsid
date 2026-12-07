@@ -1,10 +1,11 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, ObservedState, OperationKind,
-    RequestId, TemplateId, Valid,
+    RequestId, Runtime, TemplateId, Valid,
+    checkpoint::{self, Checkpoint},
     durable::{
-        self, ClassSpec, ClassState, Durable, DurableClass, Inspection, MAX_DURABLES_PER_CLASS,
-        State,
+        self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
+        MAX_DURABLES_PER_CLASS, State,
     },
     project::Limit,
     run::{RunSource, State as RunState},
@@ -182,6 +183,15 @@ fn step(durable: &Durable, action: &str) -> RequestId {
     RequestId::derived(durable.request_id, action)
 }
 
+// An operation on the current instance in the current cycle; an instance
+// that replaces another starts its operations afresh.
+fn cycle_step(durable: &Durable, action: &str) -> RequestId {
+    step(
+        durable,
+        &format!("{action}/{}/{}", durable.generation, durable.cycle),
+    )
+}
+
 // The run that makes the sandbox's next instance.
 fn run_request(durable: &Durable) -> RequestId {
     step(durable, &format!("run/{}", durable.generation + 1))
@@ -227,7 +237,7 @@ impl ControllerStore {
         }
 
         quota::admit_record(&tx, project, Limit::DurableClasses)?;
-        admit_source(&tx, project, &source)?;
+        admit_source(&tx, project, &spec, &source)?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("durable class name is already owned"));
         }
@@ -293,8 +303,21 @@ impl ControllerStore {
             ));
         }
 
-        admit_source(&tx, class.project, &source)?;
-        class.revision += 1;
+        admit_source(&tx, class.project, &spec, &source)?;
+        // When a sandbox stops and how long a request waits apply at once;
+        // a change to what its instance runs makes a new revision.
+        let mut runs = spec.clone();
+        runs.idle_ms = class.spec.idle_ms;
+        runs.idle = class.spec.idle;
+        runs.ready_timeout_ms = class.spec.ready_timeout_ms;
+        if runs != class.spec
+            || source.template != class.template
+            || source.manifest != class.manifest
+            || source.sandbox != class.sandbox
+        {
+            class.revision += 1;
+        }
+
         class.spec = spec;
         class.template = source.template;
         class.manifest = source.manifest;
@@ -360,6 +383,7 @@ impl ControllerStore {
         class: &str,
         key: &str,
         now: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Inspection> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
@@ -414,6 +438,8 @@ impl ControllerStore {
                     cycle: 0,
                     volume: None,
                     instance: None,
+                    checkpoint: None,
+                    checkpoint_error: None,
                     state: State::Creating,
                     replace: false,
                     active_until: now,
@@ -439,7 +465,7 @@ impl ControllerStore {
         durable.active_until = UnixMillis::from_ms(durable.active_until.as_ms().max(until));
         save(&tx, &durable)?;
         tx.commit()?;
-        self.advance_durable(durable.id, now)?;
+        self.advance_durable(durable.id, now, local)?;
         self.inspection(find(&self.connection, durable.id)?)
     }
 
@@ -495,24 +521,35 @@ impl ControllerStore {
     // Takes the next step for every sandbox that has one: starting, stopping
     // an idle one, replacing an outdated one, and removing. Each runs in its
     // project, as a request of that project would.
-    pub fn advance_durables(&mut self, now: UnixMillis) -> Result<()> {
+    // `local` tells whether an instance on this host may start again: its
+    // last attempt ended and the worker confirmed it.
+    pub fn advance_durables(
+        &mut self,
+        now: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
+    ) -> Result<()> {
         let scope = self.scope;
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
         for id in pending {
             let durable = find(&self.connection, id)?;
             self.set_scope(Some(durable.project));
-            let advanced = self.advance_durable(id, now);
+            let advanced = self.advance_durable(id, now, local);
             self.set_scope(scope);
             advanced?;
         }
         Ok(())
     }
 
-    fn advance_durable(&mut self, id: DurableId, now: UnixMillis) -> Result<()> {
+    fn advance_durable(
+        &mut self,
+        id: DurableId,
+        now: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
+    ) -> Result<()> {
         let before = find(&self.connection, id)?;
         let class: DurableClass = named::find_id(&self.connection, &before.class)?;
         let mut durable = before.clone();
-        let blocked = match self.advance(&mut durable, &class, now) {
+        let blocked = match self.advance(&mut durable, &class, now, local) {
             Ok(waiting) => waiting,
             Err(error) => Some(error.to_string()),
         };
@@ -538,6 +575,7 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         now: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Option<String>> {
         // A move or a drain replaces the instance under the same name; the
         // sandbox follows once it is done.
@@ -562,16 +600,34 @@ impl ControllerStore {
             _ => {}
         }
 
+        self.settle_checkpoint(durable, instance.as_ref())?;
         let idle = now >= durable.active_until;
+        // The idle time counts from when the sandbox is ready, so a slow boot
+        // does not stop it under the request that waits for it.
+        let ready_until = UnixMillis::from_ms(now.as_ms().saturating_add(class.spec.idle_ms));
         match durable.state {
             State::Creating => self.create(durable, class, instance.as_ref()),
-            State::Starting => self.start(durable, instance.as_ref(), idle),
+            // No request still waits for a sandbox that is not ready this
+            // long after its idle time.
+            State::Starting
+                if let Some(current) = &instance
+                    && now.as_ms()
+                        >= durable
+                            .active_until
+                            .as_ms()
+                            .saturating_add(class.spec.ready_timeout_ms) =>
+            {
+                durable.state = State::Stopping;
+                self.stop(durable, current)?;
+                Ok(None)
+            }
+            State::Starting => self.start(durable, instance.as_ref(), ready_until, local),
             State::Running => {
                 match &instance {
                     None => durable.state = State::Stopped,
                     Some(current) if idle => {
                         durable.state = State::Stopping;
-                        self.stop(durable, current)?;
+                        self.idle_stop(durable, class, current)?;
                     }
                     // An operator or a project suspension stopped it; the
                     // next request starts it again.
@@ -580,6 +636,7 @@ impl ControllerStore {
                     }
                     // It crashed; start it again now.
                     Some(current) if !current.serves_traffic() => {
+                        durable.cycle += 1;
                         durable.state = State::Starting;
                     }
                     Some(_) => {}
@@ -611,7 +668,7 @@ impl ControllerStore {
                 }
                 Ok(None)
             }
-            State::Stopped => self.wake(durable, class, instance.as_ref()),
+            State::Stopped => self.wake(durable, class, instance.as_ref(), ready_until, local),
             State::Removing => self.dismantle(durable, instance.as_ref()),
             State::Removed => Ok(None),
         }
@@ -681,7 +738,8 @@ impl ControllerStore {
         &mut self,
         durable: &mut Durable,
         instance: Option<&Instance>,
-        idle: bool,
+        ready_until: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             return Ok(match self.get_run_intent(run_request(durable))? {
@@ -703,19 +761,18 @@ impl ControllerStore {
                 }
             });
         };
-        if idle {
-            durable.state = State::Stopping;
-            self.stop(durable, current)?;
-            return Ok(None);
-        }
-
         if current.desired != DesiredState::Running {
-            let request = step(durable, &format!("start/{}", durable.cycle));
+            if !self.restartable(current, local)? {
+                return Ok(Some("waiting for its last attempt to end".to_owned()));
+            }
+
+            let request = cycle_step(durable, "start");
             self.service_request(current.id, request, OperationKind::Start)?;
         }
 
         if current.serves_traffic() {
             durable.state = State::Running;
+            durable.active_until = durable.active_until.max(ready_until);
             return Ok(None);
         }
 
@@ -725,9 +782,81 @@ impl ControllerStore {
         })
     }
 
+    // Captures an idle checkpoint, which stops the instance, when the class
+    // asks for one; a checkpoint that cannot start leaves a plain stop.
+    fn idle_stop(
+        &mut self,
+        durable: &mut Durable,
+        class: &DurableClass,
+        instance: &Instance,
+    ) -> Result<()> {
+        if class.spec.idle == Idle::Checkpoint && durable.checkpoint.is_none() {
+            let request = cycle_step(durable, "checkpoint");
+            match self.create_idle_checkpoint(request, instance) {
+                Ok(record) => {
+                    durable.checkpoint = Some(record.id);
+                    durable.checkpoint_error = None;
+                }
+                Err(error) => durable.checkpoint_error = Some(error.to_string()),
+            }
+        }
+        self.stop(durable, instance)
+    }
+
+    // Follows the idle checkpoint: forgets one that failed or is gone, and
+    // discards one the instance no longer resumes from, because it was
+    // restored, it ran again, or a move replaced it.
+    fn settle_checkpoint(
+        &mut self,
+        durable: &mut Durable,
+        instance: Option<&Instance>,
+    ) -> Result<()> {
+        let Some(id) = durable.checkpoint else {
+            return Ok(());
+        };
+        let record = self.find_checkpoint(id)?;
+        match &record.state {
+            checkpoint::State::Failed { error, .. } => {
+                durable.checkpoint = None;
+                durable.checkpoint_error = Some(error.clone());
+            }
+            checkpoint::State::Deleted => durable.checkpoint = None,
+            checkpoint::State::Ready
+                if !instance.is_some_and(|current| {
+                    current.id == record.instance && current.attempt == record.source_attempt
+                }) =>
+            {
+                // A restore that failed leaves its reason on the checkpoint.
+                if let Some(error) = &record.last_error {
+                    durable.checkpoint_error = Some(error.clone());
+                }
+
+                self.discard_checkpoint(durable, &record)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn restartable(&self, instance: &Instance, local: &dyn Fn(&Instance) -> bool) -> Result<bool> {
+        if instance.worker.is_some() {
+            self.remote_restart_ready(instance)
+        } else {
+            Ok(local(instance))
+        }
+    }
+
+    fn discard_checkpoint(&mut self, durable: &Durable, record: &Checkpoint) -> Result<()> {
+        if matches!(record.state, checkpoint::State::Ready) {
+            let request = step(durable, &format!("checkpoint/{}/remove", record.id));
+            self.remove_checkpoint(record.id, request)?;
+        }
+        Ok(())
+    }
+
     fn stop(&mut self, durable: &Durable, instance: &Instance) -> Result<()> {
         if instance.desired == DesiredState::Running {
-            let request = step(durable, &format!("stop/{}", durable.cycle));
+            let request = cycle_step(durable, "stop");
             self.service_request(instance.id, request, OperationKind::Stop)?;
         }
         Ok(())
@@ -739,11 +868,44 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         instance: Option<&Instance>,
+        ready_until: UnixMillis,
+        local: &dyn Fn(&Instance) -> bool,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             durable.state = State::Creating;
             return self.create(durable, class, None);
         };
+        if let Some(id) = durable.checkpoint {
+            let record = self.find_checkpoint(id)?;
+            if !matches!(record.state, checkpoint::State::Ready) {
+                return Ok(Some("its idle checkpoint is not ready".to_owned()));
+            }
+
+            // An outdated instance is replaced instead of resumed.
+            if durable.replace || durable.revision < class.revision {
+                self.discard_checkpoint(durable, &record)?;
+                return Ok(Some("discarding its idle checkpoint".to_owned()));
+            }
+
+            if !self.restartable(current, local)? {
+                return Ok(Some("waiting for its last attempt to end".to_owned()));
+            }
+
+            durable.cycle += 1;
+            let request = cycle_step(durable, "restore");
+            return match self.restore_idle_checkpoint(id, request) {
+                Ok(_) => {
+                    durable.state = State::Starting;
+                    Ok(None)
+                }
+                Err(error) => {
+                    durable.checkpoint_error = Some(error.to_string());
+                    self.discard_checkpoint(durable, &record)?;
+                    Ok(Some("discarding its idle checkpoint".to_owned()))
+                }
+            };
+        }
+
         if durable.replace || durable.revision < class.revision {
             if current.desired != DesiredState::Absent {
                 let request = step(durable, &format!("replace/{}", durable.generation));
@@ -754,7 +916,7 @@ impl ControllerStore {
 
         durable.cycle += 1;
         durable.state = State::Starting;
-        self.start(durable, Some(current), false)
+        self.start(durable, Some(current), ready_until, local)
     }
 
     // Removes the instance, then the volume, then the sandbox.
@@ -763,6 +925,12 @@ impl ControllerStore {
         durable: &mut Durable,
         instance: Option<&Instance>,
     ) -> Result<Option<String>> {
+        if let Some(id) = durable.checkpoint {
+            let record = self.find_checkpoint(id)?;
+            self.discard_checkpoint(durable, &record)?;
+            return Ok(Some("discarding its idle checkpoint".to_owned()));
+        }
+
         if let Some(current) = instance {
             if current.desired != DesiredState::Absent {
                 let stopped = current.desired == DesiredState::Stopped
@@ -808,8 +976,15 @@ impl ControllerStore {
 fn admit_source(
     connection: &Connection,
     project: capsid_model::ProjectId,
+    spec: &ClassSpec,
     source: &ClassSource,
 ) -> Result<()> {
+    if spec.idle == Idle::Checkpoint && source.sandbox.runtime != Runtime::Firecracker {
+        return Err(StoreError::invalid(
+            "idle checkpoints require the firecracker runtime",
+        ));
+    }
+
     let run = RunSource::Template {
         template: source.template,
         manifest: source.manifest.clone(),

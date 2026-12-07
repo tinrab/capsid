@@ -182,6 +182,12 @@ impl Request for Fork {
             return Err(Error::conflict("checkpoint is not ready to fork"));
         }
 
+        if record.in_place {
+            return Err(Error::conflict(
+                "an idle checkpoint restores only into its own sandbox",
+            ));
+        }
+
         let source = context.store.find_instance(record.instance)?;
         let Some(source_worker) = source.worker else {
             if self.request.node.is_some() || self.request.labels.is_some() {

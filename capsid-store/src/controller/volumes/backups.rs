@@ -16,7 +16,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, checkpoints,
         instances::find_instance,
         projects::quota,
         volumes::{
@@ -590,6 +590,10 @@ impl ControllerStore {
         });
         old.move_error = None;
         update_volume(&tx, &old)?;
+        for instance in &references.instances {
+            checkpoints::discard_in_place(&tx, *instance, old.state == State::Lost)?;
+        }
+
         let mut spec = backup.spec.clone();
         spec.name = old.spec.name.clone();
         let new = insert_new(

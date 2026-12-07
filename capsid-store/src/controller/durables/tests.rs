@@ -1,5 +1,6 @@
 use capsid_model::{
     DesiredState, Instance, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
+    checkpoint,
     durable::{ClassSpec, ClassState, Inspection, State},
     run::RunSource,
     template::Template,
@@ -24,13 +25,17 @@ struct Fixture {
 
 impl Fixture {
     fn create() -> Result<Self> {
+        Self::with(serde_json::json!({}))
+    }
+
+    fn with(extra: serde_json::Value) -> Result<Self> {
         let mut store = store()?;
         let (_, captured) = templates::capture(&mut store)?;
         let template = templates::ready(&mut store, &captured)?;
         let mut fixture = Self { store, template };
         fixture.store.create_durable_class(
             RequestId::new(),
-            Valid::create(fixture.spec(serde_json::json!({}))?)?,
+            Valid::create(fixture.spec(extra)?)?,
             fixture.source()?,
             UnixMillis::from_ms(0),
         )?;
@@ -62,17 +67,25 @@ impl Fixture {
     fn activate(&mut self, key: &str, now: u64) -> Result<Inspection> {
         Ok(self
             .store
-            .activate_durable("chat", key, UnixMillis::from_ms(now))?)
+            .activate_durable("chat", key, UnixMillis::from_ms(now), &|_| true)?)
     }
 
     fn advance(&mut self, now: u64) -> Result<Inspection> {
-        self.store.advance_durables(UnixMillis::from_ms(now))?;
+        self.store
+            .advance_durables(UnixMillis::from_ms(now), &|_| true)?;
         Ok(self.store.inspect_durable("chat", "room-1")?)
     }
 
     // Plays the job controller: turns the sandbox's pending run into an
     // instance and reports it running and ready.
     fn launch(&mut self, inspection: &Inspection) -> Result<Instance> {
+        let instance = self.boot(inspection)?;
+        self.ready(&instance)?;
+        Ok(self.store.find_instance(instance.id)?)
+    }
+
+    // Turns the pending run into an instance that is not ready yet.
+    fn boot(&mut self, inspection: &Inspection) -> Result<Instance> {
         let durable = &inspection.durable;
         let request = RequestId::derived(
             durable.request_id,
@@ -92,8 +105,7 @@ impl Fixture {
                 manifest,
             }))?
             .instance;
-        self.ready(&instance)?;
-        Ok(self.store.find_instance(instance.id)?)
+        Ok(instance)
     }
 
     fn ready(&mut self, instance: &Instance) -> Result {
@@ -232,14 +244,25 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
             .is_err()
     );
 
+    // A new idle time applies to the running sandboxes as they are.
     let updated = fixture.store.update_durable_class(
         "notes",
         RequestId::new(),
         Valid::create(other)?,
         fixture.source()?,
     )?;
-    assert_eq!(updated.revision, 2);
+    assert_eq!(updated.revision, 1);
     assert_eq!(updated.spec.idle_ms, 9000);
+    let resized = fixture.spec(serde_json::json!({
+        "name":"notes","idle_ms":9000,"resources":{"vcpus":1,"memory_mib":256,"writable_mib":32}
+    }))?;
+    let updated = fixture.store.update_durable_class(
+        "notes",
+        RequestId::new(),
+        Valid::create(resized)?,
+        fixture.source()?,
+    )?;
+    assert_eq!(updated.revision, 2);
     let volume = fixture.spec(serde_json::json!({
         "name":"notes","volume":{"size_mib":64,"path":"/data"}
     }))?;
@@ -269,7 +292,9 @@ fn test_a_class_is_removed_only_without_sandboxes_and_holds_its_template() -> Re
     // and gives up its key.
     fixture.store.remove_durable("chat", "room-1")?;
     assert_eq!(fixture.advance(10)?.durable.state, State::Removing);
-    fixture.store.advance_durables(UnixMillis::from_ms(20))?;
+    fixture
+        .store
+        .advance_durables(UnixMillis::from_ms(20), &|_| true)?;
     assert!(fixture.store.inspect_durable("chat", "room-1").is_err());
     assert!(fixture.store.list_durables("chat")?.is_empty());
 
@@ -278,5 +303,106 @@ fn test_a_class_is_removed_only_without_sandboxes_and_holds_its_template() -> Re
     assert!(fixture.store.list_durable_classes()?.is_empty());
     let inspection = fixture.store.inspect_template(fixture.template.id)?;
     assert!(inspection.durable_consumers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> Result {
+    let mut fixture = Fixture::with(serde_json::json!({"idle": "checkpoint"}))?;
+    let first = fixture.activate("room-1", 0)?;
+    let instance = fixture.launch(&first)?;
+    assert_eq!(fixture.advance(10)?.durable.state, State::Running);
+
+    let stopping = fixture.advance(IDLE_MS + 10)?;
+    assert_eq!(stopping.durable.state, State::Stopping);
+    let id = stopping.durable.checkpoint.ok_or_else(|| {
+        format!(
+            "an idle sandbox is checkpointed: {:?}",
+            stopping.durable.checkpoint_error
+        )
+    })?;
+    let mut record = fixture.store.find_checkpoint(id)?;
+    assert!(record.in_place);
+    assert_eq!(record.source_attempt, instance.attempt);
+    assert_eq!(
+        fixture.store.find_instance(instance.id)?.desired,
+        DesiredState::Stopped
+    );
+
+    // Plays the worker: the capture finishes and the instance stops.
+    record.state = checkpoint::State::Captured;
+    fixture.store.observe_checkpoint(&record)?;
+    fixture.store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    record.state = checkpoint::State::Ready;
+    fixture.store.observe_checkpoint(&record)?;
+    let stopped = fixture.advance(IDLE_MS + 20)?;
+    assert_eq!(stopped.durable.state, State::Stopped);
+    assert_eq!(stopped.durable.checkpoint, Some(id));
+    assert!(fixture.store.export_checkpoint(id).is_err());
+
+    // The next request restores the same instance from the checkpoint.
+    let woken = fixture.activate("room-1", 20_000)?;
+    assert_eq!(woken.durable.state, State::Starting);
+    let restoring = fixture.store.find_checkpoint(id)?;
+    let checkpoint::State::Restoring { attempt, .. } = restoring.state else {
+        return Err("the next request restores the checkpoint".into());
+    };
+    let restored = fixture.store.find_instance(instance.id)?;
+    assert_eq!(restored.attempt, attempt);
+    assert_eq!(restored.desired, DesiredState::Running);
+    fixture.ready(&restored)?;
+    let mut record = fixture.store.find_checkpoint(id)?;
+    record.state = checkpoint::State::Ready;
+    fixture.store.observe_checkpoint(&record)?;
+
+    // A used checkpoint is discarded while the sandbox runs on.
+    let running = fixture.advance(20_010)?;
+    assert_eq!(running.durable.state, State::Running);
+    let mut record = fixture.store.find_checkpoint(id)?;
+    assert_eq!(record.state, checkpoint::State::Deleting);
+    record.state = checkpoint::State::Deleted;
+    fixture.store.observe_checkpoint(&record)?;
+    let settled = fixture.advance(20_020)?;
+    assert_eq!(settled.durable.checkpoint, None);
+    assert_eq!(settled.durable.checkpoint_error, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_slow_start_counts_the_idle_time_from_readiness() -> Result {
+    let mut fixture = Fixture::create()?;
+    let first = fixture.activate("room-1", 0)?;
+    let instance = fixture.boot(&first)?;
+
+    // Booting past the idle time does not stop it under the waiting request.
+    assert_eq!(
+        fixture.advance(IDLE_MS + 10)?.durable.state,
+        State::Starting
+    );
+    fixture.ready(&instance)?;
+    let running = fixture.advance(IDLE_MS + 20)?;
+    assert_eq!(running.durable.state, State::Running);
+    assert_eq!(
+        running.durable.active_until,
+        UnixMillis::from_ms(2 * IDLE_MS + 20)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_start_no_request_waits_for_anymore_is_stopped() -> Result {
+    let mut fixture = Fixture::create()?;
+    let first = fixture.activate("room-1", 0)?;
+    let instance = fixture.boot(&first)?;
+    let abandoned = fixture.advance(IDLE_MS + 60_000)?;
+    assert_eq!(abandoned.durable.state, State::Stopping);
+    assert_eq!(
+        fixture.store.find_instance(instance.id)?.desired,
+        DesiredState::Stopped
+    );
     Ok(())
 }
