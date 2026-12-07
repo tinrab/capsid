@@ -87,6 +87,7 @@ fn body(response: &HttpResponse) -> String {
 }
 
 fn pool() -> Pool {
+    crate::install_tls();
     Pool::start(2).expect("pool")
 }
 
@@ -383,4 +384,41 @@ async fn test_fetch_stops_at_the_subrequest_limit() {
         body(&response),
         "the script made more subrequests than its limit"
     );
+}
+
+#[tokio::test]
+async fn test_one_executor_runs_and_drops_isolates_in_any_order() {
+    crate::install_tls();
+    let pool = Pool::start(1).expect("pool");
+    let limits = Limits {
+        cpu_ms: 50,
+        ..Limits::default()
+    };
+    let source = |answer: &str| {
+        format!(
+            r#"export default {{ fetch(request) {{
+                if (new URL(request.url).pathname === "/spin") {{ for (;;) {{}} }}
+                return new Response("{answer}");
+            }} }};"#
+        )
+    };
+    let first = version(vec![esm("index.js", &source("first"))], limits);
+    let second = version(vec![esm("index.js", &source("second"))], limits);
+    let third = version(vec![esm("index.js", &source("third"))], limits);
+    for version in [&first, &second, &third] {
+        assert!(matches!(
+            invoke(&pool, version, get("/")).await,
+            Answer::Response(_)
+        ));
+    }
+    assert!(matches!(
+        invoke(&pool, &first, get("/spin")).await,
+        Answer::Exceeded(Breach::Cpu)
+    ));
+    for (version, answer) in [(&second, "second"), (&first, "first"), (&third, "third")] {
+        let Answer::Response(response) = invoke(&pool, version, get("/")).await else {
+            panic!("no response from {answer}");
+        };
+        assert_eq!(body(&response), answer);
+    }
 }

@@ -113,8 +113,7 @@ fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, &'static str> {
         return Ok(None);
     }
 
-    let view = v8::Local::<v8::ArrayBufferView>::try_from(value)
-        .map_err(|_| "expected bytes")?;
+    let view = v8::Local::<v8::ArrayBufferView>::try_from(value).map_err(|_| "expected bytes")?;
     let mut data = vec![0; view.byte_length()];
     view.copy_contents(&mut data);
     Ok(Some(data))
@@ -306,7 +305,10 @@ async fn perform(
         .map_err(|_| format!("{} is not a valid method", outbound.method))?;
     let url = reqwest::Url::parse(&outbound.url).map_err(|error| error.to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!("fetch supports http and https, not {}", url.scheme()));
+        return Err(format!(
+            "fetch supports http and https, not {}",
+            url.scheme()
+        ));
     }
 
     let mut request = client.request(method, url.clone());

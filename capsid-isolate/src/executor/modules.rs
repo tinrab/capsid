@@ -32,9 +32,9 @@ fn source(module: &Module) -> String {
 // the referrer's directory, or one from the version's root.
 pub(crate) fn resolve_name(referrer: &str, specifier: &str) -> Option<String> {
     let mut segments: Vec<&str> = if specifier.starts_with("./") || specifier.starts_with("../") {
-        referrer.rsplit_once('/').map_or_else(Vec::new, |(directory, _)| {
-            directory.split('/').collect()
-        })
+        referrer
+            .rsplit_once('/')
+            .map_or_else(Vec::new, |(directory, _)| directory.split('/').collect())
     } else if let Some(absolute) = specifier.strip_prefix('/') {
         return resolve_name("", &format!("./{absolute}"));
     } else {
@@ -165,7 +165,10 @@ fn load(
 }
 
 // An exception as a script author reads it: its stack when it has one.
-pub(crate) fn describe(scope: &mut v8::PinScope<'_, '_>, exception: v8::Local<v8::Value>) -> String {
+pub(crate) fn describe(
+    scope: &mut v8::PinScope<'_, '_>,
+    exception: v8::Local<v8::Value>,
+) -> String {
     if let Ok(object) = v8::Local::<v8::Object>::try_from(exception)
         && let Some(key) = v8::String::new(scope, "stack")
         && let Some(stack) = object.get(scope, key.into())
@@ -214,12 +217,18 @@ mod tests {
 
     #[test]
     fn test_an_import_resolves_relative_to_its_module() {
-        assert_eq!(resolve_name("index.js", "./lib.js").as_deref(), Some("lib.js"));
+        assert_eq!(
+            resolve_name("index.js", "./lib.js").as_deref(),
+            Some("lib.js")
+        );
         assert_eq!(
             resolve_name("lib/a.js", "../b/c.js").as_deref(),
             Some("b/c.js")
         );
-        assert_eq!(resolve_name("lib/a.js", "/top.js").as_deref(), Some("top.js"));
+        assert_eq!(
+            resolve_name("lib/a.js", "/top.js").as_deref(),
+            Some("top.js")
+        );
         assert_eq!(resolve_name("index.js", "../escape.js"), None);
         assert_eq!(resolve_name("index.js", "lodash"), None);
     }

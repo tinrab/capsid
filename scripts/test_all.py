@@ -33,6 +33,7 @@ HOST = [
     ("schedules", "core", "test_schedules.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("durables", "core", "test_durables.py", [UNJAILED]),
+    ("scripts", "core", "test_scripts.py", [UNJAILED]),
     ("volumes", "core", "test_volumes.py", [UNJAILED]),
     ("jobs", "core", "test_jobs.py", [UNJAILED]),
     ("updates", "core", "test_updates.py", [UNJAILED]),

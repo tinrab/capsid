@@ -66,7 +66,10 @@ pub(crate) extern "C" fn near_heap_limit(
 }
 
 extern "C" fn check_cpu(_isolate: v8::UnsafeRawIsolatePtr, _data: *mut c_void) {
-    if DEADLINE.get().is_some_and(|deadline| thread_cpu() >= deadline) {
+    if DEADLINE
+        .get()
+        .is_some_and(|deadline| thread_cpu() >= deadline)
+    {
         terminate(Breach::Cpu);
     }
 }
@@ -110,7 +113,12 @@ impl Watchdog {
 
     // Starts a turn of JavaScript on executor `slot`, which may use `budget`
     // of this thread's CPU time.
-    pub(crate) fn enter(&self, slot: usize, handle: v8::IsolateHandle, budget: Duration) -> Turn<'_> {
+    pub(crate) fn enter(
+        &self,
+        slot: usize,
+        handle: v8::IsolateHandle,
+        budget: Duration,
+    ) -> Turn<'_> {
         let started = thread_cpu();
         DEADLINE.set(Some(started.saturating_add(budget)));
         BREACH.set(None);

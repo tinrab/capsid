@@ -3,7 +3,7 @@ use std::time::Instant;
 use capsid_model::script::LoadedVersion;
 
 use crate::executor::{
-    modules, ops,
+    limits, modules, ops,
     state::{Settled, State},
 };
 
@@ -13,6 +13,11 @@ const MIB: usize = 1024 * 1024;
 
 // One version of a script in its own isolate, with the runtime layer and the
 // script's modules evaluated.
+//
+// An executor thread holds many isolates. An owned isolate stays entered from
+// its creation until it is dropped, and V8 requires those drops in reverse
+// order, so each isolate is shared instead: it is entered only while its
+// lock is held for a turn, and can be dropped in any order.
 pub(crate) struct ScriptIsolate {
     // The context and functions are dropped before the isolate they live in.
     context: v8::Global<v8::Context>,
@@ -21,29 +26,38 @@ pub(crate) struct ScriptIsolate {
 
     handler: v8::Global<v8::Object>,
 
-    isolate: v8::OwnedIsolate,
+    isolate: v8::SharedIsolate,
 
     pub(crate) last_used: Instant,
 }
 
 // A new isolate with its limits and its state, before any code runs in it.
-pub(crate) fn isolate(version: &LoadedVersion, state: State) -> v8::OwnedIsolate {
+#[allow(unsafe_code)]
+pub(crate) fn isolate(version: &LoadedVersion, state: State) -> Result<v8::SharedIsolate, String> {
     let memory = usize::try_from(version.limits.memory_mib)
         .unwrap_or(usize::MAX)
         .saturating_mul(MIB);
     let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
-    isolate.add_near_heap_limit_callback(crate::executor::limits::near_heap_limit, std::ptr::null_mut());
-    isolate.set_allow_wasm_code_generation_callback(crate::executor::limits::deny_wasm);
+    isolate.add_near_heap_limit_callback(limits::near_heap_limit, std::ptr::null_mut());
+    isolate.set_allow_wasm_code_generation_callback(limits::deny_wasm);
     isolate.set_slot(state);
-    isolate
+    // SAFETY: the isolate was created on this thread and no other isolate is
+    // entered on it, as every other one is shared and unlocked between turns.
+    // Its slot holds only `State`, which is `Send`, its callbacks are plain
+    // functions with no data, and no `Global` of it has been opened.
+    unsafe { isolate.try_into_shared() }.map_err(|error| error.to_string())
 }
 
 impl ScriptIsolate {
     // Evaluates the runtime layer and the version's modules in `isolate`.
-    pub(crate) fn load(mut isolate: v8::OwnedIsolate, version: &LoadedVersion) -> Result<Self, String> {
+    pub(crate) fn load(
+        isolate: v8::SharedIsolate,
+        version: &LoadedVersion,
+    ) -> Result<Self, String> {
         let (context, dispatch, handler) = {
-            v8::scope!(let scope, &mut isolate);
+            let mut locker = isolate.lock();
+            v8::scope!(let scope, &mut *locker);
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
             let (dispatch, context) = runtime(scope, context, version)?;
@@ -64,18 +78,22 @@ impl ScriptIsolate {
         self.isolate.thread_safe_handle()
     }
 
-    pub(crate) fn state(&mut self) -> Option<&mut State> {
-        self.isolate.get_slot_mut::<State>()
+    // Runs `f` on the isolate's state, under its lock.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> Option<R> {
+        let mut locker = self.isolate.lock();
+        locker.get_slot_mut::<State>().map(f)
     }
 
     // Runs one event of invocation `id`; false when its isolate was stopped.
-    pub(crate) fn dispatch(&mut self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) -> bool {
-        v8::scope!(let scope, &mut self.isolate);
+    pub(crate) fn dispatch(&self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) -> bool {
+        let mut locker = self.isolate.lock();
+        v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         v8::tc_scope!(let tc, scope);
         let marker = v8::Integer::new_from_unsigned(tc, id);
-        let (Some(kind), Some(meta)) = (v8::String::new(tc, kind), v8::String::new(tc, meta)) else {
+        let (Some(kind), Some(meta)) = (v8::String::new(tc, kind), v8::String::new(tc, meta))
+        else {
             return true;
         };
         let body: v8::Local<v8::Value> = match body {
@@ -92,7 +110,13 @@ impl ScriptIsolate {
         dispatch.call(
             tc,
             receiver,
-            &[marker.into(), kind.into(), meta.into(), body, handler.into()],
+            &[
+                marker.into(),
+                kind.into(),
+                meta.into(),
+                body,
+                handler.into(),
+            ],
         );
         let cleared = v8::undefined(tc).into();
         tc.set_continuation_preserved_embedder_data(cleared);
@@ -101,19 +125,18 @@ impl ScriptIsolate {
     }
 
     // Settles the promise of an async op; false when the isolate was stopped.
-    pub(crate) fn settle(&mut self, promise: u32, result: Result<Settled, String>) -> bool {
-        let Some(resolver) = self
-            .state()
-            .and_then(|state| state.promises.remove(&promise))
-        else {
+    pub(crate) fn settle(&self, promise: u32, result: Result<Settled, String>) -> bool {
+        let mut locker = self.isolate.lock();
+        let Some(state) = locker.get_slot_mut::<State>() else {
             return true;
         };
-        if matches!(result, Ok(Settled::Slept))
-            && let Some(state) = self.state()
-        {
+        let Some(resolver) = state.promises.remove(&promise) else {
+            return true;
+        };
+        if matches!(result, Ok(Settled::Slept)) {
             state.timers = state.timers.saturating_sub(1);
         }
-        v8::scope!(let scope, &mut self.isolate);
+        v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         v8::tc_scope!(let tc, scope);
@@ -151,10 +174,14 @@ fn runtime<'s>(
     version: &LoadedVersion,
 ) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), String> {
     v8::tc_scope!(let tc, scope);
-    let failed = |tc: &mut v8::PinScope<'_, '_>, exception: Option<v8::Local<v8::Value>>| match exception {
-        Some(exception) => format!("the runtime failed to start: {}", modules::describe(tc, exception)),
-        None => "the runtime failed to start".to_owned(),
-    };
+    let failed =
+        |tc: &mut v8::PinScope<'_, '_>, exception: Option<v8::Local<v8::Value>>| match exception {
+            Some(exception) => format!(
+                "the runtime failed to start: {}",
+                modules::describe(tc, exception)
+            ),
+            None => "the runtime failed to start".to_owned(),
+        };
     let ops = ops::install(tc).ok_or_else(|| "the runtime failed to start".to_owned())?;
     let values = serde_json::to_string(&version.env).map_err(|error| error.to_string())?;
     let (Some(source), Some(values)) = (v8::String::new(tc, RUNTIME), v8::String::new(tc, &values))

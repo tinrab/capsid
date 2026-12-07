@@ -14,7 +14,7 @@ use capsid_protocol::{
     guest::{LOOPBACK, PATH_PREFIX},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::{
     error::{Error, Result},
@@ -93,6 +93,9 @@ pub(crate) struct Catalog {
 
     // The last slot this host tried to claim, by script and cron.
     claims: Mutex<HashMap<(String, usize), UnixMillis>>,
+
+    // Wakes the refresh loop early, after this host reported a version.
+    changed: Notify,
 }
 
 // A script that a request reaches, by route or by name.
@@ -111,6 +114,7 @@ impl Catalog {
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
+            changed: Notify::new(),
         })
     }
 
@@ -162,7 +166,9 @@ impl Catalog {
 
         let loaded: LoadedVersion = self.guest.get(&format!("/scripts/versions/{id}")).await?;
         if loaded.id != id {
-            return Err(Error::Invalid("the guest API returned another version".into()));
+            return Err(Error::Invalid(
+                "the guest API returned another version".into(),
+            ));
         }
 
         let loaded = Arc::new(loaded);
@@ -178,7 +184,10 @@ impl Catalog {
     pub(crate) async fn refresh(self: Arc<Self>) {
         let mut interval = tokio::time::interval(REFRESH_INTERVAL);
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {}
+                () = self.changed.notified() => {}
+            }
             match self.guest.get::<Vec<HostScript>>("/scripts").await {
                 Ok(scripts) => {
                     self.retain(&scripts);
@@ -255,6 +264,8 @@ impl Catalog {
                 &Validation { error },
             )
             .await?;
+        // The version may now be active; read it now instead of a second later.
+        self.changed.notify_one();
         Ok(())
     }
 

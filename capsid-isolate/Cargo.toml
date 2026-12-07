@@ -18,7 +18,10 @@ clap.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-reqwest = { workspace = true, features = ["rustls", "json"] }
+reqwest = { workspace = true, features = ["rustls-no-provider", "json"] }
+# ring builds for musl from the Rust toolchain alone; aws-lc needs a musl C
+# toolchain.
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustix = { workspace = true, features = ["rand", "time"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -127,6 +127,11 @@ test-snapshots *args:
 test-durables *args:
     {{ python }} scripts/test_durables.py "$@"
 
+# Run JavaScript scripts in V8 isolates on script hosts: deploys, routes, limits, crons, and projects.
+[positional-arguments]
+test-scripts *args:
+    {{ python }} scripts/test_scripts.py "$@"
+
 # Exercise sealed Python environments and independent local filesystem clones.
 [positional-arguments]
 test-templates *args:

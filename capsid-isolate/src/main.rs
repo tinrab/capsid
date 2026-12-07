@@ -7,13 +7,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    net::Ipv4Addr,
-    num::NonZeroUsize,
-    process::ExitCode,
-    sync::Arc,
-    thread,
-};
+use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
 use capsid_model::script::CONTROL_PORT;
 use clap::{Parser, Subcommand};
@@ -22,7 +16,10 @@ use tokio::net::TcpListener;
 use crate::{catalog::Catalog, error::Result, executor::Pool};
 
 #[derive(Parser)]
-#[command(name = "capsid-isolate", about = "Runs a project's scripts in V8 isolates")]
+#[command(
+    name = "capsid-isolate",
+    about = "Runs a project's scripts in V8 isolates"
+)]
 struct Arguments {
     #[command(subcommand)]
     command: Mode,
@@ -52,7 +49,14 @@ fn main() -> ExitCode {
     }
 }
 
+// The TLS provider that every HTTP client of the process uses.
+fn install_tls() {
+    // A second install finds the first in place, which is what it wants.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
+    install_tls();
     let executors = executors
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);

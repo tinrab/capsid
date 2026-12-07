@@ -38,7 +38,11 @@ type Reply = Response<Full<Bytes>>;
 
 // Serves requests on `listener`: the published port routes them by host and
 // path, and the control port by the script header.
-pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>, control: bool) -> Result<()> {
+pub(crate) async fn serve(
+    listener: TcpListener,
+    catalog: Arc<Catalog>,
+    control: bool,
+) -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let catalog = Arc::clone(&catalog);
@@ -137,10 +141,7 @@ async fn respond(
             )
         })
         .collect();
-    let path = parts
-        .uri
-        .path_and_query()
-        .map_or("/", |path| path.as_str());
+    let path = parts.uri.path_and_query().map_or("/", |path| path.as_str());
     let event = Event::Fetch(HttpRequest {
         method: parts.method.as_str().to_owned(),
         url: format!("http://{}{path}", host.as_deref().unwrap_or(&name)),
@@ -186,7 +187,9 @@ async fn respond(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("script {name} could not be loaded: {error}"),
         )),
-        Ok(Ok(Answer::Exceeded(breach))) => failed(StatusCode::SERVICE_UNAVAILABLE, breach.describe()),
+        Ok(Ok(Answer::Exceeded(breach))) => {
+            failed(StatusCode::SERVICE_UNAVAILABLE, breach.describe())
+        }
         Ok(Ok(Answer::Response(response))) => {
             let mut reply = Response::new(Full::new(Bytes::from(response.body)));
             *reply.status_mut() =

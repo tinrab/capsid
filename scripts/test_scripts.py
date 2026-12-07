@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Scripts: JavaScript handlers in V8 isolates, served by script hosts.
+
+The suite builds `capsid-isolate` for musl, pushes it as a bundle, and runs two
+script hosts on the Python image in the default project, one of them on a
+published port.
+It deploys `examples/scripts/hello`, and checks that a deploy waits for a host
+to load the version, that requests reach the script by route through the
+published port and by name through `capsid script fetch`, that vars and
+secrets reach `env`, that a broken version fails without replacing the active
+one, that rollback and redeploy switch versions, that CPU and memory limits
+stop an invocation and the next one runs, that fetch follows the host's egress
+policy, that a cron slot runs on one host only, and that logs carry one record
+per invocation.
+A third host in a second project serves only that project's scripts, and
+purging the project removes them.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import scratch
+from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
+from acceptance_process import terminal
+from acceptance_report import Report
+from cli_session import CliSession
+from guest_images import build_guest_packages
+from host_prerequisites import block, prerequisites
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "sdk/python"))
+
+from capsid.options import DEFAULT_IMAGE  # noqa: E402
+
+EXAMPLE = REPO / "examples/scripts/hello"
+BUNDLE_PATH = "/opt/capsid-isolate"
+
+
+def main():
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        return block(reason)
+    output = args.report_dir.resolve()
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    base = Path(scratch.mkdtemp(prefix="csc", default_dir="/var/tmp"))
+    root = base / "state"
+    root.mkdir(mode=0o700)
+    key = base / "secret.key"
+    session = CliSession(
+        args.capsid.resolve(),
+        root,
+        output,
+        args.diagnostic_unjailed,
+        args.assets.resolve(),
+        daemon_args=["--secret-key-file", key],
+    )
+    subprocess.run(
+        [session.capsid, "secret", "keygen", "--output", key],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    report = Report(output, capsid=session.capsid, image=args.image)
+    port = unused_port()
+
+    def check(name, condition=True):
+        assert condition, name
+        report.checked(name)
+
+    def build():
+        binaries = build_guest_packages(REPO, ["capsid-isolate"])
+        directory = base / "isolate"
+        directory.mkdir()
+        binary = directory / "capsid-isolate"
+        shutil.copy2(binaries / "capsid-isolate", binary)
+        subprocess.run(["strip", str(binary)], check=True)
+        return directory
+
+    def bundle(directory, project=None):
+        scope = ["--project", project] if project else []
+        return session.json(*scope, "bundle", "push", directory, timeout=300)["id"]
+
+    def host(name, bundle_id, *extra, project=None):
+        scope = ["--project", project] if project else []
+        session.command(
+            *scope,
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--script-host",
+            "--memory-mib",
+            512,
+            "--bundle",
+            f"{bundle_id}:{BUNDLE_PATH}",
+            *extra,
+            args.image,
+            "--pull",
+            "never",
+            "--",
+            f"{BUNDLE_PATH}/capsid-isolate",
+            "serve",
+            "--port",
+            8080,
+            timeout=180,
+        )
+
+    def script(name, source, *, settings="", project=None):
+        directory = base / "scripts" / (project or "default") / name
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True)
+        (directory / "script.toml").write_text(f'name = "{name}"\n{settings}')
+        (directory / "index.js").write_text(source)
+        return directory
+
+    def deploy(directory, *, project=None, expected=0):
+        scope = ["--project", project] if project else []
+        return session.execute(
+            *scope,
+            "--json",
+            "script",
+            "deploy",
+            directory,
+            "--timeout-seconds",
+            180,
+            expected=expected,
+            timeout=240,
+        )
+
+    def fetch(name, path="/", *, project=None, expected=0):
+        scope = ["--project", project] if project else []
+        return session.execute(
+            *scope, "script", "fetch", name, path, expected=expected, timeout=60
+        )
+
+    def known(name, project=None):
+        def served():
+            reply = fetch(name, project=project, expected=None).stdout
+            return f"script {name} not found" not in reply and "no version" not in reply
+
+        session.wait(served, timeout=10)
+
+    def published(path, host_header=None):
+        request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+        if host_header:
+            request.add_header("Host", host_header)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode()
+
+    def records(name):
+        lines = session.command("script", "logs", name, timeout=60).splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+
+    try:
+        isolate = build()
+        session.start()
+        session.command("pull", args.image, timeout=900)
+        session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
+
+        early = script("early", "export default { fetch() { return new Response('early'); } };")
+        result = session.execute(
+            "script",
+            "deploy",
+            early,
+            "--timeout-seconds",
+            3,
+            expected=None,
+            timeout=60,
+        )
+        check(
+            "a deploy without a script host says how to start one",
+            result.returncode != 0 and "capsid run --script-host" in result.stderr,
+        )
+
+        bundle_id = bundle(isolate)
+        host("scripts-a", bundle_id, "--publish", f"127.0.0.1:{port}:8080")
+        host("scripts-b", bundle_id)
+        session.wait(
+            lambda: session.json("script", "inspect", "early")["script"].get("active"),
+            timeout=180,
+        )
+        check("a host loads a version deployed before it started")
+
+        reference = session.json(
+            "secret", "put", "script-token", input="secret-value", timeout=30
+        )["reference"]
+        reference = f"{reference['id']}:{reference['revision']}"
+        settings = EXAMPLE.joinpath("script.toml").read_text()
+        settings = settings.replace(
+            "[vars]", f'[secrets]\nTOKEN = "{reference}"\n\n[vars]'
+        )
+        hello = base / "hello"
+        shutil.copytree(EXAMPLE, hello)
+        (hello / "script.toml").write_text(settings)
+        (hello / "token.js").write_text(
+            "export const token = (env) => env.TOKEN === 'secret-value';\n"
+        )
+        index = (hello / "index.js").read_text()
+        (hello / "index.js").write_text(
+            index.replace(
+                'if (url.pathname === "/upstream") {',
+                'if (url.pathname === "/token") {\n'
+                "      return new Response(String(token(env)));\n"
+                "    }\n"
+                '    if (url.pathname === "/upstream") {',
+            ).replace(
+                'import languages from "./languages.json";',
+                'import languages from "./languages.json";\n'
+                'import { token } from "./token.js";',
+            )
+        )
+        first = json.loads(deploy(hello).stdout)
+        check("the example deploys and becomes ready", first["state"] == "ready")
+
+        # Hosts reread the scripts every second, so a deploy reaches them
+        # shortly after it settles.
+        status, body = session.wait(
+            lambda: (reply := published("/?name=capsid&lang=sl"))[0] != 404 and reply,
+            timeout=10,
+        )
+        check(
+            "a route on the published port reaches the script",
+            status == 200 and json.loads(body)["message"] == "Živjo, capsid!",
+        )
+        check(
+            "fetch by name reaches the script and its vars",
+            json.loads(fetch("hello", "/?name=you").stdout)["message"]
+            == "Hello, you!",
+        )
+        check("a secret reaches env", fetch("hello", "/token").stdout == "true")
+        egress = session.execute(
+            "script",
+            "fetch",
+            "hello",
+            "/upstream?url=http://192.0.2.1/",
+            expected=None,
+            timeout=120,
+        )
+        check(
+            "fetch follows the host's egress policy",
+            egress.returncode != 0
+            and ("500" in egress.stderr or "504" in egress.stderr),
+        )
+
+        scoped = script(
+            "scoped",
+            "export default { fetch() { return new Response('scoped'); } };",
+            settings='routes = [{ path = "/scoped" }, { host = "api.example", path = "/" }]\n',
+        )
+        deploy(scoped)
+        session.wait(lambda: published("/scoped/x")[1] == "scoped", timeout=30)
+        check(
+            "the longest matching route wins, then a host route",
+            published("/scoped/x")[1] == "scoped"
+            and published("/scopedx")[0] == 200
+            and published("/", "api.example")[1] == "scoped"
+            and json.loads(published("/")[1])["message"] == "Hello, world!",
+        )
+
+        broken = script(
+            "hello",
+            "export default { fetch() { return new Response('two'); } };\nsyntax error(",
+            settings='routes = [{ path = "/" }]\n',
+        )
+        result = deploy(broken, expected=None)
+        inspection = session.json("script", "inspect", "hello")
+        failed = [v for v in inspection["versions"] if v["state"] == "failed"]
+        check(
+            "a version that does not load fails and the active one stays",
+            result.returncode != 0
+            and len(failed) == 1
+            and "SyntaxError" in failed[0]["error"]
+            and inspection["script"]["active"] == first["id"],
+        )
+
+        second_source = script(
+            "hello",
+            "export default { fetch() { return new Response('two'); } };",
+            settings='routes = [{ path = "/" }]\n',
+        )
+        second = json.loads(deploy(second_source).stdout)
+        session.wait(lambda: fetch("hello").stdout == "two", timeout=30)
+        check("a new version replaces the active one", second["number"] == 3)
+
+        session.json("script", "rollback", "hello")
+        session.wait(lambda: fetch("hello", "/token").stdout == "true", timeout=30)
+        check("rollback returns to the previous ready version")
+
+        redeployed = json.loads(deploy(second_source).stdout)
+        session.wait(lambda: fetch("hello").stdout == "two", timeout=30)
+        check(
+            "redeploying an existing version activates it without a new number",
+            redeployed["number"] == second["number"],
+        )
+
+        limited = script(
+            "limited",
+            """export default {
+                fetch(request) {
+                    const path = new URL(request.url).pathname;
+                    if (path === "/spin") { for (;;) {} }
+                    if (path === "/grow") {
+                        const kept = [];
+                        for (let i = 0; ; i++) kept.push({ i, text: "x".repeat(64) + i });
+                    }
+                    if (path === "/throw") throw new Error("thrown on purpose");
+                    return new Response("fine");
+                },
+            };""",
+            settings="[limits]\ncpu_ms = 100\nmemory_mib = 32\n",
+        )
+        deploy(limited)
+        known("limited")
+        spin = fetch("limited", "/spin", expected=None)
+        grow = fetch("limited", "/grow", expected=None)
+        thrown = fetch("limited", "/throw", expected=None)
+        check(
+            "CPU and memory limits stop an invocation and the next one runs",
+            spin.returncode != 0
+            and "CPU limit" in spin.stdout
+            and grow.returncode != 0
+            and "memory limit" in grow.stdout
+            and fetch("limited").stdout == "fine",
+        )
+        check(
+            "an exception answers 500 without its message",
+            thrown.returncode != 0
+            and "500" in thrown.stderr
+            and "thrown on purpose" not in thrown.stdout,
+        )
+
+        outcomes = session.wait(
+            lambda: (
+                {record["outcome"] for record in records("limited")}
+                >= {"exceeded_cpu", "exceeded_memory", "exception", "ok"}
+                and records("limited")
+            ),
+            timeout=30,
+        )
+        exception = next(r for r in outcomes if r["outcome"] == "exception")
+        check(
+            "logs hold one record per invocation with the exception",
+            "thrown on purpose" in exception["error"],
+        )
+
+        cron = script(
+            "ticker",
+            """export default {
+                async scheduled(event) { console.log("tick", event.scheduledTime); },
+            };""",
+            settings='crons = ["* * * * *"]\n',
+        )
+        deploy(cron)
+        ticks = session.wait(
+            lambda: [r for r in records("ticker") if r["event"] == "scheduled"] or None,
+            timeout=150,
+        )
+        time.sleep(5)
+        slots = [r["logs"][0]["message"] for r in records("ticker") if r.get("logs")]
+        check(
+            "a cron slot runs once across hosts",
+            ticks and len(slots) == len(set(slots)),
+        )
+
+        session.command("project", "create", "other")
+        session.command("--project", "other", "pull", args.image, timeout=900)
+        host("scripts-other", bundle(isolate, "other"), project="other")
+        other = script(
+            "hello",
+            "export default { fetch() { return new Response('other'); } };",
+            project="other",
+        )
+        deploy(other, project="other")
+        known("hello", project="other")
+        check(
+            "each project's hosts serve only its own scripts",
+            fetch("hello", project="other").stdout == "other"
+            and fetch("hello").stdout == "two"
+            and fetch("scoped", project="other", expected=None).returncode != 0,
+        )
+
+        session.command("project", "rm", "other", "--purge", "--wait", timeout=900)
+        session.refused("project", "inspect", "other", contains="not found")
+        session.command("project", "create", "other")
+        check(
+            "purging a project removes its scripts",
+            session.json("--project", "other", "script", "ls") == [],
+        )
+
+        session.json("script", "rm", "ticker")
+        check(
+            "a removed script leaves the list",
+            "ticker" not in {s["name"] for s in session.json("script", "ls")},
+        )
+        for name in ("scripts-a", "scripts-b"):
+            session.command("stop", name, timeout=120)
+            session.command("rm", name, timeout=60)
+        session.wait(lambda: session.json("ps") == [], timeout=120)
+        report.succeed()
+    finally:
+        # A failed run stops its hosts, whose supervisors outlive the daemon.
+        if session.daemon is not None and session.daemon.poll() is None:
+            for instance in session.json("--all-projects", "ps", expected=None) or []:
+                if not report.passed:
+                    (output / f"{instance['spec']['name']}.json").write_text(
+                        json.dumps(instance, indent=2)
+                    )
+                    time.sleep(3)
+                    logs = session.execute(
+                        "--all-projects", "logs", instance["id"], expected=None
+                    )
+                    (output / f"{instance['spec']['name']}.log").write_text(
+                        logs.stdout + logs.stderr
+                    )
+                session.execute("--all-projects", "stop", instance["id"], expected=None, timeout=120)
+                session.execute("--all-projects", "rm", instance["id"], expected=None)
+        session.stop_daemon()
+        report.save()
+        if report.passed:
+            shutil.rmtree(base)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
