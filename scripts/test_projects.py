@@ -284,6 +284,18 @@ def main():
         beta.refused("pool", "inspect", pool, contains="not found")
         # beta cannot build a pool on alpha's template either.
         beta.refused("pool", "create", pool_file, contains="not found")
+        durable_file = root / "durable.toml"
+        durable_file.write_text(
+            'name = "rooms"\ntemplate = "base"\nport = 8080\negress = "none"\n'
+            'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
+        )
+        alpha.json("durable", "class", "create", durable_file)
+        alpha.json("durable", "activate", "rooms/r1", timeout=300)
+        beta.refused("durable", "class", "inspect", "rooms", contains="not found")
+        beta.refused("durable", "inspect", "rooms/r1", contains="not found")
+        beta.refused("durable", "activate", "rooms/r1", contains="not found")
+        beta.refused("durable", "class", "create", durable_file, contains="not found")
         job_file = root / "job.toml"
         job_file.write_text(
             'name = "once"\nkind = "job"\ntemplate = "base"\negress = "none"\n'

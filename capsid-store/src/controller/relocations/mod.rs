@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints, failure,
+        ControllerStore, checkpoints, durables, failure,
         instances::{find_instance, update_instance},
         workloads::{self, moves},
     },
@@ -270,9 +270,9 @@ impl ControllerStore {
         Ok(record)
     }
 
-    // Standalone sandboxes with volumes and a restart policy, and service
-    // replicas with volumes, whose worker was lost and that no move has tried
-    // to bring back.
+    // Standalone sandboxes with volumes and a restart policy, durable
+    // sandboxes with volumes, and service replicas with volumes, whose worker
+    // was lost and that no move has tried to bring back.
     pub fn recovery_moves(&self) -> Result<Vec<Instance>> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
@@ -280,8 +280,9 @@ impl ControllerStore {
                 records::list(&self.connection, ON_WORKER, [worker.node])?;
             for instance in instances {
                 let service = workloads::owner(&self.connection, instance.id)?.is_some();
+                let durable = durables::holds(&self.connection, &instance)?;
                 if instance.spec.mounts.is_empty()
-                    || !service && instance.spec.restart.is_never()
+                    || !service && !durable && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
                     || !matches!(instance.observed, ObservedState::Failed { .. })
                     || !movable(&self.connection, &instance)?

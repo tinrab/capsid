@@ -19,15 +19,41 @@ This page is a work in progress and will grow into a section of its own.
 | Checkpoint    | The memory and disk state of a running instance, used to restore it or fork copies of it.                                   |
 | Workload      | A service or a job declared in a manifest and kept running by `capsid deploy`.                                              |
 | Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                     |
+| Durable class | How the sandboxes reached by a key start: a template, resources, a port, an idle time, and a volume for each key.           |
 | Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
 | Project       | A namespace for all of the above, with its own quotas and API tokens.                                                       |
+
+## Durable sandboxes
+
+A durable sandbox is the one sandbox of a class for a key, such as `room-42` in `chat/room-42`.
+The first request to a key creates the sandbox, its volume, and its instance.
+The instance is named after the class and a hash of the key, so `capsid ps` lists it with the others.
+`capsid durable activate`, `fetch`, and `forward` wait until the sandbox is ready, for at most the class's `ready_timeout_ms`, and then reach the class's port through the API, whichever worker runs it.
+
+Each request keeps the sandbox up for the class's `idle_ms`, 5 minutes by default, and `forward` keeps renewing it while a connection is open.
+When that time passes with no request, the controller stops the instance.
+Its writable disk and its volume stay, and the next request boots it again.
+An instance that crashes starts again at once; one that an operator or a project suspension stops stays stopped until the next request.
+
+`capsid durable class update` makes a new revision of the class.
+A running sandbox keeps the revision it started with, and its first request after it stops replaces its instance with one of the new revision that mounts the same volume.
+`capsid durable restart` asks for that replacement whatever the revision.
+`capsid durable rm` removes a sandbox with its instance and its volume, and the next request to the key starts from nothing.
+A class can be removed once it holds no sandboxes.
+
+A sandbox's volume lives on the worker that runs it.
+A drain moves the sandbox with its volume.
+When a worker is lost, its sandboxes start on another worker from their volume's latest backup and lose what they wrote after it, so set `backups` on the class volume to bound that loss.
+Without backups, a lost worker's sandboxes cannot be restored.
+
+Reaching a sandbox takes `durable.write` on its class to activate it and `instance.exec` to open a stream to its port.
 
 ## Project limits
 
 A project's quota bounds the vCPUs, memory, GPUs, instances, disk, snapshots, and open sessions it uses.
 A compute or storage limit that the quota leaves unset is unlimited.
 
-The cluster also caps how many private networks, ledgers, pools, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
+The cluster also caps how many private networks, ledgers, pools, durable classes, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
 A project other than `default` that leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
 `default`, which a cluster with one project uses, is bounded only by the cluster's caps.
 A cluster admin raises a project's limit up to the cluster's cap, and `capsid project usage` shows each limit with what the project uses:
@@ -78,9 +104,9 @@ Resume starts the instances that suspension stopped and leaves the ones that wer
 
 ## Removing a project
 
-`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, job group, workspace, ledger, private network, egress policy, secret, or pending run, named or not.
+`capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, secret, or pending run, named or not.
 `capsid project rm --purge` removes everything in the project first.
-From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
+From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
 When nothing is left, it deletes the project with its tokens, role grants, registry logins, and bundles.
 A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
 The project's usage stays exportable for its 35 days.

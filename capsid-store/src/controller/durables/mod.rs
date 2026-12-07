@@ -68,6 +68,17 @@ const PENDING: &str = "
 
 const INSTANCE: &str = "SELECT record FROM instances WHERE project = ?1 AND name = ?2";
 
+const HOLDER: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM durables
+        WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
+    )";
+
+const MOVING: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM relocations WHERE instance = ?1 AND state NOT IN ('moved', 'failed')
+    )";
+
 const NAME_HELD: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durables
@@ -528,11 +539,24 @@ impl ControllerStore {
         class: &DurableClass,
         now: UnixMillis,
     ) -> Result<Option<String>> {
+        // A move or a drain replaces the instance under the same name; the
+        // sandbox follows once it is done.
+        if let Some(moving) = durable.instance
+            && records::exists(&self.connection, MOVING, [moving])?
+        {
+            return Ok(Some("its instance is moving to another worker".to_owned()));
+        }
+
         let instance = current_instance(&self.connection, durable)?;
         match (&instance, durable.instance) {
             (Some(current), previous) if previous != Some(current.id) => {
                 durable.instance = Some(current.id);
                 durable.generation += 1;
+                // A move or a restore after a lost worker brings the volume
+                // under a new ID.
+                if let Some(mount) = current.spec.mounts.first() {
+                    durable.volume = Some(mount.volume);
+                }
             }
             (None, Some(_)) => durable.instance = None,
             _ => {}
@@ -549,6 +573,12 @@ impl ControllerStore {
                         durable.state = State::Stopping;
                         self.stop(durable, current)?;
                     }
+                    // An operator or a project suspension stopped it; the
+                    // next request starts it again.
+                    Some(current) if current.desired != DesiredState::Running => {
+                        durable.state = State::Stopped;
+                    }
+                    // It crashed; start it again now.
                     Some(current) if !current.serves_traffic() => {
                         durable.state = State::Starting;
                     }
@@ -571,7 +601,16 @@ impl ControllerStore {
                 }
                 Ok(None)
             }
-            State::Stopped if idle => Ok(None),
+            State::Stopped if idle => {
+                // A move started its instance again after it stopped.
+                if let Some(current) = &instance
+                    && current.desired == DesiredState::Running
+                {
+                    durable.state = State::Stopping;
+                    self.stop(durable, current)?;
+                }
+                Ok(None)
+            }
             State::Stopped => self.wake(durable, class, instance.as_ref()),
             State::Removing => self.dismantle(durable, instance.as_ref()),
             State::Removed => Ok(None),
@@ -589,6 +628,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
+        let mut node = class.spec.node;
         if let Some(spec) = &class.spec.volume {
             let volume = match durable.volume {
                 Some(volume) => self.find_volume(volume)?,
@@ -614,6 +654,9 @@ impl ControllerStore {
             if volume.state != volume::State::Ready {
                 return Ok(Some(format!("its volume is {}", volume.state)));
             }
+
+            // A drain may have moved the volume off the class's node.
+            node = volume.worker;
         }
 
         let run = class
@@ -627,7 +670,7 @@ impl ControllerStore {
             manifest: class.manifest.clone(),
             spec: Box::new(spec),
         };
-        self.begin_run_on(run_request(durable), run, source, class.spec.node)?;
+        self.begin_run_on(run_request(durable), run, source, node)?;
         durable.revision = class.revision;
         durable.replace = false;
         durable.state = State::Starting;
@@ -774,6 +817,15 @@ fn admit_source(
     };
     templates::admit_source(connection, &run)?;
     policy::check(connection, project, &source.sandbox)
+}
+
+// Whether the instance serves a durable sandbox.
+pub(crate) fn holds(connection: &Connection, instance: &Instance) -> Result<bool> {
+    records::exists(
+        connection,
+        HOLDER,
+        params![instance.project, instance.spec.name],
+    )
 }
 
 // The live instance that holds the sandbox's name.

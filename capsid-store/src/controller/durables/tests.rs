@@ -1,5 +1,5 @@
 use capsid_model::{
-    DesiredState, Instance, NamedCreation, ObservedState, RequestId, Valid,
+    DesiredState, Instance, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
     durable::{ClassSpec, ClassState, Inspection, State},
     run::RunSource,
     template::Template,
@@ -154,6 +154,13 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     let running = fixture.advance(20_010)?;
     assert_eq!(running.durable.state, State::Running);
     assert_eq!(running.durable.generation, 1);
+
+    // An operator's stop leaves it stopped until the next request.
+    let operator = fixture.store.find_instance(instance.id)?;
+    fixture
+        .store
+        .request_operation(operator.id, RequestId::new(), OperationKind::Stop)?;
+    assert_eq!(fixture.advance(20_020)?.durable.state, State::Stopped);
     Ok(())
 }
 
