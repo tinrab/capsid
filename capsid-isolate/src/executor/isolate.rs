@@ -3,6 +3,7 @@ use std::time::Instant;
 use capsid_model::script::LoadedVersion;
 
 use crate::executor::{
+    failure::{FetchError, LoadError},
     limits, modules, ops,
     state::{Settled, State},
 };
@@ -33,7 +34,10 @@ pub(crate) struct ScriptIsolate {
 
 // A new isolate with its limits and its state, before any code runs in it.
 #[allow(unsafe_code)]
-pub(crate) fn isolate(version: &LoadedVersion, state: State) -> Result<v8::SharedIsolate, String> {
+pub(crate) fn isolate(
+    version: &LoadedVersion,
+    state: State,
+) -> Result<v8::SharedIsolate, LoadError> {
     let memory = usize::try_from(version.limits.memory_mib)
         .unwrap_or(usize::MAX)
         .saturating_mul(MIB);
@@ -46,7 +50,7 @@ pub(crate) fn isolate(version: &LoadedVersion, state: State) -> Result<v8::Share
     // entered on it, as every other one is shared and unlocked between turns.
     // Its slot holds only `State`, which is `Send`, its callbacks are plain
     // functions with no data, and no `Global` of it has been opened.
-    unsafe { isolate.try_into_shared() }.map_err(|error| error.to_string())
+    unsafe { isolate.try_into_shared() }.map_err(|_| LoadError::Shared)
 }
 
 impl ScriptIsolate {
@@ -54,7 +58,7 @@ impl ScriptIsolate {
     pub(crate) fn load(
         isolate: v8::SharedIsolate,
         version: &LoadedVersion,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LoadError> {
         let (context, dispatch, handler) = {
             let mut locker = isolate.lock();
             v8::scope!(let scope, &mut *locker);
@@ -125,7 +129,7 @@ impl ScriptIsolate {
     }
 
     // Settles the promise of an async op; false when the isolate was stopped.
-    pub(crate) fn settle(&self, promise: u32, result: Result<Settled, String>) -> bool {
+    pub(crate) fn settle(&self, promise: u32, result: Result<Settled, FetchError>) -> bool {
         let mut locker = self.isolate.lock();
         let Some(state) = locker.get_slot_mut::<State>() else {
             return true;
@@ -136,6 +140,7 @@ impl ScriptIsolate {
         if matches!(result, Ok(Settled::Slept)) {
             state.timers = state.timers.saturating_sub(1);
         }
+
         v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
@@ -154,13 +159,14 @@ impl ScriptIsolate {
                     resolver.resolve(tc, pair.into());
                 }
             }
-            Err(message) => {
-                if let Some(message) = v8::String::new(tc, &message) {
+            Err(error) => {
+                if let Some(message) = v8::String::new(tc, &error.to_string()) {
                     let error = v8::Exception::type_error(tc, message);
                     resolver.reject(tc, error);
                 }
             }
         }
+
         tc.perform_microtask_checkpoint();
         !tc.has_terminated()
     }
@@ -172,21 +178,20 @@ fn runtime<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Context>,
     version: &LoadedVersion,
-) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), String> {
+) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), LoadError> {
     v8::tc_scope!(let tc, scope);
     let failed =
         |tc: &mut v8::PinScope<'_, '_>, exception: Option<v8::Local<v8::Value>>| match exception {
-            Some(exception) => format!(
-                "the runtime failed to start: {}",
-                modules::describe(tc, exception)
-            ),
-            None => "the runtime failed to start".to_owned(),
+            Some(exception) => LoadError::Runtime(modules::describe(tc, exception)),
+            None => LoadError::Runtime("V8 ran out of memory".to_owned()),
         };
-    let ops = ops::install(tc).ok_or_else(|| "the runtime failed to start".to_owned())?;
-    let values = serde_json::to_string(&version.env).map_err(|error| error.to_string())?;
+    let Some(ops) = ops::install(tc) else {
+        return Err(failed(tc, None));
+    };
+    let values = serde_json::to_string(&version.env)?;
     let (Some(source), Some(values)) = (v8::String::new(tc, RUNTIME), v8::String::new(tc, &values))
     else {
-        return Err("the runtime failed to start".to_owned());
+        return Err(failed(tc, None));
     };
     let Some(values) = v8::json::parse(tc, values) else {
         let exception = tc.exception();
@@ -201,7 +206,9 @@ fn runtime<'s>(
         return Err(failed(tc, exception));
     };
     let Ok(factory) = v8::Local::<v8::Function>::try_from(factory) else {
-        return Err("the runtime did not return its factory".to_owned());
+        return Err(LoadError::Runtime(
+            "it did not return its factory".to_owned(),
+        ));
     };
     let receiver = v8::undefined(tc).into();
     let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values]) else {
@@ -209,7 +216,9 @@ fn runtime<'s>(
         return Err(failed(tc, exception));
     };
     let Ok(dispatch) = v8::Local::<v8::Function>::try_from(dispatch) else {
-        return Err("the runtime did not return its dispatch function".to_owned());
+        return Err(LoadError::Runtime(
+            "it did not return its dispatch function".to_owned(),
+        ));
     };
     Ok((v8::Global::new(tc, dispatch), context))
 }

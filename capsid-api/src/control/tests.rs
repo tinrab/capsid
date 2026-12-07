@@ -23,13 +23,12 @@ use capsid_model::{
     image::{ImportRequest, pull::PullRequest},
     job::{RetryRequest, group},
     ledger::{self, AppendRequest, SnapshotRequest},
-    script,
     logs::LogStream,
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::NetworkSpec,
     project,
     relocation::MoveRequest,
-    template,
+    script, template,
     time::UnixMillis,
     volume::{
         self, Filesystem,
@@ -284,7 +283,8 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let entry =
         core.store
             .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
-    let script_spec: script::Spec = serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
+    let script_spec: script::Spec =
+        serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
     let hello = core.store.deploy_script(
         RequestId::new(),
         Valid::create(script_spec)?,
@@ -1414,7 +1414,12 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let hello_script = || "hello".to_owned();
     cases.hidden(
         &[route::SCRIPT],
-        dispatch(scripts::Get { target: hello_script() }, &mut core),
+        dispatch(
+            scripts::Get {
+                target: hello_script(),
+            },
+            &mut core,
+        ),
     );
     cases.hidden(
         &[route::SCRIPT_ROLLBACK],
@@ -1431,7 +1436,12 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     );
     cases.hidden(
         &[route::SCRIPT_REMOVE],
-        dispatch(scripts::Remove { target: hello_script() }, &mut core),
+        dispatch(
+            scripts::Remove {
+                target: hello_script(),
+            },
+            &mut core,
+        ),
     );
     let tasks = || ledger.id.to_string();
     cases.hidden(
@@ -1711,7 +1721,10 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert!(core.store.find_backup(backup.id).is_ok());
     assert!(core.store.find_private_network("app").is_ok());
     assert!(core.store.find_ledger("tasks").is_ok());
-    assert_eq!(core.store.find_script("hello")?.next_version, hello.number + 1);
+    assert_eq!(
+        core.store.find_script("hello")?.next_version,
+        hello.number + 1
+    );
     assert_eq!(core.store.find_workload("web")?.revision, workload.revision);
     assert!(core.store.find_job_group("batch").is_ok());
     assert!(core.store.find_checkpoint(checkpoint.id).is_ok());

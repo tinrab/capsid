@@ -4,9 +4,6 @@ mod executor;
 mod invocation;
 mod server;
 
-#[cfg(test)]
-mod tests;
-
 use std::{net::Ipv4Addr, num::NonZeroUsize, process::ExitCode, sync::Arc, thread};
 
 use capsid_model::script::CONTROL_PORT;
@@ -78,3 +75,6 @@ fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests;

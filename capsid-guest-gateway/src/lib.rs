@@ -11,6 +11,7 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_error::{Error, Result};
+use capsid_host::secret::HostKey;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply},
@@ -19,7 +20,6 @@ use capsid_model::{
     time::UnixMillis,
     workload::Spec,
 };
-use capsid_host::secret::HostKey;
 use capsid_protocol::{ContentDigest, network::PROXY_ADDRESS};
 use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
@@ -232,9 +232,7 @@ pub fn execute(
             .map_err(Error::from),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
-        GuestOperation::Script(operation) => {
-            script(store, secret_key, &instance, operation, now)
-        }
+        GuestOperation::Script(operation) => script(store, secret_key, &instance, operation, now),
     };
     store.set_scope(previous);
     reply

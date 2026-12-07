@@ -26,12 +26,9 @@ impl Request for Deploy {
             &request.spec.vars,
         )?;
         let spec = Valid::create(request.spec)?;
-        Ok(context.store.deploy_script(
-            request.request_id,
-            spec,
-            request.modules,
-            context.wall,
-        )?)
+        Ok(context
+            .store
+            .deploy_script(request.request_id, spec, request.modules, context.wall)?)
     }
 }
 

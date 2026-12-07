@@ -254,7 +254,7 @@ impl Catalog {
         )?;
         let error = match answer.await {
             Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error),
+            Ok(Err(error)) => Some(error.to_string()),
             Err(_) => return Err(Error::Invalid("the script executor stopped".into())),
         };
         let _: Claimed = self
@@ -293,8 +293,10 @@ impl Catalog {
                     if claims.get(&key).is_some_and(|claimed| *claimed >= slot) {
                         continue;
                     }
+
                     claims.insert(key, slot);
                 }
+
                 let catalog = Arc::clone(self);
                 let name = script.name.to_string();
                 let cron = expression.clone();

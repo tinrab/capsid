@@ -44,8 +44,8 @@ pub use ids::{
     AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, DurableClassId,
     DurableId, EgressGrantId, InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
     NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
-    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId, ServiceId, TemplateId, TicketId,
-    TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
+    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ScriptId, ServiceId, TemplateId,
+    TicketId, TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
     WorkspaceId,
 };
 pub use process::{

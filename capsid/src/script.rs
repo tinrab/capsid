@@ -14,7 +14,7 @@ use capsid_model::{
     api::route,
     script::{
         CONTROL_PORT, DeployRequest, Inspection, Limits, MAX_MODULES, MAX_SOURCE_BYTES, Module,
-        ModuleKind, Route, RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState,
+        ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version, VersionState,
     },
 };
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
@@ -153,6 +153,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 )
                 .await?;
             }
+
             output::show(json, &version, |out| {
                 writeln!(
                     out,
@@ -162,9 +163,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 )
             })?;
             match (version.state, &version.error) {
-                (VersionState::Failed, Some(error)) => {
-                    Err(Error::invalid(format!("the script failed to load: {error}")))
-                }
+                (VersionState::Failed, Some(error)) => Err(Error::invalid(format!(
+                    "the script failed to load: {error}"
+                ))),
                 _ => Ok(ExitCode::SUCCESS),
             }
         }
@@ -311,9 +312,8 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let mut modules = Vec::with_capacity(names.len());
     let mut total = 0usize;
     for name in names {
-        let kind = ModuleKind::of(&name).ok_or_else(|| {
-            Error::invalid(format!("module {name} has no known extension"))
-        })?;
+        let kind = ModuleKind::of(&name)
+            .ok_or_else(|| Error::invalid(format!("module {name} has no known extension")))?;
         let source = fs::read_to_string(directory.join(&name))
             .map_err(|error| Error::invalid(format!("module {name}: {error}")))?;
         total = total.saturating_add(source.len());
@@ -322,6 +322,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
                 "a script's modules hold at most {MAX_SOURCE_BYTES} bytes"
             )));
         }
+
         modules.push(Module { name, kind, source });
     }
     Ok(DeployRequest {
@@ -363,6 +364,7 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
             )));
         }
     }
+
     found.sort();
     Ok(found)
 }
@@ -392,10 +394,7 @@ async fn settled(
                 "no script host runs in this project; start one with `capsid run --script-host`"
                     .to_owned()
             } else {
-                format!(
-                    "no script host loaded version {} in time",
-                    current.number
-                )
+                format!("no script host loaded version {} in time", current.number)
             }));
         }
 
@@ -445,6 +444,7 @@ async fn fetch(
         {
             return Err(Error::invalid(format!("invalid header {header:?}")));
         }
+
         extra.push_str(&format!("{field}: {}\r\n", value.trim()));
     }
 
@@ -521,6 +521,7 @@ async fn logs(client: &Client, name: &str) -> Result<ExitCode> {
             }
         }
     }
+
     stdout.flush()?;
     Ok(ExitCode::SUCCESS)
 }
@@ -543,7 +544,11 @@ mod tests {
         fs::write(directory.path().join("README"), "ignored")?;
         let deploy = read(directory.path(), RequestId::new())?;
         assert_eq!(deploy.spec.main, "index.js");
-        let names: Vec<_> = deploy.modules.iter().map(|module| module.name.as_str()).collect();
+        let names: Vec<_> = deploy
+            .modules
+            .iter()
+            .map(|module| module.name.as_str())
+            .collect();
         assert_eq!(names, ["index.js", "lib/data.json"]);
         assert_eq!(deploy.modules[1].kind, ModuleKind::Json);
         Ok(())

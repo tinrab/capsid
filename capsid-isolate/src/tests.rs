@@ -18,15 +18,21 @@ use crate::{
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Unexpected(&'static str);
+
 fn esm(name: &str, source: &str) -> Module {
     Module {
         name: name.to_owned(),
-        kind: ModuleKind::of(name).expect("a module kind"),
+        kind: ModuleKind::of(name).unwrap_or(ModuleKind::Text),
         source: source.to_owned(),
     }
 }
 
-fn version(modules: Vec<Module>, limits: Limits) -> Arc<LoadedVersion> {
+fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
     let mut digest = String::new();
     for module in &modules {
         digest.push_str(&module.name);
@@ -34,14 +40,14 @@ fn version(modules: Vec<Module>, limits: Limits) -> Arc<LoadedVersion> {
     }
     let mut env = BTreeMap::new();
     env.insert("GREETING".to_owned(), "hello".to_owned());
-    Arc::new(LoadedVersion {
+    Ok(Arc::new(LoadedVersion {
         id: ContentDigest::of(digest.as_bytes()),
-        script: "test".parse().expect("valid name"),
+        script: "test".parse()?,
         main: "index.js".to_owned(),
         modules,
         env,
         limits,
-    })
+    }))
 }
 
 fn get(path: &str) -> Event {
@@ -53,7 +59,7 @@ fn get(path: &str) -> Event {
     })
 }
 
-async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Answer {
+async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Result<Answer> {
     let (reply, answer) = oneshot::channel();
     pool.submit(
         &version.id,
@@ -62,23 +68,23 @@ async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Answ
             event,
             reply,
         },
-    )
-    .expect("submit");
-    tokio::time::timeout(ANSWER_TIMEOUT, answer)
-        .await
-        .expect("an answer in time")
-        .expect("the executor answers")
+    )?;
+    Ok(tokio::time::timeout(ANSWER_TIMEOUT, answer).await??)
 }
 
-async fn respond(pool: &Pool, source: &str, path: &str) -> HttpResponse {
-    let version = version(vec![esm("index.js", source)], Limits::default());
-    match invoke(pool, &version, get(path)).await {
-        Answer::Response(response) => response,
-        Answer::Failed => panic!("the handler threw"),
-        Answer::Unloadable(error) => panic!("the version did not load: {error}"),
-        Answer::Exceeded(breach) => panic!("{}", breach.describe()),
-        Answer::Completed => panic!("no response"),
-        Answer::TimedOut => panic!("timed out"),
+async fn respond(pool: &Pool, source: &str, path: &str) -> Result<HttpResponse> {
+    let version = version(vec![esm("index.js", source)], Limits::default())?;
+    response(invoke(pool, &version, get(path)).await?)
+}
+
+fn response(answer: Answer) -> Result<HttpResponse> {
+    match answer {
+        Answer::Response(response) => Ok(response),
+        Answer::Failed => Err(Unexpected("the handler threw").into()),
+        Answer::Unloadable(error) => Err(error.into()),
+        Answer::Exceeded(breach) => Err(Unexpected(breach.describe()).into()),
+        Answer::Completed => Err(Unexpected("no response").into()),
+        Answer::TimedOut => Err(Unexpected("timed out").into()),
     }
 }
 
@@ -86,14 +92,14 @@ fn body(response: &HttpResponse) -> String {
     String::from_utf8_lossy(&response.body).into_owned()
 }
 
-fn pool() -> Pool {
+fn pool() -> Result<Pool> {
     crate::install_tls();
-    Pool::start(2).expect("pool")
+    Ok(Pool::start(2)?)
 }
 
 #[tokio::test]
-async fn test_a_fetch_handler_answers_with_its_response() {
-    let pool = pool();
+async fn test_a_fetch_handler_answers_with_its_response() -> Result {
+    let pool = pool()?;
     let response = respond(
         &pool,
         r#"export default {
@@ -107,7 +113,7 @@ async fn test_a_fetch_handler_answers_with_its_response() {
         };"#,
         "/path?q=1",
     )
-    .await;
+    .await?;
     assert_eq!(response.status, 201);
     assert_eq!(body(&response), "hello /path text/plain");
     assert!(
@@ -115,11 +121,12 @@ async fn test_a_fetch_handler_answers_with_its_response() {
             .headers
             .contains(&("x-answer".to_owned(), "42".to_owned()))
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_the_runtime_provides_the_web_apis() {
-    let pool = pool();
+async fn test_the_runtime_provides_the_web_apis() -> Result {
+    let pool = pool()?;
     let response = respond(
         &pool,
         r#"export default {
@@ -165,13 +172,14 @@ async fn test_the_runtime_provides_the_web_apis() {
         };"#,
         "/",
     )
-    .await;
+    .await?;
     assert_eq!(body(&response), "");
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_modules_import_each_other_by_relative_path() {
-    let pool = pool();
+async fn test_modules_import_each_other_by_relative_path() -> Result {
+    let pool = pool()?;
     let version = version(
         vec![
             esm(
@@ -193,51 +201,57 @@ async fn test_modules_import_each_other_by_relative_path() {
             esm("banner.txt", "banner\n"),
         ],
         Limits::default(),
-    );
-    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
-        panic!("no response");
+    )?;
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await? else {
+        return Err(Unexpected("no response").into());
     };
     assert_eq!(body(&response), "hi capsid! banner");
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_a_bare_import_fails_the_load() {
-    let pool = pool();
+async fn test_a_bare_import_fails_the_load() -> Result {
+    let pool = pool()?;
     let version = version(
         vec![esm(
             "index.js",
             r#"import _ from "lodash"; export default { fetch() { return new Response(""); } };"#,
         )],
         Limits::default(),
-    );
-    let Answer::Unloadable(error) = invoke(&pool, &version, get("/")).await else {
-        panic!("the version loaded");
+    )?;
+    let Answer::Unloadable(error) = invoke(&pool, &version, get("/")).await? else {
+        return Err(Unexpected("the version loaded").into());
     };
-    assert!(error.contains("cannot import lodash"), "{error}");
+    assert!(
+        error.to_string().contains("cannot import lodash"),
+        "{error}"
+    );
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_an_exception_fails_the_invocation() {
-    let pool = pool();
+async fn test_an_exception_fails_the_invocation() -> Result {
+    let pool = pool()?;
     let version = version(
         vec![esm(
             "index.js",
             r#"export default { fetch() { throw new Error("boom"); } };"#,
         )],
         Limits::default(),
-    );
+    )?;
     assert!(matches!(
-        invoke(&pool, &version, get("/")).await,
+        invoke(&pool, &version, get("/")).await?,
         Answer::Failed
     ));
-    let Answer::Failed = invoke(&pool, &version, get("/")).await else {
-        panic!("the isolate did not survive the exception");
+    let Answer::Failed = invoke(&pool, &version, get("/")).await? else {
+        return Err(Unexpected("the isolate did not survive the exception").into());
     };
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_a_busy_loop_exceeds_the_cpu_limit() {
-    let pool = pool();
+async fn test_a_busy_loop_exceeds_the_cpu_limit() -> Result {
+    let pool = pool()?;
     let limits = Limits {
         cpu_ms: 50,
         ..Limits::default()
@@ -251,20 +265,21 @@ async fn test_a_busy_loop_exceeds_the_cpu_limit() {
             } };"#,
         )],
         limits,
-    );
+    )?;
     assert!(matches!(
-        invoke(&pool, &version, get("/spin")).await,
+        invoke(&pool, &version, get("/spin")).await?,
         Answer::Exceeded(Breach::Cpu)
     ));
-    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
-        panic!("the version did not reload after the breach");
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await? else {
+        return Err(Unexpected("the version did not reload after the breach").into());
     };
     assert_eq!(body(&response), "fine");
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_allocating_without_bound_exceeds_the_memory_limit() {
-    let pool = pool();
+async fn test_allocating_without_bound_exceeds_the_memory_limit() -> Result {
+    let pool = pool()?;
     let limits = Limits {
         memory_mib: 32,
         ..Limits::default()
@@ -278,16 +293,17 @@ async fn test_allocating_without_bound_exceeds_the_memory_limit() {
             } };"#,
         )],
         limits,
-    );
+    )?;
     assert!(matches!(
-        invoke(&pool, &version, get("/")).await,
+        invoke(&pool, &version, get("/")).await?,
         Answer::Exceeded(Breach::Memory)
     ));
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_wait_until_work_runs_after_the_response() {
-    let pool = pool();
+async fn test_wait_until_work_runs_after_the_response() -> Result {
+    let pool = pool()?;
     let response = respond(
         &pool,
         r#"let finished = 0;
@@ -299,13 +315,14 @@ async fn test_wait_until_work_runs_after_the_response() {
         };"#,
         "/",
     )
-    .await;
+    .await?;
     assert_eq!(body(&response), "0");
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_a_scheduled_handler_completes() {
-    let pool = pool();
+async fn test_a_scheduled_handler_completes() -> Result {
+    let pool = pool()?;
     let version = version(
         vec![esm(
             "index.js",
@@ -314,40 +331,41 @@ async fn test_a_scheduled_handler_completes() {
             } };"#,
         )],
         Limits::default(),
-    );
+    )?;
     let event = Event::Scheduled {
         cron: "* * * * *".to_owned(),
         slot: UnixMillis::from_ms(60_000),
     };
     assert!(matches!(
-        invoke(&pool, &version, event).await,
+        invoke(&pool, &version, event).await?,
         Answer::Completed
     ));
+    Ok(())
 }
 
 // A server that answers one request with the request line it read.
-async fn echo() -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("address");
+async fn echo() -> Result<String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let address = listener.local_addr()?;
     tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("accept");
+        let (mut stream, _) = listener.accept().await?;
         let mut buffer = vec![0; 4096];
-        let read = stream.read(&mut buffer).await.expect("read");
+        let read = stream.read(&mut buffer).await?;
         let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
         let line = request.lines().next().unwrap_or_default().to_owned();
         let reply = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{line}",
             line.len()
         );
-        stream.write_all(reply.as_bytes()).await.expect("write");
+        stream.write_all(reply.as_bytes()).await
     });
-    format!("http://{address}")
+    Ok(format!("http://{address}"))
 }
 
 #[tokio::test]
-async fn test_fetch_reaches_a_server() {
-    let pool = pool();
-    let target = echo().await;
+async fn test_fetch_reaches_a_server() -> Result {
+    let pool = pool()?;
+    let target = echo().await?;
     let source = format!(
         r#"export default {{
             async fetch() {{
@@ -356,13 +374,14 @@ async fn test_fetch_reaches_a_server() {
             }},
         }};"#
     );
-    let response = respond(&pool, &source, "/").await;
+    let response = respond(&pool, &source, "/").await?;
     assert_eq!(body(&response), "200 POST /upstream?x=1 HTTP/1.1");
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_fetch_stops_at_the_subrequest_limit() {
-    let pool = pool();
+async fn test_fetch_stops_at_the_subrequest_limit() -> Result {
+    let pool = pool()?;
     let limits = Limits {
         subrequests: 0,
         ..Limits::default()
@@ -376,20 +395,21 @@ async fn test_fetch_stops_at_the_subrequest_limit() {
             } };"#,
         )],
         limits,
-    );
-    let Answer::Response(response) = invoke(&pool, &version, get("/")).await else {
-        panic!("no response");
+    )?;
+    let Answer::Response(response) = invoke(&pool, &version, get("/")).await? else {
+        return Err(Unexpected("no response").into());
     };
     assert_eq!(
         body(&response),
         "the script made more subrequests than its limit"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn test_one_executor_runs_and_drops_isolates_in_any_order() {
+async fn test_one_executor_runs_and_drops_isolates_in_any_order() -> Result {
     crate::install_tls();
-    let pool = Pool::start(1).expect("pool");
+    let pool = Pool::start(1)?;
     let limits = Limits {
         cpu_ms: 50,
         ..Limits::default()
@@ -402,23 +422,24 @@ async fn test_one_executor_runs_and_drops_isolates_in_any_order() {
             }} }};"#
         )
     };
-    let first = version(vec![esm("index.js", &source("first"))], limits);
-    let second = version(vec![esm("index.js", &source("second"))], limits);
-    let third = version(vec![esm("index.js", &source("third"))], limits);
+    let first = version(vec![esm("index.js", &source("first"))], limits)?;
+    let second = version(vec![esm("index.js", &source("second"))], limits)?;
+    let third = version(vec![esm("index.js", &source("third"))], limits)?;
     for version in [&first, &second, &third] {
         assert!(matches!(
-            invoke(&pool, version, get("/")).await,
+            invoke(&pool, version, get("/")).await?,
             Answer::Response(_)
         ));
     }
     assert!(matches!(
-        invoke(&pool, &first, get("/spin")).await,
+        invoke(&pool, &first, get("/spin")).await?,
         Answer::Exceeded(Breach::Cpu)
     ));
     for (version, answer) in [(&second, "second"), (&first, "first"), (&third, "third")] {
-        let Answer::Response(response) = invoke(&pool, version, get("/")).await else {
-            panic!("no response from {answer}");
+        let Answer::Response(response) = invoke(&pool, version, get("/")).await? else {
+            return Err(Unexpected("no response").into());
         };
         assert_eq!(body(&response), answer);
     }
+    Ok(())
 }

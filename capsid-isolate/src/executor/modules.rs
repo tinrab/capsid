@@ -2,6 +2,8 @@ use std::{cell::RefCell, collections::HashMap, num::NonZeroI32};
 
 use capsid_model::script::{Module, ModuleKind};
 
+use crate::executor::failure::LoadError;
+
 // The modules of the version being loaded on this thread, which the resolve
 // callback reads: V8 gives it no state of its own.
 #[derive(Default)]
@@ -31,15 +33,17 @@ fn source(module: &Module) -> String {
 // The module `specifier` names from the module `referrer`: a path relative to
 // the referrer's directory, or one from the version's root.
 pub(crate) fn resolve_name(referrer: &str, specifier: &str) -> Option<String> {
-    let mut segments: Vec<&str> = if specifier.starts_with("./") || specifier.starts_with("../") {
-        referrer
-            .rsplit_once('/')
-            .map_or_else(Vec::new, |(directory, _)| directory.split('/').collect())
-    } else if let Some(absolute) = specifier.strip_prefix('/') {
+    if let Some(absolute) = specifier.strip_prefix('/') {
         return resolve_name("", &format!("./{absolute}"));
-    } else {
+    }
+
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
         return None;
-    };
+    }
+
+    let mut segments: Vec<&str> = referrer
+        .rsplit_once('/')
+        .map_or_else(Vec::new, |(directory, _)| directory.split('/').collect());
     for segment in specifier.split('/') {
         match segment {
             "." | "" => {}
@@ -58,7 +62,7 @@ pub(crate) fn evaluate(
     scope: &mut v8::PinScope<'_, '_>,
     modules: &[Module],
     main: &str,
-) -> Result<v8::Global<v8::Object>, String> {
+) -> Result<v8::Global<v8::Object>, LoadError> {
     let result = load(scope, modules, main);
     REGISTRY.set(Registry::default());
     result
@@ -67,13 +71,16 @@ pub(crate) fn evaluate(
 macro_rules! failure {
     ($scope:expr, $context:expr) => {{
         if $scope.has_terminated() {
-            return Err(format!("{}: execution was terminated", $context));
+            return Err(LoadError::Terminated($context.to_owned()));
         }
         let message = match $scope.exception() {
             Some(exception) => describe($scope, exception),
             None => "unknown error".to_owned(),
         };
-        return Err(format!("{}: {message}", $context));
+        return Err(LoadError::Script {
+            module: $context.to_owned(),
+            message,
+        });
     }};
 }
 
@@ -81,14 +88,14 @@ fn load(
     scope: &mut v8::PinScope<'_, '_>,
     modules: &[Module],
     main: &str,
-) -> Result<v8::Global<v8::Object>, String> {
+) -> Result<v8::Global<v8::Object>, LoadError> {
     v8::tc_scope!(let tc, scope);
     for module in modules {
         let Some(text) = v8::String::new(tc, &source(module)) else {
-            return Err(format!("{}: the module is too large", module.name));
+            return Err(LoadError::Allocation(module.name.clone()));
         };
         let Some(name) = v8::String::new(tc, &module.name) else {
-            return Err(format!("{}: the module name is too large", module.name));
+            return Err(LoadError::Allocation(module.name.clone()));
         };
         let origin = v8::ScriptOrigin::new(
             tc,
@@ -117,7 +124,7 @@ fn load(
     }
 
     let Some(root) = REGISTRY.with_borrow(|registry| registry.modules.get(main).cloned()) else {
-        return Err(format!("the main module {main} is not in the version"));
+        return Err(LoadError::MissingMain(main.to_owned()));
     };
     let root = v8::Local::new(tc, &root);
     if root.instantiate_module(tc, resolve) != Some(true) {
@@ -129,7 +136,7 @@ fn load(
     };
     tc.perform_microtask_checkpoint();
     if tc.has_terminated() {
-        return Err(format!("{main}: execution was terminated"));
+        return Err(LoadError::Terminated(main.to_owned()));
     }
 
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(evaluated) {
@@ -137,29 +144,28 @@ fn load(
             v8::PromiseState::Fulfilled => {}
             v8::PromiseState::Rejected => {
                 let reason = promise.result(tc);
-                return Err(format!("{main}: {}", describe(tc, reason)));
+                return Err(LoadError::Script {
+                    module: main.to_owned(),
+                    message: describe(tc, reason),
+                });
             }
             v8::PromiseState::Pending => {
-                return Err(format!(
-                    "{main}: top-level await waits for I/O, which a script cannot do while it loads"
-                ));
+                return Err(LoadError::PendingAwait(main.to_owned()));
             }
         }
     }
 
     let namespace = root.get_module_namespace();
     let Ok(namespace) = v8::Local::<v8::Object>::try_from(namespace) else {
-        return Err(format!("{main}: the module has no namespace"));
+        return Err(LoadError::Allocation(main.to_owned()));
     };
     let Some(key) = v8::String::new(tc, "default") else {
-        return Err("out of memory".to_owned());
+        return Err(LoadError::Allocation(main.to_owned()));
     };
     let exported = namespace.get(tc, key.into());
     let Some(handler) = exported.and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
-        return Err(format!(
-            "{main}: the default export is not an object with fetch or scheduled handlers"
-        ));
+        return Err(LoadError::NoHandler(main.to_owned()));
     };
     Ok(v8::Global::new(tc, handler))
 }

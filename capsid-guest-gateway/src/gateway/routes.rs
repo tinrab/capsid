@@ -108,7 +108,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/brokers", get(brokers))
         .route("/scripts", get(scripts))
         .route("/scripts/versions/{version}", get(script_version))
-        .route("/scripts/versions/{version}/validated", post(script_validated))
+        .route(
+            "/scripts/versions/{version}/validated",
+            post(script_validated),
+        )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
@@ -247,7 +250,15 @@ async fn script_cron(
     body: Body,
 ) -> Reply<Claimed> {
     let claim: CronClaim = json_body(body, MAX_COMMAND_BYTES, "invalid cron claim").await?;
-    match script(&context, ScriptOperation::Claim { script: name, claim }).await? {
+    match script(
+        &context,
+        ScriptOperation::Claim {
+            script: name,
+            claim,
+        },
+    )
+    .await?
+    {
         GuestReply::Claimed(claimed) => Ok(Json(claimed)),
         _ => Err(unexpected()),
     }

@@ -170,7 +170,9 @@ def main():
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
-        early = script("early", "export default { fetch() { return new Response('early'); } };")
+        early = script(
+            "early", "export default { fetch() { return new Response('early'); } };"
+        )
         result = session.execute(
             "script",
             "deploy",
@@ -237,8 +239,7 @@ def main():
         )
         check(
             "fetch by name reaches the script and its vars",
-            json.loads(fetch("hello", "/?name=you").stdout)["message"]
-            == "Hello, you!",
+            json.loads(fetch("hello", "/?name=you").stdout)["message"] == "Hello, you!",
         )
         check("a secret reaches env", fetch("hello", "/token").stdout == "true")
         egress = session.execute(
@@ -425,7 +426,9 @@ def main():
                     (output / f"{instance['spec']['name']}.log").write_text(
                         logs.stdout + logs.stderr
                     )
-                session.execute("--all-projects", "stop", instance["id"], expected=None, timeout=120)
+                session.execute(
+                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
+                )
                 session.execute("--all-projects", "rm", instance["id"], expected=None)
         session.stop_daemon()
         report.save()

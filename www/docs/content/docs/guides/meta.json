@@ -9,6 +9,7 @@
     "run-untrusted-code",
     "deploy-a-web-service",
     "keep-state-per-key",
+    "run-javascript-handlers",
     "build-a-web-scraper",
     "restrict-outbound-traffic",
     "schedule-cron-jobs",

@@ -163,6 +163,7 @@ impl Drop for Turn<'_> {
         {
             *entry = None;
         }
+
         DEADLINE.set(None);
         HANDLE.set(None);
     }

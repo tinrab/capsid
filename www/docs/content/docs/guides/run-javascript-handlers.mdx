@@ -1,0 +1,176 @@
+---
+title: Run JavaScript handlers in V8 isolates
+description: Deploy JavaScript fetch and cron handlers to script hosts that run each version in its own V8 isolate, with routes, secrets, CPU and memory limits, versions, and rollback.
+---
+
+A script is a few JavaScript modules whose main module exports a `fetch` handler, a `scheduled` handler, or both.
+Scripts run on script hosts: ordinary instances that run `capsid-isolate`, which loads each version of each script into a V8 isolate of its own.
+One host serves every script of its project, and a deploy reaches it without restarting it.
+
+This guide starts a host, deploys the example in `examples/scripts/hello`, and updates it.
+
+## Start a script host
+
+`capsid-isolate` is a static binary built from the Capsid checkout.
+Build it for musl, strip it, and push it as a bundle:
+
+```sh
+cargo build --release --locked -p capsid-isolate --target x86_64-unknown-linux-musl
+mkdir isolate
+cp target/x86_64-unknown-linux-musl/release/capsid-isolate isolate/
+strip isolate/capsid-isolate
+capsid bundle push isolate
+```
+
+`capsid bundle push` prints the bundle's ID.
+Run the host from any image, with the bundle mounted and port 8080 published:
+
+```sh
+capsid pull docker.io/library/python:3.13-slim
+capsid run -d --name scripts --script-host --memory-mib 512 \
+    --bundle sha256:...:/opt/isolate --publish 8080:8080 \
+    docker.io/library/python:3.13-slim -- /opt/isolate/capsid-isolate serve --port 8080
+```
+
+`--script-host` lets the instance read the project's scripts and their secrets through the guest API, and opens the control port that `capsid script fetch` uses.
+The host's `--egress` policy applies to every `fetch` its scripts make; this one has none.
+Start a second host the same way to share the load and keep scripts up while one restarts.
+
+## Write the script
+
+`script.toml` names the script and its main module, the routes it serves on the published port, its `env` values, its limits, and its cron schedules:
+
+```toml title="examples/scripts/hello/script.toml"
+name = "hello"
+main = "index.js"
+routes = [{ path = "/" }]
+crons = ["*/5 * * * *"]
+
+[vars]
+GREETING = "Hello"
+
+[limits]
+cpu_ms = 1000
+memory_mib = 64
+```
+
+```js title="examples/scripts/hello/index.js"
+import { render } from './render.js';
+import languages from './languages.json';
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const name = url.searchParams.get('name') ?? 'world';
+    const language = url.searchParams.get('lang') ?? 'en';
+    const greeting = languages[language] ?? env.GREETING;
+    ctx.waitUntil(Promise.resolve().then(() => console.log('greeted', name, 'in', language)));
+    return render(greeting, name);
+  },
+
+  async scheduled(event) {
+    console.log('cron', event.cron, 'for', new Date(event.scheduledTime).toISOString());
+  },
+};
+```
+
+The example's `index.js` also has an `/upstream` path, left out above, that fetches a URL.
+
+Without a `modules` list, the deploy takes every `.js`, `.mjs`, `.json`, `.txt`, `.html`, `.css`, `.md`, and `.svg` file under the directory.
+A module imports others by relative path, and JSON and text modules import as their content.
+There is no `node_modules`: bundle dependencies into the script's own modules first.
+
+## Deploy and call it
+
+```sh
+capsid script deploy examples/scripts/hello
+```
+
+The command returns when a host has loaded the version: `hello version 1 ready`.
+A version that throws while its modules load is marked failed with the error, and the active version keeps serving.
+
+Call the script through the published port, or by name through the control port:
+
+```sh
+curl 'http://127.0.0.1:8080/?name=Ana&lang=es'
+capsid script fetch hello '/?name=Ana'
+```
+
+`capsid script fetch` takes `-X`, `-d`, and `-H` for the method, the body, and headers.
+
+Each call writes one record to the host's output, with its `console` lines:
+
+```sh
+capsid script logs hello
+```
+
+```json
+{
+  "time": 1796613656377,
+  "script": "hello",
+  "version": "sha256:c5d2…",
+  "event": "fetch",
+  "outcome": "ok",
+  "status": 200,
+  "cpu_ms": 0,
+  "wall_ms": 0,
+  "subrequests": 0,
+  "logs": [{ "level": "log", "message": "greeted Ana in es" }]
+}
+```
+
+An exception answers the client with a 500 and puts the stack in the record's `error`.
+
+## Update and roll back
+
+Edit a module and deploy again.
+The new version takes requests once a host has loaded it, and hosts pick it up within a second.
+
+```sh
+capsid script deploy examples/scripts/hello
+capsid script inspect hello
+capsid script rollback hello
+capsid script rollback hello --version 1
+```
+
+`inspect` lists the versions with their state, and `*` marks the active one.
+`rollback` returns to the previous ready version, or to the numbered one.
+Deploying files identical to an earlier version makes that version active again under its old number.
+
+## Pass secrets
+
+Store a secret, which `capsid secret put` reads from standard input, and copy the reference it prints, an ID and a revision:
+
+```sh
+printf '%s' "$API_TOKEN" | capsid secret put api-token
+```
+
+Reference it under `[secrets]`:
+
+```toml
+[secrets]
+API_TOKEN = "0b6f6b1e-2a0e-4a52-9d3b-6c1f0c7e2d11:1"
+```
+
+The handler reads it as `env.API_TOKEN`.
+A host reads the secret when it loads a version, so a new revision of it needs a new deploy.
+
+## Limits
+
+| Limit                  | Default | Effect                                                             |
+| ---------------------- | ------- | ------------------------------------------------------------------ |
+| `limits.cpu_ms`        | 30000   | CPU time of one invocation. Past it, the request fails with a 503. |
+| `limits.memory_mib`    | 128     | Heap of the isolate. Past it, the request fails with a 503.        |
+| `limits.wall_ms`       | 60000   | Time a client waits for the response before a 504.                 |
+| `limits.wait_until_ms` | 30000   | Time `ctx.waitUntil` work may run after the response.              |
+| `limits.subrequests`   | 1000    | Calls to `fetch` in one invocation.                                |
+
+A request that breaks the CPU or memory limit stops the isolate, and the next request loads the version again.
+Waiting on `fetch` or timers does not count toward `cpu_ms`.
+Evaluating the modules when a version loads may take at most 1 second of CPU time.
+
+## Schedules
+
+Each entry of `crons` runs the `scheduled` handler on a UTC cron schedule, with `event.cron` and `event.scheduledTime`.
+When several hosts run, one of them claims each slot.
+A new version starts its schedules at the time it becomes active, and after a time with no host only the latest missed slot runs.

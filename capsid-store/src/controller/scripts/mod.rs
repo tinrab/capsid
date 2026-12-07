@@ -114,11 +114,21 @@ fn versions(connection: &Connection, script: ScriptId) -> Result<Vec<Version>> {
 }
 
 fn find_version(connection: &Connection, script: ScriptId, id: &ContentDigest) -> Result<Version> {
-    records::find(connection, VERSION, params![script, id], Resource::Script, id.clone())
+    records::find(
+        connection,
+        VERSION,
+        params![script, id],
+        Resource::Script,
+        id.clone(),
+    )
 }
 
 // The live script in the project that holds version `id`.
-fn version_owner(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<Script> {
+fn version_owner(
+    connection: &Connection,
+    project: ProjectId,
+    id: &ContentDigest,
+) -> Result<Script> {
     let script: ScriptId = records::value(connection, PROJECT_VERSION, params![id, project])?
         .ok_or_else(|| StoreError::not_found(Resource::Script, format!("version {id}")))?;
     named::find_id(connection, &script)
@@ -323,6 +333,7 @@ impl ControllerStore {
             activate(&mut script, chosen, now);
             save(&tx, &script)?;
         }
+
         tx.commit()?;
         Ok(script)
     }
@@ -336,6 +347,7 @@ impl ControllerStore {
             save(&tx, &script)?;
             tx.prepare_cached(DROP_VERSIONS)?.execute([script.id])?;
         }
+
         tx.commit()?;
         Ok(script)
     }
@@ -433,6 +445,7 @@ impl ControllerStore {
                 }
             }
         }
+
         save_version(&tx, &version)?;
         tx.commit()?;
         Ok(())

@@ -4,7 +4,7 @@ use capsid_model::{script::LoadedVersion, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 
-use crate::executor::{Breach, Invocation, LogLine};
+use crate::executor::{Breach, Invocation, LoadError, LogLine};
 
 pub(crate) struct HttpRequest {
     pub(crate) method: String,
@@ -85,7 +85,7 @@ pub(crate) enum Answer {
     Failed,
 
     // The version could not be loaded.
-    Unloadable(String),
+    Unloadable(LoadError),
 
     Exceeded(Breach),
 

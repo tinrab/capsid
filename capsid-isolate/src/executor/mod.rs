@@ -1,14 +1,12 @@
+mod failure;
 mod isolate;
 mod limits;
 mod modules;
 mod ops;
 mod state;
 
-pub(crate) use limits::Breach;
-pub(crate) use state::{Invocation, LogLine};
-
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Once},
     thread,
@@ -17,6 +15,9 @@ use std::{
 
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::ContentDigest;
+pub(crate) use failure::LoadError;
+pub(crate) use limits::Breach;
+pub(crate) use state::{Invocation, LogLine};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -54,7 +55,7 @@ pub(crate) enum Job {
     Validate {
         version: Arc<LoadedVersion>,
 
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), LoadError>>,
     },
 }
 
@@ -180,42 +181,39 @@ impl Executor {
     }
 
     // The isolate of `version`, loaded on first use.
-    fn prepare(&mut self, version: &LoadedVersion) -> Result<&mut ScriptIsolate, String> {
+    fn prepare(&mut self, version: &LoadedVersion) -> Result<&mut ScriptIsolate, LoadError> {
         if !self.isolates.contains_key(&version.id) {
             self.evict();
-            let state = State {
-                key: version.id.clone(),
-                script: version.script.to_string(),
-                limits: version.limits,
-                completions: self.completions.clone(),
-                clients: self.clients.clone(),
-                next_promise: 0,
-                promises: HashMap::new(),
-                invocations: HashMap::new(),
-                signals: Vec::new(),
-                timers: 0,
-            };
-            let raw = isolate::isolate(version, state)?;
-            let turn = self
-                .watchdog
-                .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
-            let loaded = ScriptIsolate::load(raw, version);
-            let (_, breach) = turn.finish();
-            let loaded = match (loaded, breach) {
-                (_, Some(Breach::Cpu)) => {
-                    return Err("evaluating the modules exceeded the startup CPU limit".to_owned());
-                }
-                (_, Some(Breach::Memory)) => {
-                    return Err(Breach::Memory.describe().to_owned());
-                }
-                (loaded, None) => loaded?,
-            };
-            self.isolates.insert(version.id.clone(), loaded);
         }
-        let isolate = self
-            .isolates
-            .get_mut(&version.id)
-            .ok_or_else(|| "the isolate was dropped".to_owned())?;
+
+        let isolate = match self.isolates.entry(version.id.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let state = State {
+                    key: version.id.clone(),
+                    script: version.script.to_string(),
+                    limits: version.limits,
+                    completions: self.completions.clone(),
+                    clients: self.clients.clone(),
+                    next_promise: 0,
+                    promises: HashMap::new(),
+                    invocations: HashMap::new(),
+                    signals: Vec::new(),
+                    timers: 0,
+                };
+                let raw = isolate::isolate(version, state)?;
+                let turn = self
+                    .watchdog
+                    .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
+                let loaded = ScriptIsolate::load(raw, version);
+                let (_, breach) = turn.finish();
+                match breach {
+                    Some(Breach::Cpu) => return Err(LoadError::StartupCpu),
+                    Some(Breach::Memory) => return Err(LoadError::Memory),
+                    None => entry.insert(loaded?),
+                }
+            }
+        };
         isolate.last_used = Instant::now();
         Ok(isolate)
     }
@@ -250,7 +248,7 @@ impl Executor {
         let isolate = match self.prepare(version) {
             Ok(isolate) => isolate,
             Err(error) => {
-                Record::failed(version, kind, &error).print();
+                Record::failed(version, kind, &error.to_string()).print();
                 let _ = reply.send(Answer::Unloadable(error));
                 return;
             }

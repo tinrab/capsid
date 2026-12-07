@@ -241,6 +241,7 @@ impl Validate for Spec {
         for name in self.secrets.keys() {
             validate_binding_name(name)?;
         }
+
         validate_secret_bindings(&self.secrets, &self.vars)?;
         self.limits.validate()?;
         if self.crons.len() > MAX_CRONS {
@@ -261,9 +262,9 @@ impl Route {
         if let Some(host) = &self.host
             && (host.is_empty()
                 || host.len() > MAX_HOST_BYTES
-                || !host
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)))
+                || !host.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
+                }))
         {
             return Err(Error::invalid(
                 "a route host is a lowercase DNS name without a port",
@@ -272,7 +273,10 @@ impl Route {
 
         if !self.path.starts_with('/')
             || self.path.len() > MAX_PATH_BYTES
-            || self.path.bytes().any(|byte| byte.is_ascii_control() || byte == b' ')
+            || self
+                .path
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b' ')
         {
             return Err(Error::invalid(
                 "a route path starts with / and has no spaces",
@@ -411,12 +415,15 @@ pub fn canonical_modules(spec: &Spec, mut modules: Vec<Module>) -> Result<Vec<Mo
             )));
         }
 
-        if module.kind == ModuleKind::Json && serde_json::from_str::<serde_json::Value>(&module.source).is_err() {
+        if module.kind == ModuleKind::Json
+            && serde_json::from_str::<serde_json::Value>(&module.source).is_err()
+        {
             return Err(Error::invalid(format!(
                 "module {} is not valid JSON",
                 module.name
             )));
         }
+
         total = total.saturating_add(module.source.len());
     }
 

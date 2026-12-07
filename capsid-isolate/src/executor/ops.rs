@@ -6,12 +6,15 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use tokio::sync::mpsc;
 
 use crate::{
-    executor::state::{Completion, MAX_TIMERS, Settled, Signal, State},
+    executor::{
+        failure::{FetchError, NotBytes},
+        state::{Completion, MAX_TIMERS, Settled, Signal, State},
+    },
     invocation::HttpResponse,
 };
 
 // The most a fetched response body may hold.
-const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 // The longest single timer.
 const MAX_SLEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -108,12 +111,12 @@ fn text(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> String
 }
 
 // The bytes of a view argument, or none for null and undefined.
-fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, &'static str> {
+fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, NotBytes> {
     if value.is_null_or_undefined() {
         return Ok(None);
     }
 
-    let view = v8::Local::<v8::ArrayBufferView>::try_from(value).map_err(|_| "expected bytes")?;
+    let view = v8::Local::<v8::ArrayBufferView>::try_from(value).map_err(|_| NotBytes)?;
     let mut data = vec![0; view.byte_length()];
     view.copy_contents(&mut data);
     Ok(Some(data))
@@ -163,7 +166,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
     };
     let body = match bytes(args.get(3)) {
         Ok(body) => body.unwrap_or_default(),
-        Err(message) => return throw(scope, message),
+        Err(error) => return throw(scope, &error.to_string()),
     };
     if let Some(state) = state(scope) {
         state.signals.push(Signal::Respond {
@@ -225,7 +228,7 @@ struct Reporter {
 }
 
 impl Reporter {
-    fn complete(self, promise: u32, result: Result<Settled, String>) {
+    fn complete(self, promise: u32, result: Result<Settled, FetchError>) {
         let _ = self.completions.send(Completion {
             key: self.key,
             promise,
@@ -252,6 +255,7 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     if let Some(state) = state(scope) {
         state.timers += 1;
     }
+
     tokio::task::spawn_local(async move {
         tokio::time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
         reporter.complete(id, Ok(Settled::Slept));
@@ -266,7 +270,7 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     };
     let body = match bytes(args.get(1)) {
         Ok(body) => body,
-        Err(message) => return throw(scope, message),
+        Err(error) => return throw(scope, &error.to_string()),
     };
     let invocation = current(scope);
     let Some(state) = state(scope) else {
@@ -279,8 +283,10 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         if invocation.subrequests >= limit {
             return throw(scope, "the script made more subrequests than its limit");
         }
+
         invocation.subrequests += 1;
     }
+
     let client = if outbound.redirect == "follow" {
         state.clients.follow.clone()
     } else {
@@ -300,15 +306,16 @@ async fn perform(
     client: reqwest::Client,
     outbound: Outbound,
     body: Option<Vec<u8>>,
-) -> Result<Settled, String> {
-    let method = reqwest::Method::from_bytes(outbound.method.as_bytes())
-        .map_err(|_| format!("{} is not a valid method", outbound.method))?;
-    let url = reqwest::Url::parse(&outbound.url).map_err(|error| error.to_string())?;
+) -> Result<Settled, FetchError> {
+    let Ok(method) = reqwest::Method::from_bytes(outbound.method.as_bytes()) else {
+        return Err(FetchError::Method(outbound.method));
+    };
+    let url = reqwest::Url::parse(&outbound.url).map_err(|source| FetchError::Url {
+        url: outbound.url.clone(),
+        source,
+    })?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!(
-            "fetch supports http and https, not {}",
-            url.scheme()
-        ));
+        return Err(FetchError::Scheme(url.scheme().to_owned()));
     }
 
     let mut request = client.request(method, url.clone());
@@ -317,25 +324,18 @@ async fn perform(
             request = request.header(name.as_str(), value.as_str());
         }
     }
+
     if let Some(body) = body {
         request = request.body(body);
     }
 
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| format!("fetch failed: {}", describe(&error)))?;
+    let mut response = request.send().await.map_err(FetchError::Send)?;
     let mut data = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("fetch failed: {}", describe(&error)))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(FetchError::Send)? {
         if data.len() + chunk.len() > MAX_FETCH_BYTES {
-            return Err(format!(
-                "the response body is larger than {MAX_FETCH_BYTES} bytes"
-            ));
+            return Err(FetchError::TooLarge);
         }
+
         data.extend_from_slice(&chunk);
     }
 
@@ -356,21 +356,8 @@ async fn perform(
         redirected: *response.url() != url,
         url: response.url().to_string(),
     };
-    let meta = serde_json::to_string(&inbound).map_err(|error| error.to_string())?;
+    let meta = serde_json::to_string(&inbound)?;
     Ok(Settled::Fetched { meta, body: data })
-}
-
-// The error and its causes, which name what failed: a refused connection or a
-// certificate, say.
-fn describe(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
 }
 
 fn encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
@@ -383,7 +370,7 @@ fn encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     let data = match bytes(args.get(0)) {
         Ok(data) => data.unwrap_or_default(),
-        Err(message) => return throw(scope, message),
+        Err(error) => return throw(scope, &error.to_string()),
     };
     let fatal = args.get(1).boolean_value(scope);
     let text = if fatal {
@@ -422,7 +409,7 @@ fn digest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let algorithm = text(scope, args.get(0));
     let data = match bytes(args.get(1)) {
         Ok(data) => data.unwrap_or_default(),
-        Err(message) => return throw(scope, message),
+        Err(error) => return throw(scope, &error.to_string()),
     };
     let output = match algorithm.as_str() {
         "SHA-256" => Sha256::digest(&data).to_vec(),
@@ -475,6 +462,7 @@ fn url(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8
             _ => return throw(scope, "unknown URL component"),
         };
     }
+
     let parts = UrlParts {
         href: url::quirks::href(&parsed).to_owned(),
         origin: url::quirks::origin(&parsed),

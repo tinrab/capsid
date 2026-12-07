@@ -1,6 +1,6 @@
 // The Web APIs a script sees, built on the host's ops. Evaluated once per
 // isolate, it returns the function that runs one invocation.
-((ops, values) => {
+(ops, values) => {
   "use strict";
 
   const BYTES = Symbol("bytes");
@@ -51,11 +51,13 @@
         const entries = [...value].map((item) => inspect(item, depth + 1, seen));
         return `Set(${value.size}) { ${entries.join(", ")} }`;
       }
-      if (ArrayBuffer.isView(value)) return `${value.constructor.name}(${value.length ?? value.byteLength})`;
+      if (ArrayBuffer.isView(value))
+        return `${value.constructor.name}(${value.length ?? value.byteLength})`;
       const entries = Object.entries(value).map(
         ([key, item]) => `${key}: ${inspect(item, depth + 1, seen)}`,
       );
-      const name = value.constructor && value.constructor !== Object ? `${value.constructor.name} ` : "";
+      const name =
+        value.constructor && value.constructor !== Object ? `${value.constructor.name} ` : "";
       return entries.length === 0 ? `${name}{}` : `${name}{ ${entries.join(", ")} }`;
     } finally {
       seen.delete(value);
@@ -63,7 +65,10 @@
   };
 
   const format = (args) => args.map((arg) => inspect(arg)).join(" ");
-  const logger = (level) => (...args) => ops.log(level, format(args));
+  const logger =
+    (level) =>
+    (...args) =>
+      ops.log(level, format(args));
   define(
     "console",
     Object.freeze({
@@ -89,7 +94,10 @@
       const bytes = encoder(source);
       const written = Math.min(bytes.length, destination.length);
       destination.set(bytes.subarray(0, written));
-      const read = written === bytes.length ? String(source).length : ops.decode(bytes.subarray(0, written), false).length;
+      const read =
+        written === bytes.length
+          ? String(source).length
+          : ops.decode(bytes.subarray(0, written), false).length;
       return { read, written };
     }
   }
@@ -125,7 +133,8 @@
 
   const viewBytes = (input) => {
     if (input instanceof ArrayBuffer) return new Uint8Array(input);
-    if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    if (ArrayBuffer.isView(input))
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     throw new TypeError("expected an ArrayBuffer or a view of one");
   };
 
@@ -135,9 +144,17 @@
     const text = String(input);
     let output = "";
     for (let index = 0; index < text.length; index += 3) {
-      const codes = [text.charCodeAt(index), text.charCodeAt(index + 1), text.charCodeAt(index + 2)];
+      const codes = [
+        text.charCodeAt(index),
+        text.charCodeAt(index + 1),
+        text.charCodeAt(index + 2),
+      ];
       for (const code of codes) {
-        if (code > 0xff) throw new DOMException("the string has characters outside Latin-1", "InvalidCharacterError");
+        if (code > 0xff)
+          throw new DOMException(
+            "the string has characters outside Latin-1",
+            "InvalidCharacterError",
+          );
       }
       const [a, b, c] = codes;
       output += ALPHABET[a >> 2];
@@ -207,7 +224,11 @@
     }
     removeEventListener(type, listener) {
       const list = this.#listeners.get(type);
-      if (list) this.#listeners.set(type, list.filter((entry) => entry.listener !== listener));
+      if (list)
+        this.#listeners.set(
+          type,
+          list.filter((entry) => entry.listener !== listener),
+        );
     }
     dispatchEvent(event) {
       event.target = this;
@@ -242,7 +263,8 @@
     [ABORT](reason) {
       if (this.#aborted) return;
       this.#aborted = true;
-      this.#reason = reason === undefined ? new DOMException("the operation was aborted", "AbortError") : reason;
+      this.#reason =
+        reason === undefined ? new DOMException("the operation was aborted", "AbortError") : reason;
       const event = new Event("abort");
       if (typeof this.onabort === "function") this.onabort(event);
       this.dispatchEvent(event);
@@ -354,7 +376,9 @@
       else if (item instanceof RegExp) copy = new RegExp(item.source, item.flags);
       else if (item instanceof ArrayBuffer) copy = item.slice(0);
       else if (ArrayBuffer.isView(item)) {
-        copy = new item.constructor(item.buffer.slice(item.byteOffset, item.byteOffset + item.byteLength));
+        copy = new item.constructor(
+          item.buffer.slice(item.byteOffset, item.byteOffset + item.byteLength),
+        );
       } else if (item instanceof Map) {
         copy = new Map();
         seen.set(item, copy);
@@ -388,7 +412,17 @@
 
   // crypto
 
-  const INTEGER_ARRAYS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
+  const INTEGER_ARRAYS = [
+    Int8Array,
+    Uint8Array,
+    Uint8ClampedArray,
+    Int16Array,
+    Uint16Array,
+    Int32Array,
+    Uint32Array,
+    BigInt64Array,
+    BigUint64Array,
+  ];
 
   const getRandomValues = (view) => {
     if (!INTEGER_ARRAYS.some((type) => view instanceof type)) {
@@ -448,7 +482,9 @@
       this.#changed();
     }
     delete(name, value) {
-      this.#entries = this.#entries.filter(([key, entry]) => key !== String(name) || (value !== undefined && entry !== String(value)));
+      this.#entries = this.#entries.filter(
+        ([key, entry]) => key !== String(name) || (value !== undefined && entry !== String(value)),
+      );
       this.#changed();
     }
     get(name) {
@@ -458,7 +494,9 @@
       return this.#entries.filter(([key]) => key === String(name)).map(([, value]) => value);
     }
     has(name, value) {
-      return this.#entries.some(([key, entry]) => key === String(name) && (value === undefined || entry === String(value)));
+      return this.#entries.some(
+        ([key, entry]) => key === String(name) && (value === undefined || entry === String(value)),
+      );
     }
     set(name, value) {
       const key = String(name);
@@ -466,7 +504,9 @@
       if (index === -1) this.#entries.push([key, String(value)]);
       else {
         this.#entries[index] = [key, String(value)];
-        this.#entries = this.#entries.filter(([entry], position) => entry !== key || position === index);
+        this.#entries = this.#entries.filter(
+          ([entry], position) => entry !== key || position === index,
+        );
       }
       this.#changed();
     }
@@ -490,7 +530,9 @@
       return this.entries();
     }
     toString() {
-      return this.#entries.map(([name, value]) => `${encodeForm(name)}=${encodeForm(value)}`).join("&");
+      return this.#entries
+        .map(([name, value]) => `${encodeForm(name)}=${encodeForm(value)}`)
+        .join("&");
     }
   }
 
@@ -509,7 +551,9 @@
       .filter((part) => part !== "")
       .map((part) => {
         const index = part.indexOf("=");
-        return index === -1 ? [decode(part), ""] : [decode(part.slice(0, index)), decode(part.slice(index + 1))];
+        return index === -1
+          ? [decode(part), ""]
+          : [decode(part.slice(0, index)), decode(part.slice(index + 1))];
       });
   };
 
@@ -543,14 +587,24 @@
     }
     #set(component, value) {
       this.#parts = JSON.parse(ops.url(this.#parts.href, undefined, component, String(value)));
-      if (component !== "search" && this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+      if (component !== "search" && this.#params)
+        URLSearchParams[LINK](
+          this.#params,
+          (search) => this.#set("search", search),
+          this.#parts.search,
+        );
     }
     get href() {
       return this.#parts.href;
     }
     set href(value) {
       this.#parts = parseUrl(String(value));
-      if (this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+      if (this.#params)
+        URLSearchParams[LINK](
+          this.#params,
+          (search) => this.#set("search", search),
+          this.#parts.search,
+        );
     }
     get origin() {
       return this.#parts.origin;
@@ -602,7 +656,12 @@
     }
     set search(value) {
       this.#set("search", value);
-      if (this.#params) URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+      if (this.#params)
+        URLSearchParams[LINK](
+          this.#params,
+          (search) => this.#set("search", search),
+          this.#parts.search,
+        );
     }
     get hash() {
       return this.#parts.hash;
@@ -613,7 +672,11 @@
     get searchParams() {
       if (!this.#params) {
         this.#params = new URLSearchParams();
-        URLSearchParams[LINK](this.#params, (search) => this.#set("search", search), this.#parts.search);
+        URLSearchParams[LINK](
+          this.#params,
+          (search) => this.#set("search", search),
+          this.#parts.search,
+        );
       }
       return this.#params;
     }
@@ -713,7 +776,8 @@
       return encoder(body.toString());
     }
     if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
-    if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    if (ArrayBuffer.isView(body))
+      return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
     if (typeof body === "object" && typeof body.getReader === "function") {
       throw new TypeError("streaming bodies are not supported; pass a string or bytes");
     }
@@ -891,7 +955,8 @@
       return new Response(JSON.stringify(data), { ...init, headers });
     }
     static redirect(url, status = 302) {
-      if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`${status} is not a redirect status`);
+      if (![301, 302, 303, 307, 308].includes(status))
+        throw new RangeError(`${status} is not a redirect status`);
       return new Response(null, { status, headers: { location: new URL(url).href } });
     }
     static error() {
@@ -956,7 +1021,9 @@
   define("self", globalThis);
 
   const describe = (error) =>
-    error instanceof Error ? error.stack || `${error.name}: ${error.message}` : `Uncaught ${inspect(error)}`;
+    error instanceof Error
+      ? error.stack || `${error.name}: ${error.message}`
+      : `Uncaught ${inspect(error)}`;
 
   const env = Object.freeze({ ...values });
 
@@ -974,17 +1041,20 @@
       try {
         const event = JSON.parse(meta);
         if (kind === "fetch") {
-          if (typeof handler?.fetch !== "function") throw new TypeError("the script exports no fetch handler");
+          if (typeof handler?.fetch !== "function")
+            throw new TypeError("the script exports no fetch handler");
           const request = new Request(event.url, {
             method: event.method,
             headers: event.headers,
             body: body === null || body.length === 0 ? undefined : body,
           });
           const response = await handler.fetch(request, env, ctx);
-          if (!(response instanceof Response)) throw new TypeError("the fetch handler did not return a Response");
+          if (!(response instanceof Response))
+            throw new TypeError("the fetch handler did not return a Response");
           ops.respond(id, response.status, JSON.stringify([...response.headers]), response[BYTES]);
         } else {
-          if (typeof handler?.scheduled !== "function") throw new TypeError("the script exports no scheduled handler");
+          if (typeof handler?.scheduled !== "function")
+            throw new TypeError("the script exports no scheduled handler");
           await handler.scheduled(
             Object.freeze({ cron: event.cron, scheduledTime: event.scheduledTime, noRetry() {} }),
             env,
@@ -994,7 +1064,7 @@
       } catch (error) {
         ops.fail(id, describe(error));
       }
-      for (let settled = 0; settled < waits.length; ) {
+      for (let settled = 0; settled < waits.length;) {
         const pending = waits.length;
         await Promise.allSettled(waits.slice(settled));
         settled = pending;
@@ -1002,4 +1072,4 @@
       ops.done(id);
     })();
   };
-});
+};

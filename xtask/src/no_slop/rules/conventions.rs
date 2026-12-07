@@ -31,6 +31,7 @@ const PRINTING_CRATES: &[&str] = &[
     "capsid",
     "capsid-agent",
     "capsid-builder",
+    "capsid-isolate",
     "capsid-workspace",
     "xtask",
 ];

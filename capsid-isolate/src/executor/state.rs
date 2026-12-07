@@ -8,7 +8,10 @@ use capsid_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::invocation::{Answer, HttpResponse};
+use crate::{
+    executor::failure::FetchError,
+    invocation::{Answer, HttpResponse},
+};
 
 // Lines one invocation keeps, and the length of each.
 const MAX_LOG_LINES: usize = 1024;
@@ -112,9 +115,11 @@ impl Invocation {
             while !message.is_char_boundary(end) {
                 end -= 1;
             }
+
             message.truncate(end);
             self.truncated = true;
         }
+
         self.logs.push(LogLine { level, message });
     }
 
@@ -141,7 +146,7 @@ pub(crate) struct Completion {
 
     pub(crate) invocation: Option<u32>,
 
-    pub(crate) result: Result<Settled, String>,
+    pub(crate) result: Result<Settled, FetchError>,
 }
 
 pub(crate) enum Settled {

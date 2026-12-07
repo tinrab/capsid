@@ -51,7 +51,7 @@ The host is split into crates by layer; a crate depends only on crates in its ow
 The layers, from the bottom:
 
 1. Shared definitions: `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
-2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, and `capsid-workspace`, which build for musl and run only in guests.
+2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, and `capsid-egress`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-template`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
@@ -81,6 +81,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
+- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API and is not a default member, since it links V8.
 
 ### Host primitives
 

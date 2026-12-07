@@ -58,7 +58,11 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
 
     // A version that fails to load leaves the active one serving.
     let broken = deploy(&mut store, "two")?;
-    store.observe_script_version(broken.id, Some("SyntaxError".to_owned()), UnixMillis::from_ms(20))?;
+    store.observe_script_version(
+        broken.id,
+        Some("SyntaxError".to_owned()),
+        UnixMillis::from_ms(20),
+    )?;
     let inspection = store.inspect_script("hello")?;
     assert_eq!(inspection.script.active, Some(first.id.clone()));
     assert_eq!(inspection.versions[1].state, VersionState::Failed);
@@ -115,12 +119,20 @@ fn test_a_rollback_activates_an_earlier_ready_version() -> Result {
 
     let rolled = store.rollback_script("hello", None, UnixMillis::from_ms(30))?;
     assert_eq!(rolled.active, Some(first.id.clone()));
-    assert!(store.rollback_script("hello", None, UnixMillis::from_ms(40)).is_err());
+    assert!(
+        store
+            .rollback_script("hello", None, UnixMillis::from_ms(40))
+            .is_err()
+    );
     let forward = store.rollback_script("hello", Some(2), UnixMillis::from_ms(50))?;
     assert_eq!(forward.active, Some(second.id.clone()));
 
     let pending = deploy(&mut store, "three")?;
-    assert!(store.rollback_script("hello", Some(pending.number), UnixMillis::from_ms(60)).is_err());
+    assert!(
+        store
+            .rollback_script("hello", Some(pending.number), UnixMillis::from_ms(60))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -135,7 +147,12 @@ fn test_a_script_keeps_a_bounded_number_of_versions() -> Result {
     let inspection = store.inspect_script("hello")?;
     assert_eq!(inspection.versions.len(), MAX_VERSIONS);
     // The active version stays, however old.
-    assert!(inspection.versions.iter().any(|version| version.id.clone() == first.id.clone()));
+    assert!(
+        inspection
+            .versions
+            .iter()
+            .any(|version| version.id.clone() == first.id.clone())
+    );
     Ok(())
 }
 

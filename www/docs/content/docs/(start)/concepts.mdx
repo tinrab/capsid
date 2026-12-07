@@ -20,6 +20,7 @@ This page is a work in progress and will grow into a section of its own.
 | Workload      | A service or a job declared in a manifest and kept running by `capsid deploy`.                                              |
 | Volume        | A named disk that outlives instances. One instance mounts it at a time.                                                     |
 | Durable class | How the sandboxes reached by a key start: a template, resources, a port, an idle time, and a volume for each key.           |
+| Script        | JavaScript modules with `fetch` and `scheduled` handlers, run in V8 isolates on the project's script hosts.                 |
 | Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
 | Project       | A namespace for all of the above, with its own quotas and API tokens.                                                       |
 
@@ -53,12 +54,40 @@ Without backups, a lost worker's sandboxes cannot be restored.
 
 Reaching a sandbox takes `durable.write` on its class to activate it and `instance.exec` to open a stream to its port.
 
+## Scripts
+
+A script is a set of JavaScript modules whose main module exports `fetch` and `scheduled` handlers, in the style of service workers.
+Script hosts run them: instances started with `capsid run --script-host` that run `capsid-isolate`.
+A host loads each version of each of its project's scripts into a V8 isolate of its own, with no file system, no processes, and only the Web APIs the runtime defines, such as `fetch`, `Request`, `Response`, `URL`, `TextEncoder`, `crypto.subtle.digest`, and timers.
+A script imports only its own modules, by relative path; `.json` modules and text modules such as `.txt` and `.html` import as their content.
+
+`capsid script deploy` sends the modules and `script.toml` to the controller, which stores them as an immutable version named by its digest.
+A version becomes ready when a host has loaded it, and active when it is newer than the active one, so a version that throws while it loads never takes traffic.
+The deploy waits for that and reports the error of a version that failed.
+Deploying the same files again reuses their version, `capsid script rollback` returns to the previous ready version, and a script keeps its 16 latest versions.
+
+A host reaches the scripts two ways.
+Its published port routes each request by the `Host` header and the path to the script whose route matches it, preferring a route with a host and then the longest path.
+`capsid script fetch` reaches one script by name through the host's control port, whatever its routes.
+Hosts reread the project's scripts every second, so a request in the second after a deploy can still reach the previous version.
+
+Each invocation may use `limits.cpu_ms` of CPU time, 30 seconds by default, and its isolate `limits.memory_mib` of heap, 128 MiB by default.
+An invocation that exceeds either fails with a 503, the host drops the isolate, and the next request loads the version again.
+A request that gets no response in `limits.wall_ms` fails with a 504; work passed to `ctx.waitUntil` may run `limits.wait_until_ms` past the response.
+`fetch` from a script leaves through the host's network, so the host's egress policy applies to every script on it.
+
+`vars` and `secrets` in `script.toml` reach the handlers as `env`.
+A secret is read when a host loads the version, so a new revision of a secret reaches a script with its next deploy.
+`crons` run the `scheduled` handler on a UTC schedule, and one host claims each slot.
+After a time with no host, only the latest missed slot runs.
+Each invocation writes one JSON line to its host's output, with its outcome, its CPU and wall time, its `console` output, and its exception, and `capsid script logs` reads those lines for one script.
+
 ## Project limits
 
 A project's quota bounds the vCPUs, memory, GPUs, instances, disk, snapshots, and open sessions it uses.
 A compute or storage limit that the quota leaves unset is unlimited.
 
-The cluster also caps how many private networks, ledgers, pools, durable classes, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
+The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
 A project other than `default` that leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
 `default`, which a cluster with one project uses, is bounded only by the cluster's caps.
 A cluster admin raises a project's limit up to the cluster's cap, and `capsid project usage` shows each limit with what the project uses:
