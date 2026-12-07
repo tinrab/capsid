@@ -168,6 +168,18 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     assert_ne!(first.durable.instance_name, second.durable.instance_name);
     assert_eq!(fixture.store.list_durables("chat")?.len(), 2);
     assert!(fixture.activate("bad/key", 0).is_err());
+
+    // An instance of the project's own already holds the name of room-3.
+    let mut spec = fixture.store.find_instance("source")?.spec;
+    spec.name = capsid_model::durable::instance_name(&valid_name("chat"), "room-3")?;
+    fixture
+        .store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?;
+    let refused = fixture
+        .activate("room-3", 10)
+        .err()
+        .ok_or("room-3 activated")?;
+    assert!(refused.to_string().contains("already taken"), "{refused}");
     Ok(())
 }
 

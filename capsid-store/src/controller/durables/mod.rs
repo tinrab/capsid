@@ -68,6 +68,12 @@ const PENDING: &str = "
 
 const INSTANCE: &str = "SELECT record FROM instances WHERE project = ?1 AND name = ?2";
 
+const NAME_HELD: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM durables
+        WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
+    ) OR EXISTS(SELECT 1 FROM instances WHERE project = ?3 AND name = ?2)";
+
 // What a class runs: the template it starts from and the instance spec the
 // API resolved from it.
 pub struct ClassSource {
@@ -371,6 +377,20 @@ impl ControllerStore {
                     u64::from(MAX_DURABLES_PER_CLASS),
                     StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
                 )?;
+                // Another key's hash or an instance of the project's own may
+                // hold the name; the sandbox would then adopt an instance that
+                // is not its own.
+                let taken = records::exists(
+                    &tx,
+                    NAME_HELD,
+                    params![record.id, instance_name, record.project],
+                )?;
+                if taken {
+                    return Err(StoreError::conflict(format!(
+                        "instance name {instance_name} for this key is already taken"
+                    )));
+                }
+
                 let durable = Durable {
                     id: DurableId::new(),
                     class: record.id,

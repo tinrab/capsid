@@ -21,6 +21,7 @@ mod tests {
     use std::fs;
 
     use capsid_model::{
+        durable::ClassSpec,
         pool,
         workload::{Kind, Spec},
     };
@@ -50,15 +51,19 @@ mod tests {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
         let mut checked = 0;
         for directory in fs::read_dir(examples)? {
-            for file in fs::read_dir(directory?.path())? {
+            let directory = directory?.path();
+            for file in fs::read_dir(&directory)? {
                 let path = file?.path();
-                if path
-                    .extension()
-                    .is_some_and(|extension| extension == "toml")
-                {
-                    read_definition::<Spec>(&path)?;
-                    checked += 1;
+                if path.extension().is_none_or(|extension| extension != "toml") {
+                    continue;
                 }
+
+                if directory.ends_with("durable") {
+                    read_definition::<ClassSpec>(&path)?;
+                } else {
+                    read_definition::<Spec>(&path)?;
+                }
+                checked += 1;
             }
         }
         assert!(checked >= 4);

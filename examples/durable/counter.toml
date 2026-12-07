@@ -1,0 +1,56 @@
+# A counter per key: each sandbox of the class keeps its own count on its own
+# volume, stops after 30 idle seconds, and starts again on the next request.
+#
+# capsid pull docker.io/library/python:3.13-slim
+# capsid run -d --name python-base --writable-mib 256 --egress none \
+#     docker.io/library/python:3.13-slim -- sleep infinity
+# capsid stop python-base
+# capsid template create python --from python-base
+# capsid durable class create counter.toml
+# capsid durable fetch counter/room-42 /count
+name = "counter"
+template = "python"
+port = 8080
+idle_ms = 30000
+egress = "none"
+argv = ["python3", "-c", '''
+import http.server, os, pathlib
+
+count = pathlib.Path("/data/count")
+
+
+class Counter(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/count":
+            value = int(count.read_text()) + 1 if count.exists() else 1
+            count.write_text(str(value))
+            body = str(value)
+        elif self.path == "/greeting":
+            body = os.environ.get("GREETING", "")
+        else:
+            body = "ok"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *arguments):
+        pass
+
+
+http.server.HTTPServer(("0.0.0.0", 8080), Counter).serve_forever()
+''']
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[volume]
+size_mib = 64
+path = "/data"

@@ -49,9 +49,9 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers, networks, pools,
-        projects, registry_logins, relocations, secrets, templates as template_requests, tokens,
-        usage, volumes, workloads, workspaces,
+        access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers,
+        networks, pools, projects, registry_logins, relocations, secrets,
+        templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
     tokens::Caller,

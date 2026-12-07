@@ -122,6 +122,11 @@ test-schedules *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
+# Reach durable sandboxes by class and key: per-key state on volumes, idle stops, class updates, and removal.
+[positional-arguments]
+test-durables *args:
+    {{ python }} scripts/test_durables.py "$@"
+
 # Exercise sealed Python environments and independent local filesystem clones.
 [positional-arguments]
 test-templates *args:
