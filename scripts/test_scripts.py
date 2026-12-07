@@ -10,8 +10,9 @@ published port and by name through `capsid script fetch`, that vars and
 secrets reach `env`, that a broken version fails without replacing the active
 one, that rollback and redeploy switch versions, that CPU and memory limits
 stop an invocation and the next one runs, that fetch follows the host's egress
-policy, that a cron slot runs on one host only, and that logs carry one record
-per invocation.
+policy, that a cron slot runs on one host only, that logs carry one record
+per invocation, that a request in flight keeps its version, and that a secret
+stays out of logs and inspection.
 A third host in a second project serves only that project's scripts, and
 purging the project removes them.
 The daemon is a controller with one enrolled worker; the hosts above run on the
@@ -257,6 +258,15 @@ def main():
             json.loads(fetch("hello", "/?name=you").stdout)["message"] == "Hello, you!",
         )
         check("a secret reaches env", fetch("hello", "/token").stdout == "true")
+        exposed = [
+            session.command("script", "logs", "hello", timeout=60),
+            json.dumps(session.json("script", "inspect", "hello")),
+            json.dumps(session.json("inspect", "scripts-a")),
+        ]
+        check(
+            "a secret never appears in logs or inspection",
+            all("secret-value" not in text for text in exposed),
+        )
         egress = session.execute(
             "script",
             "fetch",
@@ -320,6 +330,46 @@ def main():
         check(
             "redeploying an existing version activates it without a new number",
             redeployed["number"] == second["number"],
+        )
+
+        slow = script(
+            "slow",
+            """export default {
+                async fetch() {
+                    await new Promise((resolve) => setTimeout(resolve, 15000));
+                    return new Response("first");
+                },
+            };""",
+        )
+        deploy(slow)
+        known("slow")
+        pending = subprocess.Popen(
+            [
+                str(session.capsid),
+                "--socket",
+                str(session.socket_path),
+                "script",
+                "fetch",
+                "slow",
+                "/",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=session.environment,
+        )
+        # Give the request time to reach a host before the next version.
+        time.sleep(2)
+        script(
+            "slow",
+            "export default { fetch() { return new Response('second'); } };",
+        )
+        deploy(base / "scripts" / "default" / "slow")
+        session.wait(lambda: fetch("slow").stdout == "second", timeout=30)
+        stdout, _ = pending.communicate(timeout=60)
+        check(
+            "a request in flight keeps its version after a deploy",
+            pending.returncode == 0 and stdout == "first",
         )
 
         limited = script(
@@ -449,6 +499,14 @@ def main():
         check(
             "a removed script leaves the list",
             "ticker" not in {s["name"] for s in session.json("script", "ls")},
+        )
+        for name in ("hello", "scoped"):
+            session.json("script", "rm", name)
+        session.wait(lambda: published("/")[0] == 404, timeout=30)
+        check(
+            "a request matching no route answers 404",
+            published("/", "unknown.example")[0] == 404
+            and published("/", "api.example")[0] == 404,
         )
         for name in ("scripts-a", "scripts-b"):
             session.command("stop", name, timeout=120)

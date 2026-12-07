@@ -96,7 +96,7 @@ HOST = [
         "restricted-workloads",
         "network",
         "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads"],
+        ["--vm", "--broker", "--workloads", "--scripts"],
     ),
     (
         "restricted-enrolled",

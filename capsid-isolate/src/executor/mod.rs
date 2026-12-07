@@ -14,7 +14,7 @@ use std::{
 };
 
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, network::BROKER_URL};
 pub(crate) use failure::LoadError;
 pub(crate) use limits::Breach;
 pub(crate) use state::{Invocation, LogLine};
@@ -103,12 +103,49 @@ impl Pool {
 // Each executor has its own HTTP clients, so their connections live on its
 // event loop.
 fn clients() -> Result<Clients> {
+    let roots = roots();
     Ok(Clients {
-        follow: reqwest::Client::builder().build()?,
-        manual: reqwest::Client::builder()
+        follow: client(&roots)?.build()?,
+        manual: client(&roots)?
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
     })
+}
+
+// The image's CA bundle, which may be absent: reqwest's platform verifier
+// refuses to build a client without one, while an empty set only fails HTTPS
+// requests.
+fn roots() -> Vec<reqwest::Certificate> {
+    rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
+        .collect()
+}
+
+// The broker listens on the egress proxy's own address, which is reached
+// directly rather than through the proxy, so its host joins `NO_PROXY`.
+fn client(roots: &[reqwest::Certificate]) -> Result<reqwest::ClientBuilder> {
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .tls_certs_only(roots.iter().cloned());
+    let Ok(proxy) = std::env::var("HTTP_PROXY") else {
+        return Ok(builder);
+    };
+
+    let mut bypass = std::env::var("NO_PROXY").unwrap_or_default();
+    let broker = std::env::var(BROKER_URL).ok();
+    if let Some(host) = broker
+        .as_deref()
+        .and_then(|value| url::Url::parse(value).ok())
+        .and_then(|value| value.host_str().map(str::to_owned))
+    {
+        bypass.push(',');
+        bypass.push_str(&host);
+    }
+
+    let proxy = reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&bypass));
+    Ok(builder.proxy(proxy))
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, watchdog: Arc<Watchdog>) {

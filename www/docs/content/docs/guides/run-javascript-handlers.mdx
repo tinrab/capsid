@@ -35,6 +35,7 @@ capsid run -d --name scripts --script-host --memory-mib 512 \
 `--script-host` lets the instance read the project's scripts and their secrets through the guest API, and opens the control port that `capsid script fetch` uses.
 The host's `--egress` or `--egress-policy` applies to every `fetch` its scripts make; this one has none.
 Under a brokered policy, scripts find the broker's address in `env.CAPSID_BROKER_URL`.
+HTTPS requests trust the CA certificates in the host's image, so a host on an image without them can fetch only plain HTTP.
 Start a second host the same way to share the load and keep scripts up while one restarts.
 
 ## Write the script

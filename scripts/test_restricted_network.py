@@ -18,13 +18,14 @@ from pathlib import Path
 
 import proxy_fixture as fixture
 import restricted_agents
+import restricted_scripts
 import restricted_workloads
 import scratch
 from acceptance_http import unused_port
 from acceptance_process import process as process_alive
 from acceptance_report import Report
 from cli_session import CliSession
-from guest_images import STATE_RECORD_VERSION, digest
+from guest_images import STATE_RECORD_VERSION, build_guest_packages, digest
 from registry_fixture import RegistryFixture
 from restricted_peer_path import PeerPath
 
@@ -209,6 +210,7 @@ def native_guest(root, report, options):
     python_agent = options.python_agent
     lifecycle = options.lifecycle
     workloads = options.workloads
+    isolate = options.isolate
     recovery = options.recovery
     preparation_loss = options.preparation_loss
     admission_busy = options.admission_busy
@@ -456,6 +458,11 @@ def native_guest(root, report, options):
             )
         )
         session.command("egress", "put", "native", "--file", policy)
+        script_checks = []
+        if isolate is not None:
+            script_checks = restricted_scripts.run(
+                session, root, report, registry, isolate
+            )
         if workloads:
 
             def restart_worker(while_down):
@@ -548,6 +555,7 @@ def native_guest(root, report, options):
                 if enrolled
                 else "local",
                 "checks": (["tcp_control_listener_disabled"] if libp2p else [])
+                + script_checks
                 + checks
                 + [
                     "all_observed_owned_processes_ended",
@@ -1584,6 +1592,12 @@ def main():
     parser.add_argument("--python-agent", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--workloads", action="store_true")
+    parser.add_argument(
+        "--scripts",
+        action="store_true",
+        help="also run a script host under the restricted policy (with --workloads)",
+    )
+    parser.add_argument("--isolate", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--owner-failure", choices=["proxy", "supervisor"])
     parser.add_argument("--cleanup-outage", choices=["stop", "remove"])
@@ -1666,6 +1680,8 @@ def main():
         parser.error("--lifecycle requires --vm --broker")
     if args.workloads and not (args.vm and args.broker):
         parser.error("--workloads requires --vm --broker")
+    if args.scripts and not args.workloads or args.scripts and args.enrolled:
+        parser.error("--scripts requires --workloads without --enrolled")
     if args.recovery and not args.workloads:
         parser.error("--recovery requires --workloads")
     if args.preparation_loss and not (args.workloads and args.enrolled):
@@ -1757,6 +1773,17 @@ def main():
                 *(["--python-agent"] if args.python_agent else []),
                 *(["--lifecycle"] if args.lifecycle else []),
                 *(["--workloads"] if args.workloads else []),
+                *(
+                    [
+                        "--isolate",
+                        str(
+                            build_guest_packages(REPO, ["capsid-isolate"])
+                            / "capsid-isolate"
+                        ),
+                    ]
+                    if args.scripts
+                    else []
+                ),
                 *(["--recovery"] if args.recovery else []),
                 *(["--accounting-loss"] if args.accounting_loss else []),
                 *(

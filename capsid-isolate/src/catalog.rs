@@ -37,8 +37,11 @@ struct Guest {
 impl Guest {
     fn create() -> Result<Self> {
         Ok(Self {
+            // Plain HTTP on loopback; no roots, so a bare image without a CA
+            // bundle still builds the client.
             client: reqwest::Client::builder()
                 .no_proxy()
+                .tls_certs_only([])
                 .timeout(GUEST_TIMEOUT)
                 .build()?,
             base: format!("http://{LOOPBACK}{PATH_PREFIX}"),
