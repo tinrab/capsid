@@ -48,6 +48,15 @@ pub(crate) struct Process {
 }
 
 impl Process {
+    #[cfg(test)]
+    pub(crate) fn tracked(pid: Pid) -> Self {
+        Self {
+            pid,
+            outcome: None,
+            output: Arc::default(),
+        }
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.outcome.is_none()
     }

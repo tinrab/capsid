@@ -10,7 +10,7 @@ use capsid_model::{
     run::{self, RunIntent},
     time::UnixMillis,
     volume::Volume,
-    workload::{Replica, State, UpdatePhase, Workload},
+    workload::{Replica, State, UpdatePhase, UpdateState, Workload},
 };
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -386,6 +386,24 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
     if before.desired_replicas != after.desired_replicas {
         details.push(Detail::Replicas {
             replicas: after.desired_replicas,
+        });
+    }
+
+    if let Some(status) = &after.update_status
+        && before.update_status.as_ref().is_none_or(|old| {
+            old.template_generation != status.template_generation || old.state != status.state
+        })
+    {
+        let reason = match &status.state {
+            UpdateState::Failed { reason } | UpdateState::Reverting { reason, .. } => {
+                Some(reason.clone())
+            }
+            _ => None,
+        };
+        details.push(Detail::Update {
+            revision: status.revision,
+            state: status.state.as_str().to_owned(),
+            reason,
         });
     }
 

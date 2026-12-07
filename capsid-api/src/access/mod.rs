@@ -196,6 +196,7 @@ fn entry(pattern: &str) -> Option<Entry> {
         | WORKLOAD_RUN
         | WORKLOAD_RETRY
         | WORKLOAD_ROLLBACK
+        | WORKLOAD_PROMOTE
         | WORKLOAD_SCALE
         | WORKLOAD_AUTOSCALE
         | WORKLOAD_QUEUE

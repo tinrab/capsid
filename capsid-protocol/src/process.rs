@@ -113,12 +113,19 @@ impl FromStr for Signal {
     }
 }
 
+// A check the guest agent runs against the application: readiness gates
+// traffic and updates, and liveness restarts an application that stops
+// answering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ReadinessProbe {
+pub enum Probe {
     File { path: String },
 
     Http(HttpProbe),
+
+    Tcp(TcpProbe),
+
+    Command(CommandProbe),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,12 +148,119 @@ pub struct HttpProbe {
     pub failure_threshold: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TcpProbe {
+    pub port: NonZeroU16,
+
+    #[serde(default = "default_interval")]
+    pub interval_ms: u64,
+
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+
+    #[serde(default = "default_success")]
+    pub success_threshold: u16,
+
+    #[serde(default = "default_failure")]
+    pub failure_threshold: u16,
+}
+
+// Runs `argv` in the application's root, as its user and with its
+// environment; exit status 0 is a success.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandProbe {
+    pub argv: Vec<String>,
+
+    #[serde(default = "default_command_interval")]
+    pub interval_ms: u64,
+
+    #[serde(default = "default_command_timeout")]
+    pub timeout_ms: u64,
+
+    #[serde(default = "default_success")]
+    pub success_threshold: u16,
+
+    #[serde(default = "default_failure")]
+    pub failure_threshold: u16,
+}
+
+impl HttpProbe {
+    pub fn timing(&self) -> Timing {
+        Timing {
+            interval_ms: self.interval_ms,
+            timeout_ms: self.timeout_ms,
+            success_threshold: self.success_threshold,
+            failure_threshold: self.failure_threshold,
+        }
+    }
+}
+
+impl TcpProbe {
+    pub fn timing(&self) -> Timing {
+        Timing {
+            interval_ms: self.interval_ms,
+            timeout_ms: self.timeout_ms,
+            success_threshold: self.success_threshold,
+            failure_threshold: self.failure_threshold,
+        }
+    }
+}
+
+impl CommandProbe {
+    pub fn timing(&self) -> Timing {
+        Timing {
+            interval_ms: self.interval_ms,
+            timeout_ms: self.timeout_ms,
+            success_threshold: self.success_threshold,
+            failure_threshold: self.failure_threshold,
+        }
+    }
+}
+
+// How often a probe checks and how many results change its verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    pub interval_ms: u64,
+
+    pub timeout_ms: u64,
+
+    pub success_threshold: u16,
+
+    pub failure_threshold: u16,
+}
+
+impl Timing {
+    fn validate(self) -> Result<()> {
+        if !(100..=60_000).contains(&self.interval_ms)
+            || !(50..=30_000).contains(&self.timeout_ms)
+            || self.timeout_ms > self.interval_ms
+            || !(1..=10).contains(&self.success_threshold)
+            || !(1..=10).contains(&self.failure_threshold)
+        {
+            return Err(Error::Invalid(
+                "checks require interval 100..60000 ms, timeout 50..30000 ms no greater than interval, and thresholds 1..10",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn default_interval() -> u64 {
     1_000
 }
 
 fn default_timeout() -> u64 {
     500
+}
+
+fn default_command_interval() -> u64 {
+    5_000
+}
+
+fn default_command_timeout() -> u64 {
+    2_000
 }
 
 fn default_success() -> u16 {
@@ -157,15 +271,15 @@ fn default_failure() -> u16 {
     3
 }
 
-impl ReadinessProbe {
+impl Probe {
     pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
+            .ok_or(Error::Invalid("HTTP checks expect PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
             port: port
                 .parse()
-                .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
+                .map_err(|_| Error::Invalid("HTTP check port must be 1..65535"))?,
             path: path.into(),
             interval_ms: default_interval(),
             timeout_ms: default_timeout(),
@@ -176,41 +290,55 @@ impl ReadinessProbe {
         Ok(probe)
     }
 
+    pub fn timing(&self) -> Option<Timing> {
+        match self {
+            Self::File { .. } => None,
+            Self::Http(probe) => Some(probe.timing()),
+            Self::Tcp(probe) => Some(probe.timing()),
+            Self::Command(probe) => Some(probe.timing()),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::File { path } => validate_path(path),
-            Self::Http(probe) => probe.validate(),
+            Self::File { path } => return validate_path(path),
+            Self::Http(probe) => validate_http_path(&probe.path)?,
+            Self::Tcp(_) => {}
+            Self::Command(probe) => {
+                if probe.argv.first().is_none_or(String::is_empty) {
+                    return Err(Error::Invalid("command checks require an executable"));
+                }
+
+                validate_process_input(&probe.argv, &BTreeMap::new())?;
+            }
         }
+        self.timing().map_or(Ok(()), Timing::validate)
+    }
+
+    // A liveness check needs something to ask the running application.
+    pub fn validate_liveness(&self) -> Result<()> {
+        if matches!(self, Self::File { .. }) {
+            return Err(Error::Invalid(
+                "liveness checks are http, tcp, or command checks; a file only says the application started",
+            ));
+        }
+        self.validate()
     }
 }
 
-impl HttpProbe {
-    pub fn validate(&self) -> Result<()> {
-        let path = &self.path;
-        if !path.starts_with('/')
-            || path.starts_with("//")
-            || path.len() > MAX_HTTP_PATH_BYTES
-            || path
-                .bytes()
-                .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
-        {
-            return Err(Error::Invalid(
-                "HTTP readiness requires an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
-            ));
-        }
-
-        if !(100..=60_000).contains(&self.interval_ms)
-            || !(50..=5_000).contains(&self.timeout_ms)
-            || self.timeout_ms > self.interval_ms
-            || !(1..=10).contains(&self.success_threshold)
-            || !(1..=10).contains(&self.failure_threshold)
-        {
-            return Err(Error::Invalid(
-                "readiness requires interval 100..60000 ms, timeout 50..5000 ms no greater than interval, and thresholds 1..10",
-            ));
-        }
-        Ok(())
+fn validate_http_path(path: &str) -> Result<()> {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.len() > MAX_HTTP_PATH_BYTES
+        || path
+            .bytes()
+            .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
+    {
+        return Err(Error::Invalid(
+            "HTTP checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
+        ));
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +350,10 @@ pub struct ProcessSettings {
 
     pub stop_signal: Signal,
 
-    pub readiness: Option<ReadinessProbe>,
+    pub readiness: Option<Probe>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liveness: Option<Probe>,
 }
 
 impl Default for ProcessSettings {
@@ -232,6 +363,7 @@ impl Default for ProcessSettings {
             user: "0".to_owned(),
             stop_signal: Signal::default(),
             readiness: None,
+            liveness: None,
         }
     }
 }
@@ -242,6 +374,10 @@ impl ProcessSettings {
         validate_user(&self.user)?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;
+        }
+
+        if let Some(probe) = &self.liveness {
+            probe.validate_liveness()?;
         }
         Ok(())
     }
@@ -304,8 +440,8 @@ mod tests {
     use crate::testing::Result;
 
     #[test]
-    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> Result {
-        assert!(ReadinessProbe::http("8080:/health?check=ready").is_ok());
+    fn test_checks_accept_only_bounded_loopback_http_paths_commands_and_timing() -> Result {
+        assert!(Probe::http("8080:/health?check=ready").is_ok());
         for input in [
             "0:/health",
             "65536:/",
@@ -316,25 +452,29 @@ mod tests {
             "80:/a b",
             "80:/#fragment",
         ] {
-            assert!(ReadinessProbe::http(input).is_err(), "{input:?}");
+            assert!(Probe::http(input).is_err(), "{input:?}");
         }
         for input in [
             serde_json::json!({"kind":"http", "port":80,"path":"/", "interval_ms":99}),
             serde_json::json!({"kind":"http", "port":80,"path":"/", "timeout_ms":1001}),
+            serde_json::json!({"kind":"tcp", "port":80, "success_threshold":11}),
+            serde_json::json!({"kind":"command", "argv":[]}),
             serde_json::json!({"kind":"http", "port":80,"path":"/", "failure_threshold":0}),
         ] {
-            assert!(
-                serde_json::from_value::<ReadinessProbe>(input)?
-                    .validate()
-                    .is_err()
-            );
+            assert!(serde_json::from_value::<Probe>(input)?.validate().is_err());
         }
         assert!(
-            serde_json::from_value::<ReadinessProbe>(
+            serde_json::from_value::<Probe>(
                 serde_json::json!({"kind":"http", "port":80,"path":"/","host":"169.254.169.254"})
             )
             .is_err()
         );
+        let tcp: Probe = serde_json::from_value(serde_json::json!({"kind":"tcp", "port":5432}))?;
+        assert!(tcp.validate_liveness().is_ok());
+        let file = Probe::File {
+            path: "/ready".into(),
+        };
+        assert!(file.validate().is_ok() && file.validate_liveness().is_err());
         Ok(())
     }
 

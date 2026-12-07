@@ -7,7 +7,7 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
     workload::{
-        AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, Template,
+        AcquisitionState, Expectation, Kind, Lifecycle, Placement, Revision, Spec, State, Template,
         UpdateStrategy, Workload,
     },
 };
@@ -21,7 +21,7 @@ use crate::{
         volumes::{find_volume, resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
-            Request, find, find_by_id, insert, revision, scale_in_transaction,
+            Request, find, find_by_id, insert, progress, revision, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
@@ -229,7 +229,7 @@ fn declare(
     wall: UnixMillis,
 ) -> Result<Workload> {
     quota::admit_record(tx, by.home, project, Limit::Workloads)?;
-    let workload = Workload {
+    let mut workload = Workload {
         created_by: by.actor.clone(),
         project,
         failover: spec.failover,
@@ -244,7 +244,10 @@ fn declare(
         schedule: None,
         replicas: Vec::new(),
         desired_replicas: spec.replicas,
+        update_status: None,
+        healthy: None,
     };
+    progress::track(tx, &mut workload, wall)?;
     insert(tx, &workload, wall)?;
     insert_revision(tx, project, workload.revision, workload.id, &spec.template)?;
     jobs::insert_initial(tx, &workload)?;
@@ -391,6 +394,42 @@ fn rollback_template(
     Ok(template)
 }
 
+// Moves a workload back to an earlier revision of its own; the caller starts
+// the rollout.
+pub(crate) fn roll_back(
+    tx: &Transaction<'_>,
+    workload: &mut Workload,
+    selected: RevisionId,
+) -> Result<()> {
+    let prior = revision(tx, selected)?;
+    let template = rollback_template(tx, workload, &prior)?;
+    let current = revision(tx, workload.revision)?;
+    validate_template_change(
+        tx,
+        workload,
+        &current.spec,
+        &template,
+        workload.desired_replicas,
+    )?;
+    workload.generation = increment(workload.generation)?;
+    workload.template_generation = increment(workload.template_generation)?;
+    workload.revision = selected;
+    workload.update = template.effective_update();
+    // Replicas that already run the revision keep running it.
+    for replica in &mut workload.replicas {
+        if replica.revision == selected
+            && matches!(replica.state, State::Bound { .. })
+            && replica
+                .rollout
+                .as_ref()
+                .is_none_or(|rollout| rollout.phase.terminal())
+        {
+            replica.generation = workload.template_generation;
+        }
+    }
+    reconcile_slots(tx, workload)
+}
+
 impl ControllerStore {
     pub fn replay_deploy_workload(&self, id: RequestId, spec: &Spec) -> Result<Option<Workload>> {
         replayed_deployment(&self.connection, self.project(), id, spec)
@@ -496,22 +535,8 @@ impl ControllerStore {
         }
 
         let mut workload = find(&tx, self.scope, &target)?;
-        let prior = revision(&tx, selected)?;
-        let template = rollback_template(&tx, &workload, &prior)?;
-        let current = revision(&tx, workload.revision)?;
-        validate_template_change(
-            &tx,
-            &workload,
-            &current.spec,
-            &template,
-            workload.desired_replicas,
-        )?;
-        workload.generation = increment(workload.generation)?;
-        workload.template_generation = increment(workload.template_generation)?;
+        roll_back(&tx, &mut workload, selected)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
-        workload.revision = selected;
-        workload.update = template.effective_update();
-        reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload, wall)?;
         update_workload(&tx, &workload, wall)?;
         receipts::insert(

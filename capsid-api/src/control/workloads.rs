@@ -12,7 +12,7 @@ use capsid_model::{
     run::RunSource,
     workload::{
         Change, DeployPlan, DeployRequest, Inspection, Kind, Placement, PlanRequest,
-        RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
+        PromoteRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
     },
 };
 use capsid_network as network;
@@ -300,6 +300,25 @@ impl Request for Rollback {
         let mut inspection = inspect(context.store, context.root, workload)?;
         inspection.submission = context.store.get_workload_selection(request.request_id)?;
         Ok(inspection)
+    }
+}
+
+pub(crate) struct Promote {
+    pub target: String,
+
+    pub request: PromoteRequest,
+}
+
+impl Request for Promote {
+    type Reply = Inspection;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let workload = context.store.promote_workload(&self.target, context.wall)?;
+        Ok(inspect(context.store, context.root, workload)?)
     }
 }
 

@@ -18,7 +18,7 @@ use crate::controller::{
     failure,
     instances::{find_instance, get_intent, update_instance, update_intent},
     workloads::{
-        cleanup_request, created, manual_stop, revision,
+        cleanup_request, created, manual_stop, progress, revision,
         rollout::{begin_rollout, insert_launch},
     },
 };
@@ -233,7 +233,7 @@ pub(crate) fn retire(
     Ok(())
 }
 
-fn active(replica: &Replica) -> bool {
+pub(crate) fn active(replica: &Replica) -> bool {
     !matches!(
         replica.state,
         State::Retiring { .. } | State::Deleting { .. } | State::Removed
@@ -352,48 +352,91 @@ pub(crate) fn reconcile_slots(tx: &Transaction<'_>, workload: &mut Workload) -> 
     Ok(())
 }
 
+// Starts replica rollouts to the current template generation, as many as
+// the update allows at once: `max_parallel`, or one for stop-before-start,
+// and no more than the canaries until the update is promoted. A paused,
+// failed, or reverting update starts none.
 pub(crate) fn start_rollout(
     tx: &Transaction<'_>,
     workload: &mut Workload,
     wall: UnixMillis,
 ) -> Result<()> {
-    if workload.job.is_some()
-        || workload.state != Lifecycle::Active
+    if workload.job.is_some() || workload.state != Lifecycle::Active {
+        return Ok(());
+    }
+
+    progress::track(tx, workload, wall)?;
+    let status = workload.update_status.as_ref();
+    if status.is_some_and(|status| status.state.halted())
         || workload.replicas.iter().any(|replica| {
             matches!(
                 replica.state,
                 State::Retiring { .. } | State::Deleting { .. }
-            ) || replica
-                .rollout
-                .as_ref()
-                .is_some_and(|rollout| !rollout.phase.terminal())
+            )
         })
     {
         return Ok(());
     }
 
-    let mut eligible = None;
+    let generation = workload.template_generation;
+    let settings = &workload.update;
+    let running = workload
+        .replicas
+        .iter()
+        .filter(|replica| {
+            replica
+                .rollout
+                .as_ref()
+                .is_some_and(|rollout| !rollout.phase.terminal())
+        })
+        .count();
+    let parallel = match settings.strategy {
+        UpdateStrategy::StopBeforeStart => 1,
+        UpdateStrategy::Rolling => usize::from(settings.max_parallel),
+    };
+    let mut room = parallel.saturating_sub(running);
+    if settings.canary > 0 && !status.is_some_and(|status| status.promoted) {
+        let started = workload
+            .replicas
+            .iter()
+            .filter(|replica| {
+                active(replica)
+                    && (replica.generation == generation
+                        || replica
+                            .rollout
+                            .as_ref()
+                            .is_some_and(|rollout| rollout.generation == generation))
+            })
+            .count();
+        room = room.min(usize::from(settings.canary).saturating_sub(started));
+    }
+
+    let mut eligible = Vec::new();
     for replica in &workload.replicas {
-        if replica.generation == workload.template_generation
+        if eligible.len() == room {
+            break;
+        }
+
+        if replica.generation == generation
             || replica
                 .rollout
                 .as_ref()
-                .is_some_and(|rollout| rollout.generation == workload.template_generation)
+                .is_some_and(|rollout| rollout.generation == generation)
         {
             continue;
         }
+
         if let State::Bound { instance } = replica.state {
             let instance = find_instance(tx, instance)?;
             if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
                 continue;
             }
 
-            eligible = Some(replica.id);
-            break;
+            eligible.push(replica.id);
         }
     }
 
-    if let Some(replica) = eligible {
+    for replica in eligible {
         begin_rollout(
             tx,
             workload,

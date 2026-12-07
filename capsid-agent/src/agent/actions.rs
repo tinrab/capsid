@@ -5,8 +5,8 @@ use std::{
 
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, ReadinessProbe, VERSION,
-    WorkspaceGrantId, path,
+    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -18,10 +18,10 @@ use crate::{
         AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
         RetainedSession,
     },
+    checks::Check,
     credentials::{Renewal, Secrets},
     identity,
     process::{LaunchContext, spawn, validate_command},
-    readiness::Monitor,
     sessions, volumes,
 };
 
@@ -293,16 +293,20 @@ impl Agent {
             env,
         };
         identity::remember_owner(&context.settings.user, &context.identity)?;
-        let monitor = match &context.settings.readiness {
-            Some(ReadinessProbe::Http(probe)) => Some(Monitor::start(probe)?),
-            Some(ReadinessProbe::File { .. }) | None => None,
-        };
+        let readiness = context
+            .settings
+            .readiness
+            .as_ref()
+            .map(Check::start)
+            .transpose()?;
         let process = spawn(&launch.argv, &context, Some(Arc::clone(&self.logs)))?;
         if let Some(secrets) = &self.secrets {
             secrets.started(process.pid);
         }
 
-        self.readiness = monitor;
+        self.readiness = readiness;
+        self.liveness = None;
+        self.unhealthy = false;
         Ok(MainProcess::Started { process, context })
     }
 

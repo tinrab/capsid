@@ -247,7 +247,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         ))?
         .instance;
     let mut backend_spec = make("backend", vec![binding.clone()], vec![])?;
-    backend_spec.process.readiness = Some(capsid_protocol::ReadinessProbe::File {
+    backend_spec.process.readiness = Some(capsid_protocol::Probe::File {
         path: "/tmp/ready".into(),
     });
     let backend = store

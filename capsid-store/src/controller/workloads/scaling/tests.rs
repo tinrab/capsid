@@ -176,7 +176,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
 }
 
 #[test]
-fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
+fn test_a_failed_candidate_halts_the_update_and_count_changes_do_not_retry_it() -> Result {
     let mut store = testing::store()?;
     let first = store.deploy_workload(
         RequestId::new(),
@@ -211,7 +211,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
     )?;
     store.reconcile_workload(first.id, UnixMillis::now())?;
     let next = store.find_workload("web")?;
-    assert!(next.replicas[1].rollout.is_some());
+    assert!(next.replicas[1].rollout.is_none());
     assert!(next.replicas[2].rollout.is_none());
     let scaled = store.scale_workload("web", RequestId::new(), 4, UnixMillis::now())?;
     assert_eq!(scaled.template_generation, updated.template_generation);

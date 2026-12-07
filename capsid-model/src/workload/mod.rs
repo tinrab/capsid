@@ -28,7 +28,8 @@ pub use self::{
     },
     plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica},
     rollout::{
-        Migration, RollbackRequest, Rollout, Selection, UpdatePhase, UpdateSettings, UpdateStrategy,
+        Migration, PromoteRequest, Revert, RollbackRequest, Rollout, Selection, UpdatePhase,
+        UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy,
     },
 };
 
@@ -234,23 +235,18 @@ impl Validate for Template {
                 if !launch.restart.is_never()
                     || !launch.published_ports.is_empty()
                     || launch.readiness.is_some()
+                    || launch.liveness.is_some()
                     || self.update != UpdateSettings::default()
                 {
                     return Err(Error::invalid(
-                        "jobs use [job] retry settings and cannot declare service restart, publication, readiness, or update policies",
+                        "jobs use [job] retry settings and cannot declare service restart, publication, readiness, liveness, or update policies",
                     ));
                 }
             }
             Kind::Service => {}
         }
 
-        if !(100..=600_000).contains(&self.update.ready_timeout_ms)
-            || self.update.drain_timeout_ms > 300_000
-        {
-            return Err(Error::invalid(
-                "update readiness deadline must be 100..600000 ms and drain deadline 0..300000 ms",
-            ));
-        }
+        self.update.validate()?;
 
         self.run_for_name(Name::create(self.name.clone())?)
             .validate()
@@ -363,6 +359,13 @@ pub struct Workload {
     pub revision: RevisionId,
 
     pub state: Lifecycle,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_status: Option<UpdateStatus>,
+
+    // The last revision an update finished with every replica on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthy: Option<RevisionId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

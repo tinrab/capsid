@@ -256,6 +256,7 @@ routes! {
     WORKLOAD_RUN, workload_run = "/v1/workloads/{target}/runs/{run}" (target, run);
     WORKLOAD_RETRY, workload_retry = "/v1/workloads/{target}/retry" (target);
     WORKLOAD_ROLLBACK, workload_rollback = "/v1/workloads/{target}/rollback" (target);
+    WORKLOAD_PROMOTE, workload_promote = "/v1/workloads/{target}/promote" (target);
     WORKLOAD_SCALE, workload_scale = "/v1/workloads/{target}/scale" (target);
     WORKLOAD_AUTOSCALE, workload_autoscale = "/v1/workloads/{target}/autoscale" (target);
     WORKLOAD_QUEUE, workload_queue = "/v1/workloads/{target}/autoscale/queue" (target);

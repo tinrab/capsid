@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_protocol::{
-    ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, Signal,
+    ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery, image::ImageDefaults, secrets, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
@@ -176,7 +176,12 @@ pub struct Launch {
     pub stop_signal: Option<Signal>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<ReadinessProbe>,
+    pub readiness: Option<Probe>,
+
+    // Once the application is ready, a failing check stops it, and `restart`
+    // starts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liveness: Option<Probe>,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub restart: Policy,
@@ -244,6 +249,7 @@ impl Launch {
             user: None,
             stop_signal: None,
             readiness: None,
+            liveness: None,
             restart: Policy::default(),
             lifetime_ms: None,
             workspaces: Vec::new(),
@@ -291,6 +297,15 @@ impl Validate for Launch {
         self.identity.validate()?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;
+        }
+
+        if let Some(probe) = &self.liveness {
+            probe.validate_liveness()?;
+            if self.restart.is_never() {
+                return Err(Error::invalid(
+                    "a liveness check stops the application for its restart policy to replace; set restart to on_failure or unless_stopped",
+                ));
+            }
         }
 
         VolumeMountRequest::validate_all(&self.mounts)?;
@@ -365,6 +380,7 @@ impl RunSpec {
         let launch = &self.launch;
         let mut process = process_defaults(defaults)?;
         process.readiness = launch.readiness.clone();
+        process.liveness = launch.liveness.clone();
         if let Some(value) = &launch.user {
             process.user.clone_from(value);
         }
@@ -426,6 +442,7 @@ pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
         working_directory: defaults.working_directory.clone(),
         stop_signal: defaults.stop_signal.parse()?,
         readiness: None,
+        liveness: None,
     };
     settings.validate()?;
     Ok(settings)

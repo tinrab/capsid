@@ -166,6 +166,17 @@ pub enum Detail {
         replicas: u16,
     },
 
+    // The workload's update changed state: progressing, paused, succeeded,
+    // failed, or reverting.
+    Update {
+        revision: RevisionId,
+
+        state: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+
     ReplicaBound {
         replica: ReplicaId,
 
@@ -231,6 +242,16 @@ impl Display for Detail {
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),
             Self::Replicas { replicas } => write!(formatter, "replicas={replicas}"),
+            Self::Update {
+                revision,
+                state,
+                reason: Some(reason),
+            } => write!(formatter, "update={state} revision={revision}: {reason}"),
+            Self::Update {
+                revision,
+                state,
+                reason: None,
+            } => write!(formatter, "update={state} revision={revision}"),
             Self::ReplicaBound {
                 ordinal, instance, ..
             } => write!(formatter, "replica={ordinal} bound instance={instance}"),

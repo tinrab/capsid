@@ -10,11 +10,12 @@ use std::{
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
-    GuestState, ProcessSettings, ReadinessProbe,
+    GuestState, Probe, ProcessSettings,
     boot::{BootConfig, Purpose},
+    check,
     checkpoint::Status,
     identity::Delivery,
-    readiness, secrets,
+    secrets,
     session::Options,
     workspace::RequiredMount,
 };
@@ -29,16 +30,18 @@ use nix::{
 
 use crate::{
     barrier::Barrier,
+    checks::Check,
     credentials::{Renewal, Secrets},
     identity::ApplicationRoot,
     process::{LaunchContext, LogBuffer, Process, validate_command},
-    readiness::Monitor,
     sessions, volumes, workspaces,
 };
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
 const EXIT_RETENTION: Duration = Duration::from_secs(30);
+
+const LIVENESS_STOP_GRACE_MS: u64 = 10_000;
 
 pub(crate) enum MainProcess {
     Ready,
@@ -130,7 +133,11 @@ pub(crate) struct Agent {
     checkpoint: Option<Barrier>,
     checkpoint_receipt: Option<Status>,
     workspaces: Option<workspaces::Mounts>,
-    readiness: Option<Monitor>,
+    readiness: Option<Check>,
+    // Starts once the application is first ready.
+    liveness: Option<Check>,
+    // The agent stopped the application because its liveness check failed.
+    unhealthy: bool,
     volumes: Option<volumes::Mounted>,
     mount_failure: Option<Arc<Error>>,
     boot: BootMode,
@@ -166,6 +173,8 @@ impl Agent {
                 None
             },
             readiness: None,
+            liveness: None,
+            unhealthy: false,
             volumes: None,
             mount_failure: None,
             boot: match boot.purpose {
@@ -232,23 +241,61 @@ impl Agent {
         self.main.running().is_some() && self.stop_deadline.is_none() && self.checkpoint.is_none()
     }
 
-    fn readiness_status(&self) -> Option<readiness::Status> {
-        let MainProcess::Started { context, .. } = &self.main else {
+    fn readiness_status(&self) -> Option<check::Status> {
+        if !matches!(self.main, MainProcess::Started { .. }) {
             return None;
-        };
-        let mut status = match &context.settings.readiness {
-            Some(ReadinessProbe::File { path }) => {
-                readiness::Status::file(self.root.ready_file(path))
-            }
-            Some(ReadinessProbe::Http(_)) => self
-                .readiness
-                .as_ref()
-                .map(Monitor::status)
-                .unwrap_or_default(),
-            None => return None,
-        };
+        }
+
+        let mut status = self.readiness.as_ref()?.status(&self.root);
         status.ready &= self.forwarding_active();
         Some(status)
+    }
+
+    // Runs the application's checks, and stops an application that failed
+    // its liveness check so that its restart policy replaces it.
+    fn check_application(&mut self) -> Result<()> {
+        let failure = {
+            let MainProcess::Started { process, context } = &self.main else {
+                return Ok(());
+            };
+            if !process.is_running() || self.stop_deadline.is_some() {
+                return Ok(());
+            }
+
+            if let Some(readiness) = &mut self.readiness {
+                readiness.tick(context);
+            }
+
+            if self.liveness.is_none()
+                && let Some(probe) = &context.settings.liveness
+                && self
+                    .readiness
+                    .as_ref()
+                    .is_none_or(|readiness| readiness.status(&self.root).ready)
+            {
+                self.liveness = Some(Check::start(probe)?);
+            }
+
+            let (Some(liveness), Some(timing)) = (
+                &mut self.liveness,
+                context.settings.liveness.as_ref().and_then(Probe::timing),
+            ) else {
+                return Ok(());
+            };
+            liveness.tick(context);
+            let status = liveness.status(&self.root);
+            if !status.failed(timing.failure_threshold) {
+                return Ok(());
+            }
+            status.last_result
+        };
+        match failure {
+            Some(result) => eprintln!("liveness check failed: {result}; stopping the application"),
+            None => eprintln!("liveness check failed; stopping the application"),
+        }
+        self.unhealthy = true;
+        self.stop(LIVENESS_STOP_GRACE_MS)?;
+        Ok(())
     }
 
     pub(crate) fn publication_ready(&self) -> bool {
@@ -379,6 +426,7 @@ impl Agent {
         }
 
         self.reap()?;
+        self.check_application()?;
         if let Some(mounts) = &mut self.workspaces {
             mounts.tick()?;
         }
@@ -429,10 +477,24 @@ impl Agent {
             return;
         }
 
+        for check in [&mut self.readiness, &mut self.liveness]
+            .into_iter()
+            .flatten()
+        {
+            if check.exited(pid, outcome) {
+                return;
+            }
+        }
+
+        let unhealthy = self.unhealthy;
         if let MainProcess::Started { process, .. } = &mut self.main
             && process.pid == pid
         {
-            process.outcome = Some(outcome);
+            process.outcome = Some(if unhealthy {
+                ExitOutcome::Unhealthy
+            } else {
+                outcome
+            });
             let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
             return;
         }

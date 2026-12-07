@@ -109,7 +109,11 @@ impl Update<'_> {
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
         let deadline = context.boot.after(self.rollout.settings.ready_timeout_ms);
-        self.enter(context, UpdatePhase::Starting { deadline }, None)
+        let phase = UpdatePhase::Starting {
+            deadline,
+            ready_since: None,
+        };
+        self.enter(context, phase, None)
     }
 }
 
@@ -161,26 +165,52 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
 
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => prepare(context, update, candidate, &old),
-        UpdatePhase::Starting { deadline } => {
+        UpdatePhase::Starting {
+            deadline,
+            ready_since,
+        } => {
             if update.blocked(context, "rollout_created")? {
                 return Ok(());
             }
 
             let candidate =
                 candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-            if deadline.expired_by(&context.boot) {
+            if ready_since.is_none() && deadline.expired_by(&context.boot) {
                 return Err(Error::timed_out(format!(
                     "candidate startup/readiness deadline expired; {}",
                     candidate.observed
                 )));
             }
 
+            let healthy_ms = rollout.settings.min_healthy_ms;
             if candidate.serves_traffic() {
+                // The candidate takes over only after staying ready this long.
+                match ready_since {
+                    None if healthy_ms > 0 => {
+                        let phase = UpdatePhase::Starting {
+                            deadline: deadline.clone(),
+                            ready_since: Some(context.boot.clone()),
+                        };
+                        return update.enter(context, phase, None);
+                    }
+                    Some(since) if !since.after(healthy_ms).expired_by(&context.boot) => {
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+
                 if update.blocked(context, "rollout_ready")? {
                     return Ok(());
                 }
 
                 return update.enter(context, UpdatePhase::Switching, Some(candidate.id));
+            }
+
+            if ready_since.is_some() {
+                return Err(Error::conflict(format!(
+                    "candidate stopped being ready within min_healthy_ms ({healthy_ms} ms): {}",
+                    candidate.observed
+                )));
             }
 
             if matches!(

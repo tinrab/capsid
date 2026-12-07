@@ -1,6 +1,6 @@
 use std::fmt;
 
-use capsid_protocol::{ExitOutcome, readiness, workspace::RequiredMount};
+use capsid_protocol::{ExitOutcome, check, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -89,7 +89,7 @@ pub enum ObservedState {
         application_ready: bool,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        readiness: Option<readiness::Status>,
+        readiness: Option<check::Status>,
     },
 
     Stopped {
@@ -132,7 +132,7 @@ impl fmt::Display for ObservedState {
                 readiness: Some(status),
                 ..
             } => match &status.last_result {
-                Some(readiness::CheckResult::Success) => {
+                Some(check::CheckResult::Success) => {
                     f.write_str("application is running; readiness threshold is not yet met")
                 }
                 Some(result) => write!(f, "application is running; {result}"),
@@ -145,6 +145,9 @@ impl fmt::Display for ObservedState {
             Self::Stopped {
                 outcome: Some(ExitOutcome::Signal(signal)),
             } => write!(f, "application terminated by signal {signal}"),
+            Self::Stopped {
+                outcome: Some(ExitOutcome::Unhealthy),
+            } => f.write_str("application stopped after failing its liveness check"),
             Self::Stopped { outcome: None } => {
                 f.write_str("application stopped; exit status is unknown")
             }

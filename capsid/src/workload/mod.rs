@@ -13,7 +13,8 @@ use capsid_model::{
     relocation::{MoveRequest, Relocation},
     workload::{
         DeployPlan, DeployRequest, Expectation, Inspection, MAX_REPLICAS, PlanRequest,
-        RevisionInspection, RollbackRequest, ScaleRequest, Spec, Workload,
+        PromoteRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, UpdateState,
+        Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -144,6 +145,17 @@ pub(crate) enum WorkloadCommand {
         detach: bool,
     },
 
+    // Continues an update that paused after its canaries.
+    Promote {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+
+        #[arg(long, short = 'd')]
+        detach: bool,
+    },
+
     Rm {
         target: String,
 
@@ -213,6 +225,16 @@ async fn settle(
         follow::service(client, inspection).await?
     };
     display::workload(&inspection, json)?;
+    let workload = &inspection.workload;
+    if !json
+        && let Some(status) = &workload.update_status
+        && status.state == UpdateState::Paused
+    {
+        eprintln!(
+            "the update paused with {} replicas on revision {}; continue it with `capsid workload promote {}` or undo it with `capsid workload rollback`",
+            status.updated, status.revision, workload.name
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -275,6 +297,18 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
                 revision,
             };
             let path = route::workload_rollback(route::selector(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            return settle(client, inspection, detach, json).await;
+        }
+        WorkloadCommand::Promote {
+            target,
+            request,
+            detach,
+        } => {
+            let request = PromoteRequest {
+                request_id: request.announce("promote", json),
+            };
+            let path = route::workload_promote(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             return settle(client, inspection, detach, json).await;
         }

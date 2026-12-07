@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     InstanceId, NodeId, ReplicaId, RevisionId, WorkloadId,
     placement::Blocked,
-    workload::{Spec, UpdateStrategy},
+    workload::{Spec, UpdateSettings},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +104,7 @@ pub struct DeployPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
 
-    pub strategy: UpdateStrategy,
+    pub update: UpdateSettings,
 
     // In the order the scheduler would act on them.
     pub replicas: Vec<PlannedReplica>,

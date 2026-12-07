@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_protocol::{ContentDigest, ReadinessProbe, named_enum};
+use capsid_protocol::{ContentDigest, Probe, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -82,7 +82,7 @@ pub struct Spec {
     pub environment: BTreeMap<String, String>,
 
     #[serde(default)]
-    pub readiness: Option<ReadinessProbe>,
+    pub readiness: Option<Probe>,
 }
 
 impl Validate for Spec {

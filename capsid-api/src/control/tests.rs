@@ -34,7 +34,9 @@ use capsid_model::{
         self, Filesystem,
         backup::{self, PolicyRequest, RestoreRequest},
     },
-    workload::{self, Action, DeployRequest, PlanRequest, RollbackRequest, ScaleRequest},
+    workload::{
+        self, Action, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest, ScaleRequest,
+    },
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
 use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest_assets};
@@ -1209,6 +1211,18 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
                 request: RollbackRequest {
                     request_id: RequestId::new(),
                     revision: workload.revision,
+                },
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::WORKLOAD_PROMOTE],
+        dispatch(
+            workloads::Promote {
+                target: web(),
+                request: PromoteRequest {
+                    request_id: RequestId::new(),
                 },
             },
             &mut core,

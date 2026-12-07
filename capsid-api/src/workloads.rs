@@ -10,8 +10,8 @@ use capsid_model::{
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     workload::{
-        DeployPlan, DeployRequest, Inspection, PlanRequest, RevisionInspection, RollbackRequest,
-        ScaleRequest, Workload,
+        DeployPlan, DeployRequest, Inspection, PlanRequest, PromoteRequest, RevisionInspection,
+        RollbackRequest, ScaleRequest, Workload,
     },
 };
 
@@ -93,6 +93,17 @@ pub(crate) async fn rollback(
         .map(Json)
 }
 
+pub(crate) async fn promote(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<PromoteRequest>,
+) -> Result<Json<Inspection>> {
+    state
+        .call(control::Promote { target, request })
+        .await
+        .map(Json)
+}
+
 pub(crate) async fn scale(
     state: ApiState,
     Path(target): Path<String>,
@@ -154,6 +165,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::WORKLOAD_RUN, get(run))
         .route(route::WORKLOAD_RETRY, post(retry))
         .route(route::WORKLOAD_ROLLBACK, post(rollback))
+        .route(route::WORKLOAD_PROMOTE, post(promote))
         .route(route::WORKLOAD_SCALE, post(scale))
         .route(route::WORKLOAD_AUTOSCALE, post(autoscale))
         .route(route::WORKLOAD_QUEUE, get(queue).post(queue_mutate))

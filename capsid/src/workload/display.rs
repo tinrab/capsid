@@ -6,11 +6,12 @@ use std::{
 
 use capsid_error::Result;
 use capsid_model::{
+    RevisionId,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection,
-        State, UpdatePhase, UpdateStrategy, Workload,
+        State, UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy, Workload,
     },
 };
 use capsid_protocol::ExitOutcome;
@@ -34,26 +35,31 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         Action::Scale => "scale",
         Action::Unchanged => "unchanged",
     };
-    let strategy = match plan.strategy {
-        UpdateStrategy::Rolling => "rolling",
-        UpdateStrategy::StopBeforeStart => "stop_before_start",
-    };
     let generation = plan
         .generation
         .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
     writeln!(
         out,
-        "{}\t{action}\tgeneration={generation}\treplicas={}->{}\tstrategy={strategy}",
-        plan.name, plan.replicas_before, plan.replicas_after
+        "{}\t{action}\tgeneration={generation}\treplicas={}->{}\t{}",
+        plan.name,
+        plan.replicas_before,
+        plan.replicas_after,
+        update_settings(&plan.update)
     )?;
     for path in &plan.changes {
         writeln!(out, "change\t{path}")?;
     }
 
+    // An update replaces its canaries first, in this order.
+    let mut canaries = usize::from(plan.update.canary);
     for replica in &plan.replicas {
         let change = match replica.change {
             Change::Keep => "keep",
             Change::Launch => "launch",
+            Change::Replace if canaries > 0 => {
+                canaries -= 1;
+                "replace\tcanary"
+            }
             Change::Replace => "replace",
             Change::Retire => "retire",
         };
@@ -81,6 +87,76 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         "apply\tcapsid deploy --expect {generation} {}",
         file.display()
     )
+}
+
+// The current update: its revision and state, then why it failed or what
+// it reverts.
+fn describe_update(
+    out: &mut impl Write,
+    status: &UpdateStatus,
+    healthy: Option<RevisionId>,
+) -> io::Result<()> {
+    write!(
+        out,
+        "update\t{}\trevision={}\tupdated={}",
+        status.state.as_str(),
+        status.revision,
+        status.updated
+    )?;
+    if let Some(healthy) = healthy {
+        write!(out, "\thealthy={healthy}")?;
+    }
+
+    if status.promoted {
+        write!(out, "\tpromoted")?;
+    }
+
+    writeln!(out)?;
+    match &status.state {
+        UpdateState::Failed { reason } => writeln!(out, "update_failed\t{reason}")?,
+        UpdateState::Reverting { reason, revision } => {
+            writeln!(out, "update_failed\t{reason}")?;
+            writeln!(out, "reverting_to\t{revision}")?;
+        }
+        _ => {}
+    }
+
+    if let Some(revert) = &status.reverts {
+        writeln!(out, "reverts\t{}\t{}", revert.revision, revert.reason)?;
+    }
+    Ok(())
+}
+
+// The update settings, leaving out those at their defaults.
+fn update_settings(settings: &UpdateSettings) -> String {
+    let strategy = match settings.strategy {
+        UpdateStrategy::Rolling => "rolling",
+        UpdateStrategy::StopBeforeStart => "stop_before_start",
+    };
+    let mut fields = vec![format!("strategy={strategy}")];
+    if settings.max_parallel > 1 {
+        fields.push(format!("max_parallel={}", settings.max_parallel));
+    }
+
+    if settings.canary > 0 {
+        fields.push(format!("canary={}", settings.canary));
+    }
+
+    if settings.min_healthy_ms > 0 {
+        fields.push(format!("min_healthy_ms={}", settings.min_healthy_ms));
+    }
+
+    if settings.progress_deadline_ms > 0 {
+        fields.push(format!(
+            "progress_deadline_ms={}",
+            settings.progress_deadline_ms
+        ));
+    }
+
+    if settings.auto_revert {
+        fields.push("auto_revert".to_owned());
+    }
+    fields.join("\t")
 }
 
 // Why a replica waits, then each worker that refused it.
@@ -174,6 +250,10 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
         if let Some(blocked) = &state.blocked {
             writeln!(out, "schedule_blocked	{blocked}")?;
         }
+    }
+
+    if let Some(status) = &inspection.workload.update_status {
+        describe_update(out, status, inspection.workload.healthy)?;
     }
 
     if let Some(http) = inspection

@@ -23,7 +23,7 @@ use capsid_model::{
     validate_secrets, volume, workspace,
 };
 use capsid_protocol::{
-    ContentDigest, ReadinessProbe, Signal,
+    ContentDigest, Probe, Signal,
     identity::{Delivery, TokenFile},
     secrets,
 };
@@ -200,7 +200,7 @@ struct Settings {
     working_directory: Option<String>,
     user: Option<String>,
     stop_signal: Option<Signal>,
-    readiness: Option<ReadinessProbe>,
+    readiness: Option<Probe>,
     restart: Policy,
     lifetime_ms: Option<u64>,
     workspaces: Vec<WorkspaceMountRequest>,
@@ -341,8 +341,8 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
-        (Some(value), _) => Some(ReadinessProbe::http(&value)?),
-        (_, Some(path)) => Some(ReadinessProbe::File { path }),
+        (Some(value), _) => Some(Probe::http(&value)?),
+        (_, Some(path)) => Some(Probe::File { path }),
         _ => None,
     };
     if let Some(probe) = &readiness {
@@ -410,6 +410,7 @@ fn run_spec(
             user: settings.user,
             stop_signal: settings.stop_signal,
             readiness: settings.readiness,
+            liveness: None,
             restart: settings.restart,
             lifetime_ms: settings.lifetime_ms,
             workspaces: settings.workspaces,

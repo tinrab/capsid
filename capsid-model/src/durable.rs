@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, ReadinessProbe, named_enum};
+use capsid_protocol::{ContentDigest, Probe, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -82,7 +82,7 @@ pub struct ClassSpec {
     pub environment: BTreeMap<String, String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<ReadinessProbe>,
+    pub readiness: Option<Probe>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeSpec>,

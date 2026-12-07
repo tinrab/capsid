@@ -7,16 +7,89 @@ use std::{
 };
 
 use capsid_protocol::{
-    HttpProbe,
-    readiness::{CheckResult, Status},
+    ExitOutcome, Probe, Timing,
+    check::{CheckResult, Status},
 };
 use capsid_relay::StopFlag;
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
+
+use crate::{
+    identity::ApplicationRoot,
+    process::{LaunchContext, Process, spawn},
+};
 
 const STALE_MARGIN: Duration = Duration::from_millis(200);
 
 const MAX_HEADERS: usize = 8192;
 
 const PROBE_STACK_BYTES: usize = 128 * 1024;
+
+// One running check of an application: a file the application writes, a
+// thread that checks a port, or a command the agent runs from its loop.
+pub(crate) enum Check {
+    File { path: String },
+
+    Port(Monitor),
+
+    Command(CommandCheck),
+}
+
+impl Check {
+    pub(crate) fn start(probe: &Probe) -> io::Result<Self> {
+        Ok(match probe {
+            Probe::File { path } => Self::File { path: path.clone() },
+            Probe::Http(http) => Self::Port(Monitor::start(
+                Target::Http {
+                    port: http.port.get(),
+                    path: http.path.clone(),
+                },
+                http.timing(),
+            )?),
+            Probe::Tcp(tcp) => Self::Port(Monitor::start(
+                Target::Tcp {
+                    port: tcp.port.get(),
+                },
+                tcp.timing(),
+            )?),
+            Probe::Command(command) => {
+                Self::Command(CommandCheck::new(command.argv.clone(), command.timing()))
+            }
+        })
+    }
+
+    pub(crate) fn status(&self, root: &ApplicationRoot) -> Status {
+        match self {
+            Self::File { path } => Status::file(root.ready_file(path)),
+            Self::Port(monitor) => monitor.status(),
+            Self::Command(command) => command.status.clone(),
+        }
+    }
+
+    // Starts a due command check and settles one that finished or overran.
+    pub(crate) fn tick(&mut self, context: &LaunchContext) {
+        if let Self::Command(command) = self {
+            command.tick(context);
+        }
+    }
+
+    // Whether `pid` was this check's command; the agent reaps every child.
+    pub(crate) fn exited(&mut self, pid: Pid, outcome: ExitOutcome) -> bool {
+        match self {
+            Self::Command(command) => command.exited(pid, outcome),
+            Self::File { .. } | Self::Port(_) => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Target {
+    Http { port: u16, path: String },
+
+    Tcp { port: u16 },
+}
 
 #[derive(Default)]
 struct Observation {
@@ -32,26 +105,28 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
-    pub(crate) fn start(probe: &HttpProbe) -> io::Result<Self> {
-        let (port, path) = (probe.port, probe.path.clone());
-        let (success_threshold, failure_threshold) =
-            (probe.success_threshold, probe.failure_threshold);
-        let interval = Duration::from_millis(probe.interval_ms);
-        let timeout = Duration::from_millis(probe.timeout_ms);
+    fn start(target: Target, timing: Timing) -> io::Result<Self> {
+        let interval = Duration::from_millis(timing.interval_ms);
+        let timeout = Duration::from_millis(timing.timeout_ms);
         let state = Arc::new(Mutex::new(Observation::default()));
         let stop = StopFlag::default();
         let (output, stopped) = (Arc::clone(&state), stop.clone());
         let worker = thread::Builder::new()
-            .name("http-readiness".into())
+            .name("check".into())
             .stack_size(PROBE_STACK_BYTES)
             .spawn(move || {
                 while !stopped.is_stopped() {
                     let started = Instant::now();
-                    let result = check(port.get(), &path, timeout);
+                    let result = match &target {
+                        Target::Http { port, path } => check(*port, path, timeout),
+                        Target::Tcp { port } => connect(*port, timeout),
+                    };
                     let mut state = capsid_guest::lock(&output);
-                    state
-                        .status
-                        .observe(result, success_threshold, failure_threshold);
+                    state.status.observe(
+                        result,
+                        timing.success_threshold,
+                        timing.failure_threshold,
+                    );
                     state.checked_at = Some(Instant::now());
                     drop(state);
                     // park is interrupted by Drop; there is never a queue of checks.
@@ -184,11 +259,109 @@ fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
     }
 }
 
+struct Running {
+    process: Process,
+    deadline: Instant,
+    timed_out: bool,
+}
+
+pub(crate) struct CommandCheck {
+    argv: Vec<String>,
+    timing: Timing,
+    status: Status,
+    next: Instant,
+    running: Option<Running>,
+}
+
+impl CommandCheck {
+    fn new(argv: Vec<String>, timing: Timing) -> Self {
+        Self {
+            argv,
+            timing,
+            status: Status::default(),
+            next: Instant::now(),
+            running: None,
+        }
+    }
+
+    fn observe(&mut self, result: CheckResult) {
+        self.status.observe(
+            result,
+            self.timing.success_threshold,
+            self.timing.failure_threshold,
+        );
+    }
+
+    fn tick(&mut self, context: &LaunchContext) {
+        let now = Instant::now();
+        if let Some(running) = &mut self.running {
+            if !running.timed_out && now >= running.deadline {
+                running.timed_out = true;
+                let _ = killpg(running.process.pid, Signal::SIGKILL);
+                self.observe(CheckResult::Timeout);
+            }
+            return;
+        }
+
+        if now < self.next {
+            return;
+        }
+
+        self.next = now + Duration::from_millis(self.timing.interval_ms);
+        match spawn(&self.argv, context, None) {
+            Ok(process) => {
+                self.running = Some(Running {
+                    process,
+                    deadline: now + Duration::from_millis(self.timing.timeout_ms),
+                    timed_out: false,
+                });
+            }
+            Err(_) => self.observe(CheckResult::CommandUnavailable),
+        }
+    }
+
+    fn exited(&mut self, pid: Pid, outcome: ExitOutcome) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        if running.process.pid != pid {
+            return false;
+        }
+
+        let timed_out = running.timed_out;
+        self.running = None;
+        if !timed_out {
+            self.observe(match outcome {
+                ExitOutcome::Code(0) => CheckResult::Success,
+                outcome => CheckResult::CommandFailed { outcome },
+            });
+        }
+        true
+    }
+}
+
+fn connect(port: u16, timeout: Duration) -> CheckResult {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    match TcpStream::connect_timeout(&address, timeout) {
+        Ok(_) => CheckResult::Success,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            CheckResult::Timeout
+        }
+        Err(_) => CheckResult::ConnectionFailed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
 
     use capsid_guest::Result;
+    use capsid_protocol::HttpProbe;
 
     use super::*;
 
@@ -297,7 +470,11 @@ mod tests {
             serde_json::json!({"port":port,"path":"/", "interval_ms":300,"timeout_ms":50}),
         )
         .map_err(io::Error::other)?;
-        let monitor = Monitor::start(&probe)?;
+        let target = Target::Http {
+            port,
+            path: "/".into(),
+        };
+        let monitor = Monitor::start(target, probe.timing())?;
         let first = receive
             .recv_timeout(Duration::from_secs(2))
             .map_err(io::Error::other)?;
@@ -329,5 +506,65 @@ mod tests {
             .join()
             .map_err(|_| io::Error::other("fixture panicked"))?;
         Ok(())
+    }
+
+    #[test]
+    fn test_tcp_checks_succeed_only_while_the_port_listens() -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        assert_eq!(
+            connect(port, Duration::from_millis(500)),
+            CheckResult::Success
+        );
+        drop(listener);
+        assert_eq!(
+            connect(port, Duration::from_millis(500)),
+            CheckResult::ConnectionFailed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_command_check_counts_its_exit_and_ignores_an_overrun_one() {
+        let timing = Timing {
+            interval_ms: 1_000,
+            timeout_ms: 500,
+            success_threshold: 1,
+            failure_threshold: 2,
+        };
+        let mut command = CommandCheck::new(vec!["/bin/true".into()], timing);
+        let pid = Pid::from_raw(4242);
+        assert!(!command.exited(pid, ExitOutcome::Code(0)));
+        for outcome in [ExitOutcome::Code(1), ExitOutcome::Signal(9)] {
+            command.running = Some(Running {
+                process: Process::tracked(pid),
+                deadline: Instant::now() + Duration::from_secs(1),
+                timed_out: false,
+            });
+            assert!(command.exited(pid, outcome));
+        }
+        assert!(command.status.failed(timing.failure_threshold));
+        assert_eq!(
+            command.status.last_result,
+            Some(CheckResult::CommandFailed {
+                outcome: ExitOutcome::Signal(9)
+            })
+        );
+
+        // An overrun command was already counted as a timeout when it was killed.
+        command.running = Some(Running {
+            process: Process::tracked(pid),
+            deadline: Instant::now(),
+            timed_out: true,
+        });
+        assert!(command.exited(pid, ExitOutcome::Code(0)));
+        assert!(!command.status.ready);
+        command.running = Some(Running {
+            process: Process::tracked(pid),
+            deadline: Instant::now(),
+            timed_out: false,
+        });
+        assert!(command.exited(pid, ExitOutcome::Code(0)));
+        assert!(command.status.ready);
     }
 }

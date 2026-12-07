@@ -1,5 +1,6 @@
 mod agent;
 mod barrier;
+mod checks;
 mod control;
 mod copy;
 mod credentials;
@@ -9,7 +10,6 @@ mod identity;
 mod platform;
 mod probe;
 mod process;
-mod readiness;
 mod sessions;
 mod volumes;
 mod workspaces;

@@ -14,10 +14,13 @@ pub(crate) const INTERRUPTED: u8 = 130;
 
 const SIGNAL_BASE: i32 = 128;
 
+const SIGTERM: i32 = 15;
+
 pub(crate) fn outcome(outcome: ExitOutcome) -> ExitCode {
     let code = match outcome {
         ExitOutcome::Code(code) => code,
         ExitOutcome::Signal(signal) => SIGNAL_BASE + signal,
+        ExitOutcome::Unhealthy => SIGNAL_BASE + SIGTERM,
     };
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(u8::MAX))
 }

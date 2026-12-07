@@ -1,6 +1,7 @@
 mod agent;
 pub mod boot;
 pub mod builder;
+pub mod check;
 pub mod checkpoint;
 pub mod console;
 pub mod copy;
@@ -18,7 +19,6 @@ pub mod network;
 pub mod path;
 pub mod ports;
 mod process;
-pub mod readiness;
 pub mod reason;
 mod report;
 pub mod secrets;
@@ -51,13 +51,13 @@ pub use ids::{
     WorkspaceId,
 };
 pub use process::{
-    ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
-    MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, ProcessSettings, ReadinessProbe, Signal,
-    validate_process_input,
+    CommandProbe, ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,
+    MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, Probe,
+    ProcessSettings, Signal, TcpProbe, Timing, validate_process_input,
 };
 pub use report::{ErrorReport, Report, truncate};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 // Every guest request and response of every version starts with its version.
 // A peer reads it alone first, so it can name a mismatch instead of failing to

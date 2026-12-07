@@ -2,6 +2,8 @@ use std::fmt::{Display, Formatter, Result};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ExitOutcome;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckResult {
@@ -17,6 +19,10 @@ pub enum CheckResult {
 
     HttpStatus { code: u16 },
 
+    CommandFailed { outcome: ExitOutcome },
+
+    CommandUnavailable,
+
     Stale,
 
     WorkerStopped,
@@ -25,16 +31,18 @@ pub enum CheckResult {
 impl Display for CheckResult {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Self::Success => f.write_str("readiness check succeeded"),
-            Self::FileMissing => f.write_str("readiness file is missing or is not a regular file"),
-            Self::ConnectionFailed => f.write_str("readiness endpoint could not be reached"),
-            Self::Timeout => f.write_str("readiness check timed out"),
+            Self::Success => f.write_str("check succeeded"),
+            Self::FileMissing => f.write_str("check file is missing or is not a regular file"),
+            Self::ConnectionFailed => f.write_str("check port could not be reached"),
+            Self::Timeout => f.write_str("check timed out"),
             Self::InvalidResponse => {
-                f.write_str("readiness endpoint returned an invalid HTTP response")
+                f.write_str("check endpoint returned an invalid HTTP response")
             }
-            Self::HttpStatus { code } => write!(f, "readiness check returned HTTP {code}"),
-            Self::Stale => f.write_str("no recent readiness observation is available"),
-            Self::WorkerStopped => f.write_str("readiness monitor stopped"),
+            Self::HttpStatus { code } => write!(f, "check returned HTTP {code}"),
+            Self::CommandFailed { outcome } => write!(f, "check command ended with {outcome}"),
+            Self::CommandUnavailable => f.write_str("check command could not be started"),
+            Self::Stale => f.write_str("no recent check result is available"),
+            Self::WorkerStopped => f.write_str("check monitor stopped"),
         }
     }
 }
@@ -68,6 +76,11 @@ impl Status {
         }
 
         self.last_result = Some(result);
+    }
+
+    // Failed as many checks in a row as the threshold allows.
+    pub fn failed(&self, failure_threshold: u16) -> bool {
+        self.failures >= failure_threshold
     }
 
     pub fn file(present: bool) -> Self {

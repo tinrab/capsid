@@ -1,13 +1,14 @@
 use capsid_authority::Transaction;
-use capsid_database::{Result, StoreError};
+use capsid_database::{Result, StoreError, target::Target};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
     placement::Blocked,
     publication::PublicationTarget,
+    run::State as RunState,
     time::UnixMillis,
     workload::{
-        Lifecycle, Migration, Placement, Revision, Rollout, Selection, State, UpdatePhase,
+        Lifecycle, Migration, Placement, Replica, Revision, Rollout, Selection, State, UpdatePhase,
         UpdateSettings, Workload,
     },
 };
@@ -21,7 +22,7 @@ use crate::controller::{
     workloads::{
         cleanup_request, created,
         deploy::insert_revision,
-        find_by_id, manual_stop, revision,
+        find, find_by_id, manual_stop, progress, revision,
         scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
         update_workload,
     },
@@ -36,6 +37,64 @@ pub(crate) fn insert_launch(
         "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
         params![selected.run_request, workload, selected.revision],
     )?;
+    Ok(())
+}
+
+// Puts a replica whose rollout aborts back on the instance it had, and
+// cancels the candidate.
+fn restore_previous(tx: &Transaction<'_>, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
+    if replica.run_request == rollout.selection.run_request {
+        replica.generation = rollout.previous_generation;
+        replica.revision = rollout.previous.revision;
+        replica.run_request = rollout.previous.run_request;
+        replica.state = State::Bound {
+            instance: rollout.previous_instance,
+        };
+    }
+
+    if let Some(mut intent) = get_intent(tx, rollout.selection.run_request)?
+        && matches!(intent.state, RunState::Pending { .. })
+    {
+        intent.state = RunState::Cancelled;
+        update_intent(tx, &intent)?;
+    }
+
+    if let Some(created) = created(tx, rollout.selection.run_request)?
+        && created.desired != DesiredState::Absent
+    {
+        cleanup_request(tx, created.id, rollout.cancel_stop, OperationKind::Stop)?;
+    }
+    Ok(())
+}
+
+// Aborts a replica's rollout that has not yet stopped the instance it
+// replaces; one already retiring finishes.
+pub(crate) fn abort_rollout(
+    tx: &Transaction<'_>,
+    replica: &mut Replica,
+    reason: &str,
+) -> Result<()> {
+    let Some(rollout) = replica.rollout.clone() else {
+        return Ok(());
+    };
+    if !matches!(
+        rollout.phase,
+        UpdatePhase::Preparing { .. }
+            | UpdatePhase::Starting { .. }
+            | UpdatePhase::Switching
+            | UpdatePhase::Draining { .. }
+    ) || !matches!(replica.state, State::Bound { .. })
+    {
+        return Ok(());
+    }
+
+    restore_previous(tx, replica, &rollout)?;
+    replica.rollout = Some(Rollout {
+        phase: UpdatePhase::Aborting {
+            reason: reason.to_owned(),
+        },
+        ..rollout
+    });
     Ok(())
 }
 
@@ -293,10 +352,27 @@ impl ControllerStore {
         scaling::retire_unavailable(&tx, &mut workload)?;
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload, wall)?;
+        progress::revert(&tx, &mut workload, wall)?;
         start_node_migration(&tx, &mut workload, wall)?;
         update_workload(&tx, &workload, wall)?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn promote_workload(
+        &mut self,
+        target: impl Into<Target<WorkloadId>>,
+        wall: UnixMillis,
+    ) -> Result<Workload> {
+        let target = target.into();
+        let tx = self.connection.write()?;
+        let mut workload = find(&tx, self.scope, &target)?;
+        progress::track(&tx, &mut workload, wall)?;
+        progress::promote(&mut workload, wall)?;
+        start_rollout(&tx, &mut workload, wall)?;
+        update_workload(&tx, &workload, wall)?;
+        tx.commit()?;
+        Ok(workload)
     }
 
     pub fn advance_rollout(
@@ -328,26 +404,7 @@ impl ControllerStore {
         }
 
         if let UpdatePhase::Aborting { .. } = &phase {
-            if replica.run_request == expected.selection.run_request {
-                replica.generation = expected.previous_generation;
-                replica.revision = expected.previous.revision;
-                replica.run_request = expected.previous.run_request;
-                replica.state = State::Bound {
-                    instance: expected.previous_instance,
-                };
-            }
-
-            if let Some(mut intent) = get_intent(&tx, expected.selection.run_request)?
-                && matches!(intent.state, capsid_model::run::State::Pending { .. })
-            {
-                intent.state = capsid_model::run::State::Cancelled;
-                update_intent(&tx, &intent)?;
-            }
-            if let Some(created) = created(&tx, expected.selection.run_request)?
-                && created.desired != DesiredState::Absent
-            {
-                cleanup_request(&tx, created.id, expected.cancel_stop, OperationKind::Stop)?;
-            }
+            restore_previous(&tx, replica, expected)?;
         }
 
         if let Some(instance) = promote {

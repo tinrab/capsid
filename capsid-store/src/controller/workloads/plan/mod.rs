@@ -153,7 +153,7 @@ impl ControllerStore {
                 .map_or(0, |workload| workload.desired_replicas),
             replicas_after: after.desired_replicas,
             changes,
-            strategy: after.update.strategy,
+            update: after.update.clone(),
             replicas,
             image_unresolved,
         })

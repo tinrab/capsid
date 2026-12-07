@@ -6,7 +6,7 @@ use capsid_model::{
     JobRunId, ObservedState, WorkloadId,
     api::route,
     job::{Outcome, Run, State as JobState},
-    workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
+    workload::{Inspection, Lifecycle, State, UpdatePhase, UpdateState, Workload},
 };
 
 use crate::{exit, instance, wait, workload::display};
@@ -168,8 +168,52 @@ async fn follow(
     .await
 }
 
+// What the update this command follows says, when the controller tracks it:
+// done, failed, or still going.
+fn update_outcome(inspection: &Inspection) -> Result<Option<bool>> {
+    let workload = &inspection.workload;
+    let generation = inspection
+        .submission
+        .as_ref()
+        .map_or(workload.template_generation, |selected| {
+            selected.template_generation
+        });
+    let Some(status) = &workload.update_status else {
+        return Ok(None);
+    };
+    if let Some(revert) = &status.reverts
+        && revert.template_generation == generation
+    {
+        return Err(Error::internal(format!(
+            "rollout failed: {}; reverted to revision {}",
+            revert.reason, status.revision
+        )));
+    }
+
+    if status.template_generation != generation {
+        return Ok(None);
+    }
+
+    match &status.state {
+        UpdateState::Failed { reason } => Err(Error::internal(format!("rollout failed: {reason}"))),
+        // The revert is a new update, which the next inspection shows.
+        UpdateState::Reverting { .. } => Ok(Some(false)),
+        UpdateState::Paused => Ok(Some(true)),
+        UpdateState::Progressing | UpdateState::Succeeded => Ok(None),
+    }
+}
+
 fn converged(inspection: &Inspection) -> Result<bool> {
     let workload = &inspection.workload;
+    if let Some(done) = update_outcome(inspection)? {
+        return Ok(done);
+    }
+
+    // The controller reports a failed replica through the update status.
+    let tracked = workload
+        .update_status
+        .as_ref()
+        .is_some_and(|status| status.template_generation == workload.template_generation);
     if let Some(selected) = &inspection.submission {
         let current = selected.generation == workload.generation
             && selected.template_generation == workload.template_generation
@@ -205,8 +249,12 @@ fn converged(inspection: &Inspection) -> Result<bool> {
             )
         {
             match &rollout.phase {
-                UpdatePhase::Failed { reason } => {
+                UpdatePhase::Failed { reason } if !tracked => {
                     return Err(Error::internal(format!("rollout failed: {reason}")));
+                }
+                UpdatePhase::Failed { .. } => {
+                    pending = true;
+                    continue;
                 }
                 UpdatePhase::Succeeded => {}
                 _ => {
@@ -217,12 +265,13 @@ fn converged(inspection: &Inspection) -> Result<bool> {
         }
         match &entry.replica.state {
             State::Pending | State::Retiring { .. } | State::Deleting { .. } => pending = true,
-            State::Failed { reason } => {
+            State::Failed { reason } if !tracked => {
                 return Err(Error::internal(format!(
                     "replica {} failed: {reason}",
                     entry.replica.id
                 )));
             }
+            State::Failed { .. } => pending = true,
             State::Bound { .. } => {
                 if entry.replica.generation != workload.template_generation {
                     pending = true;
@@ -293,6 +342,8 @@ mod tests {
             name: "pending".to_owned(),
             revision,
             state: Lifecycle::Active,
+            update_status: None,
+            healthy: None,
         };
         let run = Run {
             unavailability: None,
