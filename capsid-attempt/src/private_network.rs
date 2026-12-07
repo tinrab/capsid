@@ -108,6 +108,7 @@ mod tests {
         assert_eq!(
             tcp_ports(
                 &run.launch.published_ports,
+                &run.launch.exposed_ports,
                 run.launch.private_network.as_ref()
             )?
             .len(),

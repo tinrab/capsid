@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints,
+        ControllerStore, checkpoints, durables,
         instances::{find_instance, get_intent},
         management, pools,
         projects::{quota, usage},
@@ -350,6 +350,7 @@ impl ControllerStore {
         workload_consumers.dedup();
         Ok(Inspection {
             pool_consumers: pools::template_consumers(&tx, self.scope, record.id)?,
+            durable_consumers: durables::template_consumers(&tx, self.scope, record.id)?,
             consumers: consumers(&tx, self.scope, record.id)?,
             workload_consumers,
             revision_consumers,

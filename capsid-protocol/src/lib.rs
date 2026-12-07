@@ -41,11 +41,12 @@ pub use frame::{
     read_bounded, read_frame, read_frame_body, write_frame,
 };
 pub use ids::{
-    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
-    InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId,
-    OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch,
-    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId, TokenId, TransferId,
-    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, DurableClassId,
+    DurableId, EgressGrantId, InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
+    NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
+    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId,
+    TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
+    WorkspaceId,
 };
 pub use process::{
     ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,

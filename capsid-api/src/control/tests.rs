@@ -19,6 +19,7 @@ use capsid_model::{
     api::{CopyRequest, CreateRequest, InstanceRequest, RegistryLogin, RunRequest, route},
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
+    durable::{ClassRequest, ClassSpec},
     image::{ImportRequest, pull::PullRequest},
     job::{RetryRequest, group},
     ledger::{self, AppendRequest, SnapshotRequest},
@@ -40,7 +41,7 @@ use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
-    NewInstance,
+    ClassSource, NewInstance,
     testing::{boot, spec, templates, valid_name},
 };
 use serde_json::json;
@@ -48,7 +49,7 @@ use serde_json::json;
 use crate::{
     access::{Rule, rule},
     control::{
-        access, bundles, checkpoints, egress, groups, images, instances, ledgers, networks, pools,
+        access, bundles, checkpoints, durables, egress, groups, images, instances, ledgers, networks, pools,
         projects, registry_logins, relocations, secrets, templates as template_requests, tokens,
         usage, volumes, workloads, workspaces,
     },
@@ -324,6 +325,22 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let claim =
         core.store
             .claim_pool("agents", claim_request.clone(), &boot(), UnixMillis::now())?;
+    let class_spec: ClassSpec = serde_json::from_value(json!({
+        "name":"chat","template":"python","port":8080,
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+    }))?;
+    core.store.create_durable_class(
+        RequestId::new(),
+        Valid::create(class_spec.clone())?,
+        ClassSource {
+            template: template.id,
+            manifest: format!("sha256:{}", "c".repeat(64)).parse()?,
+            sandbox: core.store.find_instance("source")?.spec,
+        },
+        UnixMillis::now(),
+    )?;
+    core.store
+        .activate_durable("chat", "room-1", UnixMillis::now())?;
     let shared = core.store.create_volume(
         RequestId::new(),
         Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,
@@ -1003,6 +1020,79 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         ),
     );
 
+    // Durable sandboxes.
+    cases.empty(
+        &[route::DURABLE_CLASSES],
+        dispatch(durables::ListClasses, &mut core),
+    )?;
+    let class_request = || ClassRequest {
+        request_id: RequestId::new(),
+        spec: class_spec.clone(),
+    };
+    cases.hidden(
+        &[route::DURABLE_CLASSES],
+        dispatch(
+            durables::CreateClass {
+                request: class_request(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::DURABLE_CLASS],
+        dispatch(
+            durables::GetClass {
+                target: "chat".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::DURABLE_CLASS_UPDATE],
+        dispatch(
+            durables::UpdateClass {
+                target: "chat".into(),
+                request: class_request(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::DURABLE_CLASS_REMOVE],
+        dispatch(
+            durables::RemoveClass {
+                target: "chat".into(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::DURABLES],
+        dispatch(
+            durables::List {
+                class: "chat".into(),
+            },
+            &mut core,
+        ),
+    );
+    let sandbox = || ("chat".to_owned(), "room-1".to_owned());
+    cases.hidden(&[route::DURABLE], {
+        let (class, key) = sandbox();
+        dispatch(durables::Get { class, key }, &mut core)
+    });
+    cases.hidden(&[route::DURABLE_ACTIVATE], {
+        let (class, key) = sandbox();
+        dispatch(durables::Activate { class, key }, &mut core)
+    });
+    cases.hidden(&[route::DURABLE_RESTART], {
+        let (class, key) = sandbox();
+        dispatch(durables::Restart { class, key }, &mut core)
+    });
+    cases.hidden(&[route::DURABLE_REMOVE], {
+        let (class, key) = sandbox();
+        dispatch(durables::Remove { class, key }, &mut core)
+    });
+
     // Workloads.
     cases.empty(&[route::WORKLOADS], dispatch(workloads::List, &mut core))?;
     cases.refused(
@@ -1591,6 +1681,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     assert!(core.store.find_checkpoint(checkpoint.id).is_ok());
     assert!(core.store.find_template("python").is_ok());
     assert!(core.store.find_pool("agents").is_ok());
+    assert_eq!(core.store.list_durables("chat")?.len(), 1);
     assert!(core.store.find_workspace("files").is_ok());
     assert!(core.store.get_secret("token")?.is_some());
     assert_eq!(core.store.list_registry_logins()?.len(), 1);

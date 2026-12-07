@@ -35,6 +35,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
+        exposed_ports: Vec::new(),
         name: Name::create(name.to_owned())?,
         image: ContentDigest::from_hex(&"a".repeat(64))?,
         argv: vec!["/bin/true".to_owned()],

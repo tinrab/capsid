@@ -31,6 +31,7 @@ named_enum! {
         Workload = "workload",
         JobGroup = "job_group",
         Pool = "pool",
+        Durable = "durable",
         Volume = "volume",
         Backup = "backup",
         Checkpoint = "checkpoint",
@@ -53,13 +54,14 @@ named_enum! {
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Cluster,
         Self::Project,
         Self::Instance,
         Self::Workload,
         Self::JobGroup,
         Self::Pool,
+        Self::Durable,
         Self::Volume,
         Self::Backup,
         Self::Checkpoint,
@@ -91,6 +93,7 @@ impl ObjectKind {
                 | Self::Workload
                 | Self::JobGroup
                 | Self::Pool
+                | Self::Durable
                 | Self::Volume
                 | Self::Backup
                 | Self::Checkpoint
@@ -259,11 +262,12 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 16] = [
+const PROJECT_KINDS: [ObjectKind; 17] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
     ObjectKind::Pool,
+    ObjectKind::Durable,
     ObjectKind::Volume,
     ObjectKind::Backup,
     ObjectKind::Checkpoint,

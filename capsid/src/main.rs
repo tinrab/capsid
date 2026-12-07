@@ -8,6 +8,7 @@ mod context;
 mod daemon;
 mod definition;
 mod doctor;
+mod durable;
 mod egress;
 mod exit;
 mod image;
@@ -125,6 +126,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Pool(command) => connected(target, async |client| {
             pool::run(command, client, json).await
+        }),
+        Commands::Durable(command) => connected(target, async |client| {
+            durable::run(command, client, json).await
         }),
         Commands::Image(command) => connected(target, async |client| {
             image::run(command, client, json).await

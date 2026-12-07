@@ -49,6 +49,7 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
+        exposed_ports: Vec::new(),
         name: valid_name(name),
         image: image_id('0'),
         argv: vec!["/app/hello".to_owned()],

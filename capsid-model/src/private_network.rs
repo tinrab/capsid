@@ -276,11 +276,13 @@ pub struct CreateRequest {
 
 pub fn tcp_ports(
     published_ports: &[PublishedPort],
+    exposed_ports: &[NonZeroU16],
     attachment: Option<&Attachment>,
 ) -> Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
         .iter()
         .map(|p| p.guest_port)
+        .chain(exposed_ports.iter().copied())
         .chain(
             attachment
                 .into_iter()

@@ -64,6 +64,8 @@ pub const TEMPLATES: &str = "/v1/templates";
 
 pub const POOLS: &str = "/v1/pools";
 
+pub const DURABLE_CLASSES: &str = "/v1/durable-classes";
+
 pub const WORKLOADS: &str = "/v1/workloads";
 
 pub const JOB_GROUPS: &str = "/v1/job-groups";
@@ -197,6 +199,15 @@ routes! {
     CLAIM, claim = "/v1/pool-claims/{target}" (target);
     CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
     CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
+
+    DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
+    DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
+    DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
+    DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
+    DURABLE, durable = "/v1/durable-classes/{target}/durables/{key}" (target, key);
+    DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
+    DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
+    DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
 
     WORKLOAD, workload = "/v1/workloads/{target}" (target);
     WORKLOAD_REVISIONS, workload_revisions = "/v1/workloads/{target}/revisions" (target);

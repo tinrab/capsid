@@ -65,6 +65,7 @@ fn uncreated_attempt(
                 template: None,
                 egress,
                 published_ports: Vec::new(),
+                exposed_ports: Vec::new(),
                 name: valid_name("pre-spawn"),
                 image: capsid_store::testing::image_id('0'),
                 argv: vec!["/app".into()],

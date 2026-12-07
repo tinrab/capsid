@@ -19,7 +19,7 @@ const REAP_BATCH: u32 = 64;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 13] = [
+const STAMPS: [&str; 15] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -27,6 +27,8 @@ const STAMPS: [&str; 13] = [
     "UPDATE templates SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
     "UPDATE workspaces SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE sandbox_pools SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE durables SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
+    "UPDATE durable_classes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE job_groups SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE ledgers SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE private_networks SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
@@ -47,10 +49,25 @@ struct Kind {
     parent: &'static str,
 }
 
-// In an order where a record goes before the records it refers to: a job
-// group before its member workloads, a workspace before its storage instance
-// and volume, a checkpoint and a template before their source instance.
-const KINDS: [Kind; 14] = [
+// In an order where a record goes before the records it refers to: a durable
+// sandbox before its class, a class before its template, a job group before
+// its member workloads, a workspace before its storage instance and volume, a
+// checkpoint and a template before their source instance.
+const KINDS: [Kind; 16] = [
+    Kind {
+        expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM durables WHERE id = ?1",
+    },
+    Kind {
+        expired: "
+            SELECT id FROM durable_classes c
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id)
+            LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM durable_classes WHERE id = ?1",
+    },
     Kind {
         expired: "SELECT id FROM job_groups WHERE removed_at <= ?1 LIMIT ?2",
         children: &["DELETE FROM job_group_members WHERE group_id = ?1"],

@@ -6,7 +6,7 @@ mod recovery;
 pub mod testing;
 
 pub use controller::{
-    Backend, Backends, Child, ChildDefinition, ControllerStore, Filter, GrantReport,
+    Backend, Backends, Child, ChildDefinition, ClassSource, ControllerStore, Filter, GrantReport,
     ManagementLease, Membership, NewInstance, Observation, Placement, PoolAccess, Reach,
     RecoveryOwnership, Resolved, VolumeReferences, WorkerPresence,
 };

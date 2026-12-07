@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
 pub mod drain;
+pub mod durable;
 mod egress;
 mod error;
 pub mod execution;
@@ -47,11 +48,12 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
-    InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, ObserverId,
-    OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch,
-    ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId, TokenId, TransferId,
-    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AgentId, AgentTag, AttemptId, BackupId, CheckpointId, ClusterId, DiskStagingId, DurableClassId,
+    DurableId, EgressGrantId, InstanceId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
+    NetworkId, NodeId, ObserverId, OperationId, PoolId, PreparationId, ProjectId, RelocationId,
+    ReplicaId, ReporterEpoch, ReporterId, RequestId, RevisionId, ServiceId, TemplateId, TicketId,
+    TokenId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId,
+    WorkspaceId,
 };
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};
@@ -59,7 +61,7 @@ pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
+pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;

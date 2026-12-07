@@ -249,6 +249,32 @@ pub(crate) const CONTROLLER: &str = "
     CREATE INDEX IF NOT EXISTS sandbox_pools_removed ON sandbox_pools(removed_at) WHERE removed_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS sandbox_pools_project ON sandbox_pools(project);
     CREATE INDEX IF NOT EXISTS sandbox_pools_template ON sandbox_pools(template);
+    CREATE TABLE IF NOT EXISTS durable_classes (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        name TEXT,
+        template TEXT NOT NULL,
+        state TEXT NOT NULL,
+        record TEXT NOT NULL,
+        removed_at INTEGER,
+        UNIQUE(project, name)
+    );
+    CREATE INDEX IF NOT EXISTS durable_classes_removed ON durable_classes(removed_at) WHERE removed_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS durable_classes_project ON durable_classes(project);
+    CREATE INDEX IF NOT EXISTS durable_classes_template ON durable_classes(template);
+    CREATE TABLE IF NOT EXISTS durables (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        class TEXT NOT NULL REFERENCES durable_classes(id),
+        key TEXT,
+        state TEXT NOT NULL,
+        record TEXT NOT NULL,
+        removed_at INTEGER,
+        UNIQUE(class, key)
+    );
+    CREATE INDEX IF NOT EXISTS durables_removed ON durables(removed_at) WHERE removed_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS durables_project ON durables(project);
+    CREATE INDEX IF NOT EXISTS durables_state ON durables(state);
     CREATE TABLE IF NOT EXISTS pool_members (
         request TEXT PRIMARY KEY,
         pool TEXT NOT NULL REFERENCES sandbox_pools(id),

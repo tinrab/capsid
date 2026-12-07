@@ -5,7 +5,7 @@ use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, egress, image,
+    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress, image,
     instance, job_group, ledger, node, output, peer, pool, private_network, project, proxy,
     recovery, registry, secret, service, ssh, template, token, usage, volume, workload, workspace,
 };
@@ -73,6 +73,9 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Pool(pool::Command),
+
+    #[command(subcommand)]
+    Durable(durable::Command),
 
     #[command(flatten)]
     Image(image::Command),
@@ -195,6 +198,7 @@ impl Commands {
             | Self::JobGroup(_)
             | Self::Template(_)
             | Self::Pool(_)
+            | Self::Durable(_)
             | Self::Image(_)
             | Self::Volume(_)
             | Self::Bundle(_)

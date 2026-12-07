@@ -29,6 +29,7 @@ fn instance_spec() -> InstanceSpec {
         template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
+        exposed_ports: Vec::new(),
         name: valid_name("web"),
         image: testing::image_id('0'),
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],

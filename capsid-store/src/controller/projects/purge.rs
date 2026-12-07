@@ -2,9 +2,9 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, Instance, InstanceId, JobGroupId, LedgerId, NetworkId,
-    ObservedState, OperationKind, PolicyReference, PoolId, ProjectId, RequestId, TemplateId,
-    VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, InstanceId,
+    JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
+    ProjectId, RequestId, TemplateId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::{BootTime, UnixMillis},
@@ -19,6 +19,14 @@ use crate::controller::{
 
 const PENDING_RUNS: &str =
     "SELECT request FROM run_intents WHERE project = ?1 AND name IS NOT NULL";
+
+const DURABLES: &str = "SELECT id FROM durables WHERE project = ?1 AND state <> 'removed'";
+
+// A class goes once its sandboxes are gone.
+const DURABLE_CLASSES: &str = "
+    SELECT id FROM durable_classes c
+    WHERE project = ?1 AND state <> 'removed'
+        AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id AND d.state <> 'removed')";
 
 const WORKLOADS: &str = "SELECT id FROM workloads WHERE project = ?1 AND state = 'active'";
 
@@ -116,6 +124,20 @@ impl ControllerStore {
         let mut refusals = Refusals::default();
         for run in ids::<RequestId>(&self.connection, PENDING_RUNS, id)? {
             refusals.note(format_args!("run {run}"), self.cancel_run(run));
+        }
+
+        for durable in ids::<DurableId>(&self.connection, DURABLES, id)? {
+            refusals.note(
+                format_args!("durable sandbox {durable}"),
+                self.remove_durable_by_id(durable),
+            );
+        }
+
+        for class in ids::<DurableClassId>(&self.connection, DURABLE_CLASSES, id)? {
+            refusals.note(
+                format_args!("durable class {class}"),
+                self.remove_durable_class(&class.to_string()),
+            );
         }
 
         for workload in ids::<WorkloadId>(&self.connection, WORKLOADS, id)? {

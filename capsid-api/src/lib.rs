@@ -7,6 +7,7 @@ mod checkpoints;
 mod cluster;
 mod control;
 mod delegations;
+mod durables;
 mod egress;
 mod files;
 mod grants;

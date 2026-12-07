@@ -94,6 +94,8 @@ identity!(
     TemplateId,
     TicketId,
     PoolId,
+    DurableClassId,
+    DurableId,
     LeaseId,
     ProjectId,
     TokenId,

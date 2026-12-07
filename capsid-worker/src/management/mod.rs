@@ -325,6 +325,7 @@ impl Controller {
         spec.private_network = None;
         spec.egress = EgressPolicy::None;
         spec.published_ports.clear();
+        spec.exposed_ports.clear();
         spec.resources.vcpus = 1;
         spec.resources.memory_mib = MEMORY_MIB;
         worker.admit_management(

@@ -139,6 +139,7 @@ fn delete(context: &mut Context<'_>, record: &Template) -> Result<()> {
     if inspection.consumers.is_empty()
         && inspection.workload_consumers.is_empty()
         && inspection.pool_consumers.is_empty()
+        && inspection.durable_consumers.is_empty()
     {
         match files::remove(context.root, record.id) {
             Ok(()) => {

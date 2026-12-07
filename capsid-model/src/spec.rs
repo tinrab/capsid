@@ -196,6 +196,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
 
+    // Guest ports a client reaches through the API, with no host listener.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exposed_ports: Vec<NonZeroU16>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -237,6 +241,7 @@ impl Launch {
             mounts: Vec::new(),
             bundles: Vec::new(),
             published_ports: Vec::new(),
+            exposed_ports: Vec::new(),
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
@@ -291,7 +296,11 @@ impl Validate for Launch {
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
-        tcp_ports(&self.published_ports, self.private_network.as_ref())?;
+        tcp_ports(
+            &self.published_ports,
+            &self.exposed_ports,
+            self.private_network.as_ref(),
+        )?;
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
         if self
@@ -375,6 +384,7 @@ impl RunSpec {
             bundles: launch.bundles.clone(),
             template: None,
             published_ports: launch.published_ports.clone(),
+            exposed_ports: launch.exposed_ports.clone(),
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
@@ -447,6 +457,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exposed_ports: Vec<NonZeroU16>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -477,7 +490,21 @@ impl InstanceSpec {
     }
 
     pub fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
-        tcp_ports(&self.published_ports, self.private_network.as_ref())
+        tcp_ports(
+            &self.published_ports,
+            &self.exposed_ports,
+            self.private_network.as_ref(),
+        )
+    }
+
+    // Whether a client may open `port` through the API: a published or an
+    // exposed port.
+    pub fn declares_port(&self, port: NonZeroU16) -> bool {
+        self.exposed_ports.contains(&port)
+            || self
+                .published_ports
+                .iter()
+                .any(|declared| declared.guest_port == port)
     }
 }
 

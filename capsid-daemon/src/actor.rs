@@ -28,6 +28,10 @@ const REAP_INTERVAL: Duration = Duration::from_secs(60);
 // opens a write for every record left, so it does not run every tick.
 const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 
+// How often the leader moves durable sandboxes along: starting, stopping idle
+// ones, and removing.
+const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
+
 pub(crate) struct Actor {
     pub core: Core,
     pub publishers: workload::publishers::Publishers,
@@ -40,6 +44,7 @@ pub(crate) struct Actor {
     pub bundles_swept: Option<Instant>,
     pub reaped: Option<Instant>,
     pub purged: Option<Instant>,
+    pub durables: Option<Instant>,
 }
 
 // Whether `interval` passed since `last`, which it then resets.
@@ -171,6 +176,7 @@ impl Actor {
             bundles_swept,
             reaped,
             purged,
+            durables,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -223,6 +229,13 @@ impl Actor {
         report("autoscale reconciliation", autoscale.poll(&mut context));
         report("automatic restart", restart::poll(&mut context));
         report("usage metering", meter(&mut context));
+        if due(durables, DURABLE_INTERVAL) {
+            report(
+                "durable sandboxes",
+                context.store.advance_durables(context.wall),
+            );
+        }
+
         if due(purged, PURGE_INTERVAL) {
             report("project purge", purge(&mut context));
         }

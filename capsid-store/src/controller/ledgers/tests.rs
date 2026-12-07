@@ -236,6 +236,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         template: None,
         egress: Default::default(),
         published_ports: Vec::new(),
+        exposed_ports: Vec::new(),
         name: valid_name(name),
         image: testing::image_id('0'),
         argv: vec!["/app/hello".to_owned()],

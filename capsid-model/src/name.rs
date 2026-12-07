@@ -13,6 +13,8 @@ const MAX_SECRET_NAME_LEN: usize = 128;
 
 const MAX_IMAGE_ALIAS_LEN: usize = 128;
 
+const MAX_DURABLE_KEY_LEN: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NameRule {
     max_len: usize,
@@ -76,6 +78,14 @@ pub const SECRET_NAME: NameRule = NameRule {
     uuid: true,
     lowercase: false,
     message: "secret names require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
+};
+
+pub const DURABLE_KEY: NameRule = NameRule {
+    max_len: MAX_DURABLE_KEY_LEN,
+    punctuation: b"-_.",
+    uuid: true,
+    lowercase: false,
+    message: "durable sandbox keys require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
 };
 
 pub const IMAGE_ALIAS: NameRule = NameRule {

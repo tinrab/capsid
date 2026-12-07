@@ -35,7 +35,7 @@ const RUNNING: &str = "
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 14] = [
+const CONTENTS: [(&str, &str); 16] = [
     (
         "instances",
         "SELECT COALESCE(name, id) FROM instances
@@ -65,6 +65,16 @@ const CONTENTS: [(&str, &str); 14] = [
         "templates",
         "SELECT COALESCE(name, id) FROM templates
         WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "durable classes",
+        "SELECT name FROM durable_classes
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "durable sandboxes",
+        "SELECT key FROM durables
+        WHERE project = ?1 AND key IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
         "pools",

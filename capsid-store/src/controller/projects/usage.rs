@@ -54,6 +54,10 @@ fn counted(limit: Limit) -> Option<&'static str> {
             "SELECT COUNT(*) FROM sandbox_pools
             WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
         }
+        Limit::DurableClasses => {
+            "SELECT COUNT(*) FROM durable_classes
+            WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"
+        }
         Limit::Workloads => {
             "SELECT COUNT(*) FROM workloads
             WHERE name IS NOT NULL AND (?1 IS NULL OR project = ?1)"

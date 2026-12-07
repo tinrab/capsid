@@ -57,14 +57,9 @@ async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> Result<Ins
         ));
     }
 
-    if !instance
-        .spec
-        .published_ports
-        .iter()
-        .any(|declared| declared.guest_port == guest)
-    {
+    if !instance.spec.declares_port(guest) {
         return Err(Error::invalid(
-            "guest port is not declared for this instance; declare a TCP publication when creating it",
+            "guest port is not declared for this instance; publish or expose it when creating it",
         ));
     }
     Ok(instance)

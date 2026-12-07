@@ -30,8 +30,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    egress, grants, groups, health, images, instances, ledgers, metrics, networks, pools, projects,
-    registry_logins, relocations, secrets, templates, tls, usage, volumes, workloads, workspaces,
+    durables, egress, grants, groups, health, images, instances, ledgers, metrics, networks, pools,
+    projects, registry_logins, relocations, secrets, templates, tls, usage, volumes, workloads,
+    workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -191,6 +192,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(relocations::routes())
         .merge(templates::routes())
         .merge(pools::routes())
+        .merge(durables::routes())
         .merge(projects::routes())
         .merge(grants::routes())
         .merge(usage::routes())

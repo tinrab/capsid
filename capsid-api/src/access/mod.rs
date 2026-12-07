@@ -177,6 +177,10 @@ fn entry(pattern: &str) -> Option<Entry> {
         POOLS => collection(ObjectKind::Pool),
         POOL | POOL_MUTATE | POOL_CLAIM => record(ObjectKind::Pool),
         CLAIM | CLAIM_CANCEL | CLAIM_RELEASE => on(ObjectKind::Pool, Some(Param::Claim)),
+        DURABLE_CLASSES => collection(ObjectKind::Durable),
+        // A sandbox is reached through its class, which grants cover.
+        DURABLE_CLASS | DURABLE_CLASS_UPDATE | DURABLE_CLASS_REMOVE | DURABLES | DURABLE
+        | DURABLE_ACTIVATE | DURABLE_RESTART | DURABLE_REMOVE => record(ObjectKind::Durable),
         WORKLOADS => collection(ObjectKind::Workload),
         WORKLOAD
         | WORKLOAD_REVISIONS

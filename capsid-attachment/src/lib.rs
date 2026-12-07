@@ -224,7 +224,7 @@ pub(crate) fn check_execution(
     }
 
     if let Access::Tcp(port) = access
-        && (!declares_port(&instance, port) || !instance.observed_ready())
+        && (!instance.spec.declares_port(port) || !instance.observed_ready())
     {
         return Err(Error::denied(
             "TCP attachment requires a declared port and ready application",
@@ -241,14 +241,6 @@ pub(crate) fn check_execution(
         ));
     }
     Ok(())
-}
-
-fn declares_port(instance: &Instance, port: NonZeroU16) -> bool {
-    instance
-        .spec
-        .published_ports
-        .iter()
-        .any(|declared| declared.guest_port == port)
 }
 
 // Whether the instance should be running this attempt now; a workspace client

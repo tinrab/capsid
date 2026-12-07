@@ -409,14 +409,9 @@ fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<T
         ));
     }
 
-    if !instance
-        .spec
-        .published_ports
-        .iter()
-        .any(|declared| declared.guest_port == port)
-    {
+    if !instance.spec.declares_port(port) {
         return Err(Error::denied(
-            "guest port is not declared for this instance; declare a TCP publication when creating it",
+            "guest port is not declared for this instance; publish or expose it when creating it",
         ));
     }
 

@@ -482,6 +482,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         template: None,
         egress: Default::default(),
         published_ports: vec![],
+        exposed_ports: Vec::new(),
         name: valid_name("db"),
         image: testing::image_id('a'),
         argv: vec!["postgres".into()],

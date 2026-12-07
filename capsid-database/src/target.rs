@@ -1,8 +1,9 @@
 use std::{fmt, str::FromStr};
 
 use capsid_model::{
-    BackupId, CheckpointId, InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId, PoolId,
-    ProjectId, RequestId, RevisionId, TemplateId, TokenId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DurableClassId, InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId,
+    PoolId, ProjectId, RequestId, RevisionId, TemplateId, TokenId, VolumeId, WorkloadId,
+    WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ macro_rules! target {
 target!(
     BackupId,
     CheckpointId,
+    DurableClassId,
     InstanceId,
     JobGroupId,
     JobRunId,

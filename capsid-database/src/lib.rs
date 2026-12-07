@@ -212,6 +212,8 @@ pub enum Resource {
 
     Pool,
 
+    Durable,
+
     PrivateNetwork,
 
     EgressGrant,
@@ -251,6 +253,7 @@ impl fmt::Display for Resource {
             Self::JobRun => "job run",
             Self::JobGroup => "job group",
             Self::Pool => "pool or claim",
+            Self::Durable => "durable class or sandbox",
             Self::PrivateNetwork => "private network",
             Self::EgressGrant => "network grant",
             Self::EgressRevision => "network policy revision",

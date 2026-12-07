@@ -34,6 +34,7 @@ const PRUNE: &str = "
 pub(crate) enum RequestKind {
     Access,
     Checkpoint,
+    Durable,
     Egress,
     EgressGrant,
     JobGroup,
@@ -55,6 +56,7 @@ impl RequestKind {
         match self {
             Self::Access => "access",
             Self::Checkpoint => "checkpoint",
+            Self::Durable => "durable",
             Self::Egress => "egress",
             Self::EgressGrant => "egress_grant",
             Self::JobGroup => "job_group",
@@ -76,6 +78,7 @@ impl RequestKind {
         match self {
             Self::Access => "grant",
             Self::Checkpoint => "checkpoint",
+            Self::Durable => "durable class",
             Self::Egress => "network",
             Self::EgressGrant => "network grant",
             Self::JobGroup => "job group",

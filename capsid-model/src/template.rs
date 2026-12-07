@@ -2,8 +2,8 @@ use capsid_protocol::{ContentDigest, ProcessSettings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, InstanceSpec, PoolId, ProjectId, RequestId, RevisionId, TemplateId,
-    WorkloadId,
+    AttemptId, DurableClassId, InstanceId, InstanceSpec, PoolId, ProjectId, RequestId, RevisionId,
+    TemplateId, WorkloadId,
     access::Principal,
     checkpoint::Artifact,
     error::{Error, Result},
@@ -126,6 +126,8 @@ pub struct Inspection {
     pub workload_consumers: Vec<WorkloadId>,
 
     pub pool_consumers: Vec<PoolId>,
+
+    pub durable_consumers: Vec<DurableClassId>,
 
     pub revision_consumers: Vec<RevisionConsumer>,
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::{
     EgressPolicy, InstanceId, Isolation, ProjectId, RequestId, Runtime, access,
     cluster::Labels,
+    durable,
     error::{Error, Result},
     is_default,
     job::group,
@@ -201,6 +202,9 @@ pub struct Quota {
     pub pools: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub durable_classes: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workloads: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -341,6 +345,7 @@ named_enum! {
         Networks = "networks",
         Ledgers = "ledgers",
         Pools = "pools",
+        DurableClasses = "durable_classes",
         Workloads = "workloads",
         JobGroups = "job_groups",
         Templates = "templates",
@@ -381,7 +386,7 @@ pub fn queue_refusal(
 }
 
 impl Limit {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Vcpus,
         Self::MemoryMib,
         Self::Gpus,
@@ -392,6 +397,7 @@ impl Limit {
         Self::Networks,
         Self::Ledgers,
         Self::Pools,
+        Self::DurableClasses,
         Self::Workloads,
         Self::JobGroups,
         Self::Templates,
@@ -409,6 +415,7 @@ impl Limit {
             Self::Networks => "private networks",
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
+            Self::DurableClasses => "durable classes",
             Self::Workloads => "workloads",
             Self::JobGroups => "job groups",
             Self::Templates => "templates",
@@ -430,6 +437,7 @@ impl Limit {
             Self::Networks => "networks",
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
+            Self::DurableClasses => "durable-classes",
             Self::Workloads => "workloads",
             Self::JobGroups => "job-groups",
             Self::Templates => "templates",
@@ -444,6 +452,7 @@ impl Limit {
             Self::Networks => Some(private_network::MAX_NETWORKS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS as u64),
             Self::Pools => Some(u64::from(pool::MAX_POOLS)),
+            Self::DurableClasses => Some(u64::from(durable::MAX_CLASSES)),
             Self::Workloads => Some(workload::MAX_WORKLOADS as u64),
             Self::JobGroups => Some(group::MAX_GROUPS as u64),
             Self::Templates => Some(template::MAX_TEMPLATES as u64),
@@ -475,7 +484,7 @@ impl FromStr for Limit {
     fn from_str(value: &str) -> Result<Self> {
         Self::from_name(value).ok_or_else(|| {
                 Error::invalid(
-                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, workloads, job_groups, templates, workspaces, or tokens",
+                    "a quota limit is vcpus, memory_mib, gpus, instances, disk_mib, snapshot_mib, sessions, networks, ledgers, pools, durable_classes, workloads, job_groups, templates, workspaces, or tokens",
                 )
             })
     }
@@ -494,6 +503,7 @@ impl Quota {
             Limit::Networks => self.networks.map(u64::from),
             Limit::Ledgers => self.ledgers.map(u64::from),
             Limit::Pools => self.pools.map(u64::from),
+            Limit::DurableClasses => self.durable_classes.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
             Limit::JobGroups => self.job_groups.map(u64::from),
             Limit::Templates => self.templates.map(u64::from),
@@ -538,6 +548,7 @@ impl Quota {
             Limit::Networks => self.networks = narrow(value)?,
             Limit::Ledgers => self.ledgers = narrow(value)?,
             Limit::Pools => self.pools = narrow(value)?,
+            Limit::DurableClasses => self.durable_classes = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
             Limit::JobGroups => self.job_groups = narrow(value)?,
             Limit::Templates => self.templates = narrow(value)?,
@@ -571,6 +582,8 @@ pub struct Usage {
 
     pub pools: u64,
 
+    pub durable_classes: u64,
+
     pub workloads: u64,
 
     pub job_groups: u64,
@@ -595,6 +608,7 @@ impl Usage {
             Limit::Networks => &mut self.networks,
             Limit::Ledgers => &mut self.ledgers,
             Limit::Pools => &mut self.pools,
+            Limit::DurableClasses => &mut self.durable_classes,
             Limit::Workloads => &mut self.workloads,
             Limit::JobGroups => &mut self.job_groups,
             Limit::Templates => &mut self.templates,
@@ -619,6 +633,7 @@ impl Usage {
             Limit::Networks => self.networks,
             Limit::Ledgers => self.ledgers,
             Limit::Pools => self.pools,
+            Limit::DurableClasses => self.durable_classes,
             Limit::Workloads => self.workloads,
             Limit::JobGroups => self.job_groups,
             Limit::Templates => self.templates,

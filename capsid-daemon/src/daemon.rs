@@ -284,6 +284,7 @@ impl Controllers {
             bundles_swept: None,
             reaped: None,
             purged: None,
+            durables: None,
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     io::Write,
+    num::NonZeroU16,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -87,6 +88,10 @@ pub(crate) struct RunArgs {
 
     #[arg(short = 'p', long = "publish")]
     published_ports: Vec<PublishedPort>,
+
+    // A guest port that `capsid forward` reaches without a host listener.
+    #[arg(long = "expose")]
+    exposed_ports: Vec<NonZeroU16>,
 
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
@@ -177,6 +182,7 @@ struct Settings {
     mounts: Vec<VolumeMountRequest>,
     bundles: Vec<bundle::Mount>,
     published_ports: Vec<PublishedPort>,
+    exposed_ports: Vec<NonZeroU16>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -334,6 +340,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         mounts: args.mounts,
         bundles: args.bundles,
         published_ports: args.published_ports,
+        exposed_ports: args.exposed_ports,
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -374,6 +381,7 @@ fn run_spec(
             mounts: settings.mounts,
             bundles: settings.bundles,
             published_ports: settings.published_ports,
+            exposed_ports: settings.exposed_ports,
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -438,6 +446,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         auto_remove: settings.auto_remove,
         egress: settings.egress,
         published_ports: settings.published_ports,
+        exposed_ports: settings.exposed_ports,
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {
