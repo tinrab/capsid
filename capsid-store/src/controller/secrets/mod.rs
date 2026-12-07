@@ -66,8 +66,8 @@ const USERS: [(&str, &str); 7] = [
     ),
     (
         "pools",
-        "SELECT COALESCE(name, id) FROM sandbox_pools
-        WHERE project = ?1 AND removed_at IS NULL AND instr(record, ?2) > 0
+        "SELECT name FROM sandbox_pools
+        WHERE project = ?1 AND name IS NOT NULL AND instr(record, ?2) > 0
         ORDER BY 1 LIMIT 10",
     ),
     (
@@ -85,9 +85,9 @@ const USERS: [(&str, &str); 7] = [
     ),
     (
         "egress policies",
-        "SELECT COALESCE(c.name, c.id) FROM egress_catalog c
+        "SELECT c.name FROM egress_catalog c
         JOIN egress_revisions r ON r.id = c.id AND r.revision = c.revision
-        WHERE c.project = ?1 AND c.removed_at IS NULL AND instr(r.record, ?2) > 0
+        WHERE c.project = ?1 AND c.name IS NOT NULL AND instr(r.record, ?2) > 0
         ORDER BY 1 LIMIT 10",
     ),
 ];

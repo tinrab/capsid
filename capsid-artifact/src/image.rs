@@ -319,12 +319,7 @@ pub fn import_manifest(
         }
 
         let path = staging.join(IMAGE_MANIFEST);
-        (|| {
-            fs::write(&path, bytes)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
-            File::open(&path)?.sync_all()
-        })()
-        .map_err(io_error(&path))?;
+        write_manifest(&path, bytes).map_err(io_error(&path))?;
         capsid_host::sync_directory(&staging).map_err(io_error(&staging))
     })();
     let result = build.and_then(|()| verify_prepared(&manifest, &staging));
@@ -337,6 +332,12 @@ pub fn import_manifest(
 
     publication.publish_manifest(id, &staging)?;
     Ok(verify_prepared(&manifest, &destination)?)
+}
+
+fn write_manifest(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::write(path, bytes)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
+    File::open(path)?.sync_all()
 }
 
 fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageError> {

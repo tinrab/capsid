@@ -164,6 +164,7 @@ API_TOKEN = "0b6f6b1e-2a0e-4a52-9d3b-6c1f0c7e2d11:1"
 
 The handler reads it as `env.API_TOKEN`.
 A host reads the secret when it loads a version, so a new revision of it needs a new deploy.
+`capsid secret rm` refuses a secret that a live script's version still names, as it does for instances, pending runs, workloads, pools, durable classes, and egress policies, and names what still uses it.
 
 ## Limits
 

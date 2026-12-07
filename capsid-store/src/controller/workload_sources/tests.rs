@@ -120,7 +120,12 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         };
         store.connection.execute_unreplicated(
             "INSERT INTO workload_revisions(id,workload,number,record) VALUES(?1,?2,?3,?4)",
-            params![extra.id, extra.workload, number + 1, serde_json::to_string(&extra)?],
+            params![
+                extra.id,
+                extra.workload,
+                number + 1,
+                serde_json::to_string(&extra)?
+            ],
         )?;
         let tx = store.connection.write()?;
         insert(&tx, extra.id)?;

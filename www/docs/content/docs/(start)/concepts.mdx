@@ -137,6 +137,7 @@ capsid profile ls
 A compute or storage limit that the profile leaves unset is unlimited.
 The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
 A project at the top other than `default` whose profile leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one tree cannot take all of them.
+The same tree also gets an eighth of the cluster's 8 GiB of template storage, unless its profile sets `snapshot_mib`.
 `--projects` caps the projects below a project, counted through every level.
 `default`, which a cluster with one project uses, is bounded only by the cluster's caps.
 

@@ -39,7 +39,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--publish", action="store_true", help="run cargo publish")
-    mode.add_argument("--dry-run", action="store_true", help="run cargo publish --dry-run")
+    mode.add_argument(
+        "--dry-run", action="store_true", help="run cargo publish --dry-run"
+    )
     arguments = parser.parse_args()
 
     metadata = json.loads(

@@ -139,9 +139,22 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
             let projects = project::column(client).await?;
             let projects = projects.as_ref();
             output::show(json, &records, |out| {
+                writeln!(
+                    out,
+                    "{}ID\tNAME\tSTATE\tINSTANCE\tBYTES",
+                    ProjectNames::header(projects)
+                )?;
                 for record in &records {
-                    write!(out, "{}", ProjectNames::cell(projects, record.project))?;
-                    describe(out, record)?;
+                    writeln!(
+                        out,
+                        "{}{}\t{}\t{}\t{}\t{}",
+                        ProjectNames::cell(projects, record.project),
+                        record.id,
+                        record.name.as_deref().unwrap_or("-"),
+                        state_name(&record.state),
+                        record.instance,
+                        stored_bytes(record)
+                    )?;
                 }
                 Ok(())
             })?;
@@ -305,8 +318,8 @@ fn show(record: &Checkpoint, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
-    let state = match record.state {
+fn state_name(state: &State) -> &'static str {
+    match state {
         State::Creating => "creating",
         State::Captured => "cleanup",
         State::Ready => "ready",
@@ -314,7 +327,17 @@ fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
         State::Failed { .. } => "failed",
         State::Deleting => "deleting",
         State::Deleted => "deleted",
-    };
+    }
+}
+
+fn stored_bytes(record: &Checkpoint) -> u64 {
+    record
+        .manifest
+        .as_ref()
+        .map_or(0, |manifest| manifest.stored_bytes())
+}
+
+fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
     let export = match record.export {
         None => "",
         Some(Export::Requested) => " export=requested",
@@ -325,12 +348,9 @@ fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
         "{} {} {} instance={} bytes={}{export}{}",
         record.id,
         record.name.as_deref().unwrap_or("-"),
-        state,
+        state_name(&record.state),
         record.instance,
-        record
-            .manifest
-            .as_ref()
-            .map_or(0, |manifest| manifest.stored_bytes()),
+        stored_bytes(record),
         record
             .last_error
             .as_ref()

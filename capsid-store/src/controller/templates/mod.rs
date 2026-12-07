@@ -179,8 +179,7 @@ fn check_share(connection: &Connection, project: ProjectId, reservation: u64) ->
     let held = reserved(connection, Scope::Subtree(top))?;
     if held.saturating_add(reservation) > share {
         return Err(StoreError::quota_exceeded(format!(
-            "templates in this project tree hold {} of their {} MiB share of the cluster's template storage; a snapshot_mib limit in the project's profile replaces the share",
-            held.div_ceil(MIB),
+            "the project tree's templates would pass its {} MiB share of template storage; a snapshot_mib limit lifts the share",
             share / MIB
         )));
     }

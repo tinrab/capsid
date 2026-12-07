@@ -666,9 +666,13 @@ fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() 
     let mut store = testing::store()?;
     let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
     let mut spec = testing::small_spec("web");
-    spec.secret_environment.insert("TOKEN".to_owned(), stored.reference);
+    spec.secret_environment
+        .insert("TOKEN".to_owned(), stored.reference);
     store.create_instance(NewInstance::new(RequestId::new(), spec))?;
-    let refused = store.remove_secret("database").err().ok_or("removed a bound secret")?;
+    let refused = store
+        .remove_secret("database")
+        .err()
+        .ok_or("removed a bound secret")?;
     assert!(refused.to_string().contains("instances web"), "{refused}");
     let tx = store.connection.write()?;
     tx.execute("UPDATE instances SET state = 'removed'", [])?;
@@ -679,7 +683,7 @@ fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() 
 
 // One record of each kind that names a secret in its record, as the store
 // writes them, and how to retire it.
-const USERS: [(&str, &[&str], &str); 6] = [
+const RECORDS: [(&str, &[&str], &str); 6] = [
     (
         "pending runs",
         &["INSERT INTO run_intents (request, project, name, record)
@@ -700,7 +704,7 @@ const USERS: [(&str, &[&str], &str); 6] = [
         "pools",
         &["INSERT INTO sandbox_pools (id, project, name, template, record)
         VALUES ('p', ?1, 'warm', 't', ?2)"],
-        "UPDATE sandbox_pools SET removed_at = 1",
+        "UPDATE sandbox_pools SET name = NULL",
     ),
     (
         "durable classes",
@@ -725,7 +729,7 @@ const USERS: [(&str, &[&str], &str); 6] = [
             "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 1, '{}')",
             "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 2, ?2)",
         ],
-        "UPDATE egress_catalog SET removed_at = 1",
+        "UPDATE egress_catalog SET name = NULL",
     ),
 ];
 
@@ -733,7 +737,7 @@ const USERS: [(&str, &[&str], &str); 6] = [
 fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    for (kind, inserts, retire) in USERS {
+    for (kind, inserts, retire) in RECORDS {
         let mut store = testing::store()?;
         let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
         let record = serde_json::json!({ "secret": stored.reference }).to_string();

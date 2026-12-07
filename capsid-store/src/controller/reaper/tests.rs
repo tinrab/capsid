@@ -198,7 +198,10 @@ fn test_a_live_workload_keeps_its_newest_revisions_and_any_still_named() -> Resu
     assert_eq!(kept, expected);
     assert_eq!(reaped, 1);
     assert_eq!(
-        count(&store, "SELECT COUNT(*) FROM workload_sources WHERE revision = 'rev-04'")?,
+        count(
+            &store,
+            "SELECT COUNT(*) FROM workload_sources WHERE revision = 'rev-04'"
+        )?,
         0
     );
     assert_eq!(store.reap_removed(at(1))?, 0);
