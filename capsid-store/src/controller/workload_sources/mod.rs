@@ -85,6 +85,28 @@ pub(crate) fn accept_template(
     update_source(connection, &source)
 }
 
+// Gives `next`, a revision with the same template as `previous`, the template
+// source `previous` accepted; an image source is acquired again.
+pub(crate) fn carry(connection: &Connection, previous: &Revision, next: &Revision) -> Result<()> {
+    let AcquisitionState::Ready {
+        template: Some(template),
+        manifest,
+        resolved,
+    } = find(connection, previous.id)?.state
+    else {
+        return Ok(());
+    };
+    let mut source = find(connection, next.id)?;
+    let mut resolved = resolved;
+    resolved.name = next.spec.run(next.id).name;
+    source.state = AcquisitionState::Ready {
+        template: Some(template),
+        manifest,
+        resolved,
+    };
+    update_source(connection, &source)
+}
+
 pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()> {
     let source = Acquisition {
         revision,

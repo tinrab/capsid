@@ -198,6 +198,7 @@ class Sandbox:
         egress: str = "none",
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
+        secret_files: Mapping[str, str] | None = None,
         workdir: str | None = None,
         node: str | None = None,
         lifetime: float | None = None,
@@ -205,8 +206,10 @@ class Sandbox:
     ) -> Self:
         """Start a sandbox from an image or a filesystem template and wait until it runs.
 
-        `lifetime` (seconds) stops the sandbox even if this process dies;
-        `node` places it on a cluster worker.
+        `secrets` maps environment names, and `secret_files` file names under
+        /run/capsid/secrets, to secrets of the project by name (`NAME`, or
+        `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
+        sandbox even if this process dies; `node` places it on a cluster worker.
         """
         if (image is None) == (template is None):
             raise ValueError("pass exactly one of image= or template=")
@@ -230,6 +233,8 @@ class Sandbox:
             command += ["--env", f"{key}={value}"]
         for key, value in (secrets or {}).items():
             command += ["--secret-env", f"{key}={value}"]
+        for key, value in (secret_files or {}).items():
+            command += ["--secret-file", f"{key}={value}"]
         if workdir is not None:
             command += ["--workdir", workdir]
         if node is not None:

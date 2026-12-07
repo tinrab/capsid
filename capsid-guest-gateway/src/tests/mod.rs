@@ -2,6 +2,7 @@ mod brokers;
 mod children;
 mod identity;
 mod ledgers;
+mod secrets;
 
 use std::{
     io,

@@ -81,7 +81,7 @@ A request that gets no response in `limits.wall_ms` fails with a 504; work passe
 Under a brokered policy, `env.CAPSID_BROKER_URL` holds the host's broker address.
 
 `vars` and `secrets` in `script.toml` reach the handlers as `env`.
-A secret is read when a host loads the version, so a new revision of a secret reaches a script with its next deploy.
+A host reads each secret when it loads the version and keeps that value while the version stays loaded.
 `crons` run the `scheduled` handler on a UTC schedule, and one host claims each slot.
 After a time with no host, only the latest missed slot runs.
 Each invocation writes one JSON line to its host's output, with its outcome, its CPU and wall time, its `console` output, and its exception, and `capsid script logs` reads those lines for one script.
@@ -225,12 +225,46 @@ A controller starts sealed and gets the root key in one of three ways:
 The first controller started with a seal file creates the keyring.
 On a cluster whose controllers have no seal file, `capsid keyring init --shares 5 --threshold 3` creates it with a Shamir seal.
 The keyring holds at most one seal of each kind: `capsid keyring seal file` adds the seal file of the controller that answers, and `capsid keyring seal rm` refuses to remove the last one.
-While a controller is sealed, storing a secret, pulling with a registry login, loading a script version, and brokered egress fail with a busy error, and an instance with secret environment stays pending until the keyring is unsealed.
+While a controller is sealed, storing a secret, pulling with a registry login, loading a script version, and brokered egress fail with a busy error, and a sandbox that binds secrets stays pending until the keyring is unsealed.
 `capsid keyring inspect` shows whether the answering controller is sealed, the seals, the terms, and how many stored values wait to be resealed.
 
 `capsid keyring rotate` starts a term for new project keys; the leader reseals the older project keys under it in the background and then drops the terms nothing uses.
 `capsid project rotate-key` gives a project a new key, and the leader reseals the project's stored values under it the same way.
 Neither changes the root key, so seal files and Shamir shares stay valid.
+
+### Secrets in a sandbox
+
+A sandbox binds secrets of its project by name, as environment variables or as files:
+
+```sh
+capsid run --secret-env API_KEY=api-key --secret-file tls.pem=tls:SIGHUP IMAGE
+```
+
+A manifest binds them in a `[secrets]` table:
+
+```toml
+[secrets.environment]
+API_KEY = "api-key"
+
+[secrets.files]
+"tls.pem" = "tls:SIGHUP"
+```
+
+A binding is the secret's name, which follows its newest revision, or `NAME@REVISION`, which keeps that revision.
+The guest agent fetches the values through the guest API before the process starts, and the sandbox stays pending until it has them.
+It writes each file to `/run/capsid/secrets/`, readable only by the process's user.
+
+While the sandbox runs, the agent waits for a new revision of every secret it follows and rewrites the files that use it.
+A suffix says what else happens:
+
+- none, the default: the files change, and an environment variable keeps its value until the next attempt;
+- `:SIGHUP`, or another signal, on a file: the agent sends the signal to the process after rewriting the file;
+- `:restart`: the service replaces its replicas one at a time, as a rolling update of the same template does, and each new replica reads the new value.
+  Only services take it; `capsid run` and jobs refuse it.
+
+Any process in the sandbox can ask the guest API for the sandbox's bound secrets, as it can for its identity tokens, so treat the sandbox as the boundary, not the process.
+`capsid secret inspect` lists what binds a secret, and `capsid secret rm` refuses a secret while anything binds it.
+A checkpoint holds the sandbox's memory, and with it the values it read; a template refuses a sandbox that binds secrets, since a template can be shared with other projects.
 
 ## Workload identity
 

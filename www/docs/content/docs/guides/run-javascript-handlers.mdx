@@ -149,21 +149,21 @@ Deploying files identical to an earlier version makes that version active again 
 
 ## Pass secrets
 
-Store a secret, which `capsid secret put` reads from standard input, and copy the reference it prints, an ID and a revision:
+Store a secret, which `capsid secret put` reads from standard input:
 
 ```sh
 printf '%s' "$API_TOKEN" | capsid secret put api-token
 ```
 
-Reference it under `[secrets]`:
+Name it under `[secrets]`:
 
 ```toml
 [secrets]
-API_TOKEN = "0b6f6b1e-2a0e-4a52-9d3b-6c1f0c7e2d11:1"
+API_TOKEN = "api-token"
 ```
 
 The handler reads it as `env.API_TOKEN`.
-A host reads the secret when it loads a version, so a new revision of it needs a new deploy.
+A host reads the secret's newest revision, or the one `api-token@2` names, when it loads a version, and keeps that value while the version stays loaded.
 `capsid secret rm` refuses a secret that a live script's version still names, as it does for instances, pending runs, workloads, pools, durable classes, and egress policies, and names what still uses it.
 
 ## Limits

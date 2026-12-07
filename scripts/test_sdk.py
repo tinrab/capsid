@@ -471,9 +471,8 @@ class Sdk(unittest.TestCase):
         app = capsid.App("cluster", cluster=True, packages=["six==1.17.0"])
         app.function(egress="none")(len)
         app = capsid.App("cluster", cluster=True)
-        for refused in ({"warm": 1}, {"secrets": {"TOKEN": "x"}}):
-            with self.assertRaises(ValueError):
-                app.function(**refused)(len)
+        with self.assertRaises(ValueError):
+            app.function(warm=1)(len)
 
     def test_a_cluster_member_is_a_job_that_starts_from_its_package_template(self):
         import tomllib

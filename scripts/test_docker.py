@@ -336,15 +336,12 @@ def main():
         assert "hello" in result.stdout, result
         check("run_reports_output_and_exit_code")
 
-        reference = session.json(
-            "secret", "put", "token", input="secret-value", timeout=30
-        )["reference"]
-        reference = f"{reference['id']}:{reference['revision']}"
+        session.json("secret", "put", "token", input="secret-value", timeout=30)
         result = run(
             session,
             "--rm",
             "--secret-env",
-            f"TOKEN={reference}",
+            "TOKEN=token",
             IMAGE,
             "--",
             "/bin/sh",

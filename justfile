@@ -305,6 +305,11 @@ test-projects *args:
 test-identity *args:
     {{ python }} scripts/test_identity.py "$@"
 
+# Bind secrets by name as environment and files, change them while the sandbox runs, and restart a service.
+[positional-arguments]
+test-secrets *args:
+    {{ python }} scripts/test_secrets.py "$@"
+
 # Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
 [positional-arguments]
 test-usage *args:

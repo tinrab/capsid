@@ -221,13 +221,10 @@ def main():
         )
         check("a host loads a version deployed before it started")
 
-        reference = session.json(
-            "secret", "put", "script-token", input="secret-value", timeout=30
-        )["reference"]
-        reference = f"{reference['id']}:{reference['revision']}"
+        session.json("secret", "put", "script-token", input="secret-value", timeout=30)
         settings = EXAMPLE.joinpath("script.toml").read_text()
         settings = settings.replace(
-            "[vars]", f'[secrets]\nTOKEN = "{reference}"\n\n[vars]'
+            "[vars]", '[secrets]\nTOKEN = "script-token"\n\n[vars]'
         )
         hello = base / "hello"
         shutil.copytree(EXAMPLE, hello)
@@ -575,7 +572,7 @@ def main():
                     console.log(blob.length, env.TOKEN === "secret-value");
                 },
             };""",
-            settings=f'crons = ["* * * * *"]\n[secrets]\nTOKEN = "{reference}"\n',
+            settings='crons = ["* * * * *"]\n[secrets]\nTOKEN = "script-token"\n',
         )
         (large / "blob.txt").write_text("x" * 600_000)
         loaded = json.loads(deploy(large).stdout)

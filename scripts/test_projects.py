@@ -401,8 +401,7 @@ def main():
         checked("the_python_sdk_runs_with_a_credentials_file")
 
         # Secrets, ledgers, and bundles stay in their project too.
-        stored = alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
-        reference = f"{stored['reference']['id']}:{stored['reference']['revision']}"
+        alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
         beta.refused("secret", "inspect", "registry", contains="not found")
         beta.refused(
             "run",
@@ -416,8 +415,8 @@ def main():
             "--writable-mib",
             64,
             "--secret-env",
-            f"TOKEN={reference}",
-            contains="secret revision is unavailable",
+            "TOKEN=registry",
+            contains="secret registry does not exist in the project",
         )
         alpha.command("ledger", "create", "events")
         beta.refused("ledger", "inspect", "events", contains="not found")

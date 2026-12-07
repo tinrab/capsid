@@ -820,3 +820,58 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     assert_eq!(snapshot.index + 1, page.entries[0].index);
     Ok(())
 }
+
+#[test]
+fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result {
+    let mut store = testing::store()?;
+    let key = testing::keyring(&mut store)?;
+    let first = store.put_secret(RequestId::new(), &key, "token", None, b"one", UnixMillis::now())?;
+    let mut restarting = spec()?;
+    restarting
+        .template
+        .launch
+        .secrets
+        .environment
+        .insert("TOKEN".into(), "token:restart".parse()?);
+    let web = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(restarting)?,
+        UnixMillis::now(),
+    )?;
+    let revision = store.find_workload_revision(web.revision)?;
+    let instance = bind(&mut store, &revision)?;
+    store.observe_replica(
+        web.id,
+        web.replicas[0].id,
+        &State::Pending,
+        State::Bound {
+            instance: instance.id,
+        },
+        UnixMillis::now(),
+    )?;
+    let mut quiet = spec()?;
+    quiet.template.name = "quiet".into();
+    quiet
+        .template
+        .launch
+        .secrets
+        .files
+        .insert("token".into(), "token:SIGHUP".parse()?);
+    let quiet = store.deploy_workload(RequestId::new(), Valid::create(quiet)?, UnixMillis::now())?;
+
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "token",
+        Some(first.reference),
+        b"two",
+        UnixMillis::now(),
+    )?;
+    let restarted = store.find_workload("web")?;
+    assert_ne!(restarted.revision, web.revision);
+    assert_eq!(restarted.template_generation, web.template_generation + 1);
+    assert!(restarted.replicas[0].rollout.is_some());
+    assert_eq!(store.list_workload_revisions("web")?.len(), 2);
+    assert_eq!(store.find_workload("quiet")?.revision, quiet.revision);
+    Ok(())
+}

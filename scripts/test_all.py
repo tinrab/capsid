@@ -27,6 +27,7 @@ HOST = [
     ("projects", "core", "test_projects.py", []),
     ("usage", "core", "test_usage.py", [UNJAILED]),
     ("identity", "core", "test_identity.py", [UNJAILED]),
+    ("secrets", "core", "test_secrets.py", [UNJAILED]),
     ("cli", "core", "test_cli.py", [UNJAILED]),
     ("run-io", "core", "test_run_io.py", [UNJAILED]),
     ("sandboxes", "core", "test_sandboxes.py", [UNJAILED]),

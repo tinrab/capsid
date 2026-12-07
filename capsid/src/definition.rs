@@ -117,6 +117,22 @@ mod tests {
     }
 
     #[test]
+    fn test_manifests_bind_secrets_by_name() -> Result {
+        let spec: Spec = toml::from_str(
+            "name='web'\nkind='service'\nimage='hello'\n[secrets.environment]\nAPI_KEY='api-key:restart'\n[secrets.files]\n'tls.pem'='tls@2:SIGHUP'",
+        )?;
+        let secrets = &spec.template.launch.secrets;
+        assert_eq!(secrets.environment["API_KEY"].secret, "api-key");
+        assert_eq!(secrets.files["tls.pem"].to_string(), "tls@2:SIGHUP");
+        spec.validate()?;
+        let signalled: Spec = toml::from_str(
+            "name='web'\nkind='service'\nimage='hello'\n[secrets.environment]\nAPI_KEY='api-key:SIGHUP'",
+        )?;
+        assert!(signalled.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_definitions_normalize_defaults_quantities_and_port_spellings() -> Result {
         let first: Spec = toml::from_str(
             "name='web'\nkind='service'\nimage='hello'\npublished_ports=['8080:80']\n[resources]\nmemory_mib=1024",

@@ -14,7 +14,7 @@ use capsid_protocol::{reason, secrets::OnChange};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore, drain,
+    ControllerStore, drain, workload_sources,
     instances::{find_instance, get_intent, update_intent},
     workloads::{
         cleanup_request, created,
@@ -100,6 +100,7 @@ pub(crate) fn restart_for_secret(
 
         let next = RevisionId::new();
         insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
+        workload_sources::carry(tx, &current, &revision(tx, next)?)?;
         workload.revision = next;
         workload.template_generation = increment(workload.template_generation)?;
         workload.generation = increment(workload.generation)?;
