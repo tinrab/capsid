@@ -13,6 +13,7 @@ mod failure;
 mod instances;
 mod job_groups;
 mod jobs;
+mod identity;
 mod keyring;
 mod ledgers;
 mod management;

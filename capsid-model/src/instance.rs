@@ -29,6 +29,8 @@ pub enum StartupStage {
 
     Workspaces,
 
+    Identity,
+
     Application,
 }
 
@@ -39,6 +41,7 @@ impl fmt::Display for StartupStage {
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
             Self::Workspaces => "required workspace mounts",
+            Self::Identity => "workload identity credentials",
             Self::Application => "application launch",
         })
     }

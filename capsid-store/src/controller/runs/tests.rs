@@ -50,6 +50,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         environment: Default::default(),
         process: Default::default(),
         resources: run.launch.resources.clone(),
+        identity: Default::default(),
     }
 }
 

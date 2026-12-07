@@ -11,6 +11,7 @@ mod pem;
 #[cfg(test)]
 mod testing;
 mod tls;
+pub mod workload;
 
 pub use authority::{Issued, SigningRequest, bootstrap, issue_grant, sign, whole_seconds};
 pub use cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo};

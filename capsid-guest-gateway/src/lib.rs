@@ -20,7 +20,11 @@ use capsid_model::{
     time::UnixMillis,
     workload::Spec,
 };
-use capsid_protocol::{ContentDigest, network::PROXY_ADDRESS};
+use capsid_protocol::{
+    ContentDigest,
+    identity::{Certificate, Token, TokenRequest},
+    network::PROXY_ADDRESS,
+};
 use capsid_store::{ControllerStore, Scope};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -54,6 +58,13 @@ pub enum GuestOperation {
 
     // What a script host serves; only a script host may ask.
     Script(ScriptOperation),
+
+    // Credentials that name the calling attempt.
+    Token(TokenRequest),
+
+    Certificate {
+        lifetime_secs: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +109,10 @@ impl GuestOperation {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestReply {
     Ledger(LedgerReply),
+
+    Token(Token),
+
+    Certificate(Box<Certificate>),
 
     Brokers(Vec<Broker>),
 
@@ -237,6 +252,18 @@ pub fn execute(
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),
+        GuestOperation::Token(request) => keyring.root().map_err(Error::from).and_then(|root| {
+            Ok(GuestReply::Token(
+                store.issue_identity_token(&root, &instance, request, now)?,
+            ))
+        }),
+        GuestOperation::Certificate { lifetime_secs } => {
+            keyring.root().map_err(Error::from).and_then(|root| {
+                Ok(GuestReply::Certificate(Box::new(
+                    store.issue_identity_certificate(&root, &instance, *lifetime_secs, now)?,
+                )))
+            })
+        }
     };
     store.set_scope(previous);
     reply

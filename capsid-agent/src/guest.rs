@@ -37,7 +37,7 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
             directory,
             Some("tmpfs"),
             MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-            Some("mode=0755,size=64k"),
+            Some("mode=0755,size=256k"),
         )?;
     }
 

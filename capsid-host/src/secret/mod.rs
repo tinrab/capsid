@@ -40,6 +40,7 @@ enum Purpose {
     Term = 2,
     ProjectKey = 3,
     Value = 4,
+    IdentityKey = 5,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -104,6 +105,12 @@ impl Context {
             secret,
             [revision, generation],
         )
+    }
+
+    // A workload identity signing key, sealed by the root key.
+    pub fn identity_key(authority: Uuid, key: Uuid) -> Result<Self> {
+        identity(key)?;
+        Self::create(Purpose::IdentityKey, authority, Uuid::nil(), key, [0, 0])
     }
 
     fn create(

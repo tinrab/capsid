@@ -14,6 +14,7 @@ pub mod failure;
 pub mod image;
 mod instance;
 pub mod job;
+pub mod identity;
 pub mod keyring;
 pub mod ledger;
 pub mod logs;

@@ -7,7 +7,7 @@ use std::{
 
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
-    image::ImageDefaults, validate_process_input,
+    identity::Delivery, image::ImageDefaults, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
@@ -217,6 +217,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
+    // Credentials naming the attempt that the guest agent writes and renews.
+    #[serde(default, skip_serializing_if = "Delivery::is_empty")]
+    pub identity: Delivery,
+
     #[serde(default)]
     pub resources: Resources,
 
@@ -252,6 +256,7 @@ impl Launch {
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
             children: None,
+            identity: Delivery::default(),
             resources: Resources::default(),
             runtime: Runtime::default(),
             isolation: Isolation::default(),
@@ -283,6 +288,7 @@ impl Validate for Launch {
             budget.validate()?;
         }
 
+        self.identity.validate()?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;
         }
@@ -397,6 +403,7 @@ impl RunSpec {
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
             children: launch.children.clone(),
+            identity: launch.identity.clone(),
             resources: launch.resources.clone(),
             runtime: launch.runtime,
             isolation: launch.isolation,
@@ -483,6 +490,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
+    #[serde(default, skip_serializing_if = "Delivery::is_empty")]
+    pub identity: Delivery,
+
     pub resources: Resources,
 
     #[serde(default)]
@@ -531,6 +541,7 @@ impl Validate for InstanceSpec {
         self.process.validate()?;
         self.restart.validate(self.auto_remove)?;
         validate_lifetime(self.lifetime_ms)?;
+        self.identity.validate()?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;
         validate_disjoint(

@@ -244,6 +244,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         environment: Default::default(),
         process: Default::default(),
         resources: Default::default(),
+        identity: Default::default(),
     }
 }
 

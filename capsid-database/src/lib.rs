@@ -64,6 +64,19 @@ pub enum StoreError {
 
     #[error(transparent)]
     Egress(capsid_egress::Error),
+
+    #[error(transparent)]
+    Identity(capsid_identity::Error),
+}
+
+impl From<capsid_identity::Error> for StoreError {
+    fn from(error: capsid_identity::Error) -> Self {
+        match error {
+            capsid_identity::Error::Io(error) => Self::Io(error),
+            capsid_identity::Error::Host(error) => error.into(),
+            error => Self::Identity(error),
+        }
+    }
 }
 
 impl From<capsid_egress::Error> for StoreError {
@@ -166,6 +179,7 @@ impl StoreError {
             Self::Model(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
+            Self::Identity(error) => error.category(),
             Self::Authority(_)
             | Self::Epoch(_)
             | Self::Corrupt(_)

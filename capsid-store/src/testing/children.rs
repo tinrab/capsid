@@ -51,6 +51,7 @@ pub fn parent_on(
         environment: Default::default(),
         process: Default::default(),
         resources: Default::default(),
+        identity: Default::default(),
     };
     Ok(store
         .create_instance(NewInstance::new(RequestId::new(), spec))?

@@ -10,6 +10,7 @@ mod error;
 pub mod forwarding;
 mod frame;
 pub mod guest;
+pub mod identity;
 mod ids;
 pub mod image;
 mod names;

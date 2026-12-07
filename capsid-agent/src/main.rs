@@ -2,6 +2,7 @@ mod agent;
 mod barrier;
 mod control;
 mod copy;
+mod credentials;
 mod forwarding;
 mod guest;
 mod identity;
@@ -80,7 +81,7 @@ fn run() -> Result<()> {
 
     guest::start(&transport)?;
 
-    let mut agent = Agent::create(&boot, root)?;
+    let mut agent = Agent::create(&boot, root, transport.clone())?;
     Control::start(&boot, &transport, &mut agent)?.serve()?;
     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
     sync();

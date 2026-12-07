@@ -394,6 +394,22 @@ pub(crate) const CONTROLLER: &str = "
         envelope BLOB,
         created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS identity_settings (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS identity_keys (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        public BLOB NOT NULL,
+        envelope BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        changed_at INTEGER NOT NULL,
+        until INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS identity_keys_active ON identity_keys(kind)
+        WHERE state = 'active';
     CREATE TABLE IF NOT EXISTS project_keys (
         project TEXT NOT NULL,
         generation INTEGER NOT NULL CHECK(generation > 0),

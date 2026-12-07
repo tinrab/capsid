@@ -133,6 +133,7 @@ impl Worker {
                 argv: spec.argv.clone(),
                 env: spec.environment.clone(),
                 settings: spec.process.clone(),
+                identity: spec.identity.clone(),
             },
         };
         let mut frame = Vec::new();

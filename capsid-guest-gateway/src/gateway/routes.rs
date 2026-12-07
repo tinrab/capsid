@@ -25,6 +25,9 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest,
     guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
+    identity::{
+        CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
+    },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
@@ -104,6 +107,8 @@ struct CommandStatus {
 pub(crate) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
+        .route(TOKEN_PATH, post(token))
+        .route(CERTIFICATE_PATH, post(certificate))
         .route("/result", post(result))
         .route("/brokers", get(brokers))
         .route("/scripts", get(scripts))
@@ -202,6 +207,27 @@ async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted
     })
     .await??;
     Ok(Json(posted))
+}
+
+async fn token(
+    State(context): State<Arc<Context>>,
+    Json(request): Json<TokenRequest>,
+) -> Reply<Token> {
+    match authority(&context, GuestOperation::Token(request)).await? {
+        GuestReply::Token(token) => Ok(Json(token)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn certificate(
+    State(context): State<Arc<Context>>,
+    Json(request): Json<CertificateRequest>,
+) -> Reply<Certificate> {
+    let lifetime_secs = request.lifetime_secs;
+    match authority(&context, GuestOperation::Certificate { lifetime_secs }).await? {
+        GuestReply::Certificate(certificate) => Ok(Json(*certificate)),
+        _ => Err(unexpected()),
+    }
 }
 
 async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {

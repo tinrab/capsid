@@ -49,6 +49,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             environment: Default::default(),
             process: Default::default(),
             resources: Default::default(),
+            identity: Default::default(),
         },
         mode: RuntimeMode::DiagnosticUnjailed,
         runtime: RuntimeConfig::Firecracker(Firecracker {

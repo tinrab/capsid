@@ -42,6 +42,7 @@ fn instance_spec() -> InstanceSpec {
             writable_mib: 64,
             gpus: 0,
         },
+        identity: Default::default(),
     }
 }
 

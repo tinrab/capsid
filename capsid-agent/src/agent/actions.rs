@@ -18,6 +18,7 @@ use crate::{
         AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
         RetainedSession,
     },
+    credentials::Renewal,
     identity,
     process::{LaunchContext, spawn, validate_command},
     readiness::Monitor,
@@ -232,6 +233,22 @@ impl Agent {
                 version: VERSION,
                 message,
             });
+        }
+
+        // The application starts with its credentials already in place.
+        if !launch.identity.is_empty() {
+            if self.credentials.is_none() {
+                let owner = self.root.resolve(&launch.settings.user)?;
+                self.credentials = Some(Renewal::start(
+                    self.transport.clone(),
+                    launch.identity.clone(),
+                    &owner,
+                )?);
+            }
+
+            if let Some(message) = self.credentials.as_ref().and_then(Renewal::pending) {
+                return Ok(GuestResult::IdentityPending { message });
+            }
         }
 
         self.boot = BootMode::Application {

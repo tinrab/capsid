@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, checkpoint,
-    encoding, readiness, session, volume, workspace,
+    encoding, identity::Delivery, readiness, session, volume, workspace,
 };
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
@@ -86,6 +86,9 @@ pub enum GuestAction {
         env: BTreeMap<String, String>,
 
         settings: ProcessSettings,
+
+        #[serde(default, skip_serializing_if = "Delivery::is_empty")]
+        identity: Delivery,
     },
 
     Exec {
@@ -215,6 +218,11 @@ pub enum GuestResult {
     WorkspacesPending {
         version: u32,
 
+        message: String,
+    },
+
+    // The launch waits for its workload identity credentials.
+    IdentityPending {
         message: String,
     },
 

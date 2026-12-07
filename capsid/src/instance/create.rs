@@ -468,6 +468,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         resources: settings.resources,
         runtime: settings.runtime,
         isolation: settings.isolation,
+        identity: Default::default(),
     })
 }
 

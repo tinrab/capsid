@@ -25,6 +25,10 @@ pub enum Error {
     #[error("{0} service stopped unexpectedly")]
     Stopped(&'static str),
 
+    // The host's own message for a call it refused.
+    #[error("{0}")]
+    Rejected(String),
+
     #[error("{message}")]
     Context {
         message: Cow<'static, str>,

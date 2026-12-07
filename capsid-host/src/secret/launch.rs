@@ -10,6 +10,7 @@ use std::{
 use capsid_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment, versions};
 use capsid_protocol::{
     GuestAction, GuestRequest, MAX_FRAME_BYTES, ProcessSettings, VERSION,
+    identity::Delivery,
     network::{self, BROKER_URL},
     read_frame, validate_process_input,
     workspace::RequiredMount,
@@ -115,6 +116,7 @@ impl LaunchEnvironment {
                 argv: argv.to_vec(),
                 env: self.values.clone(),
                 settings: settings.clone(),
+                identity: Delivery::default(),
             },
         };
         let mut frame = Zeroizing::new(Vec::new());

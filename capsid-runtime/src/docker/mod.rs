@@ -357,7 +357,7 @@ pub(crate) fn spec(
             ),
             tmpfs: Some(HashMap::from([(
                 LOCAL_SOCKET_DIRECTORY.to_owned(),
-                "mode=0755,size=64k,nodev,nosuid,noexec".to_owned(),
+                "mode=0755,size=256k,nodev,nosuid,noexec".to_owned(),
             )])),
             network_mode: Some(match launch.network {
                 Network::Isolated => "none".to_owned(),

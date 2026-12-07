@@ -90,7 +90,8 @@ pub(crate) struct Monitor<'a, 'b> {
     application_attempted: bool,
     launched: bool,
     workspace_capable: bool,
-    workspace_blocked: Option<String>,
+    // What the guest's launch waits for, and why.
+    launch_blocked: Option<(StartupStage, String)>,
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
@@ -130,7 +131,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             application_attempted: config.restore.is_some(),
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
-            workspace_blocked: None,
+            launch_blocked: None,
         }
     }
 
@@ -598,14 +599,22 @@ impl<'a, 'b> Monitor<'a, 'b> {
             argv: config.spec.argv.clone(),
             env,
             settings: config.spec.process.clone(),
+            identity: config.spec.identity.clone(),
         };
         match self.request(limit, label::MAIN_LAUNCH, action) {
             Ok(GuestResult::WorkspacesPending { version, message })
                 if version == capsid_protocol::VERSION =>
             {
-                self.workspace_blocked = Some(message);
+                self.launch_blocked = Some((StartupStage::Workspaces, message));
                 self.observe(ObservedState::Pending {
                     stage: StartupStage::Workspaces,
+                    reason: None,
+                });
+            }
+            Ok(GuestResult::IdentityPending { message }) => {
+                self.launch_blocked = Some((StartupStage::Identity, message));
+                self.observe(ObservedState::Pending {
+                    stage: StartupStage::Identity,
                     reason: None,
                 });
             }
@@ -694,12 +703,16 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn startup_expired(&mut self) -> Result<ControlFlow<()>> {
-        let observed = if let Some(reason) = self.workspace_blocked.take() {
+        let observed = if let Some((stage, reason)) = self.launch_blocked.take() {
+            let waited = match stage {
+                StartupStage::Workspaces => "required workspace",
+                _ => "workload identity",
+            };
             ObservedState::Failed {
                 category: None,
-                stage: StartupStage::Workspaces,
+                stage,
                 reason: reason::truncate(&format!(
-                    "required workspace startup deadline expired: {reason}"
+                    "{waited} startup deadline expired: {reason}"
                 )),
             }
         } else if self.application_attempted {

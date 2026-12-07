@@ -84,6 +84,7 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         environment: Default::default(),
         process: Default::default(),
         resources: Resources::default(),
+        identity: Default::default(),
     }
 }
 

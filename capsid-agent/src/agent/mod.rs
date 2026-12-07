@@ -7,12 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
     GuestState, ProcessSettings, ReadinessProbe,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
+    identity::Delivery,
     readiness,
     session::Options,
     workspace::RequiredMount,
@@ -28,6 +29,7 @@ use nix::{
 
 use crate::{
     barrier::Barrier,
+    credentials::Renewal,
     identity::ApplicationRoot,
     process::{LaunchContext, LogBuffer, Process, validate_command},
     readiness::Monitor,
@@ -62,6 +64,7 @@ pub(crate) struct Launch {
     argv: Vec<String>,
     env: BTreeMap<String, String>,
     settings: ProcessSettings,
+    identity: Delivery,
 }
 
 struct RetainedExec {
@@ -133,6 +136,8 @@ pub(crate) struct Agent {
     // Owns files the host uploads after StageFiles and before launch.
     staging: Option<capsid_file::Owner>,
     root: ApplicationRoot,
+    transport: Transport,
+    credentials: Option<Renewal>,
     attempt: AttemptId,
     fresh_template: bool,
     main: MainProcess,
@@ -145,7 +150,11 @@ pub(crate) struct Agent {
 }
 
 impl Agent {
-    pub(crate) fn create(boot: &BootConfig, root: ApplicationRoot) -> Result<Self> {
+    pub(crate) fn create(
+        boot: &BootConfig,
+        root: ApplicationRoot,
+        transport: Transport,
+    ) -> Result<Self> {
         Ok(Self {
             checkpoint: None,
             checkpoint_receipt: None,
@@ -163,6 +172,8 @@ impl Agent {
             },
             staging: None,
             root,
+            transport,
+            credentials: None,
             attempt: boot.attempt,
             fresh_template: boot.fresh_template,
             main: MainProcess::Ready,
@@ -332,6 +343,7 @@ impl Agent {
                 argv,
                 env,
                 settings,
+                identity,
             } => self.launch(
                 id,
                 Launch {
@@ -339,6 +351,7 @@ impl Agent {
                     argv,
                     env,
                     settings,
+                    identity,
                 },
             ),
             GuestAction::ExecSession {
