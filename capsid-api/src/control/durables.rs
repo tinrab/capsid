@@ -150,7 +150,6 @@ impl Request for Activate {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        capsid_model::durable::parse_target(&format!("{}/{}", self.class, self.key))?;
         Ok(context
             .store
             .activate_durable(&self.class, &self.key, context.wall)?)

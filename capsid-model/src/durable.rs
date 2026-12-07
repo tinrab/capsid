@@ -264,12 +264,6 @@ pub struct Durable {
     pub created_at: UnixMillis,
 }
 
-impl Durable {
-    pub fn is_live(&self) -> bool {
-        self.state != State::Removed
-    }
-}
-
 // The instance name of a class's sandbox for `key`, the same each time.
 pub fn instance_name(class: &Name, key: &str) -> Result<Name> {
     DURABLE_KEY.validate(key)?;
