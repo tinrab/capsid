@@ -393,6 +393,54 @@ def main():
         session.command("workload", "rm", "stateful")
         session.command("volume", "rm", "state")
         checked("drain_and_workload_move_take_a_service_with_its_volume_and_data")
+
+        # A drain moves a durable sandbox with its volume; the sandbox follows
+        # its new instance and volume, and the next request reaches it there.
+        direct("source")
+        session.command("stop", "source", timeout=120)
+        session.json("template", "create", "busybox", "--from", "source", timeout=300)
+        session.command("rm", "source", timeout=120)
+        rooms = root / "rooms.toml"
+        rooms.write_text(
+            'name = "rooms"\ntemplate = "busybox"\nport = 8080\nidle_ms = 600000\n'
+            f'node = "{nodes[0]}"\negress = "none"\n'
+            'argv = ["/bin/busybox", "sleep", "3600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+            '[volume]\nsize_mib = 32\npath = "/data"\n'
+        )
+        session.json("durable", "class", "create", rooms)
+        before = session.json("durable", "activate", "rooms/r1", timeout=300)
+        assert before["instance"]["worker"] == nodes[0], before
+        sandbox = before["durable"]["instance_name"]
+        shell(sandbox, "echo durable-data > /data/marker; /bin/busybox sync")
+        session.command(
+            "--json", "cluster", "drain", nodes[0], "--timeout-seconds", "300", "-d"
+        )
+
+        def followed():
+            current = session.json("durable", "inspect", "rooms/r1")
+            instance = current.get("instance")
+            return (
+                current
+                if instance
+                and instance["worker"] == nodes[1]
+                and current["durable"]["generation"] == 2
+                and current["durable"]["state"] == "running"
+                else None
+            )
+
+        after = wait(followed, timeout=400)
+        assert after["instance"]["id"] != before["instance"]["id"]
+        assert after["durable"]["volume"] != before["durable"]["volume"]
+        assert "durable-data" in shell(sandbox, "/bin/busybox cat /data/marker")
+        again = session.json("durable", "activate", "rooms/r1", timeout=300)
+        assert again["instance"]["id"] == after["instance"]["id"], again
+        wait(lambda: status()["phase"] == "drained", timeout=120)
+        session.command("cluster", "resume", nodes[0])
+        session.json("durable", "rm", "rooms/r1")
+        wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
+        session.json("durable", "class", "rm", "rooms")
+        checked("drain_moves_a_durable_sandbox_with_its_volume_and_it_follows")
         report.succeed()
     except Exception:
         report["error"] = traceback.format_exc()

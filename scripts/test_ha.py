@@ -499,6 +499,36 @@ def main():
             "an_unnamed_bundle_and_a_template_captured_on_the_worker_run_from_the_new_leader"
         )
 
+        # A durable sandbox activated before the leader dies is the one the
+        # next leader reaches, and the next leader stops it when it goes idle.
+        rooms = root / "rooms.toml"
+        rooms.write_text(
+            'name = "rooms"\ntemplate = "prepared"\nport = 8080\nidle_ms = 15000\n'
+            f'node = "{node}"\negress = "none"\n'
+            'argv = ["/bin/sh", "-c", "sleep 600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+        )
+        current.json("durable", "class", "create", rooms)
+        first = current.json("durable", "activate", "rooms/r1", timeout=300)
+        old = current
+        old.crash_daemon()
+        current = leader(excluding=old)
+        again = current.json("durable", "activate", "rooms/r1", timeout=300)
+        assert again["instance"]["id"] == first["instance"]["id"], (first, again)
+        current.wait(
+            lambda: (
+                current.json("durable", "inspect", "rooms/r1")["durable"]["state"]
+                == "stopped"
+                or None
+            ),
+            180,
+        )
+        current.json("durable", "rm", "rooms/r1")
+        current.wait(lambda: current.json("durable", "ls", "rooms") == [], 180)
+        current.json("durable", "class", "rm", "rooms")
+        rejoin(old, current)
+        checked("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
+
         # A checkpoint exported to the controllers forks from the next leader.
         current.command(
             "run",
