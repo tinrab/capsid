@@ -236,6 +236,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
+        let by = self.requester();
         let tx = self.connection.write()?;
         if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
             .is_none()
@@ -275,16 +276,8 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy_with_source(
-            &tx,
-            self.home,
-            parent.project,
-            request_id,
-            spec,
-            source,
-            self.actor.clone(),
-            wall,
-        )?;
+        let workload =
+            deploy_with_source(&tx, &by, parent.project, request_id, spec, source, wall)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

@@ -2,9 +2,7 @@ use std::cmp::Reverse;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    BackupId, DesiredState, InstanceId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
-    Valid, VolumeId,
-    access::Principal,
+    BackupId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, Runtime, Valid, VolumeId,
     project::Usage,
     time::UnixMillis,
     volume::{
@@ -27,7 +25,7 @@ use crate::{
     },
     named::{self, Named},
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Requester, Scope},
 };
 
 const INSERT_BACKUP: &str = "INSERT INTO volume_backups (id, name, volume, state, record, project)
@@ -89,13 +87,12 @@ fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
 
 fn insert_backup(
     connection: &Connection,
-    home: Option<ProjectId>,
+    by: &Requester,
     volume: &mut Volume,
     request: RequestId,
     name: Option<String>,
     scheduled: bool,
     now: UnixMillis,
-    created_by: Option<Principal>,
 ) -> Result<Backup> {
     if volume.state != State::Ready || volume.moving.is_some() {
         return Err(StoreError::conflict(
@@ -125,7 +122,7 @@ fn insert_backup(
 
     quota::admit(
         connection,
-        home,
+        by.home,
         volume.project,
         &Usage {
             snapshot_mib: volume.spec.size_mib,
@@ -145,7 +142,7 @@ fn insert_backup(
     }
 
     let backup = Backup {
-        created_by,
+        created_by: by.actor.clone(),
         id: BackupId::new(),
         project: volume.project,
         request_id: request,
@@ -212,17 +209,17 @@ impl ControllerStore {
             return self.find_backup(backup);
         }
 
+        let by = self.requester();
         let tx = self.connection.write()?;
         let mut volume = find_volume(&tx, self.scope, &target)?;
         let backup = insert_backup(
             &tx,
-            self.home,
+            &by,
             &mut volume,
             request.request_id,
             request.name.clone(),
             false,
             now,
-            self.actor.clone(),
         )?;
         receipts::insert(
             &tx,
@@ -393,13 +390,12 @@ impl ControllerStore {
 
             match insert_backup(
                 &tx,
-                self.home,
+                &Requester::controller(),
                 &mut volume,
                 RequestId::new(),
                 None,
                 true,
                 now,
-                None,
             ) {
                 Ok(backup) => {
                     started.push(backup);

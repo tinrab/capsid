@@ -12,7 +12,6 @@ use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::projects,
     controller::{
         ControllerStore, bundles, checkpoints, egress,
         instances::{
@@ -21,7 +20,7 @@ use crate::{
             update_intent,
         },
         job_groups, ledgers, placement, pools, private_network,
-        projects::{policy, quota},
+        projects::{self, policy, quota},
         templates,
         volumes::{resolve_mounts, validate_placed_mounts},
         workloads, workspaces,

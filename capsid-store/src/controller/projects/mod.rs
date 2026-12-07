@@ -329,7 +329,7 @@ impl ControllerStore {
 
     // The project and the projects above it, for finding what they share.
     pub fn lineage(&self, project: ProjectId) -> Result<Lineage> {
-        Ok(Lineage::new(path_ids(&self.connection, project)?)?)
+        Ok(Lineage::create(path_ids(&self.connection, project)?)?)
     }
 
     // The project's parent, which `present` hides from a caller whose own

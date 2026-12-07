@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{ControllerStore, egress::resolve_any, instances::find_instance},
     receipts::{self, RequestKind},
+    scope::Scope as StoreScope,
 };
 
 const PUT_GRANT: &str = "
@@ -101,7 +102,7 @@ fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Re
 
 fn previous(
     connection: &Connection,
-    scope: crate::scope::Scope,
+    scope: StoreScope,
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>> {

@@ -43,9 +43,8 @@ pub(crate) fn resolve(
     now: UnixMillis,
 ) -> Result<Resolved> {
     let resolved = store.resolve_object(target)?;
-    let reached = store.reached_projects(caller.subject.as_ref(), now)?;
-    if let (Some(reached), Some(project)) = (reached, resolved.project)
-        && !reached.contains(&project)
+    if let Some(project) = resolved.project
+        && !store.reaches_project(caller.subject.as_ref(), project, now)?
     {
         return Err(hidden(target.name.as_deref().unwrap_or_default()));
     }
@@ -150,6 +149,7 @@ impl Request for List {
                         visible.push(relationship);
                     }
                 }
+
                 held = visible;
             }
             return Ok(held);

@@ -305,7 +305,7 @@ pub struct Lineage(Vec<ProjectId>);
 
 impl Lineage {
     // `path` runs from the top down to the project, which comes last.
-    pub fn new(path: Vec<ProjectId>) -> Result<Self> {
+    pub fn create(path: Vec<ProjectId>) -> Result<Self> {
         if path.is_empty() {
             return Err(Error::invalid("a lineage names its project"));
         }
@@ -1047,6 +1047,7 @@ impl UpdateRequest {
             if let Some(kind) = kind {
                 PROJECT_KIND.validate(kind)?;
             }
+
             project.kind.clone_from(kind);
         }
 

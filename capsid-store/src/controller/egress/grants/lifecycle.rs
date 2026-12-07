@@ -25,6 +25,7 @@ use crate::{
         },
     },
     receipts::{self, RequestKind},
+    scope::Scope as StoreScope,
 };
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
@@ -236,7 +237,7 @@ impl ControllerStore {
         else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
-        let value = self.resolve_secret(key, crate::scope::Scope::All, route.secret)?;
+        let value = self.resolve_secret(key, StoreScope::All, route.secret)?;
         if value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
             return Err(StoreError::invalid(
                 "broker credential must contain 1..4096 visible ASCII bytes",

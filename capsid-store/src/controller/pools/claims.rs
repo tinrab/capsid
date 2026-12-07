@@ -9,7 +9,6 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::projects,
     controller::{
         ControllerStore,
         instances::find_instance,
@@ -17,7 +16,7 @@ use crate::{
             Receipt, budget, find_by_id,
             members::{member, members, update_member},
         },
-        projects::quota,
+        projects::{self, quota},
     },
     named,
     receipts::{self, RequestKind},

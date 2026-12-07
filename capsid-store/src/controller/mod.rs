@@ -45,8 +45,6 @@ use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnectio
 use capsid_database::{AuthorityEpoch, Result};
 use capsid_model::{ProjectId, access::Principal};
 
-use crate::scope::{Requester, Scope};
-
 pub use access::{Reach, Resolved};
 pub use activity::Filter;
 pub use children::{Child, ChildDefinition};
@@ -60,6 +58,8 @@ pub use private_network::{Backend, Backends};
 pub use runs::{NewInstance, Placement};
 pub use volumes::VolumeReferences;
 pub use workspaces::GrantReport;
+
+use crate::scope::{Requester, Scope};
 
 pub struct ControllerStore {
     pub(crate) connection: ReplicatedConnection,
@@ -125,6 +125,14 @@ impl ControllerStore {
 
     pub fn scope(&self) -> Scope {
         self.scope
+    }
+
+    pub(crate) fn requester(&self) -> Requester {
+        Requester {
+            scope: self.scope,
+            home: self.home,
+            actor: self.actor.clone(),
+        }
     }
 
     pub fn home(&self) -> Option<ProjectId> {

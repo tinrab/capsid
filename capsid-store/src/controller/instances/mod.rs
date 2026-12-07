@@ -14,10 +14,10 @@ use capsid_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    controller::projects,
     controller::{
         ControllerStore, PoolAccess, checkpoints, jobs, management, placement, pools,
-        projects::quota, retention, templates, workloads, workspaces,
+        projects::{self, quota},
+        retention, templates, workloads, workspaces,
     },
     named::{self, Named},
     scope::Scope,

@@ -59,7 +59,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     // with the cluster, every project does.
     let team = ProjectId::new();
     let other = Lineage::top(team);
-    let below = Lineage::new(vec![ProjectId::DEFAULT, ProjectId::new()])?;
+    let below = Lineage::create(vec![ProjectId::DEFAULT, ProjectId::new()])?;
     let own = Lineage::top(ProjectId::DEFAULT);
     assert!(store.lookup(&other, "first", None).is_err());
     assert!(store.inspection(&other, &first.id.to_string()).is_err());

@@ -142,6 +142,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
         }
 
+        let by = self.requester();
         let tx = self.connection.write()?;
         if let Some(workload) = submitted(&tx, self.scope, &target, id, &spec)? {
             return Ok(workload);
@@ -181,12 +182,11 @@ impl ControllerStore {
 
         let workload = workloads::deploy_with_source(
             &tx,
-            self.home,
+            &by,
             group.project,
             id,
             spec.clone(),
             source.as_ref(),
-            self.actor.clone(),
             wall,
         )?;
         let order = next_order(&tx)?;

@@ -2,7 +2,6 @@ use capsid_authority::Transaction;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
-    access::Principal,
     profile::Ceiling,
     project::Limit,
     run::RunSource,
@@ -31,7 +30,7 @@ use crate::{
         workspaces::declarations,
     },
     receipts::{self, RequestKind},
-    scope::Scope,
+    scope::{Requester, Scope},
 };
 
 fn template_mounts(
@@ -232,14 +231,13 @@ fn redeclare(tx: &Transaction<'_>, mut workload: Workload, spec: &Spec) -> Resul
 
 fn declare(
     tx: &Transaction<'_>,
-    home: Option<ProjectId>,
+    by: &Requester,
     project: ProjectId,
     spec: &Spec,
-    created_by: Option<Principal>,
 ) -> Result<Workload> {
-    quota::admit_record(tx, home, project, Limit::Workloads)?;
+    quota::admit_record(tx, by.home, project, Limit::Workloads)?;
     let workload = Workload {
-        created_by,
+        created_by: by.actor.clone(),
         project,
         failover: spec.failover,
         generation: 1,
@@ -270,12 +268,11 @@ fn accept_source(tx: &Transaction<'_>, workload: &Workload, source: &RunSource) 
 
 pub(crate) fn deploy_with_source(
     tx: &Transaction<'_>,
-    home: Option<ProjectId>,
+    by: &Requester,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
     source: Option<&RunSource>,
-    created_by: Option<Principal>,
     wall: UnixMillis,
 ) -> Result<Workload> {
     let spec = spec.into_inner();
@@ -283,13 +280,13 @@ pub(crate) fn deploy_with_source(
         return Ok(workload);
     }
 
-    admit_deployment(tx, home, project, &spec, source)?;
+    admit_deployment(tx, by.home, project, &spec, source)?;
     let mut workload = match find(tx, Scope::Project(project), &spec.template.name) {
         Ok(old) => redeclare(tx, old, &spec)?,
         Err(StoreError::NotFound {
             resource: Resource::Workload,
             ..
-        }) => declare(tx, home, project, &spec, created_by)?,
+        }) => declare(tx, by, project, &spec)?,
         Err(error) => return Err(error),
     };
     if let Some(source) = source {
@@ -375,6 +372,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<Workload> {
         let project = self.project();
+        let by = self.requester();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
             let before = match find(&tx, Scope::Project(project), &spec.template.name) {
@@ -391,16 +389,7 @@ impl ControllerStore {
             )?;
         }
 
-        let workload = deploy_with_source(
-            &tx,
-            self.home,
-            project,
-            id,
-            spec,
-            source.as_ref(),
-            self.actor.clone(),
-            wall,
-        )?;
+        let workload = deploy_with_source(&tx, &by, project, id, spec, source.as_ref(), wall)?;
         tx.commit()?;
         Ok(workload)
     }

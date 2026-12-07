@@ -170,13 +170,13 @@ A relationship grants a role on an object to a subject, such as `member` on `pro
 A role granted on the cluster applies in every project, one granted on a project applies to everything in it and in the projects below it, and one granted on a record, such as `instance/web`, applies to that record alone.
 A token that holds roles only on some records lists only those records.
 
-| Role            | Actions                                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `viewer`        | Reads every record in its project, without output or exec.                                                           |
-| `member`        | Everything on the project's records, including output and exec.                                                      |
-| `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction, and the projects, profiles, and roles below it. |
-| `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. Grant it on the cluster. |
-| `cluster-admin` | Every action.                                                                                                        |
+| Role            | Actions                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `viewer`        | Reads every record in its project, without output or exec.                                                                                 |
+| `member`        | Everything on the project's records, including output and exec.                                                                            |
+| `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction, and the projects, profiles, and roles below it.    |
+| `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. On a project, it covers the projects below it. |
+| `cluster-admin` | Every action.                                                                                                                              |
 
 `capsid token create` grants one role when it creates the token, `member` on the selected project unless `--role` and `--on` say otherwise.
 `capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns.
