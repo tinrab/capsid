@@ -156,8 +156,13 @@ def main():
             assert credentials.stat().st_mode & 0o777 == 0o600
             return session.with_credentials(credentials)
 
+        # Each project takes a plan of its own, so changing one plan leaves the
+        # other project alone.
         for project in ("alpha", "beta"):
-            session.command("project", "create", project)
+            session.command("profile", "set", f"{project}-plan")
+            session.command(
+                "project", "create", project, "--profile", f"{project}-plan"
+            )
         alpha = token("alpha", "alpha-admin", "admin")
         alpha_member = token("alpha", "alpha-member", "member")
         alpha_viewer = token("alpha", "alpha-viewer", "viewer")
@@ -323,7 +328,7 @@ def main():
         # Forwarded TCP and `cp` reach a published sandbox over the network
         # endpoint; remote runs cannot publish, so this one runs on the
         # controller.
-        session.command("project", "set", "alpha", "--host-ports", "20000-20999")
+        session.command("profile", "set", "alpha-plan", "--host-ports", "20000-20999")
         published = 20000 + int.from_bytes(os.urandom(2), "big") % 1000
         program = (
             "/bin/busybox mkdir -p /tmp/www; echo forwarded > /tmp/www/data;"
@@ -527,7 +532,7 @@ def main():
         brief.refused("ps", contains="invalid or expired token")
         checked("revoked_and_expired_tokens_are_refused_on_their_next_request")
 
-        session.command("project", "set", "beta", "--vcpus", 1)
+        session.command("profile", "set", "beta-plan", "--vcpus", 1)
         stderr = beta.refused(
             "run",
             "-d",
@@ -543,7 +548,7 @@ def main():
         )
         assert "project beta uses 1 of 1 vCPUs; this needs 1" in stderr, stderr
         checked("a_quota_refuses_a_run_with_the_numbers")
-        session.command("project", "set", "beta", "--unset", "vcpus")
+        session.command("profile", "set", "beta-plan", "--unset", "vcpus")
 
         # A project at its limit of a cluster-wide kind of record is refused
         # with the limit's name while another project still creates one, and
@@ -552,11 +557,11 @@ def main():
             usage = session.json("project", "usage", project)
             return next(entry for entry in usage if entry["limit"] == "ledgers")
 
-        session.command("project", "set", "beta", "--ledgers", 1)
+        session.command("profile", "set", "beta-plan", "--ledgers", 1)
         beta.command("ledger", "create", "first")
         stderr = beta.refused("ledger", "create", "second", contains="ledgers")
         assert "project beta uses 1 of 1 ledgers" in stderr, stderr
-        assert "capsid project set beta --ledgers" in stderr, stderr
+        assert "capsid profile set beta-plan --ledgers" in stderr, stderr
         alpha.command("ledger", "create", "second")
         assert ledger_limit("beta") == {
             "limit": "ledgers",
@@ -564,11 +569,59 @@ def main():
             "quota": 1,
             "unit": "ledgers",
         }
-        session.command("project", "set", "beta", "--unset", "ledgers")
+        session.command("profile", "set", "beta-plan", "--unset", "ledgers")
         beta.command("ledger", "create", "second")
         assert ledger_limit("beta")["quota"] == 32
         assert "quota" not in ledger_limit("default")
         checked("a_project_at_a_cluster_wide_limit_is_refused_while_another_is_not")
+
+        # The provider's profile caps the largest sandbox; a tenant admin
+        # lowers it further for their own project, and neither the tenant nor
+        # its members can raise what the profile allows.
+        def large(*extra):
+            return (
+                "run",
+                "-d",
+                "--name",
+                "large",
+                "--prepared",
+                prepared,
+                "--writable-mib",
+                64,
+                *extra,
+            )
+
+        session.command(
+            "profile", "set", "beta-plan", "--ceiling", "instance_memory_mib=256"
+        )
+        stderr = beta.refused(
+            *large("--memory-mib", 512), contains="instance_memory_mib"
+        )
+        assert "profile beta-plan limits instance_memory_mib to 256" in stderr, stderr
+        beta.command("project", "restrict", "--ceiling", "instance_memory_mib=128")
+        stderr = beta.refused(*large("--memory-mib", 192), contains="restricts")
+        assert "project beta restricts instance_memory_mib to 128" in stderr, stderr
+        effective = session.json("project", "inspect", "beta")["effective"]
+        assert effective["ceilings"]["instance_memory_mib"] == {
+            "value": 128,
+            "from": "restriction",
+        }, effective
+        # A restriction above the profile changes nothing.
+        beta.command("project", "restrict", "--ceiling", "instance_memory_mib=4096")
+        effective = session.json("project", "inspect", "beta")["effective"]
+        assert effective["ceilings"]["instance_memory_mib"]["from"] == "profile", (
+            effective
+        )
+        beta.refused("profile", "set", "beta-plan", "--vcpus", 64, contains="may not")
+        beta.refused("profile", "inspect", "beta-plan", contains="may not")
+        beta_member = token("beta", "beta-member", "member")
+        beta_member.refused("project", "restrict", "--vcpus", 1, contains="may not")
+        beta.command("project", "restrict", "--ceiling", "instance_memory_mib")
+        session.command(
+            "profile", "set", "beta-plan", "--ceiling", "instance_memory_mib"
+        )
+        session.refused("profile", "rm", "beta-plan", contains="projects still use")
+        checked("a_profile_ceiling_and_a_tenant_restriction_cap_the_largest_sandbox")
 
         # A rolling update's surge replica that would pass the quota waits
         # with a blocker, and goes ahead once the quota is lifted.
@@ -596,7 +649,7 @@ def main():
             for item in session.json("project", "usage", "alpha")
             if item["limit"] == "vcpus"
         )
-        session.command("project", "set", "alpha", "--vcpus", used + 1)
+        session.command("profile", "set", "alpha-plan", "--vcpus", used + 1)
         alpha.json("deploy", service(1), timeout=300)
         alpha.command("deploy", "-d", service(2))
         blocked = session.wait(
@@ -612,7 +665,7 @@ def main():
             90,
         )
         assert "vCPUs" in blocked["blocked"], blocked
-        session.command("project", "set", "alpha", "--unset", "vcpus")
+        session.command("profile", "set", "alpha-plan", "--unset", "vcpus")
         session.wait(
             lambda: all(phase["kind"] == "succeeded" for phase in rollout_phases()),
             180,
@@ -674,15 +727,17 @@ def main():
         totals = alpha_member.json("usage")
         assert totals and all(t["project"] == alpha_id for t in totals), totals
         alpha_member.refused("usage", "export", contains="may not")
-        session.command("project", "set", "beta", "--token-requests-per-minute", 5)
+        session.command("profile", "set", "beta-plan", "--token-requests-per-minute", 5)
         for _ in range(10):
             limited = beta.execute("ps", expected=None)
             if limited.returncode != 0:
                 break
         assert "requests a minute" in limited.stderr, limited
         assert alpha.json("ps") is not None, "another project shared beta's rate"
-        session.command("project", "set", "beta", "--token-requests-per-minute", "none")
-        quota = session.json("project", "inspect", "beta")["project"]["quota"]
+        session.command(
+            "profile", "set", "beta-plan", "--token-requests-per-minute", "none"
+        )
+        quota = session.json("profile", "inspect", "beta-plan")["quota"]
         assert "token_requests_per_minute" not in quota, quota
         checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
 

@@ -71,7 +71,7 @@ pub(crate) enum Command {
     // nothing.
     Restrict {
         #[command(flatten)]
-        limits: LimitArgs,
+        limits: Box<LimitArgs>,
     },
 
     // Refuses new instances, runs, deploys, and claims in the project and
@@ -166,9 +166,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             output::describe(json, &project)?;
         }
         Command::Restrict { limits } => {
-            let terms: Terms = client
-                .post(route::RESTRICTION, &limits.update())
-                .await?;
+            let terms: Terms = client.post(route::RESTRICTION, &limits.update()).await?;
             output::describe(json, &terms.summary())?;
         }
         Command::Suspend { target } => {

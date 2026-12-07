@@ -57,7 +57,16 @@ def main():
 
     try:
         session.start()
-        session.command("project", "create", "metered", "--label", "plan=trial")
+        session.command("profile", "set", "trial")
+        session.command(
+            "project",
+            "create",
+            "metered",
+            "--profile",
+            "trial",
+            "--label",
+            "plan=trial",
+        )
         session.command(
             *metered,
             "run",
@@ -100,7 +109,7 @@ def main():
         checked("the_export_and_metrics_endpoint_answer")
 
         session.command(
-            "project", "set", "metered", "--budget", "instance_seconds=60/day"
+            "profile", "set", "trial", "--budget", "instance_seconds=60/day"
         )
         session.refused(
             *metered,
@@ -115,8 +124,13 @@ def main():
         assert observed("running"), "a budget that refuses stopped running work"
         checked("a_spent_budget_refuses_new_work")
 
+        # A tenant's own budget applies on top of its profile's.
         session.command(
-            "project", "set", "metered", "--budget", "instance_seconds=60/day:stop"
+            *metered,
+            "project",
+            "restrict",
+            "--budget",
+            "instance_seconds=60/day:stop",
         )
 
         def suspended():
@@ -128,12 +142,13 @@ def main():
         suspension = session.json("project", "inspect", "metered")["project"][
             "suspension"
         ]
-        assert "budget" in suspension["reason"], suspension
+        assert "under its restriction" in suspension["reason"], suspension
         session.wait(lambda: observed("stopped"), 120)
         assert 'capsid_project_suspended{project="metered"} 1' in metrics(session)
         checked("a_budget_that_stops_suspends_the_project")
 
-        session.command("project", "set", "metered", "--clear-budgets")
+        session.command("profile", "set", "trial", "--clear-budgets")
+        session.command(*metered, "project", "restrict", "--clear-budgets")
         resumed = session.json("project", "resume", "metered")
         assert resumed["changed"] == ["app"], resumed
         session.wait(lambda: observed("running"), 120)

@@ -71,8 +71,11 @@ Its published port routes each request by the `Host` header and the path to the 
 `capsid script fetch` reaches one script by name through the host's control port, whatever its routes.
 Hosts reread the project's scripts every second, so a request in the second after a deploy can still reach the previous version.
 
-Each invocation may use `limits.cpu_ms` of CPU time, 30 seconds by default, and its isolate `limits.memory_mib` of heap, 128 MiB by default.
-An invocation that exceeds either fails with a 503, the host drops the isolate, and the next request loads the version again.
+Each invocation may use `limits.cpu_ms` of CPU time and its isolate `limits.memory_mib` of heap.
+A limit that `script.toml` leaves out takes the project's default when the version is created: the profile's, or 30 seconds of CPU and 128 MiB of heap.
+A deploy that asks for more than the project's ceiling is refused, and a ceiling lowered later applies to the next invocation of every version.
+An invocation that exceeds either limit fails with a 503, the host drops the isolate, and the next request loads the version again.
+A host keeps the heaps of its isolates within three quarters of its own memory, dropping idle isolates to make room, and fails a version whose heap alone is larger.
 A request that gets no response in `limits.wall_ms` fails with a 504; work passed to `ctx.waitUntil` may run `limits.wait_until_ms` past the response.
 `fetch` from a script leaves through the host's network, so the host's egress policy applies to every script on it.
 Under a brokered policy, `env.CAPSID_BROKER_URL` holds the host's broker address.
@@ -83,20 +86,46 @@ A secret is read when a host loads the version, so a new revision of a secret re
 After a time with no host, only the latest missed slot runs.
 Each invocation writes one JSON line to its host's output, with its outcome, its CPU and wall time, its `console` output, and its exception, and `capsid script logs` reads those lines for one script.
 
-## Project limits
+## Profiles
 
-A project's quota bounds the vCPUs, memory, GPUs, instances, disk, snapshots, and open sessions it uses.
-A compute or storage limit that the quota leaves unset is unlimited.
+A profile is what a provider sells in one plan, and every project takes its limits from one.
+A project created without `--profile` uses `default`, which the provider can change; the `default` project uses `unrestricted`, which cannot change.
+A change to a profile applies at once to every project that uses it, and `capsid project set team --profile pro` moves a project to another plan.
 
-The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
-A project other than `default` that leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
-`default`, which a cluster with one project uses, is bounded only by the cluster's caps.
-A cluster admin raises a project's limit up to the cluster's cap, and `capsid project usage` shows each limit with what the project uses:
+A profile holds four kinds of limits:
+
+- The quota bounds the vCPUs, memory, GPUs, instances, disk, snapshots, and open sessions a project holds at one time, and how many of each kind of record it keeps.
+- Ceilings bound the largest single object: an instance's vCPUs, memory, writable disk, and GPUs, a workload's replicas, a job's timeout and attempts, and a script's CPU time, heap, wall time, subrequests, and `waitUntil` time.
+- Defaults fill the values that a job or script leaves out, at most the ceiling.
+- The policy chooses the runtimes, GPUs, published host ports, egress, and worker labels a project may use.
 
 ```sh
-capsid project set team --pools 8 --workloads 32
-capsid project usage team
+capsid profile set free --vcpus 2 --memory 4GiB --instances 5   --ceiling instance_vcpus=1 --ceiling script_cpu_ms=50 --default script_cpu_ms=10   --budget vcpu_seconds=36000/month --egress policies
+capsid project create acme --profile free
+capsid profile ls
 ```
+
+A compute or storage limit that the profile leaves unset is unlimited.
+The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
+A project other than `default` whose profile leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
+`default`, which a cluster with one project uses, is bounded only by the cluster's caps.
+
+Ceilings are checked when an object is created or changed: an instance over a ceiling is refused, and so is a workload whose replicas or autoscale maximum pass it.
+A job's timeout is cut to the ceiling when its attempt runs, and an autoscaler that wants more replicas than a lowered ceiling allows holds the workload where it is and reports why.
+
+## Restrictions
+
+A project's admins can lower its limits below what the profile allows, for example to keep a team's experiments small:
+
+```sh
+capsid --project acme project restrict --ceiling instance_memory_mib=1024 --budget instance_seconds=86400/day
+capsid --project acme project restrict --ceiling instance_memory_mib
+```
+
+Each limit that applies is the lower of the profile's and the restriction's, and both sets of budgets apply.
+A restriction above the profile changes nothing.
+`capsid project inspect` shows each limit with the layer that set it, and `capsid project usage` shows each limit with what the project uses.
+A refusal names the layer, so a tenant knows whether its own admins or the provider can raise the limit.
 
 Queues that every project shares, such as pending runs, waiting pool claims, registry pulls, and image builds, take at most a quarter of their entries from one project other than `default`.
 Registry pulls and image builds start in turns by project, so a long queue from one project does not delay another project's first image.
@@ -111,13 +140,13 @@ A relationship grants a role on an object to a subject, such as `member` on `pro
 A role granted on the cluster applies in every project, one granted on a project applies to everything in it, and one granted on a record, such as `instance/web`, applies to that record alone.
 A token that holds roles only on some records lists only those records.
 
-| Role            | Actions                                                                                                    |
-| --------------- | ---------------------------------------------------------------------------------------------------------- |
-| `viewer`        | Reads every record in its project, without output or exec.                                                 |
-| `member`        | Everything on the project's records, including output and exec.                                            |
-| `admin`         | What `member` can do, plus tokens, grants, and the activity log.                                           |
-| `operator`      | Projects, tokens, grants, activity, usage, and metrics, but no record's contents. Grant it on the cluster. |
-| `cluster-admin` | Every action.                                                                                              |
+| Role            | Actions                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `viewer`        | Reads every record in its project, without output or exec.                                                           |
+| `member`        | Everything on the project's records, including output and exec.                                                      |
+| `admin`         | What `member` can do, plus tokens, grants, the activity log, and the project's restriction.                          |
+| `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. Grant it on the cluster. |
+| `cluster-admin` | Every action.                                                                                                        |
 
 `capsid token create` grants one role when it creates the token, `member` on the selected project unless `--role` and `--on` say otherwise.
 `capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns:
@@ -158,8 +187,11 @@ The controller adds up what each project holds once a minute:
 | `instance_seconds`     | Running instances.                                                             |
 | `disk_mib_seconds`     | Volumes and instance writable disks, whether or not anything runs.             |
 | `snapshot_mib_seconds` | Backups, checkpoints, and templates.                                           |
+| `script_invocations`   | Invocations of the project's scripts.                                          |
+| `script_cpu_ms`        | CPU time those invocations used.                                               |
 
-The meters count what a project allocated, not what its guests used: an idle instance with 2 vCPUs accrues 2 vCPU seconds a second.
+The instance meters count what a project allocated, not what its guests used: an idle instance with 2 vCPUs accrues 2 vCPU seconds a second.
+Script hosts report their invocations every minute instead.
 Usage is kept in hourly buckets for 35 days.
 When no controller led the cluster for more than 10 minutes, Capsid bills only the last 10 minutes of the gap.
 
@@ -177,18 +209,20 @@ Export needs `usage.read` on the cluster, which `operator` holds.
 
 A budget caps one meter over a UTC day or month.
 Past a budget, the project's new instances are refused; a budget that ends in `:stop` also suspends the project, which stops what runs.
+Past a budget on a script meter, the project's script hosts answer 429 and skip cron slots until the next period.
 An operator resumes a project that a budget suspended after raising or clearing the budget.
+Profiles and restrictions both hold budgets, and `--budget` replaces every budget of the one it changes:
 
 ```sh
-capsid project set team --budget vcpu_seconds=360000/month --budget instance_seconds=86400/day:stop
-capsid project set team --clear-budgets
+capsid profile set team --budget vcpu_seconds=360000/month --budget instance_seconds=86400/day:stop
+capsid profile set team --clear-budgets
 ```
 
 Budgets read the buckets as of the last sample, so a project can pass one by up to a minute of usage.
 
 ## Request rates
 
-`--requests-per-minute` caps the API requests a project's tokens make together, and `--token-requests-per-minute` caps each token.
+A profile's or restriction's `--requests-per-minute` caps the API requests a project's tokens make together, and `--token-requests-per-minute` caps each token.
 A request over the rate is refused with `quota_exceeded` and the seconds until the next one is allowed.
 Each daemon counts on its own, so a client that spreads its requests over three controllers can make three times the rate.
 

@@ -5,9 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     api::route,
     cluster::Labels,
-    profile::{
-        self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate,
-    },
+    profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
     project::{Budget, EgressMode, Limit, PortRange, RuntimeChoice, parse_mib},
 };
 use clap::{Args, Subcommand};
@@ -256,10 +254,10 @@ pub(crate) enum Command {
         name: String,
 
         #[command(flatten)]
-        limits: LimitArgs,
+        limits: Box<LimitArgs>,
 
         #[command(flatten)]
-        policy: PolicyArgs,
+        policy: Box<PolicyArgs>,
 
         // What an object that leaves a value out gets, as `CEILING=VALUE`,
         // such as `script_cpu_ms=10`; `CEILING` alone clears it.

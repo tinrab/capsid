@@ -179,6 +179,22 @@ A request that breaks the CPU or memory limit stops the isolate, and the next re
 Waiting on `fetch` or timers does not count toward `cpu_ms`.
 Evaluating the modules when a version loads may take at most 1 second of CPU time.
 
+The defaults above are Capsid's.
+The project's [profile](/docs/concepts#profiles) can set other defaults and a ceiling for each limit, named `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_wait_until_ms`, and `script_subrequests`.
+A project admin can lower a ceiling with `capsid project restrict`:
+
+```sh
+capsid profile set free --ceiling script_cpu_ms=50 --default script_cpu_ms=10
+capsid --project acme project restrict --ceiling script_subrequests=50
+```
+
+A version takes the defaults when it is deployed, and `capsid script inspect` shows the limits each version got.
+A deploy that asks for more than a ceiling is refused, and a ceiling lowered later applies to the next invocation of every version.
+A host holds the heaps of its isolates within three quarters of its memory, or `capsid-isolate serve --heap-mib`, and fails a version whose `memory_mib` alone is more.
+
+Each invocation counts toward the project's `script_invocations` and `script_cpu_ms` meters, which hosts report every minute.
+When a budget on one of them is used up, hosts answer 429 with the budget in the body, record the outcome `budget`, and skip cron slots until the next period.
+
 ## Schedules
 
 Each entry of `crons` runs the `scheduled` handler on a UTC cron schedule, with `event.cron` and `event.scheduledTime`.

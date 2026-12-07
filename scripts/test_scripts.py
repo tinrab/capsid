@@ -464,7 +464,18 @@ def main():
             ticks and len(slots) == len(set(slots)),
         )
 
-        session.command("project", "create", "other")
+        # The other project's profile is a small plan: scripts get 10 ms of CPU
+        # unless they ask for more, and at most 50 ms.
+        session.command(
+            "profile",
+            "set",
+            "scripts-plan",
+            "--ceiling",
+            "script_cpu_ms=50",
+            "--default",
+            "script_cpu_ms=10",
+        )
+        session.command("project", "create", "other", "--profile", "scripts-plan")
         session.command("--project", "other", "pull", args.image, timeout=900)
         host("scripts-other", bundle(isolate, "other"), project="other")
         other = script(
@@ -479,6 +490,56 @@ def main():
             fetch("hello", project="other").stdout == "other"
             and fetch("hello").stdout == "two"
             and fetch("scoped", project="other", expected=None).returncode != 0,
+        )
+
+        versions = session.json("--project", "other", "script", "inspect", "hello")[
+            "versions"
+        ]
+        greedy = script(
+            "greedy",
+            "export default { fetch() { return new Response('greedy'); } };",
+            settings="[limits]\ncpu_ms = 100\n",
+            project="other",
+        )
+        refused = deploy(greedy, project="other", expected=None)
+        check(
+            "a version takes its profile's default and is refused above the ceiling",
+            versions[-1]["limits"]["cpu_ms"] == 10
+            and refused.returncode != 0
+            and "limits script_cpu_ms to 50" in refused.stderr,
+        )
+
+        # The host reports invocations every minute and the controller samples
+        # usage every minute, so a used-up budget refuses within a few.
+        session.command(
+            "profile", "set", "scripts-plan", "--budget", "script_invocations=2/day"
+        )
+        for _ in range(3):
+            fetch("hello", project="other")
+
+        def refusing():
+            reply = fetch("hello", project="other", expected=None)
+            return reply if reply.returncode != 0 else None
+
+        refusal = session.wait(refusing, timeout=240)
+        usage = session.json("--project", "other", "usage")
+        invocations = sum(
+            total["milli"] for total in usage if total["meter"] == "script_invocations"
+        )
+        logs = session.command("--project", "other", "script", "logs", "hello")
+        outcomes = {
+            json.loads(line)["outcome"] for line in logs.splitlines() if line.strip()
+        }
+        check(
+            "script meters count invocations and a used-up budget answers 429",
+            "used its budget of 2 script_invocations" in refusal.stdout
+            and invocations >= 3000
+            and "budget" in outcomes,
+        )
+        session.command("profile", "set", "scripts-plan", "--clear-budgets")
+        session.wait(
+            lambda: fetch("hello", project="other", expected=None).returncode == 0,
+            timeout=30,
         )
 
         session.command("project", "rm", "other", "--purge", "--wait", timeout=900)

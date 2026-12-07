@@ -1005,7 +1005,8 @@ mod tests {
         assert_eq!(team.limit(Limit::Networks), Some(16));
         assert_eq!(team.limit(Limit::Sessions), Some(8));
         assert_eq!(team.limit(Limit::Vcpus), None);
-        let default = Project::default_project(UnixMillis::from_ms(1)).terms(Profile::unrestricted());
+        let default =
+            Project::default_project(UnixMillis::from_ms(1)).terms(Profile::unrestricted());
         assert_eq!(default.limit(Limit::Pools), None);
         assert_eq!(default.limit(Limit::Sessions), None);
 

@@ -343,7 +343,9 @@ impl ControllerStore {
 
             let terms = terms_of(&self.connection, &project)?;
             if let Some(reason) =
-                quota::spent(&self.connection, project.id, &terms, Overrun::Stop, |_| true)?
+                quota::spent(&self.connection, project.id, &terms, Overrun::Stop, |_| {
+                    true
+                })?
             {
                 suspended.push(self.suspend_project(project.id, now, Some(reason))?);
             }

@@ -30,12 +30,18 @@ fn free() -> Profile {
 fn test_the_lowest_layer_decides_and_the_refusal_names_it() -> Result {
     let mut project = project();
     let terms = project.terms(free());
-    assert_eq!(terms.ceiling_from(Ceiling::ScriptCpuMs), (50, Layer::Profile));
+    assert_eq!(
+        terms.ceiling_from(Ceiling::ScriptCpuMs),
+        (50, Layer::Profile)
+    );
     assert_eq!(
         terms.ceiling_from(Ceiling::ScriptWallMs),
         (script::MAX_WALL_MS, Layer::BuiltIn)
     );
-    let refused = terms.check(Ceiling::ScriptCpuMs, 100).err().ok_or("admitted")?;
+    let refused = terms
+        .check(Ceiling::ScriptCpuMs, 100)
+        .err()
+        .ok_or("admitted")?;
     assert!(
         refused
             .to_string()
@@ -48,9 +54,18 @@ fn test_the_lowest_layer_decides_and_the_refusal_names_it() -> Result {
         .ceilings
         .set(Ceiling::ScriptCpuMs, Some(20));
     let terms = project.terms(free());
-    assert_eq!(terms.ceiling_from(Ceiling::ScriptCpuMs), (20, Layer::Restriction));
-    let refused = terms.check(Ceiling::ScriptCpuMs, 30).err().ok_or("admitted")?;
-    assert!(refused.to_string().contains("project acme restricts"), "{refused}");
+    assert_eq!(
+        terms.ceiling_from(Ceiling::ScriptCpuMs),
+        (20, Layer::Restriction)
+    );
+    let refused = terms
+        .check(Ceiling::ScriptCpuMs, 30)
+        .err()
+        .ok_or("admitted")?;
+    assert!(
+        refused.to_string().contains("project acme restricts"),
+        "{refused}"
+    );
 
     // A restriction above the profile changes nothing.
     project
@@ -114,7 +129,10 @@ fn test_restriction_budgets_and_rates_add_to_the_profile() -> Result {
     let layers: Vec<Layer> = terms.budgets().map(|(layer, _)| layer).collect();
     assert_eq!(layers, [Layer::Profile, Layer::Restriction]);
     assert_eq!(terms.requests_per_minute(), Some(100));
-    assert_eq!(terms.limit_from(Limit::Vcpus), Some((4, Layer::Restriction)));
+    assert_eq!(
+        terms.limit_from(Limit::Vcpus),
+        Some((4, Layer::Restriction))
+    );
     let used = Usage {
         vcpus: 4,
         ..Usage::default()
@@ -124,7 +142,11 @@ fn test_restriction_budgets_and_rates_add_to_the_profile() -> Result {
         ..Usage::default()
     };
     let shortfall = used.exceeds(&needed, &terms).ok_or("within the quota")?;
-    assert!(terms.describe(&shortfall).contains("capsid project restrict --vcpus"));
+    assert!(
+        terms
+            .describe(&shortfall)
+            .contains("capsid project restrict --vcpus")
+    );
     Ok(())
 }
 
@@ -150,7 +172,13 @@ fn test_an_update_that_clears_a_rate_or_ports_keeps_the_clear() -> Result {
     let mut profile = free();
     read.apply(&mut profile)?;
     assert_eq!(profile.ceilings.get(Ceiling::ScriptCpuMs), None);
-    assert_eq!(parse_setting("script_cpu_ms=10")?, (Ceiling::ScriptCpuMs, Some(10)));
-    assert_eq!(parse_setting("script_cpu_ms")?, (Ceiling::ScriptCpuMs, None));
+    assert_eq!(
+        parse_setting("script_cpu_ms=10")?,
+        (Ceiling::ScriptCpuMs, Some(10))
+    );
+    assert_eq!(
+        parse_setting("script_cpu_ms")?,
+        (Ceiling::ScriptCpuMs, None)
+    );
     Ok(())
 }

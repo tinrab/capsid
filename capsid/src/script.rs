@@ -13,8 +13,9 @@ use capsid_model::{
     AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Validate,
     api::route,
     script::{
-        CONTROL_PORT, DeployRequest, Inspection, LimitRequest, MAX_MODULES, MAX_SOURCE_BYTES, Module,
-        ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version, VersionState,
+        CONTROL_PORT, DeployRequest, Inspection, LimitRequest, MAX_MODULES, MAX_SOURCE_BYTES,
+        Module, ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version,
+        VersionState,
     },
 };
 use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};

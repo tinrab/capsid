@@ -265,9 +265,9 @@ impl Executor {
                     Arc::clone(&self.meters),
                 );
                 let loaded = isolate::create(version, state).and_then(|raw| {
-                    let turn = self
-                        .watchdog
-                        .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
+                    let turn =
+                        self.watchdog
+                            .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
                     let loaded = ScriptIsolate::load(raw, version);
                     let (_, breach) = turn.finish();
                     match breach {
@@ -474,8 +474,7 @@ fn apply(
     for (_, mut current) in mem::take(&mut state.invocations) {
         current.answer(Answer::Exceeded(breach));
         current.error = Some(breach.describe().to_owned());
-        Record::finished(&state.script, &state.version, &current, outcome)
-                        .emit(&state.meters);
+        Record::finished(&state.script, &state.version, &current, outcome).emit(&state.meters);
     }
     true
 }

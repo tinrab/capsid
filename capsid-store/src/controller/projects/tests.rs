@@ -126,7 +126,9 @@ fn test_a_restriction_only_lowers_the_profile() -> Result {
         store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("b"))),
     )?;
     assert!(
-        message.contains("a project admin can raise its restriction with `capsid project restrict --instances`"),
+        message.contains(
+            "a project admin can raise its restriction with `capsid project restrict --instances`"
+        ),
         "{message}"
     );
 
@@ -542,7 +544,11 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     store.create_ledger(RequestId::new(), ledger("replacement")?)?;
 
     // The provider raises the limit up to the cluster's.
-    set_limits(&mut store, "team-a", vec![(Limit::Ledgers, Some(share + 1))])?;
+    set_limits(
+        &mut store,
+        "team-a",
+        vec![(Limit::Ledgers, Some(share + 1))],
+    )?;
     store.create_ledger(RequestId::new(), ledger("one-more")?)?;
     Ok(())
 }

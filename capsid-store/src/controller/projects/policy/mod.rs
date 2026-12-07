@@ -64,7 +64,10 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
     for (ceiling, value) in [
         (Ceiling::InstanceVcpus, u64::from(resources.vcpus)),
         (Ceiling::InstanceMemoryMib, u64::from(resources.memory_mib)),
-        (Ceiling::InstanceWritableMib, u64::from(resources.writable_mib)),
+        (
+            Ceiling::InstanceWritableMib,
+            u64::from(resources.writable_mib),
+        ),
         (Ceiling::InstanceGpus, u64::from(resources.gpus)),
     ] {
         terms.check(ceiling, value)?;
@@ -86,11 +89,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
     }
 
     if resources.gpus > 0 && !policy.gpus {
-        return Err(refuse(
-            terms,
-            "does not allow GPUs",
-            "--gpus-allowed true",
-        ));
+        return Err(refuse(terms, "does not allow GPUs", "--gpus-allowed true"));
     }
 
     for port in shape.ports {

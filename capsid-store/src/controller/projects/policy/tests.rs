@@ -251,6 +251,9 @@ fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result
     let mut wide = testing::small_spec("wide");
     wide.resources.memory_mib = 512;
     let refused = denied(create(&mut store, wide))?;
-    assert!(refused.contains("project team-a restricts instance_memory_mib to 256"), "{refused}");
+    assert!(
+        refused.contains("project team-a restricts instance_memory_mib to 256"),
+        "{refused}"
+    );
     Ok(())
 }

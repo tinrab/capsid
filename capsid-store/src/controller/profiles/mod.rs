@@ -41,7 +41,10 @@ impl ControllerStore {
 
     pub fn list_profiles(&self) -> Result<Vec<Profile>> {
         let mut profiles: Vec<Profile> = records::list(&self.connection, LIST, [])?;
-        if !profiles.iter().any(|stored| stored.name == profile::DEFAULT) {
+        if !profiles
+            .iter()
+            .any(|stored| stored.name == profile::DEFAULT)
+        {
             profiles.push(Profile::built_in_default());
         }
 

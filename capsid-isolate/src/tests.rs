@@ -477,7 +477,9 @@ async fn test_the_shared_heap_evicts_idle_isolates_and_refuses_a_version_too_lar
         memory_mib: 64,
         ..Limits::default()
     };
-    let source = |answer: &str| format!(r#"export default {{ fetch() {{ return new Response("{answer}"); }} }};"#);
+    let source = |answer: &str| {
+        format!(r#"export default {{ fetch() {{ return new Response("{answer}"); }} }};"#)
+    };
     let first = version(vec![esm("index.js", &source("first"))], limits)?;
     let second = version(vec![esm("index.js", &source("second"))], limits)?;
     for (version, answer) in [(&first, "first"), (&second, "second"), (&first, "first")] {
@@ -493,7 +495,13 @@ async fn test_the_shared_heap_evicts_idle_isolates_and_refuses_a_version_too_lar
     let Answer::Unloadable(error) = invoke(&pool, &large, get("/")).await? else {
         return Err(Unexpected("a version larger than the heap loaded").into());
     };
-    assert!(matches!(error, LoadError::Heap { memory_mib: 128, budget_mib: 100 }));
+    assert!(matches!(
+        error,
+        LoadError::Heap {
+            memory_mib: 128,
+            budget_mib: 100
+        }
+    ));
     assert!(error.to_string().contains("100 MiB of isolate heap"));
     Ok(())
 }

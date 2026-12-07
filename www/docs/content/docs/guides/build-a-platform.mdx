@@ -1,10 +1,10 @@
 ---
 title: Build a platform on Capsid
-description: Give each customer a project with labels, a scoped token, budgets, and request rates, and feed the usage export into your own billing.
+description: Define your plans as profiles, give each customer a project and a scoped token, and feed the usage export into your own billing.
 ---
 
-Capsid does not know about accounts, plans, or prices.
-It gives a provider the pieces to build them: projects that keep tenants apart, tokens that hold roles, budgets and rates that bound what a tenant spends, and a usage export to bill from.
+Capsid does not know about accounts or prices.
+It gives a provider the pieces to build them: profiles that hold each plan's limits, projects that keep tenants apart, tokens that hold roles, and a usage export to bill from.
 This guide sets up a backend that creates a project per customer and bills each one hourly.
 
 ## Serve the network API
@@ -18,7 +18,7 @@ capsid cluster init --endpoint controller.example:7000
 
 ## Give the backend an operator token
 
-Your backend creates projects and tokens for customers, sets their limits, and reads usage.
+Your backend defines plans, creates projects and tokens for customers, and reads usage.
 The `operator` role on the cluster does exactly that, without reading or running anything inside a customer's project:
 
 ```sh
@@ -28,28 +28,45 @@ capsid token create billing-backend --role operator --on cluster --ttl 90d --cre
 The backend runs the CLI with `CAPSID_CREDENTIALS=backend.json`, or calls the API with the token in the file.
 Rotate the token before it expires by creating a new one and revoking the old one with `capsid token revoke billing-backend`.
 
+## Define your plans
+
+Each plan is a profile, and every project on a plan gets a change to it at once:
+
+```sh
+capsid profile set team \
+  --vcpus 16 --memory 32GiB --instances 40 \
+  --ceiling instance_vcpus=4 --ceiling instance_memory_mib=8192 \
+  --ceiling script_cpu_ms=50 --default script_cpu_ms=10 \
+  --budget vcpu_seconds=20000000/month \
+  --budget instance_seconds=4000000/month:stop \
+  --budget script_invocations=10000000/month \
+  --requests-per-minute 600 --token-requests-per-minute 120
+```
+
+Quota limits such as `--vcpus` cap what a project holds at one time.
+Ceilings cap the largest single object: here an instance has at most 4 vCPUs and 8 GiB of memory, and a script invocation at most 50 ms of CPU time, 10 ms unless the script asks for more.
+Budgets cap what a project accrues over a UTC day or month: past the first budget above, Capsid refuses the customer's new instances, past the second, the `:stop` suspends the project, which stops its running instances, and past the third, the customer's scripts answer 429.
+Request rates bound the API calls of a project and of each of its tokens, counted on each daemon.
+A plan also chooses the runtimes, GPUs, host ports, and egress its projects may use, with flags such as `--runtimes firecracker` and `--egress policies`.
+
+A project created without a profile uses `default`, so set `default` to your smallest plan.
+
 ## Create a project per customer
 
 Labels hold your own identifiers, so you can find a customer's project without a lookup table:
 
 ```sh
-capsid project create acme --label customer=cus_1042 --label plan=team \
-  --vcpus 16 --memory 32GiB --instances 40 \
-  --budget vcpu_seconds=20000000/month \
-  --budget instance_seconds=4000000/month:stop \
-  --requests-per-minute 600 --token-requests-per-minute 120
+capsid project create acme --profile team --label customer=cus_1042 --label plan=team
 capsid project ls --selector plan=team
 ```
 
-Quota limits such as `--vcpus` cap what the project holds at one time.
-Budgets cap what it accrues over a UTC day or month: past the first budget above, Capsid refuses the customer's new instances, and past the second, the `:stop` suspends the project, which stops its running instances.
-Request rates bound the API calls of the project and of each of its tokens, counted on each daemon.
-
-When a customer changes plan, set the new limits and budgets; `--budget` replaces every budget the project had:
+When a customer changes plan, move the project to the plan's profile:
 
 ```sh
-capsid project set acme --label plan=scale --vcpus 64 --budget vcpu_seconds=80000000/month
+capsid project set acme --profile scale --label plan=scale
 ```
+
+The customer's own admins can lower their limits inside the plan with `capsid project restrict`, for example to cap what a staging team runs; they cannot raise them past the profile.
 
 ## Give the customer's application a token
 

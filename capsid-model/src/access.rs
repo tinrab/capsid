@@ -322,9 +322,13 @@ impl Role {
 
     // The roles every cluster has; they cannot be changed or removed.
     pub fn built_in() -> Vec<Self> {
-        let project_reads = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Restriction]
-            .into_iter()
-            .map(|kind| ActionPattern::exact(kind, Verb::Read));
+        let project_reads = [
+            ObjectKind::Project,
+            ObjectKind::Usage,
+            ObjectKind::Restriction,
+        ]
+        .into_iter()
+        .map(|kind| ActionPattern::exact(kind, Verb::Read));
         let viewer: Vec<ActionPattern> = project_reads
             .clone()
             .chain(

@@ -12,7 +12,7 @@ use crate::{
     is_default, job,
     name::NameRule,
     project::{
-        Budget, EgressMode, Limit, PortRange, Policy, Quota, RuntimeChoice, Shortfall, present,
+        Budget, EgressMode, Limit, Policy, PortRange, Quota, RuntimeChoice, Shortfall, present,
     },
     runtime, script, workload,
 };
@@ -597,10 +597,7 @@ impl Terms {
     pub fn check_workload(&self, spec: &workload::Spec) -> Result<()> {
         self.check(Ceiling::WorkloadReplicas, u64::from(spec.replicas))?;
         if let Some(autoscale) = &spec.autoscale {
-            self.check(
-                Ceiling::WorkloadReplicas,
-                u64::from(autoscale.max_replicas),
-            )?;
+            self.check(Ceiling::WorkloadReplicas, u64::from(autoscale.max_replicas))?;
         }
 
         if let Some(job) = &spec.template.job {

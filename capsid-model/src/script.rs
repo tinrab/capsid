@@ -147,7 +147,9 @@ impl Limits {
             cpu_ms: self.cpu_ms.min(ceiling(Ceiling::ScriptCpuMs)),
             memory_mib: narrow(u64::from(self.memory_mib).min(ceiling(Ceiling::ScriptMemoryMib))),
             wall_ms: self.wall_ms.min(ceiling(Ceiling::ScriptWallMs)),
-            subrequests: narrow(u64::from(self.subrequests).min(ceiling(Ceiling::ScriptSubrequests))),
+            subrequests: narrow(
+                u64::from(self.subrequests).min(ceiling(Ceiling::ScriptSubrequests)),
+            ),
             wait_until_ms: self.wait_until_ms.min(ceiling(Ceiling::ScriptWaitUntilMs)),
         }
     }
@@ -387,7 +389,6 @@ impl Route {
                     .is_some_and(|rest| rest.starts_with(['/', '?'])))
     }
 }
-
 
 fn validate_binding_name(name: &str) -> Result<()> {
     if name.is_empty()

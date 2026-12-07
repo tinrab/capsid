@@ -6,9 +6,9 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress, image,
-    instance, job_group, ledger, node, output, peer, pool, private_network, profile, project, proxy,
-    recovery, registry, script, secret, service, ssh, template, token, usage, volume, workload,
-    workspace,
+    instance, job_group, ledger, node, output, peer, pool, private_network, profile, project,
+    proxy, recovery, registry, script, secret, service, ssh, template, token, usage, volume,
+    workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -304,11 +304,11 @@ mod tests {
 
     // Clap checks argument types only when it builds the values.
     #[test]
-    fn test_project_spending_flags_parse() -> Result {
+    fn test_profile_and_restriction_flags_parse() -> Result {
         for rate in ["5", "none"] {
             Cli::try_parse_from([
                 "capsid",
-                "project",
+                "profile",
                 "set",
                 "team",
                 "--requests-per-minute",
@@ -317,9 +317,27 @@ mod tests {
                 rate,
                 "--budget",
                 "vcpu_seconds=3600/day:stop",
+                "--ceiling",
+                "script_cpu_ms=50",
+                "--default",
+                "script_cpu_ms=10",
             ])?;
         }
-        Cli::try_parse_from(["capsid", "project", "set", "team", "--clear-budgets"])?;
+        Cli::try_parse_from(["capsid", "profile", "set", "team", "--clear-budgets"])?;
+        Cli::try_parse_from([
+            "capsid",
+            "project",
+            "restrict",
+            "--vcpus",
+            "4",
+            "--ceiling",
+            "instance_vcpus",
+        ])?;
+        assert!(
+            Cli::try_parse_from(["capsid", "profile", "set", "team", "--ceiling", "cpu=1"])
+                .is_err()
+        );
+        Cli::try_parse_from(["capsid", "project", "set", "team", "--profile", "pro"])?;
         Cli::try_parse_from(["capsid", "usage", "--since", "2h", "--by", "hour"])?;
         Cli::try_parse_from(["capsid", "usage", "export", "--after", "3600000"])?;
         Ok(())
