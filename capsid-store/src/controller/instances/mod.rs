@@ -27,7 +27,9 @@ pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
 const LIVE_INSTANCES: &str = "
-    SELECT record FROM instances WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    SELECT record FROM instances
+    WHERE name IS NOT NULL
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name";
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
@@ -65,9 +67,15 @@ impl Named for Instance {
 
     const RESOURCE: Resource = Resource::Instance;
 
-    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM instances
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM instances
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn live_name(instance: &Instance) -> Option<&str> {

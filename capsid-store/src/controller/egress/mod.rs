@@ -23,7 +23,8 @@ const CURRENT: &str = "
 const ENTRIES: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
-    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1) AND (?2 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
+    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
+        AND (?2 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY c.name
     LIMIT 64";
 
@@ -39,7 +40,8 @@ const PUT_CATALOG: &str = "
 
 const REVISION: &str = "
     SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
-    WHERE r.id = ?1 AND r.revision = ?2 AND (?3 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+    WHERE r.id = ?1 AND r.revision = ?2
+        AND (?3 IS NULL OR c.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
 
 const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
 
@@ -98,8 +100,8 @@ pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -
 
 // A request that names a revision reads a missing one, or another project's,
 // as not found; specs that pin one see it as unavailable.
-fn named(connection: &Connection, project: Scope, reference: PolicyReference) -> Result<Entry> {
-    match resolve(connection, project, reference) {
+fn named(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
+    match resolve(connection, scope, reference) {
         Err(StoreError::Conflict(_)) => Err(StoreError::not_found(
             Resource::EgressRevision,
             reference.to_string(),
@@ -126,10 +128,10 @@ pub(crate) fn validate_selection(
     Ok(())
 }
 
-fn validate_brokers(connection: &Connection, project: Scope, policy: &Policy) -> Result<()> {
+fn validate_brokers(connection: &Connection, scope: Scope, policy: &Policy) -> Result<()> {
     for reference in policy.brokers.values() {
         if !matches!(
-            resolve(connection, project, *reference)?.definition,
+            resolve(connection, scope, *reference)?.definition,
             Definition::Broker(_)
         ) {
             return Err(StoreError::conflict(
@@ -178,13 +180,13 @@ fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Op
 
 fn previous(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     request: RequestId,
     mutation: &Mutation,
 ) -> Result<Option<Entry>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Egress,
         request,
         |old: Receipt| (old.mutation == *mutation).then_some(old.result),

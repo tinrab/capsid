@@ -31,9 +31,15 @@ impl Named for Volume {
 
     const RESOURCE: Resource = Resource::Volume;
 
-    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM volumes
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM volumes
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 pub(crate) fn find_volume(

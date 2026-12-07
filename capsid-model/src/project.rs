@@ -765,7 +765,6 @@ impl Usage {
         }
     }
 
-    // The first limit that `needed` would take past what the project allows.
     // The first limit that `level` of `terms` sets and that `needed` more
     // would pass, where `self` is what the level's subtree holds.
     pub fn exceeds(&self, needed: &Self, terms: &Terms, level: usize) -> Option<Shortfall> {

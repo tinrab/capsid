@@ -209,13 +209,13 @@ pub(crate) fn needs_operator_stop(connection: &Connection, instance: &Instance) 
 
 fn replayed_retry(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     target: &Target<WorkloadId>,
     request: &RetryRequest,
 ) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Workload,
         request.request_id,
         |old: workloads::Request| match old {

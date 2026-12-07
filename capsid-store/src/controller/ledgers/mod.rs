@@ -33,7 +33,9 @@ const INSERT: &str = "
 const LOAD: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
 const LIST: &str = "
-    SELECT record FROM ledgers WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    SELECT record FROM ledgers
+    WHERE name IS NOT NULL
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name";
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
@@ -89,9 +91,15 @@ impl Named for Ledger {
 
     const RESOURCE: Resource = Resource::Ledger;
 
-    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM ledgers
+        WHERE name IS NOT NULL AND id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM ledgers
+        WHERE name IS NOT NULL AND name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {

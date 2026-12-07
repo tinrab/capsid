@@ -21,7 +21,8 @@ pub(crate) use self::{claims::access, members::launch_source};
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools
-    WHERE template = ?1 AND name IS NOT NULL AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
+    WHERE template = ?1 AND name IS NOT NULL
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY id";
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
@@ -44,9 +45,15 @@ impl Named for Pool {
 
     const RESOURCE: Resource = Resource::Pool;
 
-    const BY_ID: &'static str = "SELECT record FROM sandbox_pools WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM sandbox_pools
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM sandbox_pools WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM sandbox_pools
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn find_by_id(connection: &Connection, id: PoolId) -> Result<Pool> {
@@ -82,13 +89,13 @@ fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
 
 fn previous(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     request: RequestId,
     input: &str,
 ) -> Result<Option<Pool>> {
     let replayed = receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Pool,
         request,
         |old: Receipt| (old.input == input).then_some(old.pool),

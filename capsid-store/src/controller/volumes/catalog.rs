@@ -56,14 +56,14 @@ pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE 
 
 pub(crate) fn created(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     request: RequestId,
     spec: &Spec,
     worker: Option<NodeId>,
 ) -> Result<Option<Volume>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Volume,
         request,
         |old: Receipt| match old {
@@ -164,7 +164,10 @@ impl ControllerStore {
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
         records::list(
             &self.connection,
-            "SELECT record FROM volumes WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name",
+            "SELECT record FROM volumes
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+            ORDER BY name",
             [self.scope.glob()],
         )
     }

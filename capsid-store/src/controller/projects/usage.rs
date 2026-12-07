@@ -27,20 +27,28 @@ const INSTANCE: &str = "SELECT record FROM instances WHERE id = ?1";
 // Replicas the controller has yet to create are already promised.
 const WORKLOADS: &str = "
     SELECT record FROM workloads
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND id NOT IN (SELECT workload FROM guest_children)";
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+        AND id NOT IN (SELECT workload FROM guest_children)";
 
 const RUNS: &str = "
     SELECT record FROM run_intents
-    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) AND request NOT IN (SELECT request FROM workload_launches)";
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+        AND request NOT IN (SELECT request FROM workload_launches)";
 
 const VOLUMES: &str =
     "SELECT record FROM volumes WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const BACKUPS: &str = "SELECT record FROM volume_backups WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+const BACKUPS: &str = "
+    SELECT record FROM volume_backups
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const CHECKPOINTS: &str = "SELECT record FROM checkpoints WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+const CHECKPOINTS: &str = "
+    SELECT record FROM checkpoints
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
-const TEMPLATES: &str = "SELECT record FROM templates WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
+const TEMPLATES: &str = "
+    SELECT record FROM templates
+    WHERE project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)";
 
 // The live records a counted limit covers, in one project or, without one,
 // across the cluster. A removed record gives up its name.
@@ -48,40 +56,49 @@ fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
         Limit::Networks => {
             "SELECT COUNT(*) FROM private_networks
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Ledgers => {
             "SELECT COUNT(*) FROM ledgers
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Pools => {
             "SELECT COUNT(*) FROM sandbox_pools
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::DurableClasses => {
             "SELECT COUNT(*) FROM durable_classes
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Scripts => {
             "SELECT COUNT(*) FROM scripts
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Workloads => {
             "SELECT COUNT(*) FROM workloads
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::JobGroups => {
             "SELECT COUNT(*) FROM job_groups
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         // A template's name is optional, so its state tells a live one.
         Limit::Templates => {
             "SELECT COUNT(*) FROM templates
-            WHERE state <> 'deleted' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE state <> 'deleted'
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         Limit::Workspaces => {
             "SELECT COUNT(*) FROM workspaces
-            WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))"
         }
         // A cluster token has no project and counts only toward the cluster.
         Limit::Tokens => {
@@ -89,9 +106,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
             WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)"
         }
         // Every project in the subtree, the subtree's own project included.
-        Limit::Projects => {
-            "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1"
-        }
+        Limit::Projects => "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1",
         Limit::Vcpus
         | Limit::MemoryMib
         | Limit::Gpus
@@ -143,19 +158,19 @@ pub(crate) fn usage_except(
         }
     }
 
-    let project = &scope.glob();
+    let glob = &scope.glob();
 
-    for instance in records::list::<Instance>(connection, INSTANCES, [project])? {
+    for instance in records::list::<Instance>(connection, INSTANCES, [glob])? {
         instance_usage(&mut usage, &instance);
     }
 
-    for intent in records::list::<RunIntent>(connection, RUNS, [project])? {
+    for intent in records::list::<RunIntent>(connection, RUNS, [glob])? {
         if matches!(intent.state, run::State::Pending { .. }) && Some(intent.request_id) != launch {
             usage.add(&quota::replicas(&intent.run.launch, 1));
         }
     }
 
-    for workload in records::list::<Workload>(connection, WORKLOADS, [project])? {
+    for workload in records::list::<Workload>(connection, WORKLOADS, [glob])? {
         for replica in &workload.replicas {
             if replica.state == workload::State::Pending && Some(replica.run_request) != launch {
                 let revision = revision(connection, replica.revision)?;
@@ -164,17 +179,17 @@ pub(crate) fn usage_except(
         }
     }
 
-    for volume in records::list::<Volume>(connection, VOLUMES, [project])? {
+    for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
             usage.disk_mib += volume.spec.size_mib;
         }
     }
 
-    for backup in records::list::<Backup>(connection, BACKUPS, [project])? {
+    for backup in records::list::<Backup>(connection, BACKUPS, [glob])? {
         usage.snapshot_mib += backup.spec.size_mib;
     }
 
-    for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [project])? {
+    for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [glob])? {
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
             (_, Some(manifest)) => usage.snapshot_mib += manifest.stored_bytes().div_ceil(MIB),
@@ -188,7 +203,7 @@ pub(crate) fn usage_except(
         }
     }
 
-    for template in records::list::<Template>(connection, TEMPLATES, [project])? {
+    for template in records::list::<Template>(connection, TEMPLATES, [glob])? {
         if !matches!(
             template.state,
             template::State::Deleted | template::State::Failed { .. }

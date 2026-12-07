@@ -96,9 +96,15 @@ impl Named for Template {
 
     const RESOURCE: Resource = Resource::Template;
 
-    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM templates
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM templates
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -300,7 +306,9 @@ impl ControllerStore {
     pub fn list_templates(&self) -> Result<Vec<Template>> {
         records::list(
             &self.connection,
-            "SELECT record FROM templates WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid",
+            "SELECT record FROM templates
+            WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+            ORDER BY rowid",
             [self.scope.glob()],
         )
     }
@@ -335,17 +343,17 @@ impl ControllerStore {
             }
         }
 
-        let mut shared: Vec<Template> =
+        let shared: Vec<Template> =
             records::list(&self.connection, CLUSTER_SHARED, [target.to_string()])?;
-        match (shared.pop(), shared.is_empty()) {
-            (Some(template), true) => Ok(template),
-            (Some(_), false) => Err(StoreError::conflict(format!(
-                "several projects share a template named {target} with the cluster; use its ID"
-            ))),
-            (None, _) => Err(StoreError::not_found(
+        match <[Template; 1]>::try_from(shared) {
+            Ok([template]) => Ok(template),
+            Err(shared) if shared.is_empty() => Err(StoreError::not_found(
                 Resource::Template,
                 target.to_string(),
             )),
+            Err(_) => Err(StoreError::conflict(format!(
+                "several projects share a template named {target} with the cluster; use its ID"
+            ))),
         }
     }
 

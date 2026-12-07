@@ -109,14 +109,14 @@ fn replayed_deployment(
 
 fn replayed_scale(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     target: &Target<WorkloadId>,
     id: RequestId,
     replicas: u16,
 ) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Workload,
         id,
         |old: Request| match old {
@@ -135,14 +135,14 @@ fn replayed_scale(
 
 fn replayed_rollback(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     target: &Target<WorkloadId>,
     id: RequestId,
     selected: RevisionId,
 ) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Workload,
         id,
         |old: Request| match old {

@@ -66,38 +66,49 @@ const NAME_OWNER: &str = "SELECT preparation FROM image_names
 
 const REMOVE_NAMES: &str = "DELETE FROM image_names WHERE preparation=?1";
 
-// The names a project sees: its own, those its ancestors, listed nearest
-// first as a JSON array in ?2, share with their subtrees, and those shared with
-// every project. `rank` orders them so: 0 for its own, then one per level up,
-// then the cluster's.
-const SEEN: &str = "
-    SELECT n.name, n.runtime, n.preparation, n.project, CASE
-        WHEN n.project = ?1 THEN 0
-        WHEN a.key IS NOT NULL AND n.share = 'subtree' THEN a.key + 1
-        ELSE 1000 END AS rank
-    FROM image_names n LEFT JOIN json_each(?2) a ON a.value = n.project
-    WHERE n.project = ?1 OR (a.key IS NOT NULL AND n.share = 'subtree') OR n.share = 'cluster'";
+// Prefixes `$query` with `seen`, the names a project sees: its own (?1),
+// those its ancestors, listed nearest first as a JSON array in ?2, share with
+// their subtrees, and those shared with every project. `rank` orders them: 0
+// for its own, then one per level up, then the cluster's.
+macro_rules! with_seen {
+    ($query:literal) => {
+        concat!(
+            "WITH seen AS (SELECT n.name,n.runtime,n.preparation,CASE
+                WHEN n.project=?1 THEN 0
+                WHEN a.key IS NOT NULL AND n.share='subtree' THEN a.key+1
+                ELSE 1000 END AS rank
+            FROM image_names n LEFT JOIN json_each(?2) a ON a.value=n.project
+            WHERE n.project=?1 OR (a.key IS NOT NULL AND n.share='subtree')
+                OR n.share='cluster') ",
+            $query
+        )
+    };
+}
 
 // Every project's names, for a caller across every project.
 const CATALOG_ALL: &str = "SELECT image_names.name,0,preparations.record
     FROM image_names JOIN preparations ON preparations.id=image_names.preparation
     ORDER BY image_names.name, image_names.runtime";
 
-const CATALOG: &str = "SELECT seen.name,seen.rank>0,preparations.record
-    FROM (SELECT name, runtime, preparation, MIN(rank) AS rank FROM (SEEN) GROUP BY name, runtime) seen
-    JOIN preparations ON preparations.id=seen.preparation
-    ORDER BY seen.name, seen.runtime";
+const CATALOG: &str = with_seen!(
+    "SELECT best.name,best.rank>0,preparations.record
+    FROM (SELECT name,runtime,preparation,MIN(rank) AS rank FROM seen GROUP BY name,runtime) best
+    JOIN preparations ON preparations.id=best.preparation
+    ORDER BY best.name, best.runtime"
+);
 
 const SHARE: &str = "UPDATE image_names SET share=?3 WHERE project=?1 AND name=?2";
 
 // The project's own name comes before a shared one, and a nearer project's
 // before a farther one's.
-const RESOLVE: &str = "SELECT seen.rank>0,preparations.record
-    FROM (SEEN) seen JOIN preparations ON preparations.id=seen.preparation
+const RESOLVE: &str = with_seen!(
+    "SELECT seen.rank>0,preparations.record
+    FROM seen JOIN preparations ON preparations.id=seen.preparation
     WHERE seen.name=?3 AND (?4 IS NULL OR seen.runtime=?4)
-    ORDER BY seen.rank, seen.runtime!='firecracker' LIMIT 1";
+    ORDER BY seen.rank, seen.runtime!='firecracker' LIMIT 1"
+);
 
-const HOLDS: &str = "SELECT EXISTS(SELECT 1 FROM (SEEN) seen WHERE seen.preparation=?3)";
+const HOLDS: &str = with_seen!("SELECT EXISTS(SELECT 1 FROM seen WHERE seen.preparation=?3)");
 
 pub struct CatalogName<T> {
     pub name: String,
@@ -177,7 +188,7 @@ impl ImageCatalog {
         let rows = match lineage {
             Some(lineage) => self
                 .connection
-                .prepare_cached(&seen(CATALOG))?
+                .prepare_cached(CATALOG)?
                 .query_map(params![lineage.project(), ancestors(lineage)?], row)?
                 .collect::<Result<Vec<_>, _>>()?,
             None => self
@@ -205,7 +216,7 @@ impl ImageCatalog {
     ) -> Result<Option<CatalogName<T>>> {
         let row: Option<(bool, String)> = self
             .connection
-            .prepare_cached(&seen(RESOLVE))?
+            .prepare_cached(RESOLVE)?
             .query_row(
                 params![lineage.project(), ancestors(lineage)?, name, runtime],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -225,7 +236,7 @@ impl ImageCatalog {
     pub fn holds(&self, lineage: &Lineage, preparation: PreparationId) -> Result<bool> {
         records::exists(
             &self.connection,
-            &seen(HOLDS),
+            HOLDS,
             params![lineage.project(), ancestors(lineage)?, preparation],
         )
     }
@@ -239,12 +250,7 @@ impl ImageCatalog {
     }
 }
 
-// A query over `SEEN`, which it names in place of a table.
-fn seen(query: &str) -> String {
-    query.replace("(SEEN)", &format!("({SEEN})"))
-}
-
-// The ancestors of a lineage, nearest first, as the JSON array `SEEN` reads.
+// The ancestors of a lineage, nearest first, as the JSON array `seen` reads.
 fn ancestors(lineage: &Lineage) -> Result<String> {
     let ids: Vec<String> = lineage.ancestors().map(|id| id.to_string()).collect();
     records::encode(&ids)

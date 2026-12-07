@@ -60,7 +60,8 @@ const TEMPLATES: &str = "SELECT record FROM templates";
 
 const BUCKETS: &str = "
     SELECT hour, project, meter, resource, name, milli FROM usage_buckets
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) AND hour >= ?2 AND hour < ?3
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+        AND hour >= ?2 AND hour < ?3
     ORDER BY hour, project, meter, resource";
 
 const SINCE: &str = "
@@ -276,22 +277,23 @@ impl ControllerStore {
         let to = query.to.unwrap_or(LATEST).min(LATEST);
         let mut totals: BTreeMap<(ProjectId, Meter, Option<String>, Option<UnixMillis>), u64> =
             BTreeMap::new();
-        let mut children = BTreeMap::new();
+        let mut children: BTreeMap<ProjectId, (ProjectId, String)> = BTreeMap::new();
         for bucket in buckets(&self.connection, scope, from, to)? {
             let (project, name, hour) = match query.by {
                 Grouping::Meter => (bucket.project, None, None),
                 Grouping::Resource => (bucket.project, Some(bucket.name), None),
                 Grouping::Hour => (bucket.project, None, Some(bucket.hour)),
                 Grouping::Child => {
-                    let child = match children.get(&bucket.project) {
-                        Some(child) => *child,
+                    let (child, path) = match children.get(&bucket.project) {
+                        Some(found) => found.clone(),
                         None => {
                             let child = self.child_within(scope, bucket.project)?;
-                            children.insert(bucket.project, child);
-                            child
+                            let found = (child, self.find_project(child)?.path);
+                            children.insert(bucket.project, found.clone());
+                            found
                         }
                     };
-                    (child, Some(self.find_project(child)?.path), None)
+                    (child, Some(path), None)
                 }
             };
             let total = totals

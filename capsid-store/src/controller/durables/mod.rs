@@ -36,14 +36,17 @@ const UPDATE_CLASS: &str =
 
 const CLASSES: &str = "
     SELECT record FROM durable_classes
-    WHERE state <> 'removed' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name";
+    WHERE state <> 'removed'
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    ORDER BY name";
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM durable_classes
-    WHERE template = ?1 AND state <> 'removed' AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
+    WHERE template = ?1 AND state <> 'removed'
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))
     ORDER BY id";
 
 const INSERT: &str =
@@ -110,9 +113,15 @@ impl Named for DurableClass {
 
     const RESOURCE: Resource = Resource::Durable;
 
-    const BY_ID: &'static str = "SELECT record FROM durable_classes WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM durable_classes
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM durable_classes WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM durable_classes
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {

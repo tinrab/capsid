@@ -47,6 +47,37 @@ fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Proje
     Ok(project)
 }
 
+// The project that owns the profiles or roles a request names: a named
+// project, else the caller's own, else the cluster.
+pub(crate) fn owner(
+    context: &Context<'_>,
+    caller: &Caller,
+    owner: Option<&str>,
+) -> Result<Option<ProjectId>> {
+    Ok(match owner {
+        Some(path) => Some(context.store.find_project(path)?.id),
+        None => caller.home,
+    })
+}
+
+// The owner, after checking the caller holds `action` there.
+pub(crate) fn owner_for(
+    context: &Context<'_>,
+    caller: &Caller,
+    owner: Option<&str>,
+    action: Action,
+) -> Result<Option<ProjectId>> {
+    let owner = self::owner(context, caller, owner)?;
+    caller.require(
+        context.store,
+        action,
+        &Object::scope(owner),
+        owner,
+        context.wall,
+    )?;
+    Ok(owner)
+}
+
 // What a missing project's lookup says, so a project the caller may not read
 // looks the same.
 pub(crate) fn hidden(target: &str) -> Error {

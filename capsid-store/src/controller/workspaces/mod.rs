@@ -90,9 +90,15 @@ impl Named for Workspace {
 
     const RESOURCE: Resource = Resource::Workspace;
 
-    const BY_ID: &'static str = "SELECT record FROM workspaces WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM workspaces
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM workspaces WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM workspaces
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,13 +125,13 @@ enum Receipt {
 
 fn insert_receipt(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     id: RequestId,
     receipt: &Receipt,
     limit: usize,
 ) -> Result<()> {
-    receipts::ensure_capacity(connection, RequestKind::Workspace, project, 0, limit as u64)?;
-    receipts::insert(connection, project, RequestKind::Workspace, id, receipt)
+    receipts::ensure_capacity(connection, RequestKind::Workspace, scope, 0, limit as u64)?;
+    receipts::insert(connection, scope, RequestKind::Workspace, id, receipt)
 }
 
 fn accepts_attachment(value: &Instance) -> bool {
@@ -249,7 +255,10 @@ impl ControllerStore {
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
         records::list(
             &self.connection,
-            "SELECT record FROM workspaces WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            "SELECT record FROM workspaces
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+            ORDER BY rowid",
             [self.scope.glob()],
         )
     }

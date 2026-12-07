@@ -80,7 +80,8 @@ impl ControllerStore {
     pub fn list_bundles(&self) -> Result<Vec<Bundle>> {
         list(
             &self.connection,
-            "SELECT record FROM bundles WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+            "SELECT record FROM bundles
+            WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
             GROUP BY id ORDER BY id",
             [self.scope.glob()],
         )

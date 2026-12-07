@@ -15,10 +15,11 @@ impl Request for Totals {
     type Reply = Vec<Total>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Total>> {
-        let scope = match context.store.scope().project() {
-            Some(project) => Scope::Subtree(project),
-            None => Scope::All,
-        };
+        let scope = context
+            .store
+            .scope()
+            .project()
+            .map_or(Scope::All, Scope::Subtree);
         Ok(context.store.usage_totals(scope, &self.query)?)
     }
 }

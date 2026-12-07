@@ -189,12 +189,16 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Inspect { target } => {
             let target = current(client, target).await?;
-            let inspection: Inspection = client.get(&project_route(&target)).await?;
+            let inspection: Inspection = client
+                .get(&route::project(route::project_target(&target)))
+                .await?;
             output::describe(json, &Inspected::from(&inspection))?;
         }
         Command::Usage { target } => {
             let target = current(client, target).await?;
-            let inspection: Inspection = client.get(&project_route(&target)).await?;
+            let inspection: Inspection = client
+                .get(&route::project(route::project_target(&target)))
+                .await?;
             output::describe(json, &usage(&inspection))?;
         }
         Command::Set {
@@ -216,7 +220,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 kind: change(kind, no_kind),
                 labels,
             };
-            let project: Project = client.post(&project_route(&target), &request).await?;
+            let project: Project = client
+                .post(&route::project(route::project_target(&target)), &request)
+                .await?;
             output::describe(json, &project)?;
         }
         Command::Restrict { limits } => {
@@ -276,10 +282,6 @@ fn tree(mut projects: Vec<Project>, depth: Option<usize>) -> Vec<Project> {
         projects.retain(|project| project.depth() - top < depth);
     }
     projects
-}
-
-fn project_route(target: &str) -> String {
-    route::project(route::project_target(target))
 }
 
 // A field `set` changes, or `clear` drops; neither leaves it.

@@ -101,7 +101,7 @@ impl ControllerStore {
         // The first leader writes `default`, which every cluster has.
         if connection.leader() && projects::get(&connection, ProjectId::DEFAULT)?.is_none() {
             let tx = connection.write()?;
-            projects::ensure_default(&tx)?;
+            projects::insert_default(&tx)?;
             tx.commit()?;
         }
 
@@ -133,10 +133,6 @@ impl ControllerStore {
             home: self.home,
             actor: self.actor.clone(),
         }
-    }
-
-    pub fn home(&self) -> Option<ProjectId> {
-        self.home
     }
 
     pub fn set_home(&mut self, home: Option<ProjectId>) {

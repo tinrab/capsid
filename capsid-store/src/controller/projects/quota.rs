@@ -281,7 +281,7 @@ pub(crate) fn admit_queued(
     check_open(&path_to(connection, project)?, true, None)?;
 
     let held = records::count(connection, query, [Scope::Project(project).glob()])?;
-    let queued = records::count(connection, query, [Option::<ProjectId>::None])?;
+    let queued = records::count(connection, query, [Scope::All.glob()])?;
     match queue_refusal(queue, capacity, project, held, queued) {
         Some(refusal) => Err(StoreError::busy(refusal)),
         None => Ok(()),

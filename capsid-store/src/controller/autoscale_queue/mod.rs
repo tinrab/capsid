@@ -119,13 +119,13 @@ fn selected<'a>(
 
 fn replayed_mutation(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     target: &Target<WorkloadId>,
     mutation: &Mutation,
 ) -> Result<Option<State>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::Workload,
         mutation.request_id,
         |old: workloads::Request| match old {

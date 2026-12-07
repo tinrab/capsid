@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ProjectId, RequestId, Validate,
+    RequestId, Validate,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
         Relationship, RevokeRequest, Role, SubjectTarget, Verb,
@@ -10,7 +10,10 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, Resolved, Scope};
 
-use crate::{control::projects::hidden, tokens::Caller};
+use crate::{
+    control::projects::{hidden, owner, owner_for},
+    tokens::Caller,
+};
 
 const READ: Action = Action::new(ObjectKind::Access, Verb::Read);
 
@@ -164,19 +167,6 @@ impl Request for List {
 
 const ROLE_WRITE: Action = Action::new(ObjectKind::Role, Verb::Write);
 
-// The project whose roles a request names: a named project, else the
-// caller's own, else the cluster.
-fn role_owner(
-    context: &Context<'_>,
-    caller: &Caller,
-    owner: Option<&str>,
-) -> Result<Option<ProjectId>> {
-    Ok(match owner {
-        Some(path) => Some(context.store.find_project(path)?.id),
-        None => caller.home,
-    })
-}
-
 // The roles grants in the owner may name: its own, those of the projects
 // above it, the cluster's, and the built-in ones.
 pub(crate) struct Roles {
@@ -189,7 +179,7 @@ impl Request for Roles {
     type Reply = Vec<Role>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Role>> {
-        let owner = role_owner(&context, &self.caller, self.owner.as_deref())?;
+        let owner = owner(&context, &self.caller, self.owner.as_deref())?;
         Ok(context.store.roles(owner)?)
     }
 }
@@ -206,7 +196,7 @@ impl Request for GetRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
-        let owner = role_owner(&context, &self.caller, self.owner.as_deref())?;
+        let owner = owner(&context, &self.caller, self.owner.as_deref())?;
         Ok(context.store.find_role(owner, &self.name)?)
     }
 }
@@ -224,14 +214,7 @@ impl Request for PutRole {
 
     fn run(self, context: Context<'_>) -> Result<Role> {
         self.request.validate()?;
-        let owner = role_owner(&context, &self.caller, self.owner.as_deref())?;
-        self.caller.require(
-            context.store,
-            ROLE_WRITE,
-            &Object::scope(owner),
-            owner,
-            context.wall,
-        )?;
+        let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         let role = Role {
             name: self.request.name,
             owner,
@@ -254,14 +237,7 @@ impl Request for RemoveRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
-        let owner = role_owner(&context, &self.caller, self.owner.as_deref())?;
-        self.caller.require(
-            context.store,
-            ROLE_WRITE,
-            &Object::scope(owner),
-            owner,
-            context.wall,
-        )?;
+        let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         Ok(context.store.remove_role(owner, &self.name)?)
     }
 }

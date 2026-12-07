@@ -8,7 +8,10 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, projects};
+use crate::controller::{
+    ControllerStore,
+    projects::{self, owner_column},
+};
 
 const BY_NAME: &str = "SELECT record FROM profiles WHERE owner = ?1 AND name = ?2";
 
@@ -32,11 +35,6 @@ const USERS: &str = "
     SELECT json_extract(record, '$.profile'), COUNT(*) FROM projects
     WHERE parent = ?1 AND json_extract(record, '$.profile') IS NOT NULL GROUP BY 1";
 
-// The `owner` column: a project's ID, or empty for the cluster.
-fn column(owner: Option<ProjectId>) -> String {
-    owner.map(|owner| owner.to_string()).unwrap_or_default()
-}
-
 // A stored profile, or for the cluster a built-in one as Capsid ships it;
 // `default` is stored once a provider changes it.
 pub(crate) fn get(
@@ -48,7 +46,8 @@ pub(crate) fn get(
         return Ok(Some(Profile::unrestricted()));
     }
 
-    let stored: Option<Profile> = records::get(connection, BY_NAME, params![column(owner), name])?;
+    let stored: Option<Profile> =
+        records::get(connection, BY_NAME, params![owner_column(owner), name])?;
     Ok(stored
         .or_else(|| (owner.is_none() && name == profile::DEFAULT).then(Profile::built_in_default)))
 }
@@ -64,7 +63,7 @@ pub(crate) fn find(
 pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<()> {
     connection
         .prepare_cached(DELETE_OWNED)?
-        .execute([owner.to_string()])?;
+        .execute([owner_column(Some(owner))])?;
     Ok(())
 }
 
@@ -106,7 +105,8 @@ impl ControllerStore {
     // The profiles a project, or the cluster, gives its children, and how
     // many children name each.
     pub fn list_profiles(&self, owner: Option<ProjectId>) -> Result<ProfileList> {
-        let mut profiles: Vec<Profile> = records::list(&self.connection, LIST, [column(owner)])?;
+        let mut profiles: Vec<Profile> =
+            records::list(&self.connection, LIST, [owner_column(owner)])?;
         if owner.is_none() {
             if !profiles
                 .iter()
@@ -122,7 +122,7 @@ impl ControllerStore {
         let counted: Vec<(String, i64)> = self
             .connection
             .prepare_cached(USERS)?
-            .query_map([column(owner)], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([owner_column(owner)], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let projects = counted
             .into_iter()
@@ -152,7 +152,7 @@ impl ControllerStore {
                 records::ensure_capacity(
                     &tx,
                     COUNT,
-                    [column(owner)],
+                    [owner_column(owner)],
                     MAX_PROFILES,
                     StoreError::quota_exceeded(format!(
                         "a project or the cluster holds at most {MAX_PROFILES} profiles"
@@ -170,7 +170,7 @@ impl ControllerStore {
         }
 
         tx.prepare_cached(PUT)?.execute(params![
-            column(owner),
+            owner_column(owner),
             profile.name,
             records::encode(&profile)?
         ])?;
@@ -187,14 +187,14 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let profile = find(&tx, owner, name)?;
-        if records::exists(&tx, IN_USE, params![column(owner), name])? {
+        if records::exists(&tx, IN_USE, params![owner_column(owner), name])? {
             return Err(StoreError::conflict(format!(
                 "projects still use profile {name}; give them another profile first"
             )));
         }
 
         tx.prepare_cached(DELETE)?
-            .execute(params![column(owner), name])?;
+            .execute(params![owner_column(owner), name])?;
         tx.commit()?;
         Ok(profile)
     }

@@ -20,9 +20,15 @@ const BY_ID: &str = "SELECT record FROM api_tokens WHERE id = ?1";
 
 const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
-const BY_NAME: &str = "SELECT record FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+const BY_NAME: &str = "
+    SELECT record FROM api_tokens
+    WHERE name = ?1
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-const LIST: &str = "SELECT record FROM api_tokens WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name, id";
+const LIST: &str = "
+    SELECT record FROM api_tokens
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    ORDER BY name, id";
 
 const LIST_PROJECT: &str = "SELECT record FROM api_tokens WHERE project IS ?1 ORDER BY name, id";
 

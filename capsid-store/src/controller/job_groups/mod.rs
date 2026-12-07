@@ -124,30 +124,36 @@ impl Named for Group {
 
     const RESOURCE: Resource = Resource::JobGroup;
 
-    const BY_ID: &'static str = "SELECT record FROM job_groups WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM job_groups
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM job_groups WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM job_groups
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn insert_receipt(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     id: RequestId,
     receipt: &Request,
 ) -> Result<()> {
-    // Preserve room for each of the project's groups' first cancellation and
+    // Preserve room for each of the scope's groups' first cancellation and
     // removal. The caller changes group intent in this same transaction before
     // writing its receipt, so those operations consume their reserved room.
     // Repeated new mutation IDs cannot spend another group's cleanup budget.
-    let reserved = records::count(connection, RESERVED_RECEIPTS, [receipts::owner(project)])?;
+    let reserved = records::count(connection, RESERVED_RECEIPTS, [receipts::owner(scope)])?;
     receipts::ensure_capacity(
         connection,
         RequestKind::JobGroup,
-        project,
+        scope,
         reserved,
         group::MAX_REQUESTS as u64,
     )?;
-    receipts::insert(connection, project, RequestKind::JobGroup, id, receipt)
+    receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
 }
 
 pub(crate) fn find(
@@ -375,7 +381,10 @@ impl ControllerStore {
     pub fn list_job_groups(&self) -> Result<Vec<Group>> {
         records::list(
             &self.connection,
-            "SELECT record FROM job_groups WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            "SELECT record FROM job_groups
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+            ORDER BY rowid",
             [self.scope.glob()],
         )
     }

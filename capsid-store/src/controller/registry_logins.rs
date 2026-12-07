@@ -52,7 +52,8 @@ impl ControllerStore {
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {
         let mut statement = self.connection.prepare(
             "SELECT registry, username, secret FROM registry_logins
-                 WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY registry",
+                 WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+                 ORDER BY registry",
         )?;
         let rows = statement.query_map([self.scope.glob()], |row| {
             Ok(RegistryLogin {

@@ -12,7 +12,10 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, projects},
+    controller::{
+        ControllerStore,
+        projects::{self, owner_column},
+    },
     receipts::{self, RequestKind},
     scope::Scope,
 };
@@ -34,7 +37,8 @@ const ON_OBJECT: &str = "
 
 const IN_PROJECT: &str = "
     SELECT record FROM relationships
-    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) AND (expires_at IS NULL OR expires_at > ?2)
+    WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+        AND (expires_at IS NULL OR expires_at > ?2)
     ORDER BY object_kind, object_id, role, subject_id";
 
 const COUNT: &str = "SELECT COUNT(*) FROM relationships";
@@ -111,13 +115,20 @@ const ROLE_IN_USE: &str = "
     SELECT EXISTS(SELECT 1 FROM relationships WHERE role = ?1
         AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
 
-const TOKEN_BY_ID: &str = "SELECT id, name FROM api_tokens WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+const TOKEN_BY_ID: &str = "
+    SELECT id, name FROM api_tokens
+    WHERE id = ?1
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-const TOKEN_BY_NAME: &str = "SELECT id, name FROM api_tokens WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+const TOKEN_BY_NAME: &str = "
+    SELECT id, name FROM api_tokens
+    WHERE name = ?1
+        AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
 const CLAIM: &str = "
     SELECT p.id, p.project, p.name FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
-    WHERE (c.id = ?1 OR c.request = ?1) AND (?2 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    WHERE (c.id = ?1 OR c.request = ?1)
+        AND (?2 IS NULL OR p.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
 // The query that finds a record of `kind` by ID or name, with its ID, project,
 // and name. An ID finds a record in any state, so that a client can follow a
@@ -128,73 +139,87 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
         ObjectKind::Instance => (
             Resource::Instance,
             "SELECT id, project, name FROM instances
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Workload => (
             Resource::Workload,
             "SELECT id, project, name FROM workloads
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::JobGroup => (
             Resource::JobGroup,
             "SELECT id, project, name FROM job_groups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Pool => (
             Resource::Pool,
             "SELECT id, project, name FROM sandbox_pools
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Durable => (
             Resource::Durable,
             "SELECT id, project, name FROM durable_classes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Script => (
             Resource::Script,
             "SELECT id, project, name FROM scripts
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Volume => (
             Resource::Volume,
             "SELECT id, project, name FROM volumes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Backup => (
             Resource::Backup,
             "SELECT id, project, name FROM volume_backups
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Checkpoint => (
             Resource::Checkpoint,
             "SELECT id, project, name FROM checkpoints
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Template => (
             Resource::Template,
             "SELECT id, project, name FROM templates
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Network => (
             Resource::PrivateNetwork,
             "SELECT id, project, name FROM private_networks
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Ledger => (
             Resource::Ledger,
             "SELECT id, project, name FROM ledgers
-            WHERE (id = ?1 OR name = ?1) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR name = ?1)
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         ObjectKind::Workspace => (
             Resource::Workspace,
             "SELECT id, project, name FROM workspaces
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed')) AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         // A secret is named, not numbered, within its project.
         ObjectKind::Secret => (
             Resource::Secret,
             "SELECT name, project, name FROM managed_secrets
-            WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
+            WHERE name = ?1
+                AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))",
         ),
         _ => return None,
     })
@@ -219,11 +244,6 @@ pub struct Resolved {
     pub project: Option<ProjectId>,
 
     pub name: String,
-}
-
-// The `owner` column: a project's ID, or empty for the cluster.
-fn owner_column(owner: Option<ProjectId>) -> String {
-    owner.map(|owner| owner.to_string()).unwrap_or_default()
 }
 
 // Every role, built-in and custom, by owner and name.
@@ -272,7 +292,7 @@ fn granted_in<'p>(relationship: &Relationship, path: &'p [ProjectId]) -> &'p [Pr
     }
 }
 
-fn find_role(connection: &Connection, name: &str, project: Option<ProjectId>) -> Result<Role> {
+fn find_role(connection: &Connection, project: Option<ProjectId>, name: &str) -> Result<Role> {
     Roles::load(connection)?
         .named(name, &path(connection, project)?)
         .cloned()
@@ -347,7 +367,7 @@ pub(crate) fn insert(
     now: UnixMillis,
 ) -> Result<()> {
     prune(connection, now)?;
-    find_role(connection, &relationship.role, relationship.project)?;
+    find_role(connection, relationship.project, &relationship.role)?;
     records::ensure_capacity(
         connection,
         COUNT,
@@ -383,7 +403,7 @@ pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Res
         .execute([project])?;
     connection
         .prepare_cached(DELETE_OWNED_ROLES)?
-        .execute([project.to_string()])?;
+        .execute([owner_column(Some(project))])?;
     Ok(())
 }
 
@@ -597,7 +617,7 @@ impl ControllerStore {
             return Ok(true);
         };
 
-        let role = find_role(&self.connection, role, resolved.project)?;
+        let role = find_role(&self.connection, resolved.project, role)?;
         let write = Action::new(ObjectKind::Access, Verb::Write);
         let held = patterns(
             &self.connection,
@@ -715,7 +735,7 @@ impl ControllerStore {
     }
 
     pub fn find_role(&self, owner: Option<ProjectId>, name: &str) -> Result<Role> {
-        find_role(&self.connection, name, owner)
+        find_role(&self.connection, owner, name)
     }
 
     pub fn put_role(&mut self, owner: Option<ProjectId>, role: &Role) -> Result<Role> {

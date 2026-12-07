@@ -143,8 +143,10 @@ const LEFTOVERS: [&str; 3] = [
     "DELETE FROM prepared_images WHERE project = ?1",
 ];
 
-const REMOVING: &str =
-    "SELECT record FROM projects WHERE json_extract(record, '$.removal') IS NOT NULL ORDER BY name";
+// Deepest first, so that one pass deletes a purged subtree from the bottom up.
+const REMOVING: &str = "
+    SELECT record FROM projects WHERE json_extract(record, '$.removal') IS NOT NULL
+    ORDER BY path DESC";
 
 pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>> {
     records::get(connection, BY_ID, [id])
@@ -155,15 +157,17 @@ pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
 }
 
 // The `default` project, which every cluster has from its first leader.
-pub(crate) fn ensure_default(connection: &Connection) -> Result<()> {
-    if get(connection, ProjectId::DEFAULT)?.is_some() {
-        return Ok(());
-    }
-
+pub(crate) fn insert_default(connection: &Connection) -> Result<()> {
     insert(
         connection,
         &Project::default_project(UnixMillis::from_ms(0)),
     )
+}
+
+// The `owner` column of profiles and roles: a project's ID, or empty for the
+// cluster.
+pub(crate) fn owner_column(owner: Option<ProjectId>) -> String {
+    owner.map(|owner| owner.to_string()).unwrap_or_default()
 }
 
 fn insert(connection: &Connection, project: &Project) -> Result<()> {
@@ -221,7 +225,7 @@ pub(crate) fn visible(connection: &Connection, scope: Scope, project: ProjectId)
 }
 
 // Whether `project` is `root` or below it.
-pub(crate) fn within(connection: &Connection, project: ProjectId, root: ProjectId) -> Result<bool> {
+fn within(connection: &Connection, project: ProjectId, root: ProjectId) -> Result<bool> {
     Ok(ancestry(connection, project)?.contains(&format!("/{root}/")))
 }
 
@@ -235,6 +239,15 @@ pub(crate) fn shown(path: &str, home: Option<&str>) -> Option<String> {
     let below = path == home || path.starts_with(&format!("{home}/"));
     let prefix = home.rfind('/').map_or(0, |slash| slash + 1);
     below.then(|| path[prefix..].to_owned())
+}
+
+// The full path of `path`, which a caller whose own project has `home` as its
+// path names from there: the inverse of `shown`.
+fn full(path: &str, home: Option<&str>) -> String {
+    match home.and_then(|home| home.rsplit_once('/')) {
+        Some((above, _)) => format!("{above}/{path}"),
+        None => path.to_owned(),
+    }
 }
 
 // What applies to the project: every level from the top down, each its
@@ -293,7 +306,8 @@ impl ControllerStore {
     // own project.
     pub fn present(&self, mut project: Project) -> Result<Project> {
         let home = self.home_path()?;
-        project.path = shown(&project.path, home.as_deref()).unwrap_or(project.name.clone());
+        project.path =
+            shown(&project.path, home.as_deref()).unwrap_or_else(|| project.name.clone());
         if self.home == Some(project.id) {
             project.parent = None;
         }
@@ -307,14 +321,7 @@ impl ControllerStore {
         let found = match &target {
             Target::Id(id) => get(&self.connection, *id)?,
             Target::Name(path) => {
-                let full = match &home {
-                    Some(home) => match home.rfind('/') {
-                        Some(slash) => format!("{}/{path}", &home[..slash]),
-                        None => path.clone(),
-                    },
-                    None => path.clone(),
-                };
-                records::get(&self.connection, BY_PATH, [full])?
+                records::get(&self.connection, BY_PATH, [full(path, home.as_deref())])?
             }
         };
         found
@@ -363,8 +370,8 @@ impl ControllerStore {
     // The projects the caller can name: its own project and everything below,
     // or every project for root and tokens on the cluster.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let glob = self.home.map(|home| format!("*/{home}/*"));
-        records::list::<Project>(&self.connection, LIST, [glob])?
+        let scope = self.home.map_or(Scope::All, Scope::Subtree);
+        records::list::<Project>(&self.connection, LIST, [scope.glob()])?
             .into_iter()
             .map(|project| self.present(project))
             .collect()
@@ -685,7 +692,7 @@ impl ControllerStore {
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
-        let mut project = find(&tx, id)?;
+        let project = find(&tx, id)?;
         if project.is_default() {
             return Err(StoreError::invalid("the default project cannot be removed"));
         }
@@ -711,7 +718,7 @@ impl ControllerStore {
             }
         }
 
-        project.removal = Some(removal);
+        let project = find(&tx, id)?;
         tx.commit()?;
         self.present(project)
     }

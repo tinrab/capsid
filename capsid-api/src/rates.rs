@@ -43,11 +43,7 @@ impl Rates {
             .rates(false)
             .map(|(index, rate)| {
                 let level = &terms.levels[index];
-                let who = level.path.as_ref().map_or_else(
-                    || "a parent project".to_owned(),
-                    |path| format!("project {path}"),
-                );
-                (Key::Project(level.project), rate, who)
+                (Key::Project(level.project), rate, level.label())
             })
             .collect();
         if let Principal::Token { id, name } = &caller.principal

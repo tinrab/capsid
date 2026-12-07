@@ -24,14 +24,14 @@ const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
 fn submitted(
     connection: &Connection,
-    project: Scope,
+    scope: Scope,
     target: &Target<JobGroupId>,
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>> {
     receipts::replay(
         connection,
-        project,
+        scope,
         RequestKind::JobGroup,
         id,
         |old: Request| match old {

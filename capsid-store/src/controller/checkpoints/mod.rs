@@ -91,16 +91,25 @@ const UPDATE_CHECKPOINT: &str = "
     UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
     WHERE id = ?2";
 
-const LIST: &str = "SELECT record FROM checkpoints WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid";
+const LIST: &str = "
+    SELECT record FROM checkpoints
+    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+    ORDER BY rowid";
 
 impl Named for Checkpoint {
     type Id = CheckpointId;
 
     const RESOURCE: Resource = Resource::Checkpoint;
 
-    const BY_ID: &'static str = "SELECT record FROM checkpoints WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM checkpoints
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM checkpoints WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM checkpoints
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn find_by_id(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {

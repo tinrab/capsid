@@ -14,28 +14,6 @@ pub enum Scope {
     Subtree(ProjectId),
 }
 
-// Who a request acts for: what it sees, the project of the token that sent it,
-// above which nothing is shown, and the principal its records name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Requester {
-    pub scope: Scope,
-
-    pub home: Option<ProjectId>,
-
-    pub actor: Option<Principal>,
-}
-
-impl Requester {
-    // The controller's own work, which sees every project.
-    pub fn controller() -> Self {
-        Self {
-            scope: Scope::All,
-            home: None,
-            actor: None,
-        }
-    }
-}
-
 impl Scope {
     // The project the request acts in, where its new records go; `None` for
     // every project.
@@ -54,6 +32,28 @@ impl Scope {
             Self::All => None,
             Self::Project(project) => Some(format!("*/{project}/")),
             Self::Subtree(project) => Some(format!("*/{project}/*")),
+        }
+    }
+}
+
+// Who a request acts for: what it sees, the project of the token that sent it,
+// above which nothing is shown, and the principal its records name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requester {
+    pub scope: Scope,
+
+    pub home: Option<ProjectId>,
+
+    pub actor: Option<Principal>,
+}
+
+impl Requester {
+    // The controller's own work, which sees every project.
+    pub fn controller() -> Self {
+        Self {
+            scope: Scope::All,
+            home: None,
+            actor: None,
         }
     }
 }

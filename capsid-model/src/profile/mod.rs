@@ -462,6 +462,17 @@ pub struct Level {
     pub restriction: Restriction,
 }
 
+impl Level {
+    // How a refusal names the level: by path, or as a parent above the
+    // caller's own project.
+    pub fn label(&self) -> String {
+        match &self.path {
+            Some(path) => format!("project {path}"),
+            None => "a parent project".to_owned(),
+        }
+    }
+}
+
 // A value and who set it: a layer of one level, or Capsid itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bound {
@@ -535,7 +546,7 @@ impl Terms {
     pub fn limit_from(&self, limit: Limit) -> Option<Bound> {
         (0..self.levels.len())
             .filter_map(|level| self.level_limit(level, limit))
-            .reduce(|first, second| lower(Some(first), Some(second)).unwrap_or(first))
+            .min_by_key(|bound| bound.value)
     }
 
     pub fn limit(&self, limit: Limit) -> Option<u64> {
@@ -544,13 +555,8 @@ impl Terms {
 
     pub fn policy(&self) -> Policy {
         self.profiles()
-            .map(|profile| &profile.policy)
-            .fold(None, |narrowed: Option<Policy>, policy| {
-                Some(match narrowed {
-                    Some(parent) => parent.narrow(policy),
-                    None => policy.clone(),
-                })
-            })
+            .map(|profile| profile.policy.clone())
+            .reduce(|parent, child| parent.narrow(&child))
             .unwrap_or_default()
     }
 
@@ -575,17 +581,17 @@ impl Terms {
     // The request rate of each level that sets one, which every request in
     // its subtree takes from; `token` selects the rate for each token.
     pub fn rates(&self, token: bool) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let rate = move |quota: &Quota| {
+            if token {
+                quota.token_requests_per_minute
+            } else {
+                quota.requests_per_minute
+            }
+        };
         self.levels
             .iter()
             .enumerate()
             .filter_map(move |(index, level)| {
-                let rate = |quota: &Quota| {
-                    if token {
-                        quota.token_requests_per_minute
-                    } else {
-                        quota.requests_per_minute
-                    }
-                };
                 let profile = level
                     .profile
                     .as_ref()
@@ -606,21 +612,23 @@ impl Terms {
     // The lowest ceiling a level sets, or `None` when only the compiled bound
     // applies.
     pub fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
-        let mut lowest = None;
-        for (index, level) in self.levels.iter().enumerate() {
-            let profile = level
-                .profile
-                .as_ref()
-                .and_then(|profile| profile.ceilings.get(ceiling))
-                .map(|value| Bound::at(value, Layer::Profile, index));
-            let restriction = level
-                .restriction
-                .ceilings
-                .get(ceiling)
-                .map(|value| Bound::at(value, Layer::Restriction, index));
-            lowest = lower(lowest, lower(profile, restriction));
-        }
-        lowest
+        self.levels
+            .iter()
+            .enumerate()
+            .flat_map(|(index, level)| {
+                let profile = level
+                    .profile
+                    .as_ref()
+                    .and_then(|profile| profile.ceilings.get(ceiling))
+                    .map(|value| Bound::at(value, Layer::Profile, index));
+                let restriction = level
+                    .restriction
+                    .ceilings
+                    .get(ceiling)
+                    .map(|value| Bound::at(value, Layer::Restriction, index));
+                profile.into_iter().chain(restriction)
+            })
+            .min_by_key(|bound| bound.value)
     }
 
     // Ceilings that levels set are validated against the compiled bound, so

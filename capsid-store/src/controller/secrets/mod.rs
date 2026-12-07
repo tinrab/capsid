@@ -24,7 +24,8 @@ const KEY_ENVELOPE: &str = "SELECT envelope FROM managed_secret_key WHERE id = 1
 const REVISION_ENVELOPE: &str = "
     SELECT r.envelope FROM managed_secret_revisions r
     JOIN managed_secrets s ON s.id = r.secret
-    WHERE r.secret = ?1 AND r.revision = ?2 AND (?3 IS NULL OR s.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
+    WHERE r.secret = ?1 AND r.revision = ?2
+        AND (?3 IS NULL OR s.project IN (SELECT id FROM projects WHERE ancestry GLOB ?3))";
 
 const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)

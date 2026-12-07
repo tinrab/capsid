@@ -30,7 +30,10 @@ use crate::{
 
 const MAX_PENDING_RUNS: u64 = 128;
 
-const PENDING_RUNS: &str = "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
+const PENDING_RUNS: &str = "
+    SELECT COUNT(*) FROM run_intents
+    WHERE name IS NOT NULL
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
 
 pub struct NewInstance<'a> {
     pub request: RequestId,
@@ -281,7 +284,9 @@ impl ControllerStore {
     pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>> {
         records::list(
             &self.connection,
-            "SELECT record FROM run_intents WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+            "SELECT record FROM run_intents
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
              ORDER BY rowid",
             [self.scope.glob()],
         )

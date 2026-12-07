@@ -20,7 +20,10 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-const LIST: &str = "SELECT record FROM sandbox_pools WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY rowid";
+const LIST: &str = "
+    SELECT record FROM sandbox_pools
+    WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)
+    ORDER BY rowid";
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1 AND project = ?2)";

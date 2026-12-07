@@ -33,7 +33,9 @@ const UPDATE_SCRIPT: &str = "UPDATE scripts SET name = ?2, state = ?3, record = 
 
 const SCRIPTS: &str = "
     SELECT record FROM scripts
-    WHERE state <> 'removed' AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY name";
+    WHERE state <> 'removed'
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+    ORDER BY name";
 
 const INSERT_VERSION: &str = "
     INSERT INTO script_versions (script, id, number, state, record, modules)
@@ -85,9 +87,15 @@ impl Named for Script {
 
     const RESOURCE: Resource = Resource::Script;
 
-    const BY_ID: &'static str = "SELECT record FROM scripts WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM scripts
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM scripts WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM scripts
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {

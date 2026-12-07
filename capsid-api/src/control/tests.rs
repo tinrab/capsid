@@ -445,10 +445,8 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let before = core.store.find_instance("app")?;
 
     // Project B's admin.
-    core.store.set_scope(Scope::Project(b.id));
     let caller = testing::caller(&mut core.store, "intruder", b.id, ADMIN)?;
-    core.store.set_home(Some(b.id));
-    core.store.set_actor(Some(caller.principal.clone()));
+    core.store.act_for(caller.requester());
     let mut cases = Coverage::default();
 
     // Instances, runs, and their streams.

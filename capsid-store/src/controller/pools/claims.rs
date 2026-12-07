@@ -41,7 +41,8 @@ const SCOPED_CLAIM: &str = "
     SELECT record FROM pool_claims
     WHERE (request = ?1 OR id = ?1)
         AND (?2 IS NULL OR EXISTS(SELECT 1 FROM sandbox_pools
-            WHERE sandbox_pools.id = pool_claims.pool AND sandbox_pools.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
+            WHERE sandbox_pools.id = pool_claims.pool
+                AND sandbox_pools.project IN (SELECT id FROM projects WHERE ancestry GLOB ?2)))";
 
 const UPDATE_CLAIM: &str = "UPDATE pool_claims SET record = ?2 WHERE request = ?1";
 

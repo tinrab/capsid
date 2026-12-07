@@ -82,9 +82,15 @@ impl Named for Workload {
 
     const RESOURCE: Resource = Resource::Workload;
 
-    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_ID: &'static str = "
+        SELECT record FROM workloads
+        WHERE id = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 
-    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1 AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
+    const BY_NAME: &'static str = "
+        SELECT record FROM workloads
+        WHERE name = ?1
+            AND (?2 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?2))";
 }
 
 #[derive(Serialize, Deserialize)]
@@ -337,7 +343,10 @@ impl ControllerStore {
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {
         records::list(
             &self.connection,
-            "SELECT record FROM workloads WHERE name IS NOT NULL AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1)) ORDER BY rowid",
+            "SELECT record FROM workloads
+            WHERE name IS NOT NULL
+                AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
+            ORDER BY rowid",
             [self.scope.glob()],
         )
     }

@@ -122,9 +122,10 @@ pub(crate) async fn share_image(
     let name = request
         .name
         .ok_or_else(|| Error::invalid("an image share names the image"))?;
+    let caller = state.caller()?.clone();
     state
         .call(control::Share {
-            caller: state.caller()?.clone(),
+            caller,
             name,
             share: request.share,
         })

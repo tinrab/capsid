@@ -90,10 +90,7 @@ impl ApiState {
                     .collect();
                 let slot = self.open_sessions.take(&levels).map_err(|full| {
                     let limit = levels[full].1.unwrap_or_default();
-                    let who = terms.levels[full].path.as_ref().map_or_else(
-                        || "a parent project".to_owned(),
-                        |path| format!("project {path}"),
-                    );
+                    let who = terms.levels[full].label();
                     Error::quota(format!("{who} has {limit} sessions open, its limit"))
                 })?;
                 Some(slot)
