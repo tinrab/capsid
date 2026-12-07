@@ -83,6 +83,11 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             Authority::isolated(&controller.controller_db())?,
         );
         let endpoint = free_address()?;
+        // Holding the endpoint shows that a libp2p controller never binds it,
+        // without trusting a freed port to stay free.
+        let held = (control == ControlTransport::Libp2p)
+            .then(|| std::net::TcpListener::bind(endpoint))
+            .transpose()?;
         let info = service
             .initialize(NodeId::new(), endpoint.try_into()?, control)
             .await?;
@@ -106,10 +111,10 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             capsid_cluster_protocol::control_destination(&info, info.primary()?)?,
             destination
         );
-        assert_eq!(
-            tokio::net::TcpStream::connect(endpoint).await.is_ok(),
-            control == ControlTransport::Tcp
-        );
+        if held.is_none() {
+            assert!(tokio::net::TcpStream::connect(endpoint).await.is_ok());
+        }
+
         let retained = controller.cluster_identity();
         let bytes = fs::read(&retained)?;
         let other = match control {
