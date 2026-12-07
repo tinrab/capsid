@@ -190,3 +190,59 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
     assert_eq!(volume.milli, 60_000 * 256);
     Ok(())
 }
+
+#[test]
+fn test_usage_by_child_splits_a_subtree_under_each_child() -> Result {
+    let mut store = testing::store()?;
+    let mut create = |path: &str| -> Result<ProjectId> {
+        let request = CreateRequest {
+            request_id: RequestId::new(),
+            path: path.into(),
+            kind: None,
+            profile: None,
+            labels: Default::default(),
+        };
+        Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
+    };
+    let x = create("x")?;
+    let acme = create("x/acme")?;
+    let shop = create("x/acme/shop")?;
+    let blog = create("x/blog")?;
+    for (project, name) in [(x, "own"), (shop, "shop"), (blog, "blog")] {
+        store.set_scope(Scope::Project(project));
+        running(&mut store, name)?;
+    }
+    store.set_scope(Scope::All);
+    store.sample_usage(at(0))?;
+    store.sample_usage(at(60_000))?;
+    let query = Query {
+        by: Grouping::Child,
+        ..Query::default()
+    };
+    let mut by_child: Vec<(ProjectId, Option<String>, u64)> = store
+        .usage_totals(Scope::Subtree(x), &query)?
+        .into_iter()
+        .filter(|total| total.meter == Meter::InstanceSeconds)
+        .map(|total| (total.project, total.name, total.milli))
+        .collect();
+    by_child.sort_by(|first, second| first.1.cmp(&second.1));
+    assert_eq!(
+        by_child,
+        [
+            (x, Some("x".to_owned()), 60_000),
+            (acme, Some("x/acme".to_owned()), 60_000),
+            (blog, Some("x/blog".to_owned()), 60_000),
+        ]
+    );
+
+    // From acme's own token, paths start at acme.
+    store.set_home(Some(acme));
+    let names: Vec<Option<String>> = store
+        .usage_totals(Scope::Subtree(acme), &query)?
+        .into_iter()
+        .filter(|total| total.meter == Meter::InstanceSeconds)
+        .map(|total| total.name)
+        .collect();
+    assert_eq!(names, [Some("acme/shop".to_owned())]);
+    Ok(())
+}

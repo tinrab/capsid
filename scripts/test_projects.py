@@ -605,6 +605,7 @@ def main():
         assert effective["ceilings"]["instance_memory_mib"] == {
             "value": 128,
             "from": "restriction",
+            "project": "beta",
         }, effective
         # A restriction above the profile changes nothing.
         beta.command("project", "restrict", "--ceiling", "instance_memory_mib=4096")
@@ -612,8 +613,17 @@ def main():
         assert effective["ceilings"]["instance_memory_mib"]["from"] == "profile", (
             effective
         )
-        beta.refused("profile", "set", "beta-plan", "--vcpus", 64, contains="may not")
-        beta.refused("profile", "inspect", "beta-plan", contains="may not")
+        # beta's admin writes beta's own profiles, which the projects below
+        # beta take, never the cluster's, and none above beta's own terms.
+        beta.refused(
+            "profile",
+            "set",
+            "resale",
+            "--ceiling",
+            "instance_memory_mib=512",
+            contains="above project beta's ceiling",
+        )
+        beta.refused("profile", "inspect", "beta-plan", contains="not found")
         beta_member = token("beta", "beta-member", "member")
         beta_member.refused("project", "restrict", "--vcpus", 1, contains="may not")
         beta.command("project", "restrict", "--ceiling", "instance_memory_mib")
@@ -751,6 +761,116 @@ def main():
         quota = session.json("profile", "inspect", "beta-plan")["quota"]
         assert "token_requests_per_minute" not in quota, quota
         checked("usage_reads_stay_in_the_project_and_a_token_rate_refuses_with_a_retry")
+
+        # A platform on Capsid: the provider sells x a plan; x sells its
+        # customer acme a profile of its own; acme runs a shop below itself.
+        session.command("profile", "set", "platform-plan", "--vcpus", 2)
+        session.command(
+            "project", "create", "x", "--kind", "platform", "--profile", "platform-plan"
+        )
+        platform = token("x", "x-admin", "admin")
+        platform.command("profile", "set", "customer", "--projects", 1)
+        platform.refused(
+            "profile", "set", "rich", "--vcpus", 4, contains="more than project x's"
+        )
+        platform.command(
+            "project", "create", "x/acme", "--kind", "customer", "--profile", "customer"
+        )
+        platform.command("project", "create", "x/other")
+        acme_credentials = root / "acme-admin.json"
+        platform.command(
+            "--project",
+            "x/acme",
+            "token",
+            "create",
+            "acme-admin",
+            "--role",
+            "admin",
+            "--credentials",
+            acme_credentials,
+        )
+        acme = session.with_credentials(acme_credentials)
+        acme.command("project", "create", "acme/shop")
+        assert [p["path"] for p in acme.json("project", "ls")] == [
+            "acme",
+            "acme/shop",
+        ]
+        acme.refused("--project", "x", "ps", contains="not found")
+        acme.refused("--project", "other", "ps", contains="not found")
+        acme.refused("project", "set", "acme", "--profile", "rich", contains="may not")
+        checked("a_project_token_sees_its_own_subtree_and_nothing_above_or_beside")
+
+        # x's two vCPUs count its whole subtree: x runs one sandbox, so shop
+        # gets one more, though acme's own profile sets no vCPU limit. acme's
+        # token learns that a parent is full, not which or by how much.
+        run(platform, "x-web", "--cpus", 1, node=executor)
+        run(acme, "shop-web", "--project", "acme/shop", "--cpus", 1, node=executor)
+        stderr = acme.refused(
+            "--project",
+            "acme/shop",
+            "run",
+            "-d",
+            "--name",
+            "late",
+            "--prepared",
+            prepared,
+            "--cpus",
+            1,
+            contains="a parent project has no room",
+        )
+        assert "project x" not in stderr, stderr
+        stderr = platform.refused(
+            "--project",
+            "x/acme",
+            "run",
+            "-d",
+            "--name",
+            "late",
+            "--prepared",
+            prepared,
+            "--cpus",
+            1,
+            contains="counting the projects below it",
+        )
+        assert "project x uses 2 of 2 vCPUs" in stderr, stderr
+        acme.refused("project", "create", "acme/blog", contains="projects")
+        checked("a_limit_at_the_top_counts_every_project_below_it")
+
+        def children():
+            rows = platform.json("usage", "--by", "child")
+            return {row.get("name") for row in rows}
+
+        session.wait(lambda: {"x", "x/acme"} <= children(), 180)
+        checked("usage_by_child_splits_a_platforms_usage_by_customer")
+
+        def shop_kind():
+            web = acme.json("--project", "acme/shop", "inspect", "shop-web")
+            return web["observed"]["kind"]
+
+        suspended = session.json("project", "suspend", "x")
+        assert {"x-web", "shop-web"} <= set(suspended["changed"]), suspended
+        session.wait(lambda: shop_kind() == "stopped", 120)
+        acme.refused(
+            "--project",
+            "acme/shop",
+            "run",
+            "-d",
+            "--name",
+            "late",
+            "--prepared",
+            prepared,
+            contains="suspended",
+        )
+        resumed = session.json("project", "resume", "x")
+        assert "shop-web" in resumed["changed"], resumed
+        session.wait(lambda: shop_kind() == "running", 120)
+        checked("suspending_a_platform_stops_its_customers_and_resume_starts_them")
+
+        session.refused("project", "rm", "x", contains="still holds")
+        session.command("project", "rm", "x", "--purge", "--wait", timeout=900)
+        session.refused("project", "inspect", "x/acme/shop", contains="not found")
+        acme.refused("ps", contains="invalid or expired token")
+        checked("a_purge_removes_a_platform_and_every_project_below_it")
 
         # alpha now holds a record of nearly every kind. A plain removal names
         # what is left, even an unnamed record; a purge removes it all, then

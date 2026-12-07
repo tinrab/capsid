@@ -22,7 +22,7 @@ This page is a work in progress and will grow into a section of its own.
 | Durable class | How the sandboxes reached by a key start: a template, resources, a port, an idle time, and a volume for each key.           |
 | Script        | JavaScript modules with `fetch` and `scheduled` handlers, run in V8 isolates on the project's script hosts.                 |
 | Egress policy | The hosts an instance may reach, and the credentials the host adds to its requests.                                         |
-| Project       | A namespace for all of the above, with its own quotas and API tokens.                                                       |
+| Project       | A namespace for all of the above, with its own quotas and API tokens, which can hold projects of its own.                   |
 
 ## Durable sandboxes
 
@@ -86,11 +86,40 @@ A secret is read when a host loads the version, so a new revision of a secret re
 After a time with no host, only the latest missed slot runs.
 Each invocation writes one JSON line to its host's output, with its outcome, its CPU and wall time, its `console` output, and its exception, and `capsid script logs` reads those lines for one script.
 
+## Projects
+
+Projects form a tree.
+A project at the top belongs to the cluster, and a project can hold projects of its own, at most 5 levels deep, so a customer of a provider can run a platform for customers of its own.
+A project is named by its path, such as `x/acme/shop`, and names are unique among a parent's children.
+`--kind` stores what a project stands for to the platform that made it, such as `customer` or `team`; Capsid only keeps it.
+
+```sh
+capsid project create x --kind platform --profile platform
+capsid --project x project create x/acme --kind customer --profile small
+capsid project ls --depth 2
+```
+
+A token of a project sees that project and every project below it, and nothing above or beside it.
+Its paths start at its own project: a token of `x/acme` names `acme` and `acme/shop`, and `x` or `x/other` do not exist for it.
+`--all-projects` from such a token selects its own project and everything below it.
+A project is created, changed, suspended, and removed from its parent, with `project.write` there, or on the cluster for a project at the top, so no project raises its own limits.
+
+A project shares an image name or a template with the projects below it with `capsid image share NAME --with subtree`, or with every project with `--with cluster`, which takes a cluster admin.
+A lookup tries the project's own names first, then the nearest project above that shares one, then the cluster's.
+
 ## Profiles
 
 A profile is what a provider sells in one plan, and every project takes its limits from one.
-A project created without `--profile` uses `default`, which the provider can change; the `default` project uses `unrestricted`, which cannot change.
+A profile belongs to a project, which sells it to its children, or to the cluster, which sells it to the projects at the top.
+`capsid profile` acts on the profiles of the caller's own project, or of the cluster for root and cluster tokens; `--owner` names a project below.
+A project at the top created without `--profile` uses `default`, which the provider can change; the `default` project uses `unrestricted`, which cannot change.
+A project below another takes one of its parent's profiles, or none, and then lives within its parent's terms alone.
 A change to a profile applies at once to every project that uses it, and `capsid project set team --profile pro` moves a project to another plan.
+A project cannot write a profile that gives more than its own terms allow.
+
+Every level on a project's path applies: each value is the lowest that any level's profile or restriction sets, the policy allows only what every level allows, and defaults come from the nearest level that sets one.
+A limit set on a level counts that level's whole subtree, so a parent's 16 vCPUs bound everything its children run together.
+A refusal names the level that was full, or says only that a parent project has no room when that level is above the caller's own project.
 
 A profile holds four kinds of limits:
 
@@ -107,7 +136,8 @@ capsid profile ls
 
 A compute or storage limit that the profile leaves unset is unlimited.
 The cluster also caps how many private networks, ledgers, pools, durable classes, scripts, workloads, job groups, templates, workspaces, and API tokens it holds across every project.
-A project other than `default` whose profile leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one project cannot take all of them.
+A project at the top other than `default` whose profile leaves one of these limits unset gets an eighth of the cluster's cap, and half of a daemon's 16 streaming sessions, so that one tree cannot take all of them.
+`--projects` caps the projects below a project, counted through every level.
 `default`, which a cluster with one project uses, is bounded only by the cluster's caps.
 
 Ceilings are checked when an object is created or changed: an instance over a ceiling is refused, and so is a workload whose replicas or autoscale maximum pass it.
@@ -137,19 +167,20 @@ A role is a set of actions, each written `kind.verb`: `instance.read`, `volume.w
 A pattern such as `volume.*` or `*.read` covers every action it matches.
 
 A relationship grants a role on an object to a subject, such as `member` on `project/team` to `token/ci`.
-A role granted on the cluster applies in every project, one granted on a project applies to everything in it, and one granted on a record, such as `instance/web`, applies to that record alone.
+A role granted on the cluster applies in every project, one granted on a project applies to everything in it and in the projects below it, and one granted on a record, such as `instance/web`, applies to that record alone.
 A token that holds roles only on some records lists only those records.
 
 | Role            | Actions                                                                                                              |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `viewer`        | Reads every record in its project, without output or exec.                                                           |
 | `member`        | Everything on the project's records, including output and exec.                                                      |
-| `admin`         | What `member` can do, plus tokens, grants, the activity log, and the project's restriction.                          |
+| `admin`         | What `member` can do, plus tokens, grants, the activity log, the project's restriction, and the projects, profiles, and roles below it. |
 | `operator`      | Projects, profiles, tokens, grants, activity, usage, and metrics, but no record's contents. Grant it on the cluster. |
 | `cluster-admin` | Every action.                                                                                                        |
 
 `capsid token create` grants one role when it creates the token, `member` on the selected project unless `--role` and `--on` say otherwise.
-`capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns:
+`capsid access grant` and `capsid access revoke` change grants later, and `capsid role create` defines a role from action patterns.
+A custom role belongs to a project, and grants in it and below it may name it, or to the cluster:
 
 ```sh
 capsid role create log-reader --action instance.read --action instance.output
@@ -162,14 +193,16 @@ A command on the daemon's Unix socket, which only root can open, holds every act
 
 ## Suspension
 
-`capsid project suspend` stops a project's running instances and refuses new instances, runs, and claims until `capsid project resume`.
+`capsid project suspend` stops the running instances of a project and every project below it, and refuses new instances, runs, and claims there until `capsid project resume`.
+A project below stays refused while any project above it is suspended.
 Reads still work, so a tenant can see and copy out what it holds.
 Resume starts the instances that suspension stopped and leaves the ones that were already stopped alone.
 
 ## Removing a project
 
 `capsid project rm` removes a project only when it holds nothing: no instance, workload, volume, backup, checkpoint, template, pool, durable class or sandbox, job group, workspace, ledger, private network, egress policy, secret, or pending run, named or not.
-`capsid project rm --purge` removes everything in the project first.
+A project with projects below it is not removed.
+`capsid project rm --purge` removes everything in the project and in every project below it first, each project before its parent.
 From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
 When nothing is left, it deletes the project with its tokens, role grants, registry logins, and bundles.
 A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
@@ -195,10 +228,12 @@ Script hosts report their invocations every minute instead.
 Usage is kept in hourly buckets for 35 days.
 When no controller led the cluster for more than 10 minutes, Capsid bills only the last 10 minutes of the gap.
 
-`capsid usage` shows the selected project's totals, by meter, resource, or hour, and amounts in the meter's unit:
+`capsid usage` shows the totals of the selected project and every project below it, by meter, resource, hour, or child, and amounts in the meter's unit.
+`--by child` splits them by the project's children, with its own usage under its own path, which is what a platform bills its customers by:
 
 ```sh
 capsid usage --since 24h --by resource
+capsid --project x usage --by child
 ```
 
 `capsid usage export` returns every project's closed hours, at most a day of them, with a `next` cursor.

@@ -297,7 +297,7 @@ impl Request for Identify {
         };
         Ok(Whoami {
             principal,
-            project: project.map(|project| project.name),
+            project: project.map(|project| project.path),
             roles,
             expires_at,
             controller: None,

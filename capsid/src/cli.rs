@@ -38,7 +38,8 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
-    // The project a command acts in, by name or ID.
+    // The project a command acts in, by ID or by path from the caller's own
+    // project, such as `acme/shop`.
     #[arg(
         long,
         global = true,
@@ -47,7 +48,8 @@ pub(crate) struct Cli {
     )]
     pub(crate) project: Option<String>,
 
-    // Lists and inspects across every project; cluster admins only.
+    // Lists and inspects across every project, or for a token of a project,
+    // across that project and every project below it.
     #[arg(long, global = true)]
     pub(crate) all_projects: bool,
 

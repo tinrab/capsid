@@ -57,7 +57,7 @@ impl Request for Create {
         let project_name = project
             .map(|project| store.find_project(project))
             .transpose()?
-            .map(|project| project.name);
+            .map(|project| project.path);
         let secret = new_secret()?;
         let token = Token {
             id,

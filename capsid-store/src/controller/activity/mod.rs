@@ -3,15 +3,17 @@ use capsid_database::{
     records::{self, decode, encode},
 };
 use capsid_model::{
-    ProjectId, TokenId,
+    TokenId,
     access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
-    project,
     time::UnixMillis,
 };
 use rusqlite::params;
 
-use crate::{controller::ControllerStore, scope::Scope};
+use crate::{
+    controller::{ControllerStore, projects},
+    scope::Scope,
+};
 
 // Which entries a reader sees; the API narrows it to what the caller's role
 // allows before the store runs it.
@@ -60,7 +62,7 @@ impl ControllerStore {
     pub fn list_activity(&self, filter: &Filter) -> Result<Vec<Entry>> {
         let principal = filter.principal.as_ref().map(encode).transpose()?;
         let mut statement = self.connection.prepare_cached(
-            "SELECT activity.sequence, activity.record, projects.name FROM activity
+            "SELECT activity.sequence, activity.record, projects.path FROM activity
             LEFT JOIN projects ON projects.id = activity.project
             WHERE (?1 IS NULL OR activity.project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
                 AND (?2 IS NULL OR activity.token = ?2)
@@ -84,16 +86,13 @@ impl ControllerStore {
                 ))
             },
         )?;
+        let home = self.home_path()?;
         let mut entries = rows
             .map(|row| {
-                let (sequence, record, project_name) = row?;
+                let (sequence, record, path) = row?;
                 let mut entry: Entry = decode(&record)?;
                 entry.sequence = records::unsigned(sequence)?;
-                // `default` has no row in `projects`.
-                entry.project_name = match entry.project {
-                    Some(ProjectId::DEFAULT) => Some(project::DEFAULT.to_owned()),
-                    _ => project_name,
-                };
+                entry.project_name = path.and_then(|path| projects::shown(&path, home.as_deref()));
                 Ok(entry)
             })
             .collect::<Result<Vec<_>>>()?;

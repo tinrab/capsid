@@ -227,7 +227,7 @@ pub(crate) fn within(connection: &Connection, project: ProjectId, root: ProjectI
 
 // `path` as a caller whose own project has `home` as its path sees it, or
 // `None` when it is above or beside that project.
-fn shown(path: &str, home: Option<&str>) -> Option<String> {
+pub(crate) fn shown(path: &str, home: Option<&str>) -> Option<String> {
     let Some(home) = home else {
         return Some(path.to_owned());
     };
@@ -283,7 +283,7 @@ pub(crate) fn terms_for(
 
 impl ControllerStore {
     // The path of the caller's own project, from which it names projects.
-    fn home_path(&self) -> Result<Option<String>> {
+    pub(crate) fn home_path(&self) -> Result<Option<String>> {
         self.home
             .map(|home| find(&self.connection, home).map(|project| project.path))
             .transpose()

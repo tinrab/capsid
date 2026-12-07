@@ -1,11 +1,12 @@
 ---
 title: Build a platform on Capsid
-description: Define your plans as profiles, give each customer a project and a scoped token, and feed the usage export into your own billing.
+description: Define your plans as profiles, give each customer a project and a scoped token, let a customer run a platform of its own below it, and feed the usage export into your own billing.
 ---
 
 Capsid does not know about accounts or prices.
 It gives a provider the pieces to build them: profiles that hold each plan's limits, projects that keep tenants apart, tokens that hold roles, and a usage export to bill from.
 This guide sets up a backend that creates a project per customer and bills each one hourly.
+It then lets one customer, `x`, run a platform of its own: x sells plans to its customers from inside its project, within the plan you sold x.
 
 ## Serve the network API
 
@@ -85,6 +86,33 @@ capsid role create log-reader --action instance.read --action instance.output
 capsid --project acme token create acme-support --role log-reader --on instance/web --ttl 7d
 ```
 
+## Let a customer run a platform
+
+A customer that builds a platform on yours gets a project at the top and an `admin` token there.
+Projects below its own are its customers, and it runs the same commands you do, one level down:
+
+```sh
+capsid project create x --kind platform --profile scale
+capsid --project x token create x-backend --role admin --ttl 90d --credentials x-backend.json
+```
+
+With `CAPSID_CREDENTIALS=x-backend.json`, x defines its plans as profiles of its own project, creates a project per customer, and gives each one a token:
+
+```sh
+capsid profile set small --vcpus 2 --instances 4 --projects 2
+capsid project create x/acme --kind customer --profile small --label customer=acme
+capsid --project x/acme token create acme-app --role member --ttl 30d --credentials acme-app.json
+```
+
+What x writes stays within what you sold it.
+A profile of x that gives more than x's own terms is refused, and x cannot change its own project or its plan: a project is changed from its parent.
+Each level's limits count everything below it, so x's customers together hold at most what the `scale` plan gives x, whatever x's own profiles say.
+A refusal tells acme's token that a parent project has no room, without naming x or its numbers.
+
+acme's token sees `acme` and what it creates below, such as `acme/shop`, and nothing above or beside it: `x` and x's other customers do not exist for it.
+x shares an image or a template with all of its customers with `capsid image share NAME --with subtree`.
+x bills its customers from `capsid usage --by child`, which splits x's usage by its children, or from the hourly buckets of `capsid usage export` if you give x's backend `usage.read` on the cluster.
+
 ## Bill from the usage export
 
 The controller meters what each project holds once a minute, in hourly buckets.
@@ -98,6 +126,7 @@ capsid --json usage export --after 1767225600000
 Each bucket names its hour, project, meter, resource, and the amount in thousandths of the meter's unit.
 A closed hour never changes, so a backend that saves `next` after it stores the buckets reads each hour exactly once, and can stop and resume at any point.
 Match `project` to your customer through the project's labels, and price the amounts however your plans say.
+A bucket of a project below a customer's, such as one of x's customers, belongs to that customer's bill; `capsid --json project ls` gives each project's `parent`, which leads to the customer at the top.
 
 Buckets are kept for 35 days, so run the export at least that often.
 A customer can see its own totals with `capsid usage`, and its operators with `capsid usage --by resource` or `--by hour`.
@@ -111,7 +140,7 @@ capsid project suspend acme
 capsid project resume acme
 ```
 
-Suspension stops the project's running instances and refuses new ones; the customer can still read its records and copy out its data.
+Suspension stops the running instances of the project and of every project below it, and refuses new ones; the customer can still read its records and copy out its data.
 Resume starts the instances that suspension stopped.
 A budget with `:stop` suspends a project the same way, and Capsid does not resume it by itself: raise or clear the budget, then resume.
 
@@ -123,7 +152,7 @@ Purge a customer's project to remove it with everything in it:
 capsid project rm acme --purge --wait
 ```
 
-The project accepts no writes from then on, and the controller stops and removes its instances and its other records, then deletes the project and its tokens.
+The project and every project below it accept no writes from then on, and the controller stops and removes their instances and other records, then deletes each project and its tokens, below ones first.
 Without `--wait` the command returns at once, and `capsid project inspect acme` shows the purge and anything that holds it up, such as a volume that an instance mounts until its worker has removed the instance.
 The project's usage stays in the export for 35 days, so bill its last hours after it is gone.
 
