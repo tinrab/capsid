@@ -39,8 +39,9 @@ def main():
     if reason := prerequisites(args.diagnostic_unjailed):
         return block(reason)
     args.report_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-    base = Path(scratch.mkdtemp(prefix="capsid-identity-", default_dir="/var/tmp"))
-    root = base / "state"
+    # Short enough for the guest channel sockets of a jailed attempt.
+    base = Path(scratch.mkdtemp(prefix="capsid-i-", default_dir="/var/tmp"))
+    root = base / "s"
     root.mkdir(mode=0o700)
     key = base / "seal.key"
     session = CliSession(
