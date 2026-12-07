@@ -3,7 +3,7 @@ use capsid_database::{
     records::{self, decode, encode},
 };
 use capsid_model::{
-    Instance, InstanceId, NodeId, ProjectId, RevisionId,
+    Instance, InstanceId, NodeId, ObservedState, ProjectId, RevisionId,
     durable::Durable,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
     job::{self, Run, group::Group},
@@ -88,6 +88,22 @@ pub(crate) fn instance(
         details.push(Detail::Attempt {
             attempt: after.attempt,
         });
+    }
+
+    // How the application ended, once, when the instance stops or fails.
+    if before.is_none_or(|before| before.observed != after.observed) {
+        let reason = match &after.observed {
+            ObservedState::Stopped {
+                outcome: Some(outcome),
+            } => Some(format!("ended with {outcome}")),
+            ObservedState::Failed { stage, reason, .. } => {
+                Some(format!("{stage} failed: {reason}"))
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            details.push(Detail::Reason { reason });
+        }
     }
 
     append(
@@ -389,8 +405,24 @@ fn workload_details(before: &Workload, after: &Workload) -> Vec<Detail> {
         });
     }
 
+    let old = before.update_status.as_ref();
     if let Some(status) = &after.update_status
-        && before.update_status.as_ref().is_none_or(|old| {
+        && let Some(revert) = &status.reverts
+        && old.is_some_and(|old| {
+            old.template_generation == revert.template_generation
+                && !matches!(old.state, UpdateState::Reverting { .. })
+        })
+    {
+        // The update failed and reverted in one commit.
+        details.push(Detail::Update {
+            revision: revert.revision,
+            state: "reverting".to_owned(),
+            reason: Some(revert.reason.clone()),
+        });
+    }
+
+    if let Some(status) = &after.update_status
+        && old.is_none_or(|old| {
             old.template_generation != status.template_generation || old.state != status.state
         })
     {

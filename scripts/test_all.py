@@ -41,6 +41,7 @@ HOST = [
     ("volumes", "core", "test_volumes.py", [UNJAILED]),
     ("jobs", "core", "test_jobs.py", [UNJAILED]),
     ("updates", "core", "test_updates.py", [UNJAILED]),
+    ("rollouts", "core", "test_rollouts.py", [UNJAILED]),
     ("functions", "core", "test_functions.py", [UNJAILED]),
     ("readiness", "core", "test_readiness.py", [UNJAILED]),
     ("registry-login", "core", "test_registry_login.py", []),

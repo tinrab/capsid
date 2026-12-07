@@ -172,6 +172,11 @@ test-jobs *args:
 test-updates *args:
     {{ python }} scripts/test_updates.py "$@"
 
+# Batches, canaries with promotion, automatic revert, liveness restarts, and command readiness.
+[positional-arguments]
+test-rollouts *args:
+    {{ python }} scripts/test_rollouts.py "$@"
+
 # Lose the leader of three controllers during dispatch, rollout, and cleanup; needs a fault-injection build.
 [positional-arguments]
 test-ha *args:
