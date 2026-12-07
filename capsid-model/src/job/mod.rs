@@ -14,6 +14,12 @@ use crate::{
 
 const MAX_RETRY_DELAY_MS: u64 = 60_000;
 
+pub const MAX_ATTEMPTS: u16 = 16;
+
+pub const MIN_TIMEOUT_MS: u64 = 100;
+
+pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryPolicy {
@@ -60,11 +66,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=16).contains(&self.max_attempts)
+        if !(1..=MAX_ATTEMPTS).contains(&self.max_attempts)
             || !(100..=60000).contains(&self.backoff_ms)
             || self
                 .timeout_ms
-                .is_some_and(|timeout| !(100..=86_400_000).contains(&timeout))
+                .is_some_and(|timeout| !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout))
             || self.retry == RetryPolicy::Never && self.max_attempts != 1
         {
             return Err(Error::invalid(

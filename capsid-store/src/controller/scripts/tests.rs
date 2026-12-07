@@ -1,14 +1,17 @@
 use capsid_model::{
-    RequestId, Valid,
+    AttemptId, RequestId, Valid,
+    profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     script::{
-        CronClaim, MAX_VERSIONS, Module, ModuleKind, ScriptState, Spec, Version, VersionState,
+        CronClaim, MAX_VERSIONS, MeterReport, Module, ModuleKind, ScriptMeter, ScriptState, Spec,
+        Version, VersionState,
     },
     time::UnixMillis,
+    usage::{HOUR_MS, Meter, Query},
 };
 
 use crate::{
     ControllerStore,
-    testing::{Result, store},
+    testing::{self, Result, store},
 };
 
 fn spec() -> Result<Valid<Spec>> {
@@ -44,7 +47,7 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     let first = deploy(&mut store, "one")?;
     assert_eq!(first.state, VersionState::Validating);
     assert_eq!(first.number, 1);
-    let view = store.script_host_view()?;
+    let view = store.script_host_view()?.scripts;
     assert_eq!(view.len(), 1);
     assert_eq!(view[0].active, None);
     assert_eq!(view[0].validating, std::slice::from_ref(&first.id));
@@ -176,5 +179,98 @@ fn test_a_removed_script_frees_its_name_and_drops_its_versions() -> Result {
     let again = deploy(&mut store, "one")?;
     assert_eq!(again.number, 1);
     assert_ne!(store.find_script("hello")?.id, removed.id);
+    Ok(())
+}
+
+#[test]
+fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Result {
+    let mut store = store()?;
+    let team = testing::limited_project(&mut store, "team", Vec::new())?;
+    store.set_scope(Some(team.id));
+    deploy(&mut store, "one")?;
+    let start = UnixMillis::from_ms(100 * HOUR_MS);
+    store.sample_usage(start)?;
+    store.restrict_project(&LimitsUpdate {
+        budgets: Some(vec!["script_invocations=10/day".parse()?]),
+        ..LimitsUpdate::default()
+    })?;
+
+    let attempt = AttemptId::new();
+    let report = MeterReport {
+        sequence: 5,
+        scripts: vec![ScriptMeter {
+            script: "hello".parse()?,
+            invocations: 6,
+            cpu_ms: 40,
+        }],
+    };
+    store.report_script_meters(attempt, &report, start)?;
+    // A host that did not hear the answer sends the same report again.
+    store.report_script_meters(attempt, &report, start)?;
+    let totals = store.usage_totals(Some(team.id), &Query::default())?;
+    let total = |meter| {
+        totals
+            .iter()
+            .find(|total| total.meter == meter)
+            .map(|total| total.milli)
+    };
+    assert_eq!(total(Meter::ScriptInvocations), Some(6000));
+    assert_eq!(total(Meter::ScriptCpuMs), Some(40_000));
+    assert!(store.script_host_view()?.refused.is_none());
+
+    let next = MeterReport {
+        sequence: 6,
+        ..report
+    };
+    store.report_script_meters(attempt, &next, start)?;
+    let refused = store
+        .script_host_view()?
+        .refused
+        .ok_or("the spent budget did not refuse")?;
+    assert!(
+        refused.contains("script_invocations") && refused.contains("its restriction"),
+        "{refused}"
+    );
+
+    // The next day's period starts empty.
+    store.sample_usage(start.after(24 * HOUR_MS))?;
+    assert!(store.script_host_view()?.refused.is_none());
+    Ok(())
+}
+
+#[test]
+fn test_a_version_takes_the_profile_defaults_and_hosts_see_lower_ceilings() -> Result {
+    let mut store = store()?;
+    let team = testing::limited_project(&mut store, "team", Vec::new())?;
+    let free = ProfileUpdate {
+        limits: LimitsUpdate {
+            ceilings: vec![(Ceiling::ScriptCpuMs, Some(50))],
+            ..LimitsUpdate::default()
+        },
+        defaults: vec![(Ceiling::ScriptCpuMs, Some(10))],
+        ..ProfileUpdate::default()
+    };
+    store.put_profile("team", &free)?;
+    store.set_scope(Some(team.id));
+    let version = deploy(&mut store, "one")?;
+    assert_eq!(version.limits.cpu_ms, 10);
+
+    let mut greedy: Spec = spec()?.into_inner();
+    greedy.limits.cpu_ms = Some(60);
+    let refused = store.deploy_script(
+        RequestId::new(),
+        Valid::create(greedy)?,
+        modules("two"),
+        UnixMillis::from_ms(0),
+    );
+    assert!(refused.is_err());
+
+    store.observe_script_version(version.id.clone(), None, UnixMillis::from_ms(1))?;
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![(Ceiling::ScriptCpuMs, Some(5))],
+        ..LimitsUpdate::default()
+    })?;
+    let view = store.script_host_view()?.scripts;
+    assert_eq!(view[0].limits.map(|limits| limits.cpu_ms), Some(5));
     Ok(())
 }

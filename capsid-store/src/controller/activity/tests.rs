@@ -45,8 +45,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
             &capsid_model::project::CreateRequest {
                 request_id: capsid_model::RequestId::new(),
                 name: "team-a".into(),
-                quota: Default::default(),
-                policy: None,
+                profile: None,
                 labels: Default::default(),
             },
             UnixMillis::from_ms(1),

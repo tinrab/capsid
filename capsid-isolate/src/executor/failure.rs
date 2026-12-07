@@ -38,6 +38,14 @@ pub(crate) enum LoadError {
 
     #[error("the script exceeded its memory limit")]
     Memory,
+
+    #[error(
+        "the script's memory limit of {memory_mib} MiB is more than the {budget_mib} MiB of isolate heap its script host's memory allows"
+    )]
+    Heap { memory_mib: u32, budget_mib: u64 },
+
+    #[error("the script host's isolate heap is held by running scripts")]
+    Busy,
 }
 
 // Why a script's `fetch` failed; the script receives its report as a

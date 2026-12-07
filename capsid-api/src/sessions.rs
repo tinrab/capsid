@@ -68,8 +68,8 @@ impl ApiState {
         // Callers across every project, and `default` without a session
         // quota, share only the daemon-wide limit.
         let caller = self.caller()?;
-        let project = match &caller.project {
-            Some(project) => project
+        let project = match (&caller.project, &caller.terms) {
+            (Some(project), Some(terms)) => terms
                 .limit(Limit::Sessions)
                 .map(|limit| {
                     self.open_sessions.take(project.id, limit).ok_or_else(|| {
@@ -80,7 +80,7 @@ impl ApiState {
                     })
                 })
                 .transpose()?,
-            None => None,
+            _ => None,
         };
         Ok(Permit {
             _global: global,

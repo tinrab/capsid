@@ -4,7 +4,10 @@ use capsid_model::{script::LoadedVersion, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 
-use crate::executor::{Breach, Invocation, LoadError, LogLine};
+use crate::{
+    executor::{Breach, Invocation, LoadError, LogLine},
+    meters::Meters,
+};
 
 pub(crate) struct HttpRequest {
     pub(crate) method: String,
@@ -107,6 +110,9 @@ pub(crate) enum Outcome {
     Timeout,
 
     LoadFailed,
+
+    // A budget on a script meter was used up, so the host refused it.
+    Budget,
 }
 
 impl From<Breach> for Outcome {
@@ -190,6 +196,31 @@ impl<'a> Record<'a> {
             truncated: false,
             error: Some(error),
         }
+    }
+
+    // A request the host refused because a budget on a script meter was
+    // used up.
+    pub(crate) fn refused(script: &'a str, version: &'a ContentDigest, reason: &'a str) -> Self {
+        Self {
+            finished_at: UnixMillis::now(),
+            script,
+            version,
+            event: "fetch",
+            outcome: Outcome::Budget,
+            status: Some(429),
+            cpu_ms: 0,
+            wall_ms: 0,
+            subrequests: 0,
+            logs: &[],
+            truncated: false,
+            error: Some(reason),
+        }
+    }
+
+    // Counts an invocation that ran into the script's meters, then prints it.
+    pub(crate) fn emit(&self, meters: &Meters) {
+        meters.count(self.script, self.cpu_ms);
+        self.print();
     }
 
     pub(crate) fn print(&self) {

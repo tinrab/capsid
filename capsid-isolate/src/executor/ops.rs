@@ -282,9 +282,8 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     };
     // The count is checked before the request leaves, so a script past its
     // limit sends nothing.
-    let limit = state.limits.subrequests;
     if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
-        if invocation.subrequests >= limit {
+        if invocation.subrequests >= invocation.limits.subrequests {
             return throw(scope, "the script made more subrequests than its limit");
         }
 

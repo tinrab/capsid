@@ -1,6 +1,7 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId,
+    profile::{self, LimitsUpdate, Terms},
     project::{
         CreateRequest, MAX_PROJECTS, Overrun, PROJECT_NAME, Project, Remaining, Removal, Skipped,
         Suspension, Transition, UpdateRequest,
@@ -10,7 +11,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, access, tokens},
+    controller::{ControllerStore, access, profiles, tokens},
     receipts::{self, RequestKind},
 };
 
@@ -145,6 +146,15 @@ pub(crate) fn find(connection: &Connection, id: ProjectId) -> Result<Project> {
     get(connection, id)?.ok_or_else(|| StoreError::not_found(Resource::Project, id.to_string()))
 }
 
+// What applies to the project: its profile with its restriction.
+pub(crate) fn terms(connection: &Connection, project: ProjectId) -> Result<Terms> {
+    terms_of(connection, &find(connection, project)?)
+}
+
+pub(crate) fn terms_of(connection: &Connection, project: &Project) -> Result<Terms> {
+    Ok(project.terms(profiles::find(connection, &project.profile)?))
+}
+
 fn lookup(connection: &Connection, target: Target<ProjectId>) -> Result<Project> {
     let found = match &target {
         Target::Id(id) => get(connection, *id)?,
@@ -159,6 +169,10 @@ fn lookup(connection: &Connection, target: Target<ProjectId>) -> Result<Project>
 impl ControllerStore {
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         lookup(&self.connection, target.into())
+    }
+
+    pub fn project_terms(&self, target: impl Into<Target<ProjectId>>) -> Result<Terms> {
+        terms_of(&self.connection, &lookup(&self.connection, target.into())?)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
@@ -193,7 +207,8 @@ impl ControllerStore {
             )));
         }
 
-        request.quota.validate_budgets()?;
+        let profile = request.profile.as_deref().unwrap_or(profile::DEFAULT);
+        profiles::find(&tx, profile)?;
         records::ensure_capacity(
             &tx,
             COUNT,
@@ -204,8 +219,8 @@ impl ControllerStore {
         let project = Project {
             id: ProjectId::new(),
             name: request.name.clone(),
-            quota: request.quota.clone(),
-            policy: request.policy.clone().unwrap_or_default(),
+            profile: profile.to_owned(),
+            restriction: profile::Restriction::default(),
             labels: request.labels.clone(),
             suspension: None,
             removal: None,
@@ -235,8 +250,12 @@ impl ControllerStore {
         let mut project = lookup(&tx, target.into())?;
         if project.is_default() {
             return Err(StoreError::invalid(
-                "the default project has no quota or policy to change",
+                "the default project keeps the unrestricted profile and has no labels",
             ));
+        }
+
+        if let Some(profile) = &update.profile {
+            profiles::find(&tx, profile)?;
         }
 
         update.apply(&mut project)?;
@@ -247,6 +266,26 @@ impl ControllerStore {
             Resource::Project,
             project.id,
         )?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    // Changes the selected project's restriction, which can only lower what
+    // its profile allows.
+    pub fn restrict_project(&mut self, update: &LimitsUpdate) -> Result<Project> {
+        let project = self.project();
+        let tx = self.connection.write()?;
+        let mut project = find(&tx, project)?;
+        if project.is_default() {
+            return Err(StoreError::invalid(
+                "the default project has no restriction; restrict a project of its own",
+            ));
+        }
+
+        let restriction = &mut project.restriction;
+        update.apply(&mut restriction.quota, &mut restriction.ceilings)?;
+        restriction.validate()?;
+        save(&tx, &project)?;
         tx.commit()?;
         Ok(project)
     }
@@ -302,8 +341,10 @@ impl ControllerStore {
                 continue;
             }
 
-            if let Some(budget) = quota::spent(&self.connection, &project, Overrun::Stop)? {
-                let reason = budget.describe(&project.name);
+            let terms = terms_of(&self.connection, &project)?;
+            if let Some(reason) =
+                quota::spent(&self.connection, project.id, &terms, Overrun::Stop, |_| true)?
+            {
                 suspended.push(self.suspend_project(project.id, now, Some(reason))?);
             }
         }

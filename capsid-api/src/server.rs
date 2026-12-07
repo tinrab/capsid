@@ -31,7 +31,7 @@ use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, grants, groups, health, images, instances, ledgers, metrics, networks, pools,
-    projects, registry_logins, relocations, scripts, secrets, templates, tls, usage, volumes,
+    profiles, projects, registry_logins, relocations, scripts, secrets, templates, tls, usage, volumes,
     workloads, workspaces,
 };
 
@@ -195,6 +195,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
         .merge(durables::routes())
         .merge(scripts::routes())
         .merge(projects::routes())
+        .merge(profiles::routes())
         .merge(grants::routes())
         .merge(usage::routes())
         .merge(metrics::routes())

@@ -3,20 +3,24 @@ use std::collections::BTreeMap;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::HostKey;
 use capsid_model::{
-    ProjectId, RequestId, ScriptId, Valid,
-    project::Limit,
+    AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    project::{Limit, Overrun},
     script::{
-        self, CronClaim, HostScript, Inspection, LoadedVersion, MAX_VERSIONS, Module, Script,
-        ScriptState, Spec, Version, VersionState,
+        self, CronClaim, HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS,
+        MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
+    usage::{MILLI, Meter, RETENTION_MS, hour_of},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, projects::quota},
+    controller::{
+        ControllerStore, metering,
+        projects::{self, quota},
+    },
     named::{self, Named},
     receipts::{self, RequestKind},
 };
@@ -51,6 +55,15 @@ const PROJECT_VERSION: &str = "
 const DROP_VERSION: &str = "DELETE FROM script_versions WHERE script = ?1 AND id = ?2";
 
 const DROP_VERSIONS: &str = "DELETE FROM script_versions WHERE script = ?1";
+
+const REPORTED: &str = "SELECT sequence FROM script_meter_reports WHERE attempt = ?1";
+
+const PUT_REPORTED: &str = "
+    INSERT INTO script_meter_reports (attempt, sequence, reported_at) VALUES (?1, ?2, ?3)
+    ON CONFLICT(attempt) DO UPDATE
+    SET sequence = excluded.sequence, reported_at = excluded.reported_at";
+
+const PRUNE_REPORTED: &str = "DELETE FROM script_meter_reports WHERE reported_at < ?1";
 
 // How far in the future a cron claim may be, for a script host's clock that
 // runs ahead of the controller's.
@@ -272,11 +285,13 @@ impl ControllerStore {
                 version
             }
             None => {
+                let limits = spec.limits.resolve(&projects::terms(&tx, project)?)?;
                 let version = Version {
                     id,
                     script: script.id,
                     number: script.next_version,
                     spec,
+                    limits,
                     modules: script::manifest(&modules),
                     state: VersionState::Validating,
                     error: None,
@@ -368,8 +383,11 @@ impl ControllerStore {
         Ok(script)
     }
 
-    // What a script host of the project routes and runs.
-    pub fn script_host_view(&self) -> Result<Vec<HostScript>> {
+    // What a script host of the project routes and runs, and why it refuses
+    // invocations while a budget on a script meter is used up.
+    pub fn script_host_view(&self) -> Result<HostView> {
+        let project = self.project();
+        let terms = projects::terms(&self.connection, project)?;
         let mut view = Vec::new();
         for script in self.list_scripts()? {
             let all = versions(&self.connection, script.id)?;
@@ -391,9 +409,73 @@ impl ControllerStore {
                     .filter(|version| version.state == VersionState::Validating)
                     .map(|version| version.id.clone())
                     .collect(),
+                limits: active.map(|version| version.limits.within(&terms)),
             });
         }
-        Ok(view)
+
+        let refused = quota::spent(
+            &self.connection,
+            project,
+            &terms,
+            Overrun::Refuse,
+            Meter::is_script,
+        )?;
+        Ok(HostView {
+            scripts: view,
+            refused,
+        })
+    }
+
+    // Adds what a script host's invocations used to the usage buckets of the
+    // hour it reported in. A report whose sequence number the attempt
+    // already sent was counted then.
+    pub fn report_script_meters(
+        &mut self,
+        attempt: AttemptId,
+        report: &MeterReport,
+        now: UnixMillis,
+    ) -> Result<()> {
+        let project = self.project();
+        let tx = self.connection.write()?;
+        let attempt = attempt.to_string();
+        let sequence = records::signed(report.sequence)?;
+        let last: Option<i64> = records::value(&tx, REPORTED, [&attempt])?;
+        if last.is_some_and(|last| last >= sequence) {
+            return Ok(());
+        }
+
+        let hour = hour_of(now);
+        for meter in &report.scripts {
+            let target = Target::Name(meter.script.as_str().to_owned());
+            // A script removed since its invocations ran is not billed.
+            let Some(script) = named::get_named::<Script>(&tx, Some(project), &target)? else {
+                continue;
+            };
+            let resource = format!("script/{}", script.id);
+            let name = format!("script/{}", script.name);
+            for (kind, amount) in [
+                (Meter::ScriptInvocations, meter.invocations),
+                (Meter::ScriptCpuMs, meter.cpu_ms),
+            ] {
+                if amount > 0 {
+                    metering::add(
+                        &tx,
+                        hour,
+                        project,
+                        kind,
+                        (&resource, &name),
+                        amount.saturating_mul(MILLI),
+                    )?;
+                }
+            }
+        }
+
+        tx.prepare_cached(PUT_REPORTED)?
+            .execute(params![attempt, sequence, now])?;
+        let expired = UnixMillis::from_ms(now.as_ms().saturating_sub(RETENTION_MS));
+        tx.prepare_cached(PRUNE_REPORTED)?.execute([expired])?;
+        tx.commit()?;
+        Ok(())
     }
 
     // A version of a script in the project, with its vars and secrets.
@@ -420,7 +502,9 @@ impl ControllerStore {
             main: version.spec.main,
             modules,
             env,
-            limits: version.spec.limits,
+            limits: version
+                .limits
+                .within(&projects::terms(&self.connection, project)?),
         })
     }
 

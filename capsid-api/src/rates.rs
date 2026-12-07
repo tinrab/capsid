@@ -34,18 +34,20 @@ impl Rates {
     // Takes one request from the caller's project and token buckets. Root,
     // which has no subject, and a caller across every project have no rate.
     pub(crate) fn admit(&self, caller: &Caller) -> Result<()> {
-        let (Some(_), Some(project)) = (&caller.subject, &caller.project) else {
+        let (Some(_), Some(project), Some(terms)) =
+            (&caller.subject, &caller.project, &caller.terms)
+        else {
             return Ok(());
         };
 
         let now = Instant::now();
-        if let Some(rate) = project.quota.requests_per_minute {
+        if let Some(rate) = terms.requests_per_minute() {
             self.take(Key::Project(project.id), rate, now)
                 .map_err(|wait| over(&format!("project {}", project.name), rate, wait))?;
         }
 
         if let (Some(rate), Principal::Token { id, name }) =
-            (project.quota.token_requests_per_minute, &caller.principal)
+            (terms.token_requests_per_minute(), &caller.principal)
         {
             self.take(Key::Token(*id), rate, now)
                 .map_err(|wait| over(&format!("token {name}"), rate, wait))?;

@@ -31,8 +31,7 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
         &capsid_model::project::CreateRequest {
             request_id: capsid_model::RequestId::new(),
             name: "team-a".into(),
-            quota: Default::default(),
-            policy: None,
+            profile: None,
             labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),

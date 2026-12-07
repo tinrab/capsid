@@ -361,18 +361,10 @@ fn test_a_child_starts_only_from_a_template_its_parents_budget_names() -> Result
 #[test]
 fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result {
     let mut store = testing::store()?;
-    let team = store.create_project(
-        &capsid_model::project::CreateRequest {
-            request_id: RequestId::new(),
-            name: "team-a".into(),
-            quota: capsid_model::project::Quota {
-                instances: Some(1),
-                ..Default::default()
-            },
-            policy: None,
-            labels: Default::default(),
-        },
-        capsid_model::time::UnixMillis::from_ms(1),
+    let team = testing::limited_project(
+        &mut store,
+        "team-a",
+        vec![(capsid_model::project::Limit::Instances, Some(1))],
     )?;
     store.set_scope(Some(team.id));
     store.create_ledger(
@@ -399,8 +391,7 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
         &capsid_model::project::CreateRequest {
             request_id: RequestId::new(),
             name: "team-a".into(),
-            quota: Default::default(),
-            policy: None,
+            profile: None,
             labels: Default::default(),
         },
         capsid_model::time::UnixMillis::from_ms(1),

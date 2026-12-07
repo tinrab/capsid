@@ -7,6 +7,7 @@ use capsid_model::{
     ProjectId,
     access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
     api::ALL_PROJECTS,
+    profile::Terms,
     project::Project,
     time::UnixMillis,
 };
@@ -27,6 +28,9 @@ pub(crate) struct Caller {
 
     pub project: Option<Project>,
 
+    // What applies in `project`, for the checks that run without the store.
+    pub terms: Option<Terms>,
+
     pub expires_at: Option<UnixMillis>,
 }
 
@@ -34,10 +38,14 @@ impl Caller {
     // The owner of the daemon's Unix socket, acting in the default project.
     #[cfg(test)]
     pub(crate) fn root() -> Self {
+        use capsid_model::profile::Profile;
+
+        let project = Project::default_project(UnixMillis::from_ms(0));
         Self {
             principal: Principal::Root,
             subject: None,
-            project: Some(Project::default_project(UnixMillis::from_ms(0))),
+            terms: Some(project.terms(Profile::unrestricted())),
+            project: Some(project),
             expires_at: None,
         }
     }
@@ -156,10 +164,15 @@ pub(crate) fn authenticate(
         }
         None => Some(store.find_project(home.unwrap_or(ProjectId::DEFAULT))?),
     };
+    let terms = project
+        .as_ref()
+        .map(|project| store.project_terms(project.id))
+        .transpose()?;
     Ok(Caller {
         principal,
         subject,
         project,
+        terms,
         expires_at,
     })
 }
@@ -217,6 +230,7 @@ impl Request for Authorize {
                 // Guests and the daemon's helpers name records by ID in any
                 // project.
                 caller.project = None;
+                caller.terms = None;
             }
             Rule::Act(check) => match (check.object, &self.target) {
                 (Some(param), Some(target)) if !creates(store, check, param, target) => {

@@ -13,7 +13,7 @@ use capsid_model::{
     AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Validate,
     api::route,
     script::{
-        CONTROL_PORT, DeployRequest, Inspection, Limits, MAX_MODULES, MAX_SOURCE_BYTES, Module,
+        CONTROL_PORT, DeployRequest, Inspection, LimitRequest, MAX_MODULES, MAX_SOURCE_BYTES, Module,
         ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version, VersionState,
     },
 };
@@ -126,7 +126,7 @@ struct Definition {
     secrets: BTreeMap<String, String>,
 
     #[serde(default)]
-    limits: Limits,
+    limits: LimitRequest,
 
     #[serde(default)]
     crons: Vec<String>,

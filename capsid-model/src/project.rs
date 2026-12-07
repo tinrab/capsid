@@ -18,7 +18,9 @@ use crate::{
     job::group,
     ledger,
     name::NameRule,
-    pool, private_network, script, template,
+    pool, private_network,
+    profile::{self, Profile, Restriction, Terms},
+    script, template,
     time::UnixMillis,
     usage::Meter,
     workload, workspace,
@@ -39,11 +41,12 @@ pub struct Project {
 
     pub name: String,
 
-    #[serde(default)]
-    pub quota: Quota,
+    // The profile whose quota, policy, and ceilings apply.
+    pub profile: String,
 
-    #[serde(default)]
-    pub policy: Policy,
+    // What the project's own admins set inside the profile.
+    #[serde(default, skip_serializing_if = "Restriction::is_empty")]
+    pub restriction: Restriction,
 
     // The provider's own records, such as a customer or a plan.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
@@ -63,8 +66,8 @@ impl Project {
         Self {
             id: ProjectId::DEFAULT,
             name: DEFAULT.to_owned(),
-            quota: Quota::default(),
-            policy: Policy::unrestricted(),
+            profile: profile::UNRESTRICTED.to_owned(),
+            restriction: Restriction::default(),
             labels: Labels::default(),
             suspension: None,
             removal: None,
@@ -76,16 +79,17 @@ impl Project {
         self.id == ProjectId::DEFAULT
     }
 
-    // The limit that applies. A limit the quota leaves unset is unlimited,
-    // except that a project other than `default` gets the limit's default
-    // share of what the cluster or a daemon holds, so that it cannot take all
-    // of it. `default`, which a cluster with one project uses, shares only the
-    // cluster's limits.
-    pub fn limit(&self, limit: Limit) -> Option<u64> {
-        match self.quota.get(limit) {
-            Some(maximum) => Some(maximum),
-            None if self.is_default() => None,
-            None => limit.default_share(),
+    // What applies to the project under `profile`, the one it names. A limit
+    // the profile and the restriction leave unset is unlimited in `default`,
+    // which a cluster with one project uses, and the limit's default share of
+    // what the cluster or a daemon holds in any other project, so that no
+    // project takes all of it.
+    pub fn terms(&self, profile: Profile) -> Terms {
+        Terms {
+            project: self.name.clone(),
+            default_project: self.is_default(),
+            profile,
+            restriction: self.restriction.clone(),
         }
     }
 }
@@ -166,8 +170,8 @@ pub struct ListQuery {
     pub selector: Option<String>,
 }
 
-// The limits a cluster admin set; `Project::limit` says what an unset one
-// means.
+// The limits a profile or a restriction sets; `Project::terms` says what an
+// unset one means.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
@@ -476,8 +480,8 @@ impl Limit {
         }
     }
 
-    // What `Project::limit` applies when a project other than `default`
-    // leaves this limit unset. Sessions are counted per daemon.
+    // What applies when a project other than `default` leaves this limit
+    // unset. Sessions are counted per daemon.
     pub fn default_share(self) -> Option<u64> {
         match self {
             Self::Sessions => Some(session::MAX_ACTIVE as u64 / 2),
@@ -524,7 +528,7 @@ impl Quota {
     pub fn validate_budgets(&self) -> Result<()> {
         if self.budgets.len() > MAX_BUDGETS {
             return Err(Error::invalid(format!(
-                "a project has at most {MAX_BUDGETS} budgets"
+                "a profile or a restriction has at most {MAX_BUDGETS} budgets"
             )));
         }
         Ok(())
@@ -664,9 +668,9 @@ impl Usage {
     }
 
     // The first limit that `needed` would take past what the project allows.
-    pub fn exceeds(&self, needed: &Self, project: &Project) -> Option<Shortfall> {
+    pub fn exceeds(&self, needed: &Self, terms: &Terms) -> Option<Shortfall> {
         Limit::ALL.into_iter().find_map(|limit| {
-            let maximum = project.limit(limit)?;
+            let maximum = terms.limit(limit)?;
             let wanted = needed.get(limit);
             let used = self.get(limit);
             (wanted > 0 && used.saturating_add(wanted) > maximum).then_some(Shortfall {
@@ -688,19 +692,6 @@ pub struct Shortfall {
     pub needed: u64,
 
     pub maximum: u64,
-}
-
-impl Shortfall {
-    pub fn describe(&self, project: &str) -> String {
-        format!(
-            "project {project} uses {} of {} {}; this needs {}; a cluster admin raises the limit with `capsid project set {project} --{}`",
-            self.used,
-            self.maximum,
-            self.limit.unit(),
-            self.needed,
-            self.limit.flag()
-        )
-    }
 }
 
 named_enum! {
@@ -845,7 +836,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    fn unrestricted() -> Self {
+    pub(crate) fn unrestricted() -> Self {
         Self {
             runtimes: [Runtime::Firecracker, Runtime::Docker]
                 .into_iter()
@@ -874,11 +865,9 @@ pub struct CreateRequest {
 
     pub name: String,
 
-    #[serde(default)]
-    pub quota: Quota,
-
-    #[serde(default)]
-    pub policy: Option<Policy>,
+    // `default` when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 
     #[serde(default)]
     pub labels: Labels,
@@ -887,47 +876,19 @@ pub struct CreateRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateRequest {
-    // Limits to set; `None` clears a limit.
-    pub limits: Vec<(Limit, Option<u64>)>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtimes: Option<BTreeSet<RuntimeChoice>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpus: Option<bool>,
-
-    // `Some(None)` closes host ports.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub host_ports: Option<Option<PortRange>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_bind: Option<bool>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub egress: Option<EgressMode>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub placement: Option<Labels>,
+    pub profile: Option<String>,
 
     // Labels to set; `None` removes one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, Option<String>>,
-
-    // Replaces every budget.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub budgets: Option<Vec<Budget>>,
-
-    // `Some(None)` removes the rate.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub requests_per_minute: Option<Option<u32>>,
-
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub token_requests_per_minute: Option<Option<u32>>,
 }
 
 // A field that is present, even as `null`, is a change; serde would otherwise
 // read `null` as an absent field and drop the clear.
-fn present<'de, T, D>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+pub(crate) fn present<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -937,17 +898,8 @@ where
 
 impl UpdateRequest {
     pub fn apply(&self, project: &mut Project) -> Result<()> {
-        if let Some(budgets) = &self.budgets {
-            project.quota.budgets.clone_from(budgets);
-            project.quota.validate_budgets()?;
-        }
-
-        if let Some(rate) = self.requests_per_minute {
-            project.quota.requests_per_minute = rate;
-        }
-
-        if let Some(rate) = self.token_requests_per_minute {
-            project.quota.token_requests_per_minute = rate;
+        if let Some(profile) = &self.profile {
+            project.profile.clone_from(profile);
         }
 
         if !self.labels.is_empty() {
@@ -961,35 +913,6 @@ impl UpdateRequest {
 
             project.labels = Labels::try_from(labels)?;
         }
-
-        for (limit, value) in &self.limits {
-            project.quota.set(*limit, *value)?;
-        }
-
-        let policy = &mut project.policy;
-        if let Some(runtimes) = &self.runtimes {
-            policy.runtimes.clone_from(runtimes);
-        }
-
-        if let Some(gpus) = self.gpus {
-            policy.gpus = gpus;
-        }
-
-        if let Some(host_ports) = self.host_ports {
-            policy.host_ports = host_ports;
-        }
-
-        if let Some(public_bind) = self.public_bind {
-            policy.public_bind = public_bind;
-        }
-
-        if let Some(egress) = self.egress {
-            policy.egress = egress;
-        }
-
-        if let Some(placement) = &self.placement {
-            policy.placement.clone_from(placement);
-        }
         Ok(())
     }
 }
@@ -998,6 +921,8 @@ impl UpdateRequest {
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub project: Project,
+
+    pub terms: Terms,
 
     pub usage: Usage,
 }
@@ -1024,26 +949,12 @@ mod tests {
         assert!(PROJECT_NAME.validate("-a").is_err());
     }
 
-    #[test]
-    fn test_an_update_that_clears_a_rate_or_ports_keeps_the_clear() -> Result {
-        let clear = UpdateRequest {
-            host_ports: Some(None),
-            token_requests_per_minute: Some(None),
-            ..UpdateRequest::default()
-        };
-        let read: UpdateRequest = serde_json::from_str(&serde_json::to_string(&clear)?)?;
-        assert_eq!(read.host_ports, Some(None));
-        assert_eq!(read.token_requests_per_minute, Some(None));
-        assert_eq!(read.requests_per_minute, None);
-        Ok(())
-    }
-
-    fn project(name: &str, quota: Quota) -> Project {
+    fn project(name: &str) -> Project {
         Project {
             id: ProjectId::new(),
             name: name.to_owned(),
-            quota,
-            policy: Policy::unrestricted(),
+            profile: profile::DEFAULT.to_owned(),
+            restriction: Restriction::default(),
             labels: Labels::default(),
             suspension: None,
             removal: None,
@@ -1051,9 +962,16 @@ mod tests {
         }
     }
 
+    fn terms(name: &str, quota: Quota) -> Terms {
+        project(name).terms(Profile {
+            quota,
+            ..Profile::named("plan")
+        })
+    }
+
     #[test]
     fn test_a_shortfall_names_the_first_exceeded_limit() -> Result {
-        let project = project(
+        let terms = terms(
             "ci",
             Quota {
                 vcpus: Some(16),
@@ -1070,33 +988,33 @@ mod tests {
             memory_mib: 512,
             ..Usage::default()
         };
-        let shortfall = used.exceeds(&needed, &project).ok_or("within the quota")?;
+        let shortfall = used.exceeds(&needed, &terms).ok_or("within the quota")?;
         assert_eq!(shortfall.limit, Limit::Vcpus);
         assert_eq!(
-            shortfall.describe("ci"),
-            "project ci uses 14 of 16 vCPUs; this needs 4; a cluster admin raises the limit with `capsid project set ci --vcpus`"
+            terms.describe(&shortfall),
+            "project ci uses 14 of 16 vCPUs; this needs 4; the provider can raise it with `capsid profile set plan --vcpus` or give the project another profile"
         );
-        assert!(used.exceeds(&Usage::default(), &project).is_none());
+        assert!(used.exceeds(&Usage::default(), &terms).is_none());
         Ok(())
     }
 
     #[test]
     fn test_unset_cluster_limits_default_to_a_share_except_in_default() -> Result {
-        let team = project("team", Quota::default());
+        let team = terms("team", Quota::default());
         assert_eq!(team.limit(Limit::Pools), Some(4));
         assert_eq!(team.limit(Limit::Networks), Some(16));
         assert_eq!(team.limit(Limit::Sessions), Some(8));
         assert_eq!(team.limit(Limit::Vcpus), None);
-        let default = Project::default_project(UnixMillis::from_ms(1));
+        let default = Project::default_project(UnixMillis::from_ms(1)).terms(Profile::unrestricted());
         assert_eq!(default.limit(Limit::Pools), None);
         assert_eq!(default.limit(Limit::Sessions), None);
 
         let mut quota = Quota::default();
         quota.set(Limit::Pools, Some(32))?;
-        assert_eq!(project("team", quota.clone()).limit(Limit::Pools), Some(32));
+        assert_eq!(terms("team", quota.clone()).limit(Limit::Pools), Some(32));
         assert!(quota.set(Limit::Pools, Some(33)).is_err());
         quota.set(Limit::Pools, None)?;
-        assert_eq!(project("team", quota).limit(Limit::Pools), Some(4));
+        assert_eq!(terms("team", quota).limit(Limit::Pools), Some(4));
 
         let used = Usage {
             pools: 4,
@@ -1145,7 +1063,7 @@ mod tests {
 
     #[test]
     fn test_label_updates_set_and_remove_keys() -> Result {
-        let mut team = project("team", Quota::default());
+        let mut team = project("team");
         let update = UpdateRequest {
             labels: BTreeMap::from([
                 ("customer".into(), Some("acme".into())),

@@ -1,18 +1,20 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Runtime,
-    project::{Project, RuntimeChoice},
+    EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Resources,
+    Runtime,
+    profile::{Ceiling, Terms},
+    project::RuntimeChoice,
 };
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
 
-use crate::controller::projects::find;
+use crate::controller::projects::terms;
 
-// The parts of a spec that a project's policy constrains.
+// The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
     runtime: Runtime,
     isolation: Isolation,
-    gpus: u8,
+    resources: &'a Resources,
     ports: &'a [PublishedPort],
     egress: &'a EgressPolicy,
 }
@@ -22,7 +24,7 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
         Self {
             runtime: spec.runtime,
             isolation: spec.isolation,
-            gpus: spec.resources.gpus,
+            resources: &spec.resources,
             ports: &spec.published_ports,
             egress: &spec.egress,
         }
@@ -34,17 +36,18 @@ impl<'a> From<&'a Launch> for Shape<'a> {
         Self {
             runtime: launch.runtime,
             isolation: launch.isolation,
-            gpus: launch.resources.gpus,
+            resources: &launch.resources,
             ports: &launch.published_ports,
             egress: &launch.egress,
         }
     }
 }
 
-fn refuse(project: &Project, what: &str, change: &str) -> StoreError {
+fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
+    let profile = &terms.profile.name;
     StoreError::denied(format!(
-        "project {} {what}; a cluster admin can change this with `capsid project set {} {change}`",
-        project.name, project.name
+        "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
+        terms.project
     ))
 }
 
@@ -53,12 +56,21 @@ pub(crate) fn check<'a>(
     project: ProjectId,
     shape: impl Into<Shape<'a>>,
 ) -> Result<()> {
-    let project = find(connection, project)?;
-    allows(&project, &shape.into())
+    allows(&terms(connection, project)?, &shape.into())
 }
 
-fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
-    let policy = &project.policy;
+fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
+    let resources = shape.resources;
+    for (ceiling, value) in [
+        (Ceiling::InstanceVcpus, u64::from(resources.vcpus)),
+        (Ceiling::InstanceMemoryMib, u64::from(resources.memory_mib)),
+        (Ceiling::InstanceWritableMib, u64::from(resources.writable_mib)),
+        (Ceiling::InstanceGpus, u64::from(resources.gpus)),
+    ] {
+        terms.check(ceiling, value)?;
+    }
+
+    let policy = terms.policy();
     let choice = RuntimeChoice {
         runtime: shape.runtime,
         isolation: shape.isolation,
@@ -67,15 +79,15 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
         let mut allowed: Vec<String> = policy.runtimes.iter().map(ToString::to_string).collect();
         allowed.push(choice.to_string());
         return Err(refuse(
-            project,
+            terms,
             &format!("does not allow the {choice} runtime"),
             &format!("--runtimes {}", allowed.join(",")),
         ));
     }
 
-    if shape.gpus > 0 && !policy.gpus {
+    if resources.gpus > 0 && !policy.gpus {
         return Err(refuse(
-            project,
+            terms,
             "does not allow GPUs",
             "--gpus-allowed true",
         ));
@@ -86,14 +98,14 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
         match policy.host_ports {
             None => {
                 return Err(refuse(
-                    project,
+                    terms,
                     "does not allow published host ports",
                     "--host-ports 20000-20999",
                 ));
             }
             Some(range) if !range.range().contains(&host) => {
                 return Err(refuse(
-                    project,
+                    terms,
                     &format!(
                         "allows host ports {}-{}, not {host}",
                         range.first, range.last
@@ -110,7 +122,7 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
 
         if !policy.public_bind && !port.bind_address.is_loopback() {
             return Err(refuse(
-                project,
+                terms,
                 &format!(
                     "publishes ports on loopback only, not {}",
                     port.bind_address
@@ -126,7 +138,7 @@ fn allows(project: &Project, shape: &Shape<'_>) -> Result<()> {
             _ => ("policy", "policies"),
         };
         return Err(refuse(
-            project,
+            terms,
             &format!("does not allow {kind} egress"),
             &format!("--egress {mode}"),
         ));
@@ -142,8 +154,8 @@ pub(crate) fn placement<'c>(
     candidates: &'c [Candidate],
     target: Option<NodeId>,
 ) -> Result<Vec<&'c Candidate>> {
-    let project = find(connection, project)?;
-    let required = &project.policy.placement;
+    let terms = terms(connection, project)?;
+    let required = &terms.policy().placement;
     let allowed: Vec<&Candidate> = candidates
         .iter()
         .filter(|candidate| required.is_empty() || labels_match(required, &candidate.report))
@@ -153,7 +165,7 @@ pub(crate) fn placement<'c>(
         && !allowed.iter().any(|candidate| candidate.node == node)
     {
         return Err(refuse(
-            &project,
+            &terms,
             &format!("runs only on workers with its placement labels, which {node} lacks"),
             "--clear-placement",
         ));
@@ -164,12 +176,12 @@ pub(crate) fn placement<'c>(
 // The controller's own host carries no labels, so a project with placement
 // labels never runs there.
 pub(crate) fn admits_local(connection: &Connection, project: ProjectId) -> Result<()> {
-    let project = find(connection, project)?;
-    if project.policy.placement.is_empty() {
+    let terms = terms(connection, project)?;
+    if terms.policy().placement.is_empty() {
         return Ok(());
     }
     Err(refuse(
-        &project,
+        &terms,
         "runs only on workers with its placement labels",
         "--clear-placement",
     ))

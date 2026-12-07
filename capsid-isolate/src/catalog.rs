@@ -7,7 +7,7 @@ use std::{
 use capsid_guest::lock;
 use capsid_model::{
     job::schedule::Schedule,
-    script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
+    script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
     time::UnixMillis,
 };
 use capsid_protocol::{
@@ -25,6 +25,9 @@ use crate::{
 
 // How often the host reads the project's scripts.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+// How often the host reports what its invocations used.
+const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
 const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -105,6 +108,9 @@ pub(crate) struct Catalog {
 
     scripts: Mutex<Arc<Vec<HostScript>>>,
 
+    // Why a used-up budget refuses invocations, while one does.
+    refused: Mutex<Option<String>>,
+
     versions: Mutex<HashMap<ContentDigest, Arc<LoadedVersion>>>,
 
     // Versions this host is loading to validate.
@@ -139,6 +145,7 @@ impl Catalog {
             guest: Guest::create()?,
             pool,
             scripts: Mutex::new(Arc::new(Vec::new())),
+            refused: Mutex::new(None),
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
@@ -148,6 +155,10 @@ impl Catalog {
 
     fn scripts(&self) -> Arc<Vec<HostScript>> {
         Arc::clone(&lock(&self.scripts))
+    }
+
+    pub(crate) fn refused(&self) -> Option<String> {
+        lock(&self.refused).clone()
     }
 
     // The script whose route matches the request: a route with a host before
@@ -200,15 +211,36 @@ impl Catalog {
                 _ = interval.tick() => {}
                 () = self.changed.notified() => {}
             }
-            match self.guest.get::<Vec<HostScript>>("/scripts").await {
-                Ok(scripts) => {
+            match self.guest.get::<HostView>("/scripts").await {
+                Ok(HostView { scripts, refused }) => {
                     self.retain(&scripts);
+                    self.limit(&scripts);
                     *lock(&self.scripts) = Arc::new(scripts);
+                    *lock(&self.refused) = refused;
                     self.validate();
                     self.schedule();
                 }
                 Err(error) => eprintln!(
                     "capsid-isolate: reading the scripts failed: {}",
+                    error.report()
+                ),
+            }
+        }
+    }
+
+    // Sends what the host's invocations used every minute, and the same
+    // report again until the controller takes it.
+    pub(crate) async fn report(self: Arc<Self>) {
+        let mut interval = tokio::time::interval(REPORT_INTERVAL);
+        loop {
+            interval.tick().await;
+            let Some(report) = self.pool.meters.report() else {
+                continue;
+            };
+            match self.guest.send("/script-meters", &report).await {
+                Ok(()) => self.pool.meters.taken(report.sequence),
+                Err(error) => eprintln!(
+                    "capsid-isolate: reporting script meters failed: {}",
                     error.report()
                 ),
             }
@@ -229,6 +261,22 @@ impl Catalog {
                 .iter()
                 .any(|script| script.name.as_str() == name && *index < script.crons.len())
         });
+    }
+
+    // Gives a loaded version the limits it has now, so a lowered ceiling
+    // reaches its next invocation; its isolates keep the heap they have.
+    fn limit(&self, scripts: &[HostScript]) {
+        let mut versions = lock(&self.versions);
+        for script in scripts {
+            if let (Some(id), Some(limits)) = (&script.active, script.limits)
+                && let Some(version) = versions.get_mut(id)
+                && version.limits != limits
+            {
+                let mut limited = LoadedVersion::clone(version);
+                limited.limits = limits;
+                *version = Arc::new(limited);
+            }
+        }
     }
 
     fn validate(self: &Arc<Self>) {
@@ -282,6 +330,12 @@ impl Catalog {
     // Claims each cron slot that came, and runs the scheduled handler when
     // this host's claim wins.
     fn schedule(self: &Arc<Self>) {
+        // A used-up budget holds crons as it refuses requests; a slot that
+        // passes meanwhile is skipped, as it is on a host that was down.
+        if self.refused().is_some() {
+            return;
+        }
+
         let now = UnixMillis::now();
         for script in self.scripts().iter() {
             let Some(active) = &script.active else {

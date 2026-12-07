@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress, image,
-    instance, job_group, ledger, node, output, peer, pool, private_network, project, proxy,
+    instance, job_group, ledger, node, output, peer, pool, private_network, profile, project, proxy,
     recovery, registry, script, secret, service, ssh, template, token, usage, volume, workload,
     workspace,
 };
@@ -111,6 +111,10 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Project(Box<project::Command>),
 
+    // What a provider sells: quota, policy, and ceilings that projects take.
+    #[command(subcommand)]
+    Profile(Box<profile::Command>),
+
     #[command(subcommand)]
     Token(token::Command),
 
@@ -213,6 +217,7 @@ impl Commands {
             | Self::Egress(_)
             | Self::Workspace(_)
             | Self::Project(_)
+            | Self::Profile(_)
             | Self::Token(_)
             | Self::Access(_)
             | Self::Role(_)

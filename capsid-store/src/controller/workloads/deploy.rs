@@ -3,6 +3,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     access::Principal,
+    profile::Ceiling,
     project::Limit,
     run::RunSource,
     time::UnixMillis,
@@ -17,7 +18,7 @@ use crate::{
     controller::{
         ControllerStore, autoscale, autoscale_queue, bundles, egress, job_groups, jobs, ledgers,
         private_network,
-        projects::{policy, quota},
+        projects::{self, policy, quota},
         volumes::{find_volume, resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
@@ -163,6 +164,7 @@ fn admit_deployment(
     source: Option<&RunSource>,
 ) -> Result<()> {
     egress::validate_selection(tx, project, spec.template.launch.egress)?;
+    projects::terms(tx, project)?.check_workload(spec)?;
     policy::check(tx, project, &spec.template.launch)?;
     bundles::check(tx, project, &spec.template.launch.bundles)?;
     if spec.template.events {
@@ -410,6 +412,8 @@ impl ControllerStore {
         }
 
         let mut workload = find(&tx, self.scope, &target)?;
+        projects::terms(&tx, workload.project)?
+            .check(Ceiling::WorkloadReplicas, u64::from(replicas))?;
         let added = replicas.saturating_sub(workload.desired_replicas);
         let template = revision(&tx, workload.revision)?;
         quota::admit(

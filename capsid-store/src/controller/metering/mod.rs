@@ -321,6 +321,28 @@ impl ControllerStore {
     }
 }
 
+// Adds `milli` of `meter` to a resource's bucket for `hour`, for meters that
+// a reporter measures instead of the sampler.
+pub(crate) fn add(
+    connection: &Connection,
+    hour: UnixMillis,
+    project: ProjectId,
+    meter: Meter,
+    resource: (&str, &str),
+    milli: u64,
+) -> Result<()> {
+    let (resource, name) = resource;
+    connection.prepare_cached(ADD)?.execute(params![
+        hour,
+        project,
+        meter.as_str(),
+        resource,
+        name,
+        records::signed(milli)?
+    ])?;
+    Ok(())
+}
+
 // When the leader last sampled; budgets count usage as of then.
 pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
     records::value(connection, CLOCK, [])

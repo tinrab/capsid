@@ -12,6 +12,7 @@ pub(crate) mod ledgers;
 pub(crate) mod metrics;
 pub(crate) mod networks;
 pub(crate) mod pools;
+pub(crate) mod profiles;
 pub(crate) mod projects;
 pub(crate) mod registry_logins;
 pub(crate) mod relocations;

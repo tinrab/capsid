@@ -472,8 +472,7 @@ fn test_a_shared_template_of_default_is_found_from_every_project() -> Result {
         &capsid_model::project::CreateRequest {
             request_id: RequestId::new(),
             name: "team-a".into(),
-            quota: Default::default(),
-            policy: None,
+            profile: None,
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),

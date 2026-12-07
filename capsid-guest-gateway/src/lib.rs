@@ -16,7 +16,7 @@ use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply},
     logs::LogStream,
-    script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
+    script::{Claimed, CronClaim, HostView, LoadedVersion, MeterReport, Validation},
     time::UnixMillis,
     workload::Spec,
 };
@@ -76,6 +76,10 @@ pub enum ScriptOperation {
 
         claim: CronClaim,
     },
+
+    Meters {
+        report: MeterReport,
+    },
 }
 
 impl GuestOperation {
@@ -109,7 +113,7 @@ pub enum GuestReply {
 
     Result(capsid_protocol::GuestResult),
 
-    Scripts(Vec<HostScript>),
+    Scripts(HostView),
 
     ScriptVersion(Box<LoadedVersion>),
 
@@ -314,6 +318,10 @@ fn script(
         ScriptOperation::Claim { script, claim } => GuestReply::Claimed(Claimed {
             claimed: store.claim_script_cron(script, claim, now)?,
         }),
+        ScriptOperation::Meters { report } => {
+            store.report_script_meters(instance.attempt, report, now)?;
+            GuestReply::Done
+        }
     })
 }
 

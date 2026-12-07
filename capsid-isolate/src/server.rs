@@ -17,7 +17,7 @@ use crate::{
     catalog::{Catalog, Target},
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, HttpRequest, HttpResponse},
+    invocation::{Answer, Event, HttpRequest, HttpResponse, Record},
 };
 
 // The largest request body a script receives.
@@ -104,6 +104,11 @@ async fn respond(
             format!("script {name} has no version loaded yet"),
         )
     })?;
+    if let Some(reason) = catalog.refused() {
+        Record::refused(&name, &active, &reason).print();
+        return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
+    }
+
     let version = catalog.version(active.clone()).await.map_err(|error| {
         failure(
             StatusCode::BAD_GATEWAY,

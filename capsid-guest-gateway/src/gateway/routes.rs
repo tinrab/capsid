@@ -19,7 +19,7 @@ use capsid_model::{
     },
     logs::LogStream,
     run::MAX_RESULT_BYTES,
-    script::{Claimed, CronClaim, HostScript, LoadedVersion, Validation},
+    script::{Claimed, CronClaim, HostView, LoadedVersion, MeterReport, Validation},
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
@@ -113,6 +113,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
             post(script_validated),
         )
         .route("/scripts/{name}/crons", post(script_cron))
+        .route("/script-meters", post(script_meters))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/snapshot", post(snapshot))
@@ -210,7 +211,7 @@ async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
     }
 }
 
-async fn scripts(State(context): State<Arc<Context>>) -> Reply<Vec<HostScript>> {
+async fn scripts(State(context): State<Arc<Context>>) -> Reply<HostView> {
     match script(&context, ScriptOperation::List).await? {
         GuestReply::Scripts(scripts) => Ok(Json(scripts)),
         _ => Err(unexpected()),
@@ -256,6 +257,16 @@ async fn script_cron(
     };
     match script(&context, operation).await? {
         GuestReply::Claimed(claimed) => Ok(Json(claimed)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn script_meters(State(context): State<Arc<Context>>, body: Body) -> Result<StatusCode> {
+    let report: MeterReport =
+        json_body(body, MAX_COMMAND_BYTES, "invalid script meter report").await?;
+    report.validate()?;
+    match script(&context, ScriptOperation::Meters { report }).await? {
+        GuestReply::Done => Ok(StatusCode::NO_CONTENT),
         _ => Err(unexpected()),
     }
 }

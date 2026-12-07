@@ -6,6 +6,7 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
+    profile::{LimitsUpdate, Terms},
     project::{
         CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
     },
@@ -69,8 +70,34 @@ impl Request for Get {
 
         Ok(Inspection {
             usage: context.store.project_usage(project.id)?,
+            terms: context.store.project_terms(project.id)?,
             project,
         })
+    }
+}
+
+// What applies in the selected project.
+pub(crate) struct Restriction;
+
+impl Request for Restriction {
+    type Reply = Terms;
+
+    fn run(self, context: Context<'_>) -> Result<Terms> {
+        let project = context.store.project();
+        Ok(context.store.project_terms(project)?)
+    }
+}
+
+pub(crate) struct Restrict {
+    pub update: LimitsUpdate,
+}
+
+impl Request for Restrict {
+    type Reply = Terms;
+
+    fn run(self, context: Context<'_>) -> Result<Terms> {
+        let project = context.store.restrict_project(&self.update)?;
+        Ok(context.store.project_terms(project.id)?)
     }
 }
 
@@ -216,6 +243,7 @@ impl Request for Identify {
             subject,
             project,
             expires_at,
+            ..
         } = self.caller;
         let roles = match &subject {
             Some(subject) => context.store.relationships_of(subject, context.wall)?,

@@ -1,6 +1,7 @@
 use capsid_model::{
     RequestId, Valid,
-    project::{Budget, CreateRequest, UpdateRequest},
+    profile::LimitsUpdate,
+    project::{Budget, CreateRequest},
     usage::{Grouping, Query},
     volume,
 };
@@ -21,8 +22,7 @@ fn team(store: &mut ControllerStore) -> Result<ProjectId> {
     let request = CreateRequest {
         request_id: RequestId::new(),
         name: "team".into(),
-        quota: Default::default(),
-        policy: None,
+        profile: None,
         labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
@@ -130,11 +130,11 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
     store.sample_usage(at(0))?;
     store.sample_usage(now)?;
     let budget: Budget = "instance_seconds=60/day".parse()?;
-    let update = UpdateRequest {
+    let update = LimitsUpdate {
         budgets: Some(vec![budget]),
-        ..UpdateRequest::default()
+        ..LimitsUpdate::default()
     };
-    store.update_project(project, &update)?;
+    store.restrict_project(&update)?;
     let refused = store.create_instance(NewInstance::new(RequestId::new(), testing::spec("more")));
     assert!(
         matches!(&refused, Err(capsid_database::StoreError::QuotaExceeded(message)) if message.contains("budget")),
@@ -142,11 +142,11 @@ fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result 
     );
     assert!(store.enforce_budgets(now)?.is_empty());
 
-    let update = UpdateRequest {
+    let update = LimitsUpdate {
         budgets: Some(vec!["instance_seconds=60/day:stop".parse()?]),
-        ..UpdateRequest::default()
+        ..LimitsUpdate::default()
     };
-    store.update_project(project, &update)?;
+    store.restrict_project(&update)?;
     let suspended = store.enforce_budgets(now)?;
     assert_eq!(suspended.len(), 1);
     assert_eq!(suspended[0].changed, ["app"]);

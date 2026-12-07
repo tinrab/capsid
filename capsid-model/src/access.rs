@@ -51,11 +51,15 @@ named_enum! {
         Activity = "activity",
         Usage = "usage",
         Metrics = "metrics",
+        // The cluster's profiles, which only the provider reads and writes.
+        Profile = "profile",
+        // A project's own restriction inside its profile.
+        Restriction = "restriction",
     }
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::Cluster,
         Self::Project,
         Self::Instance,
@@ -82,6 +86,8 @@ impl ObjectKind {
         Self::Activity,
         Self::Usage,
         Self::Metrics,
+        Self::Profile,
+        Self::Restriction,
     ];
 
     // Kinds a role can be granted on one object of, besides the cluster and
@@ -316,7 +322,7 @@ impl Role {
 
     // The roles every cluster has; they cannot be changed or removed.
     pub fn built_in() -> Vec<Self> {
-        let project_reads = [ObjectKind::Project, ObjectKind::Usage]
+        let project_reads = [ObjectKind::Project, ObjectKind::Usage, ObjectKind::Restriction]
             .into_iter()
             .map(|kind| ActionPattern::exact(kind, Verb::Read));
         let viewer: Vec<ActionPattern> = project_reads
@@ -336,6 +342,7 @@ impl Role {
             .chain([
                 ActionPattern::of(ObjectKind::Token),
                 ActionPattern::of(ObjectKind::Access),
+                ActionPattern::of(ObjectKind::Restriction),
                 ActionPattern::exact(ObjectKind::Activity, Verb::Read),
             ])
             .collect();
@@ -347,6 +354,8 @@ impl Role {
             ActionPattern::exact(ObjectKind::Usage, Verb::Read),
             ActionPattern::exact(ObjectKind::Metrics, Verb::Read),
             ActionPattern::exact(ObjectKind::Role, Verb::Read),
+            ActionPattern::of(ObjectKind::Profile),
+            ActionPattern::exact(ObjectKind::Restriction, Verb::Read),
         ];
         let everything = vec![ActionPattern::ANY];
         [
@@ -846,6 +855,14 @@ mod tests {
         assert!(admin.allows(tokens) && !admin.allows(quota));
         assert!(operator.allows(quota) && !operator.allows(read));
         assert!(role(CLUSTER_ADMIN)?.allows("cluster.write".parse()?));
+        // The provider writes profiles; a tenant's admins write only their
+        // restriction, and nobody below reads a profile.
+        let profiles: Action = "profile.write".parse()?;
+        let restrict: Action = "restriction.write".parse()?;
+        assert!(operator.allows(profiles) && operator.allows("profile.read".parse()?));
+        assert!(!admin.allows(profiles) && !admin.allows("profile.read".parse()?));
+        assert!(admin.allows(restrict) && !member.allows(restrict));
+        assert!(viewer.allows("restriction.read".parse()?));
         Ok(())
     }
 

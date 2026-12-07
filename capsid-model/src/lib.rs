@@ -23,6 +23,7 @@ mod operation;
 pub mod pool;
 mod ports;
 pub mod private_network;
+pub mod profile;
 pub mod project;
 pub mod publication;
 mod reference;

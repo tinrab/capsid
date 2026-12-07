@@ -22,6 +22,7 @@ mod output;
 mod peer;
 mod pool;
 mod private_network;
+mod profile;
 mod project;
 mod proxy;
 mod recovery;
@@ -164,6 +165,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Project(command) => connected(target, async |client| {
             project::run(*command, client, json).await
+        }),
+        Commands::Profile(command) => connected(target, async |client| {
+            profile::run(*command, client, json).await
         }),
         Commands::Token(command) => connected(target, async |client| {
             token::run(command, client, json).await

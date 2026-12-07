@@ -521,6 +521,15 @@ pub(crate) const CONTROLLER: &str = "
         name TEXT PRIMARY KEY,
         record TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS profiles (
+        name TEXT PRIMARY KEY,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS script_meter_reports (
+        attempt TEXT PRIMARY KEY,
+        sequence INTEGER NOT NULL,
+        reported_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS usage_buckets (
         hour INTEGER NOT NULL,
         project TEXT NOT NULL,

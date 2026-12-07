@@ -3,6 +3,7 @@ use capsid_host::StateLayout;
 use capsid_model::{
     ProcessIdentity, Valid,
     autoscale::{ConnectionDemand, Demand},
+    profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     time::UnixMillis,
     workload::{Spec, State},
 };
@@ -216,6 +217,68 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
                     ..pause
                 }
             )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_replica_ceiling_refuses_deploys_and_scales_and_holds_the_autoscaler() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::limited_project(&mut store, "team", Vec::new())?;
+    let plan = ProfileUpdate {
+        limits: LimitsUpdate {
+            ceilings: vec![(Ceiling::WorkloadReplicas, Some(1))],
+            ..LimitsUpdate::default()
+        },
+        policy: PolicyUpdate {
+            host_ports: Some(Some("8000-8999".parse()?)),
+            ..PolicyUpdate::default()
+        },
+        ..ProfileUpdate::default()
+    };
+    store.put_profile("team", &plan)?;
+    store.set_scope(Some(team.id));
+    // The policy may grow to two replicas, past the ceiling.
+    assert!(
+        store
+            .deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())
+            .is_err()
+    );
+
+    let raised = ProfileUpdate {
+        limits: LimitsUpdate {
+            ceilings: vec![(Ceiling::WorkloadReplicas, Some(2))],
+            ..LimitsUpdate::default()
+        },
+        ..ProfileUpdate::default()
+    };
+    store.put_profile("team", &raised)?;
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![(Ceiling::WorkloadReplicas, Some(1))],
+        ..LimitsUpdate::default()
+    })?;
+    let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+    observed.demand = Some(demand());
+    assert!(store.observe_autoscale(
+        original.generation,
+        observed,
+        Some(2),
+        UnixMillis::now(),
+        demand().collected_at(),
+    )?);
+    assert_eq!(store.find_workload("web")?.desired_replicas, 1);
+    let held = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+    assert!(
+        matches!(&held.progress, Progress::Blocked { reason } if reason.contains("restricts workload_replicas to 1")),
+        "{:?}",
+        held.progress
+    );
+    assert!(
+        store
+            .scale_workload("web", RequestId::new(), 2, UnixMillis::now())
             .is_err()
     );
     Ok(())

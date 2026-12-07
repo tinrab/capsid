@@ -78,6 +78,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "reads one role definition, as `ROLES` lists them",
     ),
     (
+        route::RESTRICTION,
+        "names no record; it reads and writes the restriction of the caller's own project",
+    ),
+    (
         route::ARTIFACT,
         "content-addressed bytes, not a record; using them needs the transfer that carried them",
     ),
@@ -126,8 +130,7 @@ fn project(core: &mut Core, name: &str) -> Result<project::Project> {
         &project::CreateRequest {
             request_id: RequestId::new(),
             name: name.into(),
-            quota: Default::default(),
-            policy: None,
+            profile: None,
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),

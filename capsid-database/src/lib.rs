@@ -232,6 +232,8 @@ pub enum Resource {
 
     Role,
 
+    Profile,
+
     Relationship,
 }
 
@@ -265,6 +267,7 @@ impl fmt::Display for Resource {
             Self::Token => "token",
             Self::Secret => "secret",
             Self::Role => "role",
+            Self::Profile => "profile",
             Self::Relationship => "relationship",
         })
     }

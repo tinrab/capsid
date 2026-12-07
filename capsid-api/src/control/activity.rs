@@ -57,7 +57,7 @@ mod tests {
         ProjectId, RequestId,
         access::{ADMIN, MEMBER, Principal},
         activity::{Entry, Query},
-        project::{CreateRequest, Quota},
+        project::CreateRequest,
         time::UnixMillis,
     };
 
@@ -86,6 +86,9 @@ mod tests {
     fn root(core: &Core, selected: Option<ProjectId>) -> Result<Caller> {
         Ok(Caller {
             project: selected.map(|id| core.store.find_project(id)).transpose()?,
+            terms: selected
+                .map(|id| core.store.project_terms(id))
+                .transpose()?,
             ..Caller::root()
         })
     }
@@ -105,8 +108,7 @@ mod tests {
                 &CreateRequest {
                     request_id: RequestId::new(),
                     name: "team-a".into(),
-                    quota: Quota::default(),
-                    policy: None,
+                    profile: None,
                     labels: Default::default(),
                 },
                 UnixMillis::from_ms(1),

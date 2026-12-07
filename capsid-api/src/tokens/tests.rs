@@ -5,7 +5,7 @@ use capsid_model::{
         Action, Bearer, CLUSTER_ADMIN, MEMBER, Object, ObjectKind, Principal, Relationship,
         Subject, Token, Verb,
     },
-    project::{CreateRequest, Quota},
+    project::CreateRequest,
     time::UnixMillis,
 };
 use capsid_store::ControllerStore;
@@ -22,8 +22,7 @@ fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
     let request = CreateRequest {
         request_id: RequestId::new(),
         name: name.into(),
-        quota: Quota::default(),
-        policy: None,
+        profile: None,
         labels: Default::default(),
     };
     Ok(store.create_project(&request, NOW)?.id)

@@ -2,6 +2,7 @@ mod catalog;
 mod error;
 mod executor;
 mod invocation;
+mod meters;
 mod server;
 #[cfg(test)]
 mod testing;
@@ -13,7 +14,12 @@ use capsid_protocol::ErrorReport;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 
-use crate::{catalog::Catalog, error::Result, executor::Pool, server::Port};
+use crate::{
+    catalog::Catalog,
+    error::Result,
+    executor::{Heap, Pool, heap_budget_mib},
+    server::Port,
+};
 
 const DEFAULT_PORT: u16 = 8080;
 
@@ -41,12 +47,21 @@ enum Mode {
         // Threads that run isolates; one per CPU by default.
         #[arg(long)]
         executors: Option<NonZeroUsize>,
+
+        // The memory every isolate heap shares; three quarters of the
+        // host's memory by default.
+        #[arg(long)]
+        heap_mib: Option<u64>,
     },
 }
 
 fn main() -> ExitCode {
-    let Mode::Serve { port, executors } = Arguments::parse().command;
-    match serve(port, executors) {
+    let Mode::Serve {
+        port,
+        executors,
+        heap_mib,
+    } = Arguments::parse().command;
+    match serve(port, executors, heap_mib) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("capsid-isolate: {}", error.report());
@@ -61,12 +76,16 @@ fn install_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
+fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> Result<()> {
     install_tls();
     let executors = executors
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
-    let pool = Pool::start(executors)?;
+    let heap_mib = match heap_mib {
+        Some(heap_mib) => heap_mib,
+        None => heap_budget_mib()?,
+    };
+    let pool = Pool::start(executors, Heap::new(heap_mib))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(SERVER_THREADS)
         .enable_all()
@@ -75,8 +94,11 @@ fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
         let catalog = Arc::new(Catalog::create(pool)?);
         let published = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
-        eprintln!("capsid-isolate: serving scripts on port {port} with {executors} executors");
+        eprintln!(
+            "capsid-isolate: serving scripts on port {port} with {executors} executors and {heap_mib} MiB of isolate heap"
+        );
         tokio::spawn(Arc::clone(&catalog).refresh());
+        tokio::spawn(Arc::clone(&catalog).report());
         tokio::try_join!(
             server::serve(published, Arc::clone(&catalog), Port::Published),
             server::serve(control, catalog, Port::Control),

@@ -2,15 +2,16 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources,
-    project::{Budget, Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
-    usage::MILLI,
+    profile::Terms,
+    project::{Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
+    usage::{MILLI, Meter},
 };
 use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, metering,
     projects::{
-        find,
+        find, terms_of,
         usage::{count, usage_except},
     },
 };
@@ -98,26 +99,29 @@ impl ControllerStore {
     }
 }
 
-// The first of the project's budgets used up as of the last usage sample. With
-// `Overrun::Stop`, only budgets that stop count; every budget refuses.
-pub(crate) fn spent<'a>(
+// Why the first of the project's budgets on a meter that `counts` is used up
+// as of the last usage sample. With `Overrun::Stop`, only budgets that stop
+// count; every budget refuses.
+pub(crate) fn spent(
     connection: &Connection,
-    project: &'a Project,
+    project: ProjectId,
+    terms: &Terms,
     overrun: Overrun,
-) -> Result<Option<&'a Budget>> {
+    counts: impl Fn(Meter) -> bool,
+) -> Result<Option<String>> {
     let Some(sampled_at) = metering::sampled_at(connection)? else {
         return Ok(None);
     };
 
-    for budget in &project.quota.budgets {
-        if overrun == Overrun::Stop && budget.overrun != Overrun::Stop {
+    for (layer, budget) in terms.budgets() {
+        if overrun == Overrun::Stop && budget.overrun != Overrun::Stop || !counts(budget.meter) {
             continue;
         }
 
         let from = budget.period.start(sampled_at);
-        let used = metering::metered_since(connection, project.id, budget.meter, from)?;
+        let used = metering::metered_since(connection, project, budget.meter, from)?;
         if used >= budget.amount.saturating_mul(MILLI) {
-            return Ok(Some(budget));
+            return Ok(Some(terms.describe_budget(layer, budget)));
         }
     }
     Ok(None)
@@ -156,27 +160,32 @@ pub(crate) fn admit_launch(
 ) -> Result<()> {
     let project = find(connection, project)?;
     check_removal(&project)?;
+    let terms = terms_of(connection, &project)?;
     let adds = Limit::ALL.into_iter().any(|limit| needed.get(limit) > 0);
     if adds && project.suspension.is_some() {
         return Err(suspended(&project.name));
     }
 
-    if adds && let Some(budget) = spent(connection, &project, Overrun::Refuse)? {
-        return Err(StoreError::quota_exceeded(budget.describe(&project.name)));
+    // Budgets on script meters bound scripts, not the instances that host
+    // them.
+    if adds
+        && let Some(reason) = spent(connection, project.id, &terms, Overrun::Refuse, |meter| {
+            !meter.is_script()
+        })?
+    {
+        return Err(StoreError::quota_exceeded(reason));
     }
 
     let limited = Limit::ALL
         .into_iter()
-        .any(|limit| needed.get(limit) > 0 && project.limit(limit).is_some());
+        .any(|limit| needed.get(limit) > 0 && terms.limit(limit).is_some());
     if !limited {
         return Ok(());
     }
 
     let used = usage_except(connection, project.id, launch)?;
-    match used.exceeds(needed, &project) {
-        Some(shortfall) => Err(StoreError::quota_exceeded(
-            shortfall.describe(&project.name),
-        )),
+    match used.exceeds(needed, &terms) {
+        Some(shortfall) => Err(StoreError::quota_exceeded(terms.describe(&shortfall))),
         None => Ok(()),
     }
 }
@@ -190,18 +199,16 @@ pub(crate) fn admit_record(
 ) -> Result<()> {
     let record = find(connection, project)?;
     check_removal(&record)?;
-    if let Some(maximum) = record.limit(limit) {
+    let terms = terms_of(connection, &record)?;
+    if let Some(maximum) = terms.limit(limit) {
         let used = count(connection, Some(project), limit)?;
         if used >= maximum {
-            return Err(StoreError::quota_exceeded(
-                Shortfall {
-                    limit,
-                    used,
-                    needed: 1,
-                    maximum,
-                }
-                .describe(&record.name),
-            ));
+            return Err(StoreError::quota_exceeded(terms.describe(&Shortfall {
+                limit,
+                used,
+                needed: 1,
+                maximum,
+            })));
         }
     }
     admit_cluster_record(connection, limit)

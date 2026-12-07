@@ -145,6 +145,8 @@ fn entry(pattern: &str) -> Option<Entry> {
         | EGRESS_GRANT_REVOKE => on_cluster(ObjectKind::Cluster),
         PROJECT_REMOVE | PROJECT_SUSPEND | PROJECT_RESUME => on_cluster(ObjectKind::Project),
         ROLE_REMOVE => on_cluster(ObjectKind::Role),
+        PROFILES | PROFILE | PROFILE_REMOVE => on_cluster(ObjectKind::Profile),
+        RESTRICTION => collection(ObjectKind::Restriction),
         USAGE => collection(ObjectKind::Usage),
         USAGE_EXPORT => on_cluster(ObjectKind::Usage),
         METRICS => on_cluster(ObjectKind::Metrics),

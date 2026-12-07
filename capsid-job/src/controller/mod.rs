@@ -327,11 +327,11 @@ fn watch(
         );
     }
 
-    if step
-        .settings
-        .timeout_ms
-        .is_some_and(|timeout| started.after(timeout).reached_by(&context.boot))
-    {
+    let timeout = context
+        .store
+        .project_terms(instance.project)?
+        .job_timeout(step.settings.timeout_ms);
+    if timeout.is_some_and(|timeout| started.after(timeout).reached_by(&context.boot)) {
         return step.write(
             context.store,
             State::Stopping {

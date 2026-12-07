@@ -12,12 +12,14 @@ use tokio::{
 };
 
 use crate::{
-    executor::{Breach, Job, Pool},
+    executor::{Breach, Heap, Job, LoadError, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
     testing::Result,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+const HEAP_MIB: u64 = 4096;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -93,7 +95,7 @@ fn body(response: &HttpResponse) -> String {
 
 fn pool() -> Result<Pool> {
     crate::install_tls();
-    Ok(Pool::start(2)?)
+    Ok(Pool::start(2, Heap::new(HEAP_MIB))?)
 }
 
 #[tokio::test]
@@ -408,7 +410,7 @@ async fn test_fetch_stops_at_the_subrequest_limit() -> Result {
 #[tokio::test]
 async fn test_one_executor_runs_and_drops_isolates_in_any_order() -> Result {
     crate::install_tls();
-    let pool = Pool::start(1)?;
+    let pool = Pool::start(1, Heap::new(HEAP_MIB))?;
     let limits = Limits {
         cpu_ms: 50,
         ..Limits::default()
@@ -440,6 +442,59 @@ async fn test_one_executor_runs_and_drops_isolates_in_any_order() -> Result {
         };
         assert_eq!(body(&response), answer);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_invocation_under_lowered_limits_stops_at_them() -> Result {
+    let pool = pool()?;
+    let source = r#"export default { fetch(request) {
+        if (new URL(request.url).pathname === "/spin") { for (;;) {} }
+        return new Response("fine");
+    } };"#;
+    let generous = version(vec![esm("index.js", source)], Limits::default())?;
+    assert!(matches!(
+        invoke(&pool, &generous, get("/")).await?,
+        Answer::Response(_)
+    ));
+    // The same version, as the catalog hands it out after a ceiling fell,
+    // runs in the isolate made under the old limits.
+    let mut lowered = LoadedVersion::clone(&generous);
+    lowered.limits.cpu_ms = 50;
+    let lowered = Arc::new(lowered);
+    assert!(matches!(
+        invoke(&pool, &lowered, get("/spin")).await?,
+        Answer::Exceeded(Breach::Cpu)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_shared_heap_evicts_idle_isolates_and_refuses_a_version_too_large() -> Result {
+    crate::install_tls();
+    let pool = Pool::start(1, Heap::new(100))?;
+    let limits = Limits {
+        memory_mib: 64,
+        ..Limits::default()
+    };
+    let source = |answer: &str| format!(r#"export default {{ fetch() {{ return new Response("{answer}"); }} }};"#);
+    let first = version(vec![esm("index.js", &source("first"))], limits)?;
+    let second = version(vec![esm("index.js", &source("second"))], limits)?;
+    for (version, answer) in [(&first, "first"), (&second, "second"), (&first, "first")] {
+        let response = response(invoke(&pool, version, get("/")).await?)?;
+        assert_eq!(body(&response), answer);
+    }
+
+    let large = Limits {
+        memory_mib: 128,
+        ..Limits::default()
+    };
+    let large = version(vec![esm("index.js", &source("large"))], large)?;
+    let Answer::Unloadable(error) = invoke(&pool, &large, get("/")).await? else {
+        return Err(Unexpected("a version larger than the heap loaded").into());
+    };
+    assert!(matches!(error, LoadError::Heap { memory_mib: 128, budget_mib: 100 }));
+    assert!(error.to_string().contains("100 MiB of isolate heap"));
     Ok(())
 }
 

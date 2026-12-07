@@ -34,6 +34,16 @@ named_enum! {
         DiskMibSeconds = "disk_mib_seconds",
         // Backups, checkpoints, and templates.
         SnapshotMibSeconds = "snapshot_mib_seconds",
+        // Invocations of a project's scripts and the CPU time they used, as
+        // the script hosts report them.
+        ScriptInvocations = "script_invocations",
+        ScriptCpuMs = "script_cpu_ms",
+    }
+}
+
+impl Meter {
+    pub fn is_script(self) -> bool {
+        matches!(self, Self::ScriptInvocations | Self::ScriptCpuMs)
     }
 }
 

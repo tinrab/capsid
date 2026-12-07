@@ -6,9 +6,10 @@ use std::{
 
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
+    Category, EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
-    project::{CreateRequest, EgressMode, PortRange, Quota, UpdateRequest},
+    profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
+    project::{CreateRequest, EgressMode, PortRange},
     time::UnixMillis,
 };
 use capsid_placement::{
@@ -22,12 +23,12 @@ use crate::{
 };
 
 fn project(store: &mut ControllerStore) -> Result {
+    store.put_profile("plan", &ProfileUpdate::default())?;
     let team = store.create_project(
         &CreateRequest {
             request_id: RequestId::new(),
             name: "team-a".into(),
-            quota: Quota::default(),
-            policy: None,
+            profile: Some("plan".into()),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -36,11 +37,14 @@ fn project(store: &mut ControllerStore) -> Result {
     Ok(())
 }
 
-fn update(store: &mut ControllerStore, update: UpdateRequest) -> Result {
-    let scope = store.scope;
-    store.set_scope(None);
-    store.update_project("team-a", &update)?;
-    store.set_scope(scope);
+fn update(store: &mut ControllerStore, policy: PolicyUpdate) -> Result {
+    store.put_profile(
+        "plan",
+        &ProfileUpdate {
+            policy,
+            ..ProfileUpdate::default()
+        },
+    )?;
     Ok(())
 }
 
@@ -52,6 +56,7 @@ fn create(store: &mut ControllerStore, spec: InstanceSpec) -> capsid_database::R
 fn denied(result: capsid_database::Result<()>) -> Result<String> {
     match result {
         Err(StoreError::Denied(message)) => Ok(message.into_owned()),
+        Err(error) if error.category() == Category::PermissionDenied => Ok(error.to_string()),
         Err(error) => Err(error.into()),
         Ok(()) => Err("the policy admitted what it does not allow".into()),
     }
@@ -124,9 +129,9 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpus-allowed true"));
     update(
         &mut store,
-        UpdateRequest {
+        PolicyUpdate {
             gpus: Some(true),
-            ..UpdateRequest::default()
+            ..PolicyUpdate::default()
         },
     )?;
     create(&mut store, gpu)?;
@@ -136,17 +141,18 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
             &mut store,
             published("web", Ipv4Addr::LOCALHOST, 8080)?
         ))?,
-        "project team-a does not allow published host ports; a cluster admin can change this \
-         with `capsid project set team-a --host-ports 20000-20999`"
+        "project team-a's profile plan does not allow published host ports; the provider can \
+         change this with `capsid profile set plan --host-ports 20000-20999` or give the project \
+         another profile"
     );
     update(
         &mut store,
-        UpdateRequest {
+        PolicyUpdate {
             host_ports: Some(Some(PortRange {
                 first: 20000,
                 last: 20999,
             })),
-            ..UpdateRequest::default()
+            ..PolicyUpdate::default()
         },
     )?;
     assert!(
@@ -167,9 +173,9 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
 
     update(
         &mut store,
-        UpdateRequest {
+        PolicyUpdate {
             egress: Some(EgressMode::None),
-            ..UpdateRequest::default()
+            ..PolicyUpdate::default()
         },
     )?;
     let open = InstanceSpec {
@@ -186,12 +192,12 @@ fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller(
     project(&mut store)?;
     update(
         &mut store,
-        UpdateRequest {
+        PolicyUpdate {
             placement: Some(Labels::try_from(BTreeMap::from([(
                 "tenant".to_owned(),
                 "a".to_owned(),
             )]))?),
-            ..UpdateRequest::default()
+            ..PolicyUpdate::default()
         },
     )?;
     assert!(denied(create(&mut store, testing::small_spec("local")))?.contains("placement labels"));
@@ -209,5 +215,42 @@ fn test_placement_labels_choose_workers_and_keep_the_project_off_the_controller(
         )?
         .instance;
     assert_eq!(placed.worker, Some(candidates[1].node));
+    Ok(())
+}
+
+#[test]
+fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result {
+    let mut store = testing::store()?;
+    project(&mut store)?;
+    let mut big = testing::small_spec("big");
+    big.resources.vcpus = 4;
+    create(&mut store, big.clone())?;
+
+    store.put_profile(
+        "plan",
+        &ProfileUpdate {
+            limits: LimitsUpdate {
+                ceilings: vec![(Ceiling::InstanceVcpus, Some(2))],
+                ..LimitsUpdate::default()
+            },
+            ..ProfileUpdate::default()
+        },
+    )?;
+    let mut bigger = testing::small_spec("bigger");
+    bigger.resources = big.resources;
+    let refused = denied(create(&mut store, bigger))?;
+    assert!(
+        refused.contains("profile plan limits instance_vcpus to 2, and this asks for 4"),
+        "{refused}"
+    );
+
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![(Ceiling::InstanceMemoryMib, Some(256))],
+        ..LimitsUpdate::default()
+    })?;
+    let mut wide = testing::small_spec("wide");
+    wide.resources.memory_mib = 512;
+    let refused = denied(create(&mut store, wide))?;
+    assert!(refused.contains("project team-a restricts instance_memory_mib to 256"), "{refused}");
     Ok(())
 }

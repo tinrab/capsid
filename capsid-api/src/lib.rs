@@ -20,6 +20,7 @@ mod metrics;
 mod networks;
 mod peer;
 mod pools;
+mod profiles;
 mod projects;
 mod rates;
 mod registry_logins;

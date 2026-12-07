@@ -115,15 +115,15 @@ pub const ARCHITECTURE: &str = "x86_64";
 
 pub const OPERATING_SYSTEM: &str = "linux";
 
-const MAX_VCPUS: u8 = 32;
+pub(crate) const MAX_VCPUS: u8 = 32;
 
-const MIN_MEMORY_MIB: u32 = 128;
+pub(crate) const MIN_MEMORY_MIB: u32 = 128;
 
-const MAX_MEMORY_MIB: u32 = 32 * 1024;
+pub(crate) const MAX_MEMORY_MIB: u32 = 32 * 1024;
 
-const MIN_WRITABLE_MIB: u32 = 32;
+pub(crate) const MIN_WRITABLE_MIB: u32 = 32;
 
-const MAX_WRITABLE_MIB: u32 = 256 * 1024;
+pub(crate) const MAX_WRITABLE_MIB: u32 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

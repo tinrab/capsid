@@ -2,7 +2,8 @@ use capsid_database::{StoreError, records};
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
     RunSpec, Valid, VolumeMount, ledger, pool, private_network,
-    project::{CreateRequest, Limit, Project, Quota, Suspension, UpdateRequest},
+    profile::{Ceiling, LimitsUpdate, ProfileUpdate},
+    project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
     run::RunSource,
     template,
     time::UnixMillis,
@@ -20,8 +21,7 @@ fn request(name: &str) -> CreateRequest {
     CreateRequest {
         request_id: RequestId::new(),
         name: name.into(),
-        quota: Quota::default(),
-        policy: None,
+        profile: None,
         labels: Default::default(),
     }
 }
@@ -67,19 +67,77 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
 }
 
 #[test]
-fn test_quota_updates_and_removal_of_an_empty_project() -> Result {
+fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
     let mut store = testing::store()?;
     store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
-    let update = UpdateRequest {
-        limits: vec![(Limit::Vcpus, Some(8))],
-        gpus: Some(true),
+    assert_eq!(store.project_terms("team-a")?.profile.name, "default");
+    let missing = UpdateRequest {
+        profile: Some("pro".into()),
         ..UpdateRequest::default()
     };
-    let project = store.update_project("team-a", &update)?;
-    assert_eq!(project.quota.vcpus, Some(8));
-    assert!(project.policy.gpus);
+    assert!(store.update_project("team-a", &missing).is_err());
+
+    let pro = ProfileUpdate {
+        limits: LimitsUpdate {
+            limits: vec![(Limit::Vcpus, Some(8))],
+            ..LimitsUpdate::default()
+        },
+        ..ProfileUpdate::default()
+    };
+    store.put_profile("pro", &pro)?;
+    store.update_project("team-a", &missing)?;
+    let terms = store.project_terms("team-a")?;
+    assert_eq!(terms.limit(Limit::Vcpus), Some(8));
+    assert!(matches!(
+        store.remove_profile("pro"),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(store.remove_profile("default").is_err());
+    assert!(store.put_profile("unrestricted", &pro).is_err());
+
     store.remove_project("team-a")?;
     assert!(store.find_project("team-a").is_err());
+    store.remove_profile("pro")?;
+    let names: Vec<_> = store
+        .list_profiles()?
+        .into_iter()
+        .map(|profile| profile.name)
+        .collect();
+    assert_eq!(names, ["default", "unrestricted"]);
+    Ok(())
+}
+
+#[test]
+fn test_a_restriction_only_lowers_the_profile() -> Result {
+    let mut store = testing::store()?;
+    let team = limited(&mut store, "team-a", vec![(Limit::Vcpus, Some(8))])?;
+    store.set_scope(Some(team.id));
+    let restricted = store.restrict_project(&LimitsUpdate {
+        limits: vec![(Limit::Vcpus, Some(2)), (Limit::Instances, Some(1))],
+        ceilings: vec![(Ceiling::JobAttempts, Some(3))],
+        ..LimitsUpdate::default()
+    })?;
+    assert_eq!(restricted.restriction.quota.vcpus, Some(2));
+    let terms = store.project_terms(team.id)?;
+    assert_eq!(terms.limit(Limit::Vcpus), Some(2));
+    assert_eq!(terms.ceiling(Ceiling::JobAttempts), 3);
+    store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("a")))?;
+    let message = refused(
+        store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("b"))),
+    )?;
+    assert!(
+        message.contains("a project admin can raise its restriction with `capsid project restrict --instances`"),
+        "{message}"
+    );
+
+    // A restriction above the profile changes nothing.
+    store.restrict_project(&LimitsUpdate {
+        limits: vec![(Limit::Vcpus, Some(64))],
+        ..LimitsUpdate::default()
+    })?;
+    assert_eq!(store.project_terms(team.id)?.limit(Limit::Vcpus), Some(8));
+    store.set_scope(Some(ProjectId::DEFAULT));
+    assert!(store.restrict_project(&LimitsUpdate::default()).is_err());
     Ok(())
 }
 
@@ -211,14 +269,24 @@ fn limited(
     name: &str,
     limits: Vec<(Limit, Option<u64>)>,
 ) -> Result<Project> {
-    store.create_project(&request(name), UnixMillis::from_ms(1))?;
-    Ok(store.update_project(
-        name,
-        &UpdateRequest {
+    testing::limited_project(store, name, limits)
+}
+
+// Sets limits on the profile named for the project, which `limited` gives it.
+fn set_limits(
+    store: &mut ControllerStore,
+    name: &str,
+    limits: Vec<(Limit, Option<u64>)>,
+) -> Result {
+    let update = ProfileUpdate {
+        limits: LimitsUpdate {
             limits,
-            ..UpdateRequest::default()
+            ..LimitsUpdate::default()
         },
-    )?)
+        ..ProfileUpdate::default()
+    };
+    store.put_profile(name, &update)?;
+    Ok(())
 }
 
 fn refused<T>(result: capsid_database::Result<T>) -> Result<String> {
@@ -249,7 +317,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     )?;
     assert_eq!(
         message,
-        "project team-a uses 2 of 2 vCPUs; this needs 1; a cluster admin raises the limit with `capsid project set team-a --vcpus`"
+        "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile set team-a --vcpus` or give the project another profile"
     );
     assert_eq!(store.project_usage(team.id)?.vcpus, 2);
 
@@ -257,14 +325,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     store.set_scope(Some(ProjectId::DEFAULT));
     store.create_instance(NewInstance::new(RequestId::new(), testing::small_spec("c")))?;
 
-    store.set_scope(None);
-    store.update_project(
-        "team-a",
-        &UpdateRequest {
-            limits: vec![(Limit::Vcpus, Some(1))],
-            ..UpdateRequest::default()
-        },
-    )?;
+    set_limits(&mut store, "team-a", vec![(Limit::Vcpus, Some(1))])?;
     store.set_scope(Some(team.id));
     let a = store.find_instance("a")?;
     assert_eq!(a.desired, DesiredState::Running);
@@ -455,7 +516,7 @@ fn ledger(name: &str) -> Result<Valid<ledger::Spec>> {
 #[test]
 fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     let mut store = testing::store()?;
-    let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
+    let team = limited(&mut store, "team-a", Vec::new())?;
     let other = store.create_project(&request("team-b"), UnixMillis::from_ms(1))?;
     let share = Limit::Ledgers
         .default_share()
@@ -480,16 +541,8 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     store.remove_ledger("ledger-0", RequestId::new())?;
     store.create_ledger(RequestId::new(), ledger("replacement")?)?;
 
-    // A cluster admin raises the limit up to the cluster's.
-    store.set_scope(None);
-    store.update_project(
-        "team-a",
-        &UpdateRequest {
-            limits: vec![(Limit::Ledgers, Some(share + 1))],
-            ..UpdateRequest::default()
-        },
-    )?;
-    store.set_scope(Some(team.id));
+    // The provider raises the limit up to the cluster's.
+    set_limits(&mut store, "team-a", vec![(Limit::Ledgers, Some(share + 1))])?;
     store.create_ledger(RequestId::new(), ledger("one-more")?)?;
     Ok(())
 }

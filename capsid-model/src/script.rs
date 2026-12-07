@@ -8,6 +8,7 @@ use crate::{
     access::Principal,
     error::{Error, Result},
     job::schedule::Schedule,
+    profile::{Ceiling, Terms},
     time::UnixMillis,
     validate_secret_bindings,
 };
@@ -50,35 +51,15 @@ const MAX_CRONS: usize = 4;
 // Names that `env` keeps for the platform.
 const RESERVED_PREFIX: &str = "CAPSID_";
 
-const MAX_CPU_MS: u64 = 300_000;
+pub(crate) const MAX_CPU_MS: u64 = 300_000;
 
-const MAX_MEMORY_MIB: u32 = 512;
+pub(crate) const MAX_MEMORY_MIB: u32 = 512;
 
-const MIN_MEMORY_MIB: u32 = 16;
+pub(crate) const MIN_MEMORY_MIB: u32 = 16;
 
-const MAX_WALL_MS: u64 = 600_000;
+pub(crate) const MAX_WALL_MS: u64 = 600_000;
 
-const MAX_SUBREQUESTS: u32 = 10_000;
-
-fn cpu_default() -> u64 {
-    30_000
-}
-
-fn memory_default() -> u32 {
-    128
-}
-
-fn wall_default() -> u64 {
-    60_000
-}
-
-fn subrequests_default() -> u32 {
-    1000
-}
-
-fn wait_until_default() -> u64 {
-    30_000
-}
+pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
 
 fn path_default() -> String {
     "/".to_owned()
@@ -103,8 +84,9 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: SecretBindings,
 
-    #[serde(default)]
-    pub limits: Limits,
+    // Values left out get the project's defaults when the version is created.
+    #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
+    pub limits: LimitRequest,
 
     // Five-field cron expressions in UTC; each slot runs `scheduled` once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -123,39 +105,130 @@ pub struct Route {
     pub path: String,
 }
 
+// What one invocation of a version may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     // CPU time one invocation may use, not counting time spent waiting.
-    #[serde(default = "cpu_default")]
     pub cpu_ms: u64,
 
     // The heap of the script's isolate.
-    #[serde(default = "memory_default")]
     pub memory_mib: u32,
 
     // How long a request waits for the response.
-    #[serde(default = "wall_default")]
     pub wall_ms: u64,
 
     // Outbound fetches one invocation may make.
-    #[serde(default = "subrequests_default")]
     pub subrequests: u32,
 
     // How long `ctx.waitUntil` work may run after the response.
-    #[serde(default = "wait_until_default")]
     pub wait_until_ms: u64,
 }
 
+// What Capsid gives a value that neither the spec nor the profile sets.
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            cpu_ms: cpu_default(),
-            memory_mib: memory_default(),
-            wall_ms: wall_default(),
-            subrequests: subrequests_default(),
-            wait_until_ms: wait_until_default(),
+            cpu_ms: 30_000,
+            memory_mib: 128,
+            wall_ms: 60_000,
+            subrequests: 1000,
+            wait_until_ms: 30_000,
         }
+    }
+}
+
+impl Limits {
+    // These limits lowered to the project's current ceilings, so a lower
+    // ceiling applies to the next invocation without a new version.
+    pub fn within(self, terms: &Terms) -> Self {
+        let ceiling = |ceiling| terms.ceiling(ceiling);
+        Self {
+            cpu_ms: self.cpu_ms.min(ceiling(Ceiling::ScriptCpuMs)),
+            memory_mib: narrow(u64::from(self.memory_mib).min(ceiling(Ceiling::ScriptMemoryMib))),
+            wall_ms: self.wall_ms.min(ceiling(Ceiling::ScriptWallMs)),
+            subrequests: narrow(u64::from(self.subrequests).min(ceiling(Ceiling::ScriptSubrequests))),
+            wait_until_ms: self.wait_until_ms.min(ceiling(Ceiling::ScriptWaitUntilMs)),
+        }
+    }
+}
+
+// A value that came from a `u32` and was only lowered.
+fn narrow(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+// The limits a spec asks for; each one left out gets the project's default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_ms: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subrequests: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_until_ms: Option<u64>,
+}
+
+impl LimitRequest {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn requested(&self) -> [(Ceiling, Option<u64>); 5] {
+        [
+            (Ceiling::ScriptCpuMs, self.cpu_ms),
+            (Ceiling::ScriptMemoryMib, self.memory_mib.map(u64::from)),
+            (Ceiling::ScriptWallMs, self.wall_ms),
+            (Ceiling::ScriptSubrequests, self.subrequests.map(u64::from)),
+            (Ceiling::ScriptWaitUntilMs, self.wait_until_ms),
+        ]
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (ceiling, value) in self.requested() {
+            if let Some(value) = value
+                && !(ceiling.minimum()..=ceiling.maximum()).contains(&value)
+            {
+                let field = ceiling.as_str().trim_start_matches("script_");
+                return Err(Error::invalid(format!(
+                    "limits.{field} must be between {} and {}",
+                    ceiling.minimum(),
+                    ceiling.maximum()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    // The limits a new version gets in a project under `terms`.
+    pub fn resolve(&self, terms: &Terms) -> Result<Limits> {
+        let resolve = |ceiling, requested| -> Result<u64> {
+            terms
+                .resolve(ceiling, requested)?
+                .ok_or_else(|| Error::internal("every script limit has a default"))
+        };
+        Ok(Limits {
+            cpu_ms: resolve(Ceiling::ScriptCpuMs, self.cpu_ms)?,
+            memory_mib: narrow(resolve(
+                Ceiling::ScriptMemoryMib,
+                self.memory_mib.map(u64::from),
+            )?),
+            wall_ms: resolve(Ceiling::ScriptWallMs, self.wall_ms)?,
+            subrequests: narrow(resolve(
+                Ceiling::ScriptSubrequests,
+                self.subrequests.map(u64::from),
+            )?),
+            wait_until_ms: resolve(Ceiling::ScriptWaitUntilMs, self.wait_until_ms)?,
+        })
     }
 }
 
@@ -315,34 +388,6 @@ impl Route {
     }
 }
 
-impl Limits {
-    fn validate(&self) -> Result<()> {
-        if !(1..=MAX_CPU_MS).contains(&self.cpu_ms) {
-            return Err(Error::invalid(format!(
-                "limits.cpu_ms must be between 1 and {MAX_CPU_MS}"
-            )));
-        }
-
-        if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib) {
-            return Err(Error::invalid(format!(
-                "limits.memory_mib must be between {MIN_MEMORY_MIB} and {MAX_MEMORY_MIB}"
-            )));
-        }
-
-        if !(1..=MAX_WALL_MS).contains(&self.wall_ms) || self.wait_until_ms > MAX_WALL_MS {
-            return Err(Error::invalid(format!(
-                "limits.wall_ms and limits.wait_until_ms must be at most {MAX_WALL_MS}"
-            )));
-        }
-
-        if self.subrequests > MAX_SUBREQUESTS {
-            return Err(Error::invalid(format!(
-                "limits.subrequests must be at most {MAX_SUBREQUESTS}"
-            )));
-        }
-        Ok(())
-    }
-}
 
 fn validate_binding_name(name: &str) -> Result<()> {
     if name.is_empty()
@@ -519,6 +564,10 @@ pub struct Version {
 
     pub spec: Spec,
 
+    // What the spec asked for, with the project's defaults, when the version
+    // was created.
+    pub limits: Limits,
+
     pub modules: Vec<ModuleEntry>,
 
     pub state: VersionState,
@@ -580,7 +629,57 @@ pub struct HostScript {
     // Versions waiting for a script host to load them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validating: Vec<ContentDigest>,
+
+    // The active version's limits under the project's current ceilings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
 }
+
+// What a script host polls: the project's scripts, and why a budget on a
+// script meter refuses invocations while one does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostView {
+    pub scripts: Vec<HostScript>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+// What a script host's invocations used since its last acknowledged report.
+// A host sends a report again with the same sequence number until the
+// controller takes it, and the controller counts each sequence number of an
+// attempt once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeterReport {
+    pub sequence: u64,
+
+    pub scripts: Vec<ScriptMeter>,
+}
+
+impl MeterReport {
+    pub fn validate(&self) -> Result<()> {
+        if self.scripts.len() > MAX_METERED_SCRIPTS {
+            return Err(Error::invalid(format!(
+                "a meter report covers at most {MAX_METERED_SCRIPTS} scripts"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptMeter {
+    pub script: Name,
+
+    pub invocations: u64,
+
+    pub cpu_ms: u64,
+}
+
+pub const MAX_METERED_SCRIPTS: usize = 256;
 
 // A version as a script host loads it, with its secrets resolved into `env`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -661,7 +760,7 @@ mod tests {
         });
         assert!(bad.validate().is_err());
         let mut bad = spec()?;
-        bad.limits.memory_mib = 1;
+        bad.limits.memory_mib = Some(1);
         assert!(bad.validate().is_err());
         Ok(())
     }

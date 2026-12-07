@@ -349,19 +349,13 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move()
 #[test]
 fn test_a_move_passes_at_the_project_quota() -> Result {
     let mut store = testing::store()?;
-    let team = store.create_project(
-        &capsid_model::project::CreateRequest {
-            request_id: RequestId::new(),
-            name: "team-a".into(),
-            quota: capsid_model::project::Quota {
-                instances: Some(1),
-                snapshot_mib: Some(1),
-                ..Default::default()
-            },
-            policy: None,
-            labels: Default::default(),
-        },
-        UnixMillis::from_ms(1),
+    let team = testing::limited_project(
+        &mut store,
+        "team-a",
+        vec![
+            (capsid_model::project::Limit::Instances, Some(1)),
+            (capsid_model::project::Limit::SnapshotMib, Some(1)),
+        ],
     )?;
     store.set_scope(Some(team.id));
     let (from, to) = (NodeId::new(), NodeId::new());

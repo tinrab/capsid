@@ -2,13 +2,14 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     RequestId, WorkloadId,
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
+    profile::Ceiling,
     time::{BootTime, UnixMillis},
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, autoscale_queue, workloads},
+    controller::{ControllerStore, autoscale_queue, projects, workloads},
     receipts::{self, RequestKind},
 };
 
@@ -238,6 +239,24 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
+        // A ceiling lowered under the policy's maximum holds the workload
+        // where it is instead of failing every decision.
+        let target = match target {
+            Some(wanted) if wanted > workload.desired_replicas => {
+                let terms = projects::terms(&tx, workload.project)?;
+                match terms.check(Ceiling::WorkloadReplicas, u64::from(wanted)) {
+                    Ok(()) => Some(wanted),
+                    Err(refused) => {
+                        next.progress = Progress::Blocked {
+                            reason: refused.to_string(),
+                        };
+                        None
+                    }
+                }
+            }
+            target => target,
+        };
 
         if let Some(target) = target {
             if current.mode != Mode::Active

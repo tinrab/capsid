@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -11,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     executor::{clients::Clients, failure::FetchError},
     invocation::{Answer, HttpResponse},
+    meters::Meters,
 };
 
 // Lines one invocation keeps, and the length of each.
@@ -34,11 +36,15 @@ pub(crate) struct State {
 
     pub(crate) script: String,
 
+    // The limits the isolate was created with; work no invocation waits on
+    // gets their CPU budget.
     pub(crate) limits: Limits,
 
     pub(crate) completions: mpsc::UnboundedSender<Completion>,
 
     pub(crate) clients: Clients,
+
+    pub(crate) meters: Arc<Meters>,
 
     // The next ID of a promise or an invocation.
     next_id: u32,
@@ -58,6 +64,7 @@ impl State {
         version: &LoadedVersion,
         completions: mpsc::UnboundedSender<Completion>,
         clients: Clients,
+        meters: Arc<Meters>,
     ) -> Self {
         Self {
             version: version.id.clone(),
@@ -65,6 +72,7 @@ impl State {
             limits: version.limits,
             completions,
             clients,
+            meters,
             next_id: 0,
             promises: HashMap::new(),
             invocations: HashMap::new(),
@@ -101,6 +109,10 @@ pub(crate) struct Invocation {
     pub(crate) subrequests: u32,
 
     pub(crate) cpu: Duration,
+
+    // The version's limits when the invocation started, which a lowered
+    // ceiling may have cut since the isolate was created.
+    pub(crate) limits: Limits,
 }
 
 impl Invocation {
@@ -122,6 +134,7 @@ impl Invocation {
             truncated: false,
             subrequests: 0,
             cpu: Duration::ZERO,
+            limits: *limits,
         }
     }
 

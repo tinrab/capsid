@@ -8,9 +8,11 @@ use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
 use capsid_model::{
-    ClusterId, InstanceSpec, Name, NodeId, Resources, Runtime,
+    ClusterId, InstanceSpec, Name, NodeId, RequestId, Resources, Runtime,
     cluster::{Role, WorkerSession},
-    time::BootTime,
+    profile::{LimitsUpdate, ProfileUpdate},
+    project::{CreateRequest, Limit, Project},
+    time::{BootTime, UnixMillis},
 };
 use capsid_placement::node::{Capability, Capacity, Report};
 use capsid_protocol::ContentDigest;
@@ -23,6 +25,29 @@ pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T,
 pub fn valid_name(value: impl Into<String>) -> Name {
     let value = value.into();
     Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
+}
+
+// A project under a profile of its own name that sets `limits`.
+pub fn limited_project(
+    store: &mut ControllerStore,
+    name: &str,
+    limits: Vec<(Limit, Option<u64>)>,
+) -> Result<Project> {
+    let profile = ProfileUpdate {
+        limits: LimitsUpdate {
+            limits,
+            ..LimitsUpdate::default()
+        },
+        ..ProfileUpdate::default()
+    };
+    store.put_profile(name, &profile)?;
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        name: name.into(),
+        profile: Some(name.into()),
+        labels: Default::default(),
+    };
+    Ok(store.create_project(&request, UnixMillis::from_ms(1))?)
 }
 
 // A well-formed prepared image identity made of one repeated hex digit.

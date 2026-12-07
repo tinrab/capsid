@@ -20,6 +20,7 @@ mod placement;
 mod pools;
 mod prepared_images;
 mod private_network;
+mod profiles;
 mod projects;
 mod publications;
 mod reaper;

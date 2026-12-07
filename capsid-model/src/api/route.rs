@@ -122,6 +122,11 @@ pub const ACCESS_REVOKE: &str = "/v1/access/revoke";
 
 pub const ROLES: &str = "/v1/roles";
 
+pub const PROFILES: &str = "/v1/profiles";
+
+// The selected project's restriction.
+pub const RESTRICTION: &str = "/v1/restriction";
+
 pub const USAGE: &str = "/v1/usage";
 
 pub const USAGE_EXPORT: &str = "/v1/usage/export";
@@ -139,6 +144,8 @@ routes! {
     TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
     ROLE, role = "/v1/roles/{name}" (name);
     ROLE_REMOVE, role_remove = "/v1/roles/{name}/remove" (name);
+    PROFILE, profile = "/v1/profiles/{name}" (name);
+    PROFILE_REMOVE, profile_remove = "/v1/profiles/{name}/remove" (name);
 
     RUN, run = "/v1/runs/{id}" (id);
     RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
