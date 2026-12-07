@@ -204,7 +204,8 @@ impl ControllerStore {
                 matches!(
                     intent.state,
                     run::State::Pending {
-                        stage: RunStage::Capacity
+                        stage: RunStage::Capacity,
+                        ..
                     }
                 )
             }));

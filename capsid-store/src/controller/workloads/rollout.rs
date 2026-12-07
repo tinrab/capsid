@@ -3,6 +3,7 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
+    placement::Blocked,
     publication::PublicationTarget,
     time::UnixMillis,
     workload::{
@@ -10,7 +11,7 @@ use capsid_model::{
         UpdateSettings, Workload,
     },
 };
-use capsid_protocol::{reason, secrets::OnChange};
+use capsid_protocol::secrets::OnChange;
 use rusqlite::{Connection, params};
 
 use crate::controller::{
@@ -399,7 +400,7 @@ impl ControllerStore {
         &mut self,
         id: WorkloadId,
         replica_id: ReplicaId,
-        reason: Option<String>,
+        blocked: Option<Blocked>,
         wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
@@ -411,9 +412,8 @@ impl ControllerStore {
                 .find(|replica| replica.id == replica_id)
             && replica.state == State::Pending
         {
-            let reason = reason.map(|reason| reason::truncate(&reason));
-            if replica.blocked != reason {
-                replica.blocked = reason;
+            if replica.blocked != blocked {
+                replica.blocked = blocked;
                 update_workload(&tx, &workload, wall)?;
             }
         }

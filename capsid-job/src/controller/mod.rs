@@ -8,6 +8,7 @@ use capsid_model::{
     cluster::Labels,
     failure::{Retirement, Uncertainty},
     job::{self, Outcome, RetryPlan, Run, Settings, State, schedule::Concurrency},
+    placement::Blocked,
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
@@ -92,12 +93,12 @@ impl Step<'_> {
         Ok(())
     }
 
-    fn block(&self, store: &mut ControllerStore, plan: &RetryPlan, reason: &str) -> Result<()> {
+    fn block(&self, store: &mut ControllerStore, plan: &RetryPlan, blocked: Blocked) -> Result<()> {
         self.write(
             store,
             State::Retrying {
                 plan: Box::new(plan.clone()),
-                blocked: Some(reason::truncate(reason)),
+                blocked: Some(blocked),
             },
         )
     }
@@ -457,11 +458,15 @@ fn retry(
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
     ) {
         context.store.stop_job(run, instance.id, plan.stop)?;
-        return step.block(context.store, plan, "previous execution is being stopped");
+        return step.block(
+            context.store,
+            plan,
+            Blocked::new("previous execution is being stopped", None),
+        );
     }
 
     if let Some(reason) = retry_blocker(context, step, workload, plan)? {
-        return step.block(context.store, plan, &reason);
+        return step.block(context.store, plan, Blocked::new(&reason, None));
     }
 
     if fault::run_blocked(context.root, "job_retry_ready", plan.start)? {
@@ -471,7 +476,7 @@ fn retry(
     let candidates = if instance.worker.is_some() {
         match placement_candidates(context.store, context.root, &Labels::default()) {
             Ok(candidates) => candidates,
-            Err(error) => return step.block(context.store, plan, &reason::of(&error)),
+            Err(error) => return step.block(context.store, plan, error.blocked()),
         }
     } else {
         Vec::new()
@@ -486,8 +491,8 @@ fn retry(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error @ (StoreError::Busy(_) | StoreError::QuotaExceeded(_))) => {
-            step.block(context.store, plan, &reason::of(&error))
+        Err(error @ (StoreError::Busy(_) | StoreError::Unplaced(_) | StoreError::QuotaExceeded(_))) => {
+            step.block(context.store, plan, Error::from(error).blocked())
         }
         Err(error) => Err(error.into()),
     }

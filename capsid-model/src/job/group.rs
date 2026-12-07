@@ -7,6 +7,7 @@ use crate::{
     AttemptId, InstanceId, JobGroupId, Name, NodeId, ProjectId, RequestId, Validate, WorkloadId,
     error::{Error, Result},
     job::Run,
+    placement::Blocked,
     workload,
 };
 
@@ -117,7 +118,7 @@ pub struct Member {
 
     pub removed: bool,
 
-    pub blocked: Option<String>,
+    pub blocked: Option<Blocked>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

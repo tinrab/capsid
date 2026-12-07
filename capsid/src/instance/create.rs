@@ -560,15 +560,20 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                 RunResponse::Pending(intent) => intent,
             };
             match intent.state {
-                run::State::Pending { stage } if previous != Some(stage) => {
-                    match (stage, intent.worker) {
-                        (RunStage::Capacity, Some(worker)) => eprintln!(
+                run::State::Pending { stage, blocked }
+                    if previous.as_ref() != Some(&(stage, blocked.clone())) =>
+                {
+                    match (stage, intent.worker, &blocked) {
+                        (RunStage::Capacity, _, Some(blocked)) => {
+                            eprintln!("run request {request}: {}", blocked.reason);
+                        }
+                        (RunStage::Capacity, Some(worker), None) => eprintln!(
                             "run request {request}: waiting for capacity on worker {worker}"
                         ),
                         _ => eprintln!("run request {request}: {}", stage_name(stage)),
                     }
 
-                    previous = Some(stage);
+                    previous = Some((stage, blocked));
                     Ok(None)
                 }
                 run::State::Pending { .. } => Ok(None),

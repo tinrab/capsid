@@ -7,9 +7,9 @@ use axum::{
 };
 use capsid_database::StoreError;
 use capsid_host::Categorized;
-use capsid_model::{Category, PendingReason, api::ErrorBody};
+use capsid_model::{Category, PendingReason, api::ErrorBody, placement::Blocked};
 use capsid_protocol::{
-    DigestError, ErrorReport,
+    DigestError, ErrorReport, reason,
     image::{FailureCategory, ImageFailure},
 };
 use capsid_runtime::ArtifactError;
@@ -256,6 +256,15 @@ impl Error {
 
     pub fn is_not_found(&self) -> bool {
         self.category() == Category::NotFound
+    }
+
+    // Why the work this error holds back waits, with the workers that refused
+    // it when placement did.
+    pub fn blocked(&self) -> Blocked {
+        Blocked::new(
+            &reason::of(self),
+            find::<StoreError>(self).and_then(StoreError::refusal),
+        )
     }
 
     // A store failure that the next poll retries instead of failing the work

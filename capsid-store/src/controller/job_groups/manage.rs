@@ -5,6 +5,7 @@ use capsid_model::{
         Outcome, Run, State as JobState,
         group::{Group, Inspection, Member, Progress, State},
     },
+    placement::Blocked,
     restart::Origin,
     time::UnixMillis,
     workload::{Lifecycle, Replica, State as ReplicaState},
@@ -28,30 +29,36 @@ fn blocked_reason(
     member: &Membership,
     run: &Run,
     replica: &Replica,
-) -> Option<String> {
+) -> Option<Blocked> {
     if matches!(run.state, JobState::Finished { .. }) && member.slot.is_none() {
         return None;
     }
 
-    replica.blocked.clone().or_else(|| match &run.state {
-        JobState::Retrying { blocked, .. } => blocked
-            .clone()
-            .or_else(|| Some("waiting for retry backoff or group admission".into())),
-        JobState::Unknown { reason, .. } => Some(reason.clone()),
-        JobState::Preparing { .. } => Some("waiting for worker admission or preparation".into()),
-        JobState::Pending if member.slot.is_none() => Some(
+    if let Some(blocked) = &replica.blocked {
+        return Some(blocked.clone());
+    }
+
+    let reason = match &run.state {
+        JobState::Retrying {
+            blocked: Some(blocked),
+            ..
+        } => return Some(blocked.clone()),
+        JobState::Retrying { blocked: None, .. } => "waiting for retry backoff or group admission",
+        JobState::Unknown { reason, .. } => reason,
+        JobState::Preparing { .. } => "waiting for worker admission or preparation",
+        JobState::Pending if member.slot.is_none() => {
             if group.state == State::Active {
                 "waiting for job-group admission"
             } else {
                 "group cancellation or removal is pending"
             }
-            .into(),
-        ),
-        JobState::Finished { .. } if member.slot.is_some() => {
-            Some("waiting for application termination proof".into())
         }
-        _ => None,
-    })
+        JobState::Finished { .. } if member.slot.is_some() => {
+            "waiting for application termination proof"
+        }
+        _ => return None,
+    };
+    Some(Blocked::new(reason, None))
 }
 
 fn inspect_member(connection: &Connection, group: &Group, member: Membership) -> Result<Member> {

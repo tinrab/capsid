@@ -548,7 +548,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
         f.deliver()?;
         assert!(matches!(
             placement::select(&f.source.connection, RequestId::new(), &spec, &candidates),
-            Err(StoreError::Busy(_))
+            Err(StoreError::Unplaced(_))
         ));
         f.worker.observe_management(&Observation {
             id: lease.intent.id,
@@ -562,7 +562,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
         if memory_bound {
             assert_eq!(after?, report.id);
         } else {
-            assert!(matches!(after, Err(StoreError::Busy(_))));
+            assert!(matches!(after, Err(StoreError::Unplaced(_))));
         }
         f.worker.observe_management(&Observation {
             id: lease.intent.id,

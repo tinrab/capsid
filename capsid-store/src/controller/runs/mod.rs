@@ -271,6 +271,7 @@ impl ControllerStore {
             source,
             state: capsid_model::run::State::Pending {
                 stage: RunStage::Queued,
+                blocked: None,
             },
         };
         tx.execute(

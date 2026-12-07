@@ -157,11 +157,13 @@ fn poll_members(context: &mut Context<'_>, record: &Pool) -> Result<()> {
 fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) -> Result<()> {
     let Some(creation) = context.store.get_creation(member.run_request)? else {
         if let Some(intent) = context.store.get_run_intent(member.run_request)? {
-            if intent.state
-                == (RunState::Pending {
+            if matches!(
+                intent.state,
+                RunState::Pending {
                     stage: RunStage::Quota,
-                })
-            {
+                    ..
+                }
+            ) {
                 let blocked = context
                     .store
                     .quota_blocker(intent.project, &intent.run.launch)?;

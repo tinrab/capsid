@@ -22,6 +22,7 @@ pub mod management;
 mod mounts;
 mod name;
 mod operation;
+pub mod placement;
 pub mod pool;
 mod ports;
 pub mod private_network;

@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
-
 use capsid_model::{
-    Instance, InstanceId, InstanceSpec, Isolation, NodeId, Runtime, WorkloadId, cluster::Labels,
-    execution::ACTIVE_CAPACITY, mib,
+    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, Resources, Runtime,
+    WorkloadId,
+    cluster::Labels,
+    execution::ACTIVE_CAPACITY,
+    mib,
+    placement::{Refusal, Rejection, Resource, WorkerRejection},
 };
 
 use crate::{
@@ -15,8 +17,62 @@ pub struct Candidate {
     pub report: Report,
 }
 
+// What placement reads of an instance: a resolved spec, or the launch of a
+// revision whose image a plan has not resolved.
+#[derive(Debug, Clone)]
+pub struct Demand {
+    pub resources: Resources,
+    pub egress: EgressPolicy,
+    pub private_network: bool,
+    pub runtime: Runtime,
+    pub isolation: Isolation,
+    pub workspaces: bool,
+    pub published_ports: bool,
+}
+
+impl From<&InstanceSpec> for Demand {
+    fn from(spec: &InstanceSpec) -> Self {
+        Self {
+            resources: spec.resources.clone(),
+            egress: spec.egress,
+            private_network: spec.private_network.is_some(),
+            runtime: spec.runtime,
+            isolation: spec.isolation,
+            workspaces: !spec.workspaces.is_empty(),
+            published_ports: !spec.published_ports.is_empty(),
+        }
+    }
+}
+
+impl From<&Launch> for Demand {
+    fn from(launch: &Launch) -> Self {
+        Self {
+            resources: launch.resources.clone(),
+            egress: launch.egress,
+            private_network: launch.private_network.is_some(),
+            runtime: launch.runtime,
+            isolation: launch.isolation,
+            workspaces: !launch.workspaces.is_empty(),
+            published_ports: !launch.published_ports.is_empty(),
+        }
+    }
+}
+
+impl Demand {
+    fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
+        Footprint {
+            resources: &self.resources,
+            egress: self.egress,
+            private_network: self.private_network,
+            runtime: self.runtime,
+            isolation: self.isolation,
+        }
+        .memory_mib(supervisor_mib, network_mib)
+    }
+}
+
 pub struct Request<'a> {
-    pub spec: &'a InstanceSpec,
+    pub demand: &'a Demand,
     pub workload: Option<WorkloadId>,
     pub restarting: Option<InstanceId>,
 }
@@ -27,8 +83,16 @@ pub struct Node<'a> {
     pub reserved: Reservations,
 }
 
+// An instance a worker holds, or one a plan would add, which has no ID yet.
 pub struct Resident {
-    pub instance: Instance,
+    pub id: Option<InstanceId>,
+
+    pub worker: NodeId,
+
+    pub workload: Option<WorkloadId>,
+
+    pub demand: Demand,
+
     pub dormant: bool,
 }
 
@@ -39,19 +103,18 @@ pub struct Inputs<'a> {
     pub residents: Vec<Resident>,
 }
 
-#[derive(Debug)]
-pub struct Rejected(BTreeSet<Rejection>);
-
-// Queued work explains whether it waits for capacity or for a capable worker.
-pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Rejected> {
+// Queued work explains, worker by worker, whether it waits for capacity or
+// for a capable worker.
+pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refusal> {
     let mut choices = Vec::new();
-    let mut rejected = BTreeSet::new();
+    let mut rejected = Vec::new();
     for node in &inputs.nodes {
         match evaluate(inputs, node, request) {
             Ok(choice) => choices.push(choice),
-            Err(rejection) => {
-                rejected.insert(rejection);
-            }
+            Err(rejection) => rejected.push(WorkerRejection {
+                node: node.candidate.node,
+                rejection,
+            }),
         }
     }
 
@@ -59,7 +122,7 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Rejec
     choices
         .first()
         .map(|(_, _, node)| *node)
-        .ok_or(Rejected(rejected))
+        .ok_or_else(|| Refusal::new(rejected))
 }
 
 fn evaluate(
@@ -80,7 +143,7 @@ fn evaluate(
 
     let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
     let peer_memory = peer_memory(report)?;
-    if let Some(missing) = missing_capability(report, capabilities, request.spec) {
+    if let Some(missing) = missing_capability(report, capabilities, request.demand) {
         return Err(missing);
     }
 
@@ -102,7 +165,7 @@ fn peer_memory(report: &Report) -> Result<u64, Rejection> {
 fn missing_capability(
     report: &Report,
     capabilities: &Scheduling,
-    spec: &InstanceSpec,
+    spec: &Demand,
 ) -> Option<Rejection> {
     let gvisor = spec.isolation == Isolation::Gvisor;
     if !report.has(Capability::Execution) || !report.native_platform() {
@@ -116,15 +179,15 @@ fn missing_capability(
         Some(Rejection::Isolation)
     } else if usize::from(spec.resources.gpus) > report.capacity.gpus {
         Some(Rejection::Gpus)
-    } else if !spec.workspaces.is_empty() && !report.has(Capability::WorkspaceData) {
+    } else if spec.workspaces && !report.has(Capability::WorkspaceData) {
         Some(Rejection::Workspaces)
-    } else if spec.private_network.is_some() && !report.serves_private_networks() {
+    } else if spec.private_network && !report.serves_private_networks() {
         Some(Rejection::PrivateNetwork)
     } else if spec.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
         Some(Rejection::RestrictedEgress)
     } else if spec.egress.public() && !capabilities.public_egress {
         Some(Rejection::PublicEgress)
-    } else if !spec.published_ports.is_empty() && !report.serves_ingress() {
+    } else if spec.published_ports && !report.serves_ingress() {
         Some(Rejection::Ingress)
     } else {
         None
@@ -142,11 +205,9 @@ fn load(
 ) -> Result<(usize, u64), Rejection> {
     let report = &node.candidate.report;
     let capacity = &report.capacity;
-    let spec = request.spec;
-    let memory = |instance: &InstanceSpec| {
-        Footprint::from(instance)
-            .memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
-    };
+    let spec = request.demand;
+    let memory =
+        |demand: &Demand| demand.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib);
     let authority_memory = report.egress_authority_memory_mib();
     let mut cpu = u64::from(spec.resources.vcpus);
     let mut gpus = usize::from(spec.resources.gpus);
@@ -163,24 +224,24 @@ fn load(
     let mut active = 0;
     let mut siblings = 0;
     for resident in &inputs.residents {
-        let instance = &resident.instance;
-        if instance.worker != Some(node.candidate.node) {
+        if resident.worker != node.candidate.node {
             continue;
         }
 
+        let restarting = resident.id.is_some() && resident.id == request.restarting;
         active += 1;
         siblings +=
-            usize::from(request.workload.is_some() && instance.publisher == request.workload);
-        if Some(instance.id) != request.restarting {
-            gpus += usize::from(instance.spec.resources.gpus);
+            usize::from(request.workload.is_some() && resident.workload == request.workload);
+        if !restarting {
+            gpus += usize::from(resident.demand.resources.gpus);
         }
 
-        if Some(instance.id) != request.restarting && !resident.dormant {
-            cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
-            ram = ram.saturating_add(memory(&instance.spec));
+        if !restarting && !resident.dormant {
+            cpu = cpu.saturating_add(u64::from(resident.demand.resources.vcpus));
+            ram = ram.saturating_add(memory(&resident.demand));
         }
 
-        disk = disk.saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
+        disk = disk.saturating_add(mib(u64::from(resident.demand.resources.writable_mib)));
     }
 
     // Available disk already excludes allocated backing. Charging complete
@@ -189,73 +250,24 @@ fn load(
         memory_mib: ram,
         disk_bytes: disk,
     };
-    if active + i64::from(request.restarting.is_none()) > ACTIVE_CAPACITY
-        || cpu > capacity.logical_cpus as u64
-        || gpus > capacity.gpus
-        || !reservations.fits_memory(capacity.memory_total_mib, 0)
+    let short = if active + i64::from(request.restarting.is_none()) > ACTIVE_CAPACITY {
+        Some(Resource::Instances)
+    } else if cpu > capacity.logical_cpus as u64 {
+        Some(Resource::Cpu)
+    } else if gpus > capacity.gpus {
+        Some(Resource::Gpus)
+    } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
         || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(spec))
-        || !reservations.fits_disk(capacity.storage_available_bytes, 0)
     {
-        return Err(Rejection::Capacity);
-    }
-    Ok((siblings, cpu))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rejection {
-    Capacity,
-    RestrictedEgress,
-    PublicEgress,
-    PrivateNetwork,
-    Ingress,
-    Workspaces,
-    Storage,
-    Execution,
-    Runtime,
-    Isolation,
-    Gpus,
-    Unavailable,
-}
-
-impl Rejected {
-    pub fn explain(&self) -> &'static str {
-        match self.0.first() {
-            None => "placement blocked: no online enrolled worker is available",
-            Some(Rejection::Capacity) => {
-                "placement blocked: compatible workers lack unreserved CPU, memory, or disk; waiting for capacity"
-            }
-            Some(Rejection::RestrictedEgress) => {
-                "placement blocked: no online worker supports restricted egress through an authenticated network authority"
-            }
-            Some(Rejection::PublicEgress) => {
-                "placement blocked: no online worker permits public egress"
-            }
-            Some(Rejection::PrivateNetwork) => {
-                "placement blocked: no online worker supports private networks"
-            }
-            Some(Rejection::Ingress) => {
-                "placement blocked: no online worker supports published ports"
-            }
-            Some(Rejection::Workspaces) => {
-                "placement blocked: no online worker supports workspace data"
-            }
-            Some(Rejection::Storage) => {
-                "placement blocked: the worker owning the mounted volumes is not available for storage placement"
-            }
-            Some(Rejection::Execution) => {
-                "placement blocked: no online worker advertises a compatible execution platform"
-            }
-            Some(Rejection::Runtime) => {
-                "placement blocked: no online worker supports the instance's runtime"
-            }
-            Some(Rejection::Isolation) => {
-                "placement blocked: no online worker provides the instance's isolation"
-            }
-            Some(Rejection::Gpus) => "placement blocked: no online worker has enough GPUs",
-            Some(Rejection::Unavailable) => {
-                "placement blocked: every matching worker is draining or unavailable"
-            }
-        }
+        Some(Resource::Memory)
+    } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {
+        Some(Resource::Disk)
+    } else {
+        None
+    };
+    match short {
+        Some(resource) => Err(Rejection::Capacity { resource }),
+        None => Ok((siblings, cpu)),
     }
 }
 

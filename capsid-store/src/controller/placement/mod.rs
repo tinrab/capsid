@@ -1,8 +1,9 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId, volume,
+    Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, VolumeMount, WorkloadId,
+    placement::Refusal, volume,
 };
-use capsid_placement::{self as placement, Candidate, Inputs, Node, Request, Resident};
+use capsid_placement::{self as placement, Candidate, Demand, Inputs, Node, Request, Resident};
 use rusqlite::Connection;
 
 use crate::{
@@ -73,22 +74,55 @@ fn select_for<'a>(
     candidates: impl IntoIterator<Item = &'a Candidate>,
     restarting: Option<InstanceId>,
 ) -> Result<NodeId> {
-    let inputs = gather(connection, spec, candidates, restarting)?;
+    let inputs = gather(connection, &spec.mounts, candidates, restarting)?;
     let request = Request {
-        spec,
+        demand: &Demand::from(spec),
         workload,
         restarting,
     };
-    placement::score(&inputs, &request).map_err(|rejected| StoreError::busy(rejected.explain()))
+    placement::score(&inputs, &request).map_err(StoreError::unplaced)
+}
+
+// Where each of `count` new replicas of a workload would go, in order, each
+// counting the replicas placed before it, as the scheduler would launch them.
+pub(crate) fn preview(
+    connection: &Connection,
+    workload: WorkloadId,
+    demand: &Demand,
+    mounts: &[VolumeMount],
+    candidates: &[Candidate],
+    count: usize,
+) -> Result<Vec<Result<NodeId, Refusal>>> {
+    let mut inputs = gather(connection, mounts, candidates, None)?;
+    let request = Request {
+        demand,
+        workload: Some(workload),
+        restarting: None,
+    };
+    let mut placed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let choice = placement::score(&inputs, &request);
+        if let Ok(worker) = choice {
+            inputs.residents.push(Resident {
+                id: None,
+                worker,
+                workload: Some(workload),
+                demand: demand.clone(),
+                dormant: false,
+            });
+        }
+        placed.push(choice);
+    }
+    Ok(placed)
 }
 
 fn gather<'a>(
     connection: &Connection,
-    spec: &InstanceSpec,
+    mounts: &[VolumeMount],
     candidates: impl IntoIterator<Item = &'a Candidate>,
     restarting: Option<InstanceId>,
 ) -> Result<Inputs<'a>> {
-    let storage_node = storage_node(connection, spec)?;
+    let storage_node = storage_node(connection, mounts)?;
     let nodes = candidates
         .into_iter()
         .map(|candidate| {
@@ -105,23 +139,31 @@ fn gather<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut statement = connection.prepare("SELECT record FROM instances")?;
-    let residents = statement
+    let instances = statement
         .query_map([], |row| row.get::<_, String>(0))?
         .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|instance| {
-            instance.observed != ObservedState::Removed
-                && nodes
-                    .iter()
-                    .any(|node| instance.worker == Some(node.candidate.node))
-        })
-        .map(|instance| {
-            let dormant =
-                Some(instance.id) != restarting && job_groups::dormant(connection, &instance)?;
-            Ok(Resident { instance, dormant })
-        })
         .collect::<Result<Vec<_>>>()?;
+    let mut residents = Vec::new();
+    for instance in instances {
+        let Some(worker) = instance.worker.filter(|worker| {
+            nodes.iter().any(|node| node.candidate.node == *worker)
+        }) else {
+            continue;
+        };
+        if instance.observed == ObservedState::Removed {
+            continue;
+        }
+
+        let dormant =
+            Some(instance.id) != restarting && job_groups::dormant(connection, &instance)?;
+        residents.push(Resident {
+            id: Some(instance.id),
+            worker,
+            workload: instance.publisher,
+            demand: Demand::from(&instance.spec),
+            dormant,
+        });
+    }
     Ok(Inputs {
         storage_node,
         nodes,
@@ -129,9 +171,9 @@ fn gather<'a>(
     })
 }
 
-fn storage_node(connection: &Connection, spec: &InstanceSpec) -> Result<Option<NodeId>> {
+fn storage_node(connection: &Connection, mounts: &[VolumeMount]) -> Result<Option<NodeId>> {
     let mut storage_node = None;
-    for mount in &spec.mounts {
+    for mount in mounts {
         let volume = find_volume(connection, Scope::All, mount.volume)?;
         if volume.state != volume::State::Ready {
             return Err(StoreError::conflict(

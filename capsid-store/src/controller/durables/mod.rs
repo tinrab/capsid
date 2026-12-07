@@ -759,7 +759,13 @@ impl ControllerStore {
         let Some(current) = instance else {
             return Ok(match self.get_run_intent(run_request(durable))? {
                 Some(intent) => match intent.state {
-                    RunState::Pending { stage } => Some(format!("its run is pending: {stage:?}")),
+                    RunState::Pending {
+                        blocked: Some(blocked),
+                        ..
+                    } => Some(format!("its run is pending: {}", blocked.reason)),
+                    RunState::Pending { stage, .. } => {
+                        Some(format!("its run is pending: {stage:?}"))
+                    }
                     RunState::Failed { reason } => {
                         durable.state = State::Stopped;
                         Some(format!("its run failed: {reason}"))

@@ -9,6 +9,7 @@ use capsid_model::{
     Category, Instance, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     cluster::Role,
+    placement::Blocked,
     workload::{
         AcquisitionState, Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase,
         Revision, State, Workload,
@@ -215,7 +216,7 @@ fn execution_lifecycle(
     let blocked = workload
         .replicas
         .iter()
-        .find_map(|replica| replica.blocked.clone())
+        .find_map(|replica| replica.blocked.as_ref().map(|blocked| blocked.reason.clone()))
         .or_else(|| match &control.progress {
             Progress::Blocked { reason } => Some(reason.clone()),
             _ => None,
@@ -369,7 +370,12 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
     if let Some(reason) = launch_blocker(context, workload, replica, &revision)? {
         context
             .store
-            .block_replica(workload.id, replica.id, Some(reason.into()), context.wall)?;
+            .block_replica(
+                workload.id,
+                replica.id,
+                Some(Blocked::new(&reason, None)),
+                context.wall,
+            )?;
         return Ok(());
     }
 
@@ -400,7 +406,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
             context.store.block_replica(
                 workload.id,
                 replica.id,
-                Some(reason::of(&error)),
+                Some(error.blocked()),
                 context.wall,
             )?;
             return Ok(());

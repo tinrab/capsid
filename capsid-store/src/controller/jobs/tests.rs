@@ -130,7 +130,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         };
         assert!(matches!(
             store.start_job(&run, instance.id, plan, &boot, &candidates),
-            Err(StoreError::Busy(_))
+            Err(StoreError::Unplaced(_))
         ));
         assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
         assert_eq!(store.find_job_run("batch", run.id)?, run);
@@ -370,7 +370,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     )?;
     assert!(matches!(
         store.start_job(&run, instance.id, plan, &boot, &capacity(node, 1, 4096)?),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?, run);

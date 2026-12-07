@@ -9,6 +9,7 @@ use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
     RunSpec, Runtime, Valid, VolumeId, cluster::Labels, drain::DrainRequest, job::Outcome,
+    placement::{Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment, run::RunSource, time::UnixMillis, versions, workload::Placement,
 };
 use capsid_placement::{
@@ -44,7 +45,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
                     .run(named.clone())
                     .targeted(target, &candidates)
             ),
-            Err(StoreError::Busy(_))
+            Err(StoreError::Unplaced(_))
         ));
         assert!(store.list_instances()?.is_empty());
         drop(store);
@@ -93,7 +94,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     let mut store = testing::store()?;
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
-    spec.mounts.push(capsid_model::VolumeMount {
+    spec.mounts.push(VolumeMount {
         volume: VolumeId::new(),
         target: "/data".into(),
         read_only: false,
@@ -131,7 +132,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
                 .run(named)
                 .scheduled(slice::from_ref(&worker))
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     assert!(store.list_instances()?.is_empty());
     worker.report.peer_network = None;
@@ -212,7 +213,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &next,
             slice::from_ref(&worker)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     store.observe_instance(
         creation.instance.id,
@@ -251,7 +252,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &next,
             slice::from_ref(&worker)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     let member = store
         .list_group_memberships()?
@@ -290,7 +291,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &next,
             slice::from_ref(&worker)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     Ok(())
 }
@@ -319,7 +320,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
                 &spec,
                 slice::from_ref(&worker)
             ),
-            Err(StoreError::Busy(_))
+            Err(StoreError::Unplaced(_))
         ));
     }
     worker
@@ -334,7 +335,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
             &spec,
             slice::from_ref(&worker)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER_PROTOCOL,
@@ -365,7 +366,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
             &spec,
             slice::from_ref(&worker)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     Ok(())
 }
@@ -418,7 +419,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
                 .run(input.clone())
                 .scheduled(&workers)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     assert!(store.get_creation(blocked)?.is_none());
     store.resume_node(workers[0].node, RequestId::new(), UnixMillis::now())?;
@@ -471,7 +472,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     );
     assert!(matches!(
         select(&connection, RequestId::new(), &spec, &workers[1..]),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     let second = store.create_volume_on(
         RequestId::new(),
@@ -629,7 +630,7 @@ fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_n
                 .run(other.clone())
                 .scheduled(&candidates)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     // Rebuilding a disposable projection retains the allocation and receipt.
     drop(store);
@@ -648,7 +649,7 @@ fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_n
                 .run(other)
                 .scheduled(&candidates)
         ),
-        Err(StoreError::Busy(_))
+        Err(StoreError::Unplaced(_))
     ));
     Ok(())
 }
@@ -780,7 +781,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
 
 #[test]
 fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
-    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<String> {
+    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<Refusal> {
         let mut store = testing::store()?;
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;
@@ -789,7 +790,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
                 .run(run)
                 .scheduled(workers),
         ) {
-            Err(StoreError::Busy(message)) => Ok(message.into_owned()),
+            Err(StoreError::Unplaced(refusal)) => Ok(*refusal),
             other => Err(format!("expected a queued placement: {:?}", other.err()).into()),
         }
     };
@@ -811,21 +812,45 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     let (_, spec) = input("blocked")?;
     let mut public = spec.clone();
     public.egress = EgressPolicy::Public;
-    assert!(blocked(&spec, &[full()])?.contains("waiting for capacity"));
-    assert!(blocked(&spec, &[incapable()])?.contains("execution platform"));
-    assert!(blocked(&spec, &[without_runtime()])?.contains("instance's runtime"));
-    // One capable but full worker means waiting, even beside an incapable one.
-    assert!(blocked(&spec, &[incapable(), full()])?.contains("waiting for capacity"));
-    assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
+    let waiting = blocked(&spec, &[full()])?;
+    assert!(waiting.to_string().contains("lack unreserved CPU"));
+    assert!(blocked(&spec, &[incapable()])?.to_string().contains("execution platform"));
+    assert!(
+        blocked(&spec, &[without_runtime()])?
+            .to_string()
+            .contains("instance's runtime")
+    );
+    // One capable but full worker means waiting, even beside an incapable one,
+    // and each worker keeps its own reason.
+    let (unable, busy) = (incapable(), full());
+    let nodes = (unable.node, busy.node);
+    let mixed = blocked(&spec, &[unable, busy])?;
+    assert!(mixed.to_string().contains("waiting for capacity"));
+    assert_eq!(
+        mixed.workers,
+        vec![
+            WorkerRejection {
+                node: nodes.1,
+                rejection: Rejection::Capacity {
+                    resource: Shortage::Cpu,
+                },
+            },
+            WorkerRejection {
+                node: nodes.0,
+                rejection: Rejection::Execution,
+            },
+        ]
+    );
+    assert!(blocked(&public, &[candidate(1)])?.to_string().contains("public egress"));
     let mut gvisor = spec.clone();
     gvisor.isolation = Isolation::Gvisor;
-    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's isolation"));
+    assert!(blocked(&gvisor, &[candidate(1)])?.to_string().contains("instance's isolation"));
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
     let mut strict = candidate(1);
     strict.report.runtimes.insert(Runtime::Docker);
     strict.report.minimum_isolation = Isolation::Gvisor;
-    assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
+    assert!(blocked(&docker, &[strict])?.to_string().contains("instance's isolation"));
     let mut gpu = docker.clone();
     gpu.resources.gpus = 1;
     let docker_worker = || {
@@ -833,15 +858,15 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
         worker.report.runtimes.insert(Runtime::Docker);
         worker
     };
-    assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
+    assert!(blocked(&gpu, &[docker_worker()])?.to_string().contains("enough GPUs"));
     let mut with_gpu = docker_worker();
     with_gpu.report.capacity.gpus = 1;
     with_gpu.report.capacity.logical_cpus = 0;
-    assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
+    assert!(blocked(&gpu, &[with_gpu])?.to_string().contains("waiting for capacity"));
     let mut capable = full();
     capable.report.capabilities.insert(Capability::Gvisor);
-    assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
-    assert!(blocked(&spec, &[])?.contains("no online enrolled worker"));
+    assert!(blocked(&gvisor, &[capable])?.to_string().contains("waiting for capacity"));
+    assert!(blocked(&spec, &[])?.to_string().contains("no online enrolled worker"));
     Ok(())
 }
 

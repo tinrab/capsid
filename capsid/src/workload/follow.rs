@@ -83,7 +83,7 @@ fn pending_placement(run: &Run, workload: &Workload) -> Option<String> {
         .replicas
         .iter()
         .find(|replica| replica.state == State::Pending)?;
-    let reason = replica.blocked.as_deref()?;
+    let reason = &replica.blocked.as_ref()?.reason;
     Some(format!(
         "job run {} workload {} request {}: waiting for placement: {}",
         run.id, workload.id, replica.run_request, reason
@@ -257,7 +257,9 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{AttemptId, ReplicaId, RequestId, RevisionId, workload::Replica};
+    use capsid_model::{
+        AttemptId, ReplicaId, RequestId, RevisionId, placement::Blocked, workload::Replica,
+    };
 
     use super::*;
     use crate::testing::Result;
@@ -309,7 +311,8 @@ mod tests {
         let (mut workload, mut run) = pending();
         let id = run.id;
         assert!(pending_placement(&run, &workload).is_none());
-        workload.replicas[0].blocked = Some("worker CPU capacity is unavailable".into());
+        workload.replicas[0].blocked =
+            Some(Blocked::new("worker CPU capacity is unavailable", None));
         let first = pending_placement(&run, &workload).ok_or("missing CPU diagnostic")?;
         for identity in [
             id.to_string(),
@@ -319,8 +322,10 @@ mod tests {
             assert!(first.contains(&identity));
         }
         assert_eq!(pending_placement(&run, &workload), Some(first.clone()));
-        workload.replicas[0].blocked =
-            Some("no compatible online worker supports finite jobs".into());
+        workload.replicas[0].blocked = Some(Blocked::new(
+            "no compatible online worker supports finite jobs",
+            None,
+        ));
         assert_ne!(pending_placement(&run, &workload), Some(first));
         workload.job = Some(JobRunId::new());
         assert!(

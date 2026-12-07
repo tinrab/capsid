@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, InstanceSpec, NodeId, PreparationId, ProjectId, RegistryReference, RequestId,
-    RunSpec, TemplateId, VolumeMount, WorkspaceMount, api::Creation,
+    RunSpec, TemplateId, VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
 };
 
 // Larger outputs belong in a volume or a ledger.
@@ -51,7 +51,13 @@ pub enum RunStage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
-    Pending { stage: RunStage },
+    // `blocked` says why a run waiting for capacity has not started yet.
+    Pending {
+        stage: RunStage,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked: Option<Blocked>,
+    },
 
     Created { instance: InstanceId },
 

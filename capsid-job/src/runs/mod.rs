@@ -7,6 +7,7 @@ use capsid_model::{
     Category, InstanceSpec, NamedCreation, NodeId, RequestId, RunSpec, Source, Validate,
     VolumeMount, WorkspaceMount,
     api::Creation,
+    placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
 use capsid_network as network;
@@ -36,29 +37,48 @@ pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunInte
     Ok(store.cancel_run(request)?)
 }
 
-// Busy before the instance is stored means no host or worker has room yet, and the run waits in
-// its capacity stage; a Busy after the commit, such as from the worker journal, is a failure.
+enum Attempt {
+    Created(Creation),
+
+    // No host or worker has room yet; the run waits in its capacity stage.
+    Waiting(Blocked),
+}
+
+// Busy before the instance is stored means no host or worker has room yet;
+// a Busy after the commit, such as from the worker journal, is a failure.
 fn try_create(
     context: &mut Context<'_>,
     request: RequestId,
     input: NamedCreation,
     spec: InstanceSpec,
     target: Option<NodeId>,
-) -> Result<Option<Creation>> {
+) -> Result<Attempt> {
     let destination = match target {
         Some(node) => Destination::Worker(node),
-        None if fault::run_blocked(context.root, "run_capacity", request)? => return Ok(None),
+        None if fault::run_blocked(context.root, "run_capacity", request)? => {
+            return Ok(Attempt::Waiting(Blocked::new(
+                "run capacity is busy (injected)",
+                None,
+            )));
+        }
         None => Destination::Local,
     };
     match context.create_instance(NewInstance::new(request, spec).run(input), destination) {
-        Ok(creation) => Ok(Some(creation)),
+        Ok(creation) => Ok(Attempt::Created(creation)),
         Err(error)
             if error.category() == Category::Busy
                 && context.store.get_creation(request)?.is_none() =>
         {
-            Ok(None)
+            Ok(Attempt::Waiting(error.blocked()))
         }
         Err(error) => Err(error),
+    }
+}
+
+fn pending(stage: RunStage) -> State {
+    State::Pending {
+        stage,
+        blocked: None,
     }
 }
 
@@ -120,15 +140,17 @@ pub fn start(
         run: run.clone(),
         manifest: image.manifest,
     };
-    if let Some(creation) = try_create(context, request, input, spec, target)? {
-        return Ok(RunResponse::Created(Box::new(creation)));
-    }
+    let blocked = match try_create(context, request, input, spec, target)? {
+        Attempt::Created(creation) => return Ok(RunResponse::Created(Box::new(creation))),
+        Attempt::Waiting(blocked) => blocked,
+    };
 
     context
         .store
         .begin_run_on(request, run, RunSource::Preparation { preparation }, target)?;
     let capacity = State::Pending {
         stage: RunStage::Capacity,
+        blocked: Some(blocked),
     };
     let intent = context.store.advance_run(request, capacity)?;
     Ok(RunResponse::Pending(Box::new(intent)))
@@ -191,10 +213,10 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             continue;
         }
         match advance(context, &intent) {
-            Ok(Some(stage)) => {
-                context
-                    .store
-                    .advance_run(intent.request_id, State::Pending { stage })?;
+            Ok(Some(state)) => {
+                if intent.state != state {
+                    context.store.advance_run(intent.request_id, state)?;
+                }
             }
             Ok(None) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
@@ -203,6 +225,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             Err(error) if error.category() == Category::QuotaExceeded => {
                 let waiting = State::Pending {
                     stage: RunStage::Quota,
+                    blocked: Some(error.blocked()),
                 };
                 if intent.state != waiting {
                     context.store.advance_run(intent.request_id, waiting)?;
@@ -221,9 +244,9 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<RunStage>> {
+fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State>> {
     if fault::run_blocked(context.root, "run_accepted", intent.request_id)? {
-        return Ok(Some(RunStage::Queued));
+        return Ok(Some(pending(RunStage::Queued)));
     }
 
     if let RunSource::Template { manifest, spec, .. } = &intent.source {
@@ -231,14 +254,14 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<RunSt
             run: intent.run.clone(),
             manifest: manifest.clone(),
         };
-        let created = try_create(
+        let attempt = try_create(
             context,
             intent.request_id,
             input,
             *spec.clone(),
             intent.worker,
         )?;
-        return Ok(created.is_none().then_some(RunStage::Capacity));
+        return Ok(capacity(attempt));
     }
 
     let runtime = intent.run.launch.runtime;
@@ -250,14 +273,14 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<RunSt
         runtime,
     )? {
         Progress::Ready(preparation) => preparation,
-        Progress::Waiting(stage) => return Ok(Some(stage)),
+        Progress::Waiting(stage) => return Ok(Some(pending(stage))),
     };
     let image = match acquisition::prepared(context.images.find(preparation)?)? {
         Progress::Ready(image) => image,
-        Progress::Waiting(stage) => return Ok(Some(stage)),
+        Progress::Waiting(stage) => return Ok(Some(pending(stage))),
     };
     if fault::run_blocked(context.root, "run_prepared", intent.request_id)? {
-        return Ok(Some(RunStage::Preparing));
+        return Ok(Some(pending(RunStage::Preparing)));
     }
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
@@ -268,8 +291,20 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<RunSt
         run: intent.run.clone(),
         manifest: image.manifest,
     };
-    let created = try_create(context, intent.request_id, input, spec, intent.worker)?;
-    Ok(created.is_none().then_some(RunStage::Capacity))
+    let attempt = try_create(context, intent.request_id, input, spec, intent.worker)?;
+    Ok(capacity(attempt))
+}
+
+// The state of a run after it tried to create its instance: none once the
+// instance exists, or waiting for capacity with the reason.
+fn capacity(attempt: Attempt) -> Option<State> {
+    match attempt {
+        Attempt::Created(_) => None,
+        Attempt::Waiting(blocked) => Some(State::Pending {
+            stage: RunStage::Capacity,
+            blocked: Some(blocked),
+        }),
+    }
 }
 
 #[cfg(test)]

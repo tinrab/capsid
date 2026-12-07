@@ -10,6 +10,7 @@ use crate::{
     Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
+    placement::Blocked,
     cluster::Labels,
     error::{Error, Result},
     failure::Retirement,
@@ -391,7 +392,7 @@ pub struct Replica {
     pub state: State,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<String>,
+    pub blocked: Option<Blocked>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollout: Option<Rollout>,

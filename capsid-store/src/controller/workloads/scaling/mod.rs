@@ -4,6 +4,7 @@ use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
+    placement::Blocked,
     restart::Phase,
     time::UnixMillis,
     workload::{
@@ -185,15 +186,15 @@ pub(crate) fn retire_unavailable(tx: &Transaction<'_>, workload: &mut Workload) 
             None
         };
         if let Some(reason) = blocked {
-            replica.blocked = Some(reason.into());
+            replica.blocked = Some(Blocked::new(reason, None));
             continue;
         }
 
         retire(tx, replica, workload.update.drain_timeout_ms)?;
-        replica.blocked = Some(
-            "worker unavailable: replacement proceeds while old execution awaits removal proof"
-                .into(),
-        );
+        replica.blocked = Some(Blocked::new(
+            "worker unavailable: replacement proceeds while old execution awaits removal proof",
+            None,
+        ));
         room -= 1;
     }
     Ok(())

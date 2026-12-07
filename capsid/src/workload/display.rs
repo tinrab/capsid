@@ -129,8 +129,15 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
                 instance.id, entry.replica.id, entry.replica.revision
             )?;
         }
-        if let Some(reason) = &entry.replica.blocked {
-            writeln!(out, "blocked\t{}\t{}", entry.replica.id, reason)?;
+        if let Some(blocked) = &entry.replica.blocked {
+            writeln!(out, "blocked\t{}\t{}", entry.replica.id, blocked.reason)?;
+            for worker in &blocked.workers {
+                writeln!(
+                    out,
+                    "refused\t{}\tworker={}\t{}",
+                    entry.replica.id, worker.node, worker.rejection
+                )?;
+            }
         }
     }
 

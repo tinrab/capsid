@@ -132,7 +132,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
             .filter(|r| matches!(r.state, State::Bound { .. })
                 && r.blocked
                     .as_ref()
-                    .is_some_and(|s| s.contains("ownership bound")))
+                    .is_some_and(|s| s.reason.contains("ownership bound")))
             .count(),
         2
     );
@@ -297,7 +297,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
         retained.replicas[0]
             .blocked
             .as_ref()
-            .is_some_and(|reason| reason.contains("retaining"))
+            .is_some_and(|blocked| blocked.reason.contains("retaining"))
     );
     assert_eq!(
         store.find_instance(instances[0].id.to_string())?.desired,

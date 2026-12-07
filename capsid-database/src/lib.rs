@@ -6,7 +6,7 @@ pub mod target;
 
 use std::{borrow::Cow, error::Error as StdError, fmt, io};
 
-use capsid_model::{Category, api::NOT_LEADER};
+use capsid_model::{Category, api::NOT_LEADER, placement::Refusal};
 
 pub use epoch::AuthorityEpoch;
 
@@ -37,6 +37,9 @@ pub enum StoreError {
 
     #[error("{0}")]
     Busy(Cow<'static, str>),
+
+    #[error("{0}")]
+    Unplaced(Box<Refusal>),
 
     #[error("{0}")]
     QuotaExceeded(Cow<'static, str>),
@@ -133,6 +136,17 @@ impl StoreError {
         Self::Busy(message.into())
     }
 
+    pub fn unplaced(refusal: Refusal) -> Self {
+        Self::Unplaced(Box::new(refusal))
+    }
+
+    pub fn refusal(&self) -> Option<&Refusal> {
+        match self {
+            Self::Unplaced(refusal) => Some(refusal),
+            _ => None,
+        }
+    }
+
     pub fn quota_exceeded(message: impl Into<Cow<'static, str>>) -> Self {
         Self::QuotaExceeded(message.into())
     }
@@ -159,7 +173,7 @@ impl StoreError {
     pub fn category(&self) -> Category {
         match self {
             Self::NotFound { .. } => Category::NotFound,
-            Self::Busy(_) | Self::NotLeader => Category::Busy,
+            Self::Busy(_) | Self::Unplaced(_) | Self::NotLeader => Category::Busy,
             Self::QuotaExceeded(_) => Category::QuotaExceeded,
             Self::Conflict(_) => Category::Conflict,
             Self::Denied(_) => Category::PermissionDenied,

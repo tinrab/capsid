@@ -9,6 +9,7 @@ use crate::{
     WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
+    placement::Blocked,
     time::{Backoff, BootTime},
 };
 
@@ -203,7 +204,7 @@ pub enum State {
     Retrying {
         plan: Box<RetryPlan>,
 
-        blocked: Option<String>,
+        blocked: Option<Blocked>,
     },
 
     Finished {

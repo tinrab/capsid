@@ -76,12 +76,13 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         .store
         .get_run_intent(request)?
         .ok_or("missing waiting image run")?;
-    assert_eq!(
+    assert!(matches!(
         retained.state,
         State::Pending {
-            stage: RunStage::Capacity
+            stage: RunStage::Capacity,
+            blocked: Some(_),
         }
-    );
+    ));
     assert_eq!(retained.source, RunSource::Preparation { preparation: id });
     assert!(core.store.list_instances()?.is_empty());
     let cancelled = RequestId::new();
@@ -235,7 +236,8 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     assert!(matches!(
         intent.state,
         State::Pending {
-            stage: RunStage::Capacity
+            stage: RunStage::Capacity,
+            ..
         }
     ));
     assert!(

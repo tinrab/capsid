@@ -237,7 +237,7 @@ fn ready_targets(
                 replica
                     .blocked
                     .as_ref()
-                    .map_or(String::new(), |reason| format!(": {reason}"))
+                    .map_or(String::new(), |blocked| format!(": {}", blocked.reason))
             )));
         };
         let instance = store.find_instance(instance)?;

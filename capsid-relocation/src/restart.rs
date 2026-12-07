@@ -222,7 +222,10 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         Ok(started) => started,
         // Placement on the instance's worker can be full, or the worker draining.
         Err(
-            error @ (StoreError::Busy(_) | StoreError::QuotaExceeded(_) | StoreError::Conflict(_)),
+            error @ (StoreError::Busy(_)
+            | StoreError::Unplaced(_)
+            | StoreError::QuotaExceeded(_)
+            | StoreError::Conflict(_)),
         ) => {
             let reason = reason::of(&error);
             return wait(context.store, instance, plan, Waiting::Capacity { reason });

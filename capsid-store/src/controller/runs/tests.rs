@@ -173,7 +173,8 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
         store.advance_run(
             request,
             capsid_model::run::State::Pending {
-                stage: RunStage::Preparing
+                stage: RunStage::Preparing,
+                blocked: None,
             }
         )?,
         cancelled
