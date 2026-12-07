@@ -19,7 +19,9 @@ fn seal(context: &mut Context<'_>, request: SealRequest, create: bool) -> Result
         SealRequest::File => (
             SealKind::File,
             NewSeal::File(file.as_ref().ok_or_else(|| {
-                Error::invalid("this controller has no seal file; start its daemon with --seal-file")
+                Error::invalid(
+                    "this controller has no seal file; start its daemon with --seal-file",
+                )
             })?),
         ),
         SealRequest::Shamir { shares, threshold } => {
@@ -38,7 +40,10 @@ fn seal(context: &mut Context<'_>, request: SealRequest, create: bool) -> Result
     };
     Ok(Added {
         kind,
-        shares: shares.iter().map(|share| share.encode().to_string()).collect(),
+        shares: shares
+            .iter()
+            .map(|share| share.encode().to_string())
+            .collect(),
     })
 }
 

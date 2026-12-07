@@ -47,6 +47,7 @@ pub async fn run(
 
             last = error;
         }
+
         tokio::time::sleep(INTERVAL).await;
     }
 }
@@ -95,7 +96,12 @@ async fn fetch(
 ) -> Result<SealingKey> {
     let bytes = Zeroizing::new(
         connections
-            .request(identity, controller_address(peer)?, Route::ControllerKeyring, &())
+            .request(
+                identity,
+                controller_address(peer)?,
+                Route::ControllerKeyring,
+                &(),
+            )
             .await?,
     );
     let candidate = SealingKey::from_bytes(&bytes)?;

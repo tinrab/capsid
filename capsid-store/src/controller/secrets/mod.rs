@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};
-use capsid_host::secret::{Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value};
+use capsid_host::secret::{
+    Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value,
+};
 use capsid_model::{
     ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata,
     validate_secret_bindings,
@@ -92,7 +94,6 @@ const USERS: [(&str, &str); 7] = [
 const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
 
 const DELETE_REVISIONS: &str = "DELETE FROM managed_secret_revisions WHERE secret = ?1";
-
 
 const INSERT_REVISION: &str = "
     INSERT INTO managed_secret_revisions (secret, revision, generation, envelope)

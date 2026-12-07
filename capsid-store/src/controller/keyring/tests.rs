@@ -48,8 +48,17 @@ fn test_a_seal_file_creates_and_reopens_the_keyring_and_another_file_does_not() 
         SealingKey::random()?,
     );
     assert!(!store.keyring_initialized()?);
-    assert_eq!(store.open_file_seal(&file)?.map(|key| key.expose().to_vec()), None);
-    assert!(store.create_keyring(&root, &NewSeal::File(&file), NOW)?.is_empty());
+    assert_eq!(
+        store
+            .open_file_seal(&file)?
+            .map(|key| key.expose().to_vec()),
+        None
+    );
+    assert!(
+        store
+            .create_keyring(&root, &NewSeal::File(&file), NOW)?
+            .is_empty()
+    );
     assert!(store.keyring_initialized()?);
     let opened = store.open_file_seal(&file)?.ok_or("no file seal")?;
     assert_eq!(opened.expose(), root.expose());
@@ -82,7 +91,11 @@ fn test_shamir_shares_rebuild_the_root_and_the_last_seal_stays() -> Result {
     assert_eq!(store.shamir_threshold()?, Some(3));
     let rebuilt = SealingKey::from_bytes(&combine(&shares[1..4])?)?;
     store.verify_root(&rebuilt)?;
-    assert!(store.add_seal(&SealingKey::random()?, &NewSeal::File(&file), NOW).is_err());
+    assert!(
+        store
+            .add_seal(&SealingKey::random()?, &NewSeal::File(&file), NOW)
+            .is_err()
+    );
     store.remove_seal(SealKind::File)?;
     assert!(store.open_file_seal(&file)?.is_none());
     assert!(store.remove_seal(SealKind::Shamir).is_err());
@@ -106,14 +119,23 @@ fn test_rotation_and_rewrap_move_every_key_and_value_forward() -> Result {
     )?;
     let keyring = Keyring::unsealed(root.clone());
     let acme = team(&mut store, "acme")?;
-    let first = put(&mut store, &keyring, ProjectId::DEFAULT, "first", b"default-value")?;
+    let first = put(
+        &mut store,
+        &keyring,
+        ProjectId::DEFAULT,
+        "first",
+        b"default-value",
+    )?;
     let second = put(&mut store, &keyring, acme, "second", b"acme-value")?;
     assert_eq!(count(&store, "SELECT COUNT(*) FROM project_keys")?, 2);
     assert_eq!(store.rewrap_keyring(&root)?, 0);
 
     assert_eq!(store.rotate_keyring(&root, NOW)?, 2);
     assert_eq!(store.rewrap_keyring(&root)?, 2);
-    assert_eq!(count(&store, "SELECT COUNT(*) FROM project_keys WHERE term = 2")?, 2);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM project_keys WHERE term = 2")?,
+        2
+    );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM keyring_terms")?, 1);
 
     assert_eq!(store.rotate_project_key(&root, acme)?, 2);
@@ -127,7 +149,10 @@ fn test_rotation_and_rewrap_move_every_key_and_value_forward() -> Result {
     );
     assert_eq!(store.rewrap_keyring(&root)?, 0);
 
-    for (reference, value) in [(first, b"default-value".as_slice()), (second, b"acme-value")] {
+    for (reference, value) in [
+        (first, b"default-value".as_slice()),
+        (second, b"acme-value"),
+    ] {
         assert_eq!(
             store
                 .resolve_secret(&keyring, Scope::All, reference)?
@@ -157,7 +182,13 @@ fn test_a_project_key_opens_only_its_own_projects_values() -> Result {
     )?;
     let keyring = Keyring::unsealed(root);
     let acme = team(&mut store, "acme")?;
-    put(&mut store, &keyring, ProjectId::DEFAULT, "credential", b"default-value")?;
+    put(
+        &mut store,
+        &keyring,
+        ProjectId::DEFAULT,
+        "credential",
+        b"default-value",
+    )?;
     let reference = put(&mut store, &keyring, acme, "credential", b"acme-value")?;
     // Moving a value's row to another project leaves it sealed under the
     // first project's key, which the other project's key does not open.
@@ -176,7 +207,11 @@ fn test_a_project_key_opens_only_its_own_projects_values() -> Result {
         params![ProjectId::DEFAULT, reference.id.to_string()],
     )?;
     tx.commit()?;
-    assert!(store.resolve_secret(&keyring, Scope::All, reference).is_err());
+    assert!(
+        store
+            .resolve_secret(&keyring, Scope::All, reference)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -185,7 +220,13 @@ fn test_a_sealed_keyring_and_a_missing_keyring_refuse_secrets() -> Result {
     let mut store = testing::store()?;
     assert!(
         store
-            .put_secret(RequestId::new(), &Keyring::default(), "credential", None, b"value")
+            .put_secret(
+                RequestId::new(),
+                &Keyring::default(),
+                "credential",
+                None,
+                b"value"
+            )
             .is_err()
     );
     let unsealed = Keyring::unsealed(SealingKey::random()?);

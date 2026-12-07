@@ -37,7 +37,7 @@ impl Share {
 
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
-        if text.len() < 4 || text.len() % 2 != 0 || text.len() > 2 * 1024 {
+        if text.len() < 4 || !text.len().is_multiple_of(2) || text.len() > 2 * 1024 {
             return Err(Error::invalid("a share is an even number of hex digits"));
         }
 
@@ -45,6 +45,7 @@ impl Share {
         for pair in text.as_bytes().chunks(2) {
             bytes.push(nibble(pair[0])? << 4 | nibble(pair[1])?);
         }
+
         if bytes[0] == 0 {
             return Err(Error::invalid("a share's index is never zero"));
         }
@@ -111,7 +112,9 @@ pub fn combine(shares: &[Share]) -> Result<Zeroizing<Vec<u8>>> {
     let length = first.values.len();
     for (position, share) in shares.iter().enumerate() {
         if share.values.len() != length
-            || shares[..position].iter().any(|other| other.index == share.index)
+            || shares[..position]
+                .iter()
+                .any(|other| other.index == share.index)
         {
             return Err(Error::invalid("shares differ in length or repeat an index"));
         }
@@ -139,11 +142,13 @@ fn multiply(mut a: u8, mut b: u8) -> u8 {
         if b & 1 != 0 {
             product ^= a;
         }
+
         let carry = a & 0x80 != 0;
         a <<= 1;
         if carry {
             a ^= 0x1b;
         }
+
         b >>= 1;
     }
     product

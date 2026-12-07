@@ -37,7 +37,7 @@ use capsid_workload as workload;
 use capsid_workspace_host as workspace;
 use tokio::sync::Semaphore;
 
-use crate::actor::Actor;
+use crate::{actor::Actor, keyring};
 
 // What every host process, controller daemon or enrolled worker, starts from.
 pub struct Config {
@@ -79,11 +79,15 @@ pub async fn serve(config: Config) -> Result<()> {
         &root.controller_db(),
         RaftPeers(Arc::new(ControllerConnections::new(&root))),
     )?;
-    let store = ControllerStore::open(&authority)?;
+    let mut store = ControllerStore::open(&authority)?;
     let leadership = authority.leadership();
     let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
     let keyring = cluster.keyring.clone();
     keyring.configure_seal_file(seal_file);
+    // A seal file that does not fit the keyring stops the daemon here rather
+    // than leaving it sealed.
+    let leading = store.is_leader();
+    keyring::unseal(&mut store, &keyring, leading)?;
     let drivers = host.drivers.clone();
     let gateways = Gateways::start(&root, mode, &socket);
     let worker = open_worker(
@@ -113,13 +117,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let (controller, receiver) = Channel::create();
     let commits = store.ledger_commits();
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
-    let actor = controllers.into_actor(
-        root.clone(),
-        store,
-        worker,
-        keyring.clone(),
-        &cluster,
-    );
+    let actor = controllers.into_actor(root.clone(), store, worker, keyring.clone(), &cluster);
     let actor = thread::spawn(move || actor.run(receiver));
     let uploads = Arc::new(Semaphore::new(api::UPLOAD_CONCURRENCY as usize));
     let result = api::serve(

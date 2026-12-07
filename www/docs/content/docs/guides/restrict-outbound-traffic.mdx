@@ -71,7 +71,7 @@ To change the policy, run `capsid egress put` again with the same name.
 An agent that calls a model API needs a key, and anything inside the VM can read it.
 A **broker route** keeps the key on the host instead: the sandbox sends requests to a local URL, and the host forwards them to the API with the key added.
 
-The daemon needs a secret key file for this; see [Installation](/docs/installation#run-the-daemon).
+The controller must have an unsealed keyring for this; see [Secrets and the keyring](/docs/concepts#secrets-and-the-keyring).
 Store the API key as a secret:
 
 ```sh

@@ -1,6 +1,8 @@
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, time::UnixMillis};
+use crate::{Error, ProjectId, time::UnixMillis};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,12 +18,16 @@ impl SealKind {
             Self::Shamir => "shamir",
         }
     }
+}
 
-    pub fn from_name(name: &str) -> Option<Self> {
+impl FromStr for SealKind {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Error> {
         match name {
-            "file" => Some(Self::File),
-            "shamir" => Some(Self::Shamir),
-            _ => None,
+            "file" => Ok(Self::File),
+            "shamir" => Ok(Self::Shamir),
+            _ => Err(Error::invalid("a seal kind is file or shamir")),
         }
     }
 }

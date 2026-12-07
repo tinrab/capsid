@@ -236,7 +236,7 @@ def native_guest(root, report, options):
     if options.isolation == "gvisor":
         daemon_args += ["--gvisor-runtime", options.gvisor_runtime]
     if broker:
-        daemon_args += ["--secret-key-file", str(key_path)]
+        daemon_args += ["--seal-file", str(key_path)]
     session = CliSession(
         REPO / "target/debug/capsid",
         state,
@@ -259,7 +259,7 @@ def native_guest(root, report, options):
             session.daemon_args += ("--registry-http-loopback", registry.authority)
         if broker:
             subprocess.run(
-                [session.capsid, "secret", "keygen", "--output", key_path],
+                [session.capsid, "keyring", "keygen", "--output", key_path],
                 capture_output=True,
                 check=True,
                 timeout=10,

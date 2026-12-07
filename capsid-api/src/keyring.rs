@@ -3,7 +3,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
     api::route,
     keyring::{Added, SealKind, SealRequest, Status, UnsealRequest},
@@ -24,7 +24,7 @@ async fn add_seal(state: ApiState, Json(seal): Json<SealRequest>) -> Result<Json
 }
 
 async fn remove_seal(state: ApiState, Path(kind): Path<String>) -> Result<Json<Status>> {
-    let kind = SealKind::from_name(&kind).ok_or_else(|| Error::invalid("unknown seal kind"))?;
+    let kind: SealKind = kind.parse()?;
     state.call(control::RemoveSeal { kind }).await.map(Json)
 }
 

@@ -87,9 +87,9 @@ def main():
     api = free_endpoint()
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
     registry.login = ":".join(REGISTRY_LOGIN)
-    key = root / "secret.key"
+    key = root / "seal.key"
     subprocess.run(
-        [args.capsid, "secret", "keygen", "--output", key],
+        [args.capsid, "keyring", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,
@@ -105,7 +105,7 @@ def main():
             api,
             "--registry-http-loopback",
             registry.authority,
-            "--secret-key-file",
+            "--seal-file",
             key,
         ),
     )

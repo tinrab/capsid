@@ -137,8 +137,6 @@ const CONTENTS: [(&str, &str); 18] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-// A deleted project's data keys go with it, so its secrets in old snapshots
-// and backups no longer open.
 const LEFTOVERS: [&str; 4] = [
     "DELETE FROM registry_logins WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",

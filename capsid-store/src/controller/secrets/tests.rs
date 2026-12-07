@@ -297,9 +297,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM project_keys", [], |row| {
-                row.get(0)
-            })?;
+            .query_row("SELECT count(*) FROM project_keys", [], |row| row.get(0))?;
     assert_eq!(count, 0);
     assert_eq!(store.get_secret("credential")?, None);
     Ok(())

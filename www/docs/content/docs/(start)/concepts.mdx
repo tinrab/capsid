@@ -205,9 +205,31 @@ Resume starts the instances that suspension stopped and leaves the ones that wer
 A project with projects below it is not removed.
 `capsid project rm --purge` removes everything in the project and in every project below it first, each project before its parent.
 From then on the project accepts no writes and starts nothing, and the controller removes its records once a second in an order their own checks allow: pending runs, then durable sandboxes and their classes, then workloads, job groups, and pools, then checkpoints and instances, then workspaces, backups, volumes, and templates, then ledgers, networks, egress policies, and secrets.
-When nothing is left, it deletes the project with its tokens, role grants, registry logins, and bundles.
+When nothing is left, it deletes the project with its tokens, role grants, registry logins, bundles, and secret keys.
 A removal that cannot happen yet, such as a volume that an instance mounts until its worker has removed the instance, holds the purge up; `capsid project inspect` shows why, and `--wait` prints it.
 The project's usage stays exportable for its 35 days.
+
+## Secrets and the keyring
+
+`capsid secret put` stores a value sealed with AES-256-GCM under its project's key, which the controller creates with the project's first secret.
+Project keys are sealed under the keyring's current term key, and the terms under a root key that controllers hold only in memory.
+The controller store and backups of the state directory hold no readable secret without the root key.
+
+A controller starts sealed and gets the root key in one of three ways:
+
+- from the seal file that `capsid daemon --seal-file` names, which `capsid keyring keygen` writes;
+- from Shamir shares: `capsid keyring seal shamir --shares 5 --threshold 3` splits the root key and prints the shares once, and each `capsid keyring unseal` reads one share from standard input until the threshold is reached;
+- from another controller of the cluster that is unsealed, over the controllers' mutual TLS connection.
+
+The first controller started with a seal file creates the keyring.
+On a cluster whose controllers have no seal file, `capsid keyring init --shares 5 --threshold 3` creates it with a Shamir seal.
+The keyring holds at most one seal of each kind: `capsid keyring seal file` adds the seal file of the controller that answers, and `capsid keyring seal rm` refuses to remove the last one.
+While a controller is sealed, storing a secret, pulling with a registry login, loading a script version, and brokered egress fail with a busy error, and an instance with secret environment stays pending until the keyring is unsealed.
+`capsid keyring inspect` shows whether the answering controller is sealed, the seals, the terms, and how many stored values wait to be resealed.
+
+`capsid keyring rotate` starts a term for new project keys; the leader reseals the older project keys under it in the background and then drops the terms nothing uses.
+`capsid project rotate-key` gives a project a new key, and the leader reseals the project's stored values under it the same way.
+Neither changes the root key, so seal files and Shamir shares stay valid.
 
 ## Usage
 

@@ -47,7 +47,7 @@ Where older code differs, change it to match when you touch it.
 - **Idempotency.** A mutation that carries a `RequestId` replays through the store's receipts: the store's `replay_*` methods return the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
 - **API routes.** Each daemon API path is declared once in `capsid_model::api::route`: the axum router uses its pattern constants and `capsid-client` uses its builders.
   Do not write `"/v1/…"` literals.
-- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the optional host secret key, and the request's time (`now`, `wall`, `boot`).
+- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`, `boot`).
   Each operation has its own request type with a typed reply.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.

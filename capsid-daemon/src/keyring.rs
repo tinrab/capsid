@@ -52,7 +52,7 @@ impl Sealing {
 
 // Opens the keyring with the seal file, or creates it when this controller
 // leads a cluster that has none.
-fn unseal(store: &mut ControllerStore, keyring: &Keyring, leading: bool) -> Result<()> {
+pub(crate) fn unseal(store: &mut ControllerStore, keyring: &Keyring, leading: bool) -> Result<()> {
     let initialized = store.keyring_initialized()?;
     keyring.set_missing(!initialized);
     let Some(file) = keyring.seal_file() else {

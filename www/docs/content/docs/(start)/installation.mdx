@@ -69,11 +69,11 @@ Each failed check prints the fix under it.
 
 ## Run the daemon
 
-Create a key for stored secrets, then a systemd unit for the daemon:
+Create a seal file, which opens the keyring that seals stored secrets, then a systemd unit for the daemon:
 
 ```sh
 sudo mkdir -p /etc/capsid
-sudo capsid secret keygen --output /etc/capsid/secret.key
+sudo capsid keyring keygen --output /etc/capsid/seal.key
 ```
 
 ```ini title="/etc/systemd/system/capsid.service"
@@ -83,12 +83,15 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/capsid daemon --guest-assets /opt/capsid/guest/builder.json --secret-key-file /etc/capsid/secret.key
+ExecStart=/usr/local/bin/capsid daemon --guest-assets /opt/capsid/guest/builder.json --seal-file /etc/capsid/seal.key
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+The first daemon started with a seal file creates the keyring.
+Keep the seal file outside the state directory, and keep a copy apart from backups of it; [Secrets and the keyring](/docs/concepts#secrets-and-the-keyring) describes the other ways to unseal.
 
 Start it with `capsid up`, which starts the unit and waits until the API answers:
 

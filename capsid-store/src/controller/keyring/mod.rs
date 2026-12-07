@@ -26,8 +26,7 @@ const TERMS: &str = "
         (SELECT COUNT(*) FROM project_keys k WHERE k.term = t.number)
     FROM keyring_terms t ORDER BY t.number";
 
-const SEALS: &str =
-    "SELECT kind, threshold, shares, created_at FROM keyring_seals ORDER BY kind";
+const SEALS: &str = "SELECT kind, threshold, shares, created_at FROM keyring_seals ORDER BY kind";
 
 const FILE_SEAL: &str = "SELECT envelope FROM keyring_seals WHERE kind = 'file'";
 
@@ -179,7 +178,10 @@ pub(crate) fn current_project_key(
         ));
     }
 
-    Ok((1, insert_project_key(connection, root, authority, project, 1)?))
+    Ok((
+        1,
+        insert_project_key(connection, root, authority, project, 1)?,
+    ))
 }
 
 fn newest_generation(connection: &Connection, project: ProjectId) -> Result<Option<u64>> {
@@ -202,12 +204,14 @@ fn insert_project_key(
         Context::project_key(authority, project.as_uuid(), generation, term)?,
         &key,
     )?;
-    connection.prepare_cached(INSERT_PROJECT_KEY)?.execute(params![
-        project,
-        records::signed(generation)?,
-        records::signed(term)?,
-        envelope
-    ])?;
+    connection
+        .prepare_cached(INSERT_PROJECT_KEY)?
+        .execute(params![
+            project,
+            records::signed(generation)?,
+            records::signed(term)?,
+            envelope
+        ])?;
     Ok(key)
 }
 
@@ -267,8 +271,9 @@ impl ControllerStore {
             .into_iter()
             .map(|(kind, threshold, shares, created)| {
                 Ok(Seal {
-                    kind: SealKind::from_name(&kind)
-                        .ok_or_else(|| StoreError::corrupt("keyring seal"))?,
+                    kind: kind
+                        .parse()
+                        .map_err(|_| StoreError::corrupt("keyring seal"))?,
                     threshold,
                     shares,
                     created_at: UnixMillis::from_ms(records::unsigned(created)?),
@@ -353,11 +358,13 @@ impl ControllerStore {
                 kind.as_str()
             )));
         }
+
         if seals == 1 {
             return Err(StoreError::conflict(
                 "the keyring's last seal cannot be removed; add another first",
             ));
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -372,14 +379,16 @@ impl ControllerStore {
 
     // Opens the root key with a seal file, if the keyring has a file seal.
     pub fn open_file_seal(&self, file: &SealingKey) -> Result<Option<SealingKey>> {
-        let Some(envelope) = records::value::<Option<Vec<u8>>>(&self.connection, FILE_SEAL, [])?
-            .flatten()
+        let Some(envelope) =
+            records::value::<Option<Vec<u8>>>(&self.connection, FILE_SEAL, [])?.flatten()
         else {
             return Ok(None);
         };
         let root = file
             .open_key(Context::root(self.authority_epoch()?.uuid())?, &envelope)
-            .map_err(|_| StoreError::denied("the seal file does not open this cluster's keyring"))?;
+            .map_err(|_| {
+                StoreError::denied("the seal file does not open this cluster's keyring")
+            })?;
         self.verify_root(&root)?;
         Ok(Some(root))
     }
@@ -475,7 +484,8 @@ impl ControllerStore {
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (project, secret, revision, generation, envelope) in values {
-            let id = Uuid::parse_str(&secret).map_err(|_| StoreError::corrupt("secret identity"))?;
+            let id =
+                Uuid::parse_str(&secret).map_err(|_| StoreError::corrupt("secret identity"))?;
             let (revision, generation) =
                 (records::unsigned(revision)?, records::unsigned(generation)?);
             let value = project_key(&tx, root, authority, project, generation)?.open(

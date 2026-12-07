@@ -62,7 +62,13 @@ impl Context {
     // A keyring term, sealed by the root key.
     pub fn term(authority: Uuid, term: u64) -> Result<Self> {
         nonzero(term)?;
-        Self::create(Purpose::Term, authority, Uuid::nil(), Uuid::nil(), [term, 0])
+        Self::create(
+            Purpose::Term,
+            authority,
+            Uuid::nil(),
+            Uuid::nil(),
+            [term, 0],
+        )
     }
 
     // A project's data key of one generation, sealed by a keyring term.

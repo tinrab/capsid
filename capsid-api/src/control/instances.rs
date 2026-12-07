@@ -491,11 +491,7 @@ fn create(
         require_unpublished(&spec.published_ports)?;
     }
 
-    store.check_secret_bindings(
-        context.keyring,
-        &spec.secret_environment,
-        &spec.environment,
-    )?;
+    store.check_secret_bindings(context.keyring, &spec.secret_environment, &spec.environment)?;
     // A token names an image by digest only when its project published it or
     // sees a name for it; the digest alone grants nothing.
     if store.requires_references() {

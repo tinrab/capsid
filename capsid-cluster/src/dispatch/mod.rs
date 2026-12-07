@@ -260,11 +260,7 @@ impl WorkerCall for DirectCall {
 impl WorkerCall for RoutePoll {
     type Reply = proxy_routes::RouteAssignment;
 
-    fn execute(
-        self,
-        worker: Worker<'_>,
-        _: &Keyring,
-    ) -> Result<proxy_routes::RouteAssignment> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<proxy_routes::RouteAssignment> {
         proxy_routes::poll_routes(worker, self)
     }
 }
@@ -296,11 +292,7 @@ impl WorkerCall for PrivateServiceRequest {
 impl WorkerCall for EgressCall {
     type Reply = egress_authority::Reply;
 
-    fn execute(
-        self,
-        worker: Worker<'_>,
-        keyring: &Keyring,
-    ) -> Result<egress_authority::Reply> {
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<egress_authority::Reply> {
         egress_authority::execute(worker, self.request, self.channel, keyring)
     }
 }
@@ -356,11 +348,7 @@ impl Request for ConfigurePeer {
     }
 }
 
-fn guest(
-    worker: Worker<'_>,
-    request: GuestCallRequest,
-    keyring: &Keyring,
-) -> Result<GuestReply> {
+fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Result<GuestReply> {
     let Worker {
         root,
         registry,

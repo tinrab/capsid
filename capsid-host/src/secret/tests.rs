@@ -16,7 +16,13 @@ use super::*;
 use crate::testing;
 
 fn context() -> Result<Context> {
-    Context::value(Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2), 1, 1)
+    Context::value(
+        Uuid::from_u128(1),
+        Uuid::from_u128(5),
+        Uuid::from_u128(2),
+        1,
+        1,
+    )
 }
 
 fn key() -> Result<SealingKey> {
@@ -42,7 +48,9 @@ fn test_loaded_key_decrypts_after_independent_reload() -> testing::Result {
     let (_directory, path) = key_file()?;
     let envelope = SealingKey::load(&path)?.seal(context()?, b"database-password")?;
     assert_eq!(
-        SealingKey::load(&path)?.open(context()?, &envelope)?.expose(),
+        SealingKey::load(&path)?
+            .open(context()?, &envelope)?
+            .expose(),
         b"database-password"
     );
     assert!(
@@ -92,8 +100,14 @@ fn test_a_key_sealed_under_another_opens_only_in_its_context() -> testing::Resul
     let envelope = root.seal_key(Context::term(authority, 1)?, &term)?;
     let opened = root.open_key(Context::term(authority, 1)?, &envelope)?;
     assert_eq!(opened.expose(), term.expose());
-    assert!(root.open_key(Context::term(authority, 2)?, &envelope).is_err());
-    assert!(term.open_key(Context::term(authority, 1)?, &envelope).is_err());
+    assert!(
+        root.open_key(Context::term(authority, 2)?, &envelope)
+            .is_err()
+    );
+    assert!(
+        term.open_key(Context::term(authority, 1)?, &envelope)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -279,7 +293,11 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
     SealingKey::generate(&second)?;
     assert_ne!(bytes, fs::read(&second)?);
     let envelope = SealingKey::load(&first)?.seal(context()?, b"value")?;
-    assert!(SealingKey::load(&second)?.open(context()?, &envelope).is_err());
+    assert!(
+        SealingKey::load(&second)?
+            .open(context()?, &envelope)
+            .is_err()
+    );
     let alias = root.path().join("alias");
     symlink(&first, &alias)?;
     assert!(SealingKey::generate(&alias).is_err());

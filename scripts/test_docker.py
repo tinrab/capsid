@@ -194,7 +194,7 @@ def main():
     base = Path(scratch.mkdtemp(prefix="capsid-docker-", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
-    key = base / "secret.key"
+    key = base / "seal.key"
     session = CliSession(
         args.capsid,
         root,
@@ -204,7 +204,7 @@ def main():
         daemon_args=[
             "--docker-socket",
             args.docker_socket,
-            "--secret-key-file",
+            "--seal-file",
             key,
             *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
             *(
@@ -215,7 +215,7 @@ def main():
         ],
     )
     subprocess.run(
-        [session.capsid, "secret", "keygen", "--output", key],
+        [session.capsid, "keyring", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,

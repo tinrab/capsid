@@ -61,17 +61,17 @@ def main():
     base = Path(scratch.mkdtemp(prefix="csc", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
-    key = base / "secret.key"
+    key = base / "seal.key"
     session = CliSession(
         args.capsid.resolve(),
         root,
         output,
         args.diagnostic_unjailed,
         args.assets.resolve(),
-        daemon_args=["--secret-key-file", key],
+        daemon_args=["--seal-file", key],
     )
     subprocess.run(
-        [session.capsid, "secret", "keygen", "--output", key],
+        [session.capsid, "keyring", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,

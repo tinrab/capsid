@@ -177,7 +177,11 @@ fn test_a_removed_script_frees_its_name_and_drops_its_versions() -> Result {
     let removed = store.remove_script("hello")?;
     assert_eq!(removed.state, ScriptState::Removed);
     assert!(store.list_scripts()?.is_empty());
-    assert!(store.load_script_version(&Keyring::default(), first.id).is_err());
+    assert!(
+        store
+            .load_script_version(&Keyring::default(), first.id)
+            .is_err()
+    );
     let again = deploy(&mut store, "one")?;
     assert_eq!(again.number, 1);
     assert_ne!(store.find_script("hello")?.id, removed.id);

@@ -55,6 +55,14 @@ def main():
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="capsid-ha-", default_dir="/var/tmp"))
     registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    # Only the first controller has a seal file; the others unseal from it.
+    seal = root / "seal.key"
+    subprocess.run(
+        [args.capsid, "keyring", "keygen", "--output", seal],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
     controllers = []
     for index in range(3):
         state = root / f"c{index}"
@@ -72,7 +80,11 @@ def main():
             # No `--api-listen`: each daemon serves the network API at the
             # address its membership stores, from `cluster init` or
             # `node join-controller`.
-            daemon_args=("--registry-http-loopback", registry.authority),
+            daemon_args=(
+                "--registry-http-loopback",
+                registry.authority,
+                *(("--seal-file", seal) if index == 0 else ()),
+            ),
         )
         controller.address = free_endpoint()
         controller.api = api
@@ -182,6 +194,9 @@ def main():
         )
         return old, new
 
+    def unsealed(controller):
+        return not controller.json("keyring", "inspect")["sealed"]
+
     def rejoin(old, new):
         """Restart a killed leader and check that it follows the new one."""
         old.start()
@@ -193,6 +208,7 @@ def main():
             60,
         )
         assert leader() is new
+        old.wait(lambda: unsealed(old), 60)
 
     status_member = {}
     try:
@@ -231,6 +247,10 @@ def main():
         for controller in controllers:
             status_member[controller.root] = status(controller)["member"]
         checked("three_controllers_form_one_group")
+
+        for controller in controllers:
+            controller.wait(lambda controller=controller: unsealed(controller), 60)
+        checked("controllers_without_a_seal_file_unseal_from_a_peer")
 
         current = leader()
         follower = next(c for c in controllers if c is not current)

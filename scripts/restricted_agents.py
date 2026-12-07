@@ -64,7 +64,7 @@ def run(root, report, image, assets, enrolled):
         daemon_args=[
             "--dns-upstream",
             "1.2.3.53",
-            "--secret-key-file",
+            "--seal-file",
             str(key_path),
         ],
         default_egress=None,
@@ -75,7 +75,7 @@ def run(root, report, image, assets, enrolled):
     identities = {}
     token = (root / "broker.token").read_bytes()
     subprocess.run(
-        [session.capsid, "secret", "keygen", "--output", key_path],
+        [session.capsid, "keyring", "keygen", "--output", key_path],
         capture_output=True,
         check=True,
         timeout=10,

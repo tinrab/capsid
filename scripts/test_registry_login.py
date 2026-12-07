@@ -26,7 +26,7 @@ def main():
     base = Path(scratch.mkdtemp(prefix="capsid-login-", default_dir="/var/tmp"))
     root = base / "state"
     root.mkdir(mode=0o700)
-    key = base / "secret.key"
+    key = base / "seal.key"
     session = CliSession(
         args.capsid,
         root,
@@ -36,14 +36,14 @@ def main():
         daemon_args=[
             "--registry-http-loopback",
             registry.authority,
-            "--secret-key-file",
+            "--seal-file",
             key,
             "--docker-socket",
             args.docker_socket,
         ],
     )
     subprocess.run(
-        [session.capsid, "secret", "keygen", "--output", key],
+        [session.capsid, "keyring", "keygen", "--output", key],
         capture_output=True,
         check=True,
         timeout=10,
@@ -106,6 +106,44 @@ def main():
         ).stdout.split()
         assert not leaked, leaked
         check("the_password_is_not_stored_in_plaintext")
+
+        status = session.json("keyring", "inspect")
+        assert not status["sealed"], status
+        assert [seal["kind"] for seal in status["seals"]] == ["file"], status
+        check("the_seal_file_creates_the_keyring")
+
+        shares = session.json(
+            "keyring", "seal", "shamir", "--shares", "3", "--threshold", "2"
+        )["shares"]
+        assert len(shares) == 3, shares
+        session.command("keyring", "seal", "rm", "file")
+        session.refused("keyring", "seal", "rm", "shamir", contains="last seal")
+        check("a_shamir_seal_replaces_the_file_seal_and_the_last_seal_stays")
+
+        session.stop_daemon()
+        session.start()
+        assert session.json("keyring", "inspect")["sealed"]
+        session.refused("secret", "put", "another", contains="sealed")
+        status = session.json("keyring", "unseal", input=shares[2])
+        assert status["sealed"] and status["shares_held"] == 1, status
+        status = session.json("keyring", "unseal", input=shares[0])
+        assert not status["sealed"], status
+        check("a_restarted_controller_without_a_file_seal_unseals_with_shares")
+
+        session.command("keyring", "rotate")
+        session.command("project", "rotate-key", "default")
+        session.wait(
+            lambda: (
+                (status := session.json("keyring", "inspect"))["values_to_rewrap"] == 0
+                and [term["number"] for term in status["terms"]] == [2]
+            ),
+            30,
+        )
+        registry.records.clear()
+        session.command("pull", "--runtime", "docker", image, timeout=600)
+        token_requests = [r for r in registry.records if r["path"] == "/token"]
+        assert any(r["auth"] == basic for r in token_requests), token_requests
+        check("rotation_reseals_keys_and_values_that_still_open")
 
         session.command("registry", "logout", registry.authority)
         assert session.json("registry", "ls") == []

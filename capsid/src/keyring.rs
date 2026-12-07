@@ -54,10 +54,7 @@ pub(crate) enum SealCommand {
     // Splits the root key into new shares, replacing an earlier Shamir seal.
     Shamir(Split),
 
-    Rm {
-        #[arg(value_parser = parse_kind)]
-        kind: SealKind,
-    },
+    Rm { kind: SealKind },
 }
 
 #[derive(Args)]
@@ -81,10 +78,6 @@ impl Split {
 #[derive(Serialize)]
 struct KeyCreated<'a> {
     path: &'a Path,
-}
-
-fn parse_kind(name: &str) -> std::result::Result<SealKind, String> {
-    SealKind::from_name(name).ok_or_else(|| format!("unknown seal kind {name}; use file or shamir"))
 }
 
 impl Command {
@@ -140,13 +133,13 @@ async fn remote(client: &Client, command: Command, json: bool) -> Result<ExitCod
             show_status(json, &status)?;
         }
         Command::Seal(SealCommand::File) => {
-            let added: Added = client.post(route::KEYRING_SEALS, &SealRequest::File).await?;
+            let added: Added = client
+                .post(route::KEYRING_SEALS, &SealRequest::File)
+                .await?;
             show_added(json, &added, 0)?;
         }
         Command::Seal(SealCommand::Shamir(split)) => {
-            let added: Added = client
-                .post(route::KEYRING_SEALS, &split.request())
-                .await?;
+            let added: Added = client.post(route::KEYRING_SEALS, &split.request()).await?;
             show_added(json, &added, split.threshold)?;
         }
         Command::Seal(SealCommand::Rm { kind }) => {
@@ -186,7 +179,11 @@ fn read_share() -> Result<Zeroizing<String>> {
 fn show_added(json: bool, added: &Added, threshold: u8) -> io::Result<()> {
     output::show(json, added, |out| {
         if added.shares.is_empty() {
-            return writeln!(out, "sealed the keyring with the {} seal", added.kind.as_str());
+            return writeln!(
+                out,
+                "sealed the keyring with the {} seal",
+                added.kind.as_str()
+            );
         }
 
         writeln!(
@@ -223,6 +220,7 @@ fn show_status(json: bool, status: &Status) -> io::Result<()> {
                 _ => writeln!(out, "SEAL\t{}", seal.kind.as_str())?,
             }
         }
+
         for term in &status.terms {
             writeln!(
                 out,
