@@ -74,19 +74,21 @@ def main():
         path.write_text(text)
         return path
 
-    def fetch(key, path="/count", *, cls="counter"):
+    def fetch(key, path="/count", *, class_name="counter"):
         return session.command(
-            "durable", "fetch", f"{cls}/{key}", path, timeout=240
+            "durable", "fetch", f"{class_name}/{key}", path, timeout=240
         ).strip()
 
-    def inspect(key, *, cls="counter"):
-        return session.json("durable", "inspect", f"{cls}/{key}")
+    def inspect(key, *, class_name="counter"):
+        return session.json("durable", "inspect", f"{class_name}/{key}")
 
-    def state(key, *, cls="counter"):
-        return inspect(key, cls=cls)["durable"]["state"]
+    def state(key, *, class_name="counter"):
+        return inspect(key, class_name=class_name)["durable"]["state"]
 
-    def stopped(key, *, cls="counter"):
-        return session.wait(lambda: state(key, cls=cls) == "stopped", timeout=120)
+    def stopped(key, *, class_name="counter"):
+        return session.wait(
+            lambda: state(key, class_name=class_name) == "stopped", timeout=120
+        )
 
     def checkpoint_state(identifier):
         return kind(session.json("checkpoint", "inspect", identifier)["state"])
@@ -238,13 +240,14 @@ def main():
         )
         keys = ["room-1", "room-2"]
         for key in keys:
-            fetch(key, "/hits", cls="resume")
-            fetch(key, cls="resume")
-        before = {key: inspect(key, cls="resume") for key in keys}
+            fetch(key, "/hits", class_name="resume")
+            fetch(key, class_name="resume")
+        before = {key: inspect(key, class_name="resume") for key in keys}
         for key in keys:
-            stopped(key, cls="resume")
+            stopped(key, class_name="resume")
         checkpoints = {
-            key: inspect(key, cls="resume")["durable"].get("checkpoint") for key in keys
+            key: inspect(key, class_name="resume")["durable"].get("checkpoint")
+            for key in keys
         }
         check(
             "every idle sandbox of a checkpoint class is captured",
@@ -261,10 +264,10 @@ def main():
         )
         check(
             "a checkpointed sandbox resumes with its memory and its volume",
-            fetch("room-1", "/hits", cls="resume") == "2"
-            and fetch("room-1", cls="resume") == "2",
+            fetch("room-1", "/hits", class_name="resume") == "2"
+            and fetch("room-1", class_name="resume") == "2",
         )
-        resumed = inspect("room-1", cls="resume")
+        resumed = inspect("room-1", class_name="resume")
         check(
             "a resume keeps the instance and discards the used checkpoint",
             resumed["instance"]["id"] == before["room-1"]["instance"]["id"]
@@ -274,10 +277,10 @@ def main():
             )
             and "checkpoint_error" not in resumed["durable"],
         )
-        stopped("room-1", cls="resume")
+        stopped("room-1", class_name="resume")
         check(
             "a resumed sandbox is checkpointed again when idle",
-            fetch("room-1", "/hits", cls="resume") == "3",
+            fetch("room-1", "/hits", class_name="resume") == "3",
         )
 
         session.refused(

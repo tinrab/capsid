@@ -25,7 +25,11 @@ const MAX_CLASS_NAME_LEN: usize = 50;
 // Hex digits of the key's hash in the instance name.
 const KEY_HASH_LEN: usize = 12;
 
+const MIN_IDLE_MS: u64 = 1000;
+
 const MAX_IDLE_MS: u64 = 86_400_000;
+
+const MIN_READY_TIMEOUT_MS: u64 = 100;
 
 const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
@@ -124,14 +128,16 @@ impl Validate for ClassSpec {
             )));
         }
 
-        if !(1000..=MAX_IDLE_MS).contains(&self.idle_ms) {
-            return Err(Error::invalid("idle_ms must be between 1000 and 86400000"));
+        if !(MIN_IDLE_MS..=MAX_IDLE_MS).contains(&self.idle_ms) {
+            return Err(Error::invalid(format!(
+                "idle_ms must be between {MIN_IDLE_MS} and {MAX_IDLE_MS}"
+            )));
         }
 
-        if !(100..=MAX_READY_TIMEOUT_MS).contains(&self.ready_timeout_ms) {
-            return Err(Error::invalid(
-                "ready_timeout_ms must be between 100 and 600000",
-            ));
+        if !(MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS).contains(&self.ready_timeout_ms) {
+            return Err(Error::invalid(format!(
+                "ready_timeout_ms must be between {MIN_READY_TIMEOUT_MS} and {MAX_READY_TIMEOUT_MS}"
+            )));
         }
 
         if let Some(volume) = &self.volume {
@@ -199,8 +205,8 @@ pub struct DurableClass {
 
     pub request_id: RequestId,
 
-    // Increases with each update; a sandbox on an older revision is replaced
-    // when it next stops.
+    // Increases with each update that changes what the sandboxes run; a
+    // sandbox on an older revision is replaced when it next starts.
     pub revision: u64,
 
     pub spec: ClassSpec,

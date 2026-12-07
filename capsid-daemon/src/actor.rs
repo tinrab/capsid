@@ -233,7 +233,7 @@ impl Actor {
             let worker = &context.worker;
             report(
                 "durable sandboxes",
-                context.store.advance_durables(context.wall, &|instance| {
+                context.store.advance_durables(context.wall, |instance| {
                     worker.restart_ready(instance).unwrap_or(false)
                 }),
             );

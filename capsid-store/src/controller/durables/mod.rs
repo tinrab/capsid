@@ -1,7 +1,7 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, ObservedState, OperationKind,
-    RequestId, Runtime, TemplateId, Valid,
+    ProjectId, RequestId, Runtime, TemplateId, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
         self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
@@ -153,9 +153,21 @@ fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
     records::find(connection, BY_ID, [id], Resource::Durable, id)
 }
 
+fn find_by_key(connection: &Connection, class: &DurableClass, key: &str) -> Result<Durable> {
+    records::get(connection, BY_KEY, params![class.id, key])?.ok_or_else(|| {
+        StoreError::not_found(Resource::Durable, format!("{}/{key}", class.spec.name))
+    })
+}
+
+// Whether the sandbox's instance runs an older revision of its class, or a
+// restart asked for a new instance.
+fn outdated(durable: &Durable, class: &DurableClass) -> bool {
+    durable.replace || durable.revision < class.revision
+}
+
 fn replayed(
     connection: &Connection,
-    scope: Option<capsid_model::ProjectId>,
+    scope: Option<ProjectId>,
     request: RequestId,
     input: &str,
 ) -> Result<Option<DurableClass>> {
@@ -172,7 +184,7 @@ fn replayed(
 
 pub(crate) fn template_consumers(
     connection: &Connection,
-    scope: Option<capsid_model::ProjectId>,
+    scope: Option<ProjectId>,
     template: TemplateId,
 ) -> Result<Vec<DurableClassId>> {
     records::values(connection, TEMPLATE_CONSUMERS, params![template, scope])
@@ -206,8 +218,7 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<DurableClassId>>,
     ) -> Result<DurableClass> {
-        let class: DurableClass = named::find_named(&self.connection, self.scope, target)?;
-        Ok(class)
+        named::find_named(&self.connection, self.scope, target)
     }
 
     // The class a retried create or update already made.
@@ -272,8 +283,9 @@ impl ControllerStore {
         Ok(class)
     }
 
-    // A new revision of the class; each sandbox moves to it when it next
-    // stops. The class keeps its name.
+    // Updates the class, which keeps its name, volume, and node. A change to
+    // what the sandboxes run makes a new revision, which each sandbox moves to
+    // when it next starts.
     pub fn update_durable_class(
         &mut self,
         target: &str,
@@ -361,14 +373,7 @@ impl ControllerStore {
 
     pub fn inspect_durable(&self, class: &str, key: &str) -> Result<Inspection> {
         let class = self.find_durable_class(Target::parse(class))?;
-        let durable: Durable = records::get(&self.connection, BY_KEY, params![class.id, key])?
-            .ok_or_else(|| {
-                StoreError::not_found(
-                    Resource::Durable,
-                    format!("{class}/{key}", class = class.spec.name),
-                )
-            })?;
-        self.inspection(durable)
+        self.inspection(find_by_key(&self.connection, &class, key)?)
     }
 
     fn inspection(&self, durable: Durable) -> Result<Inspection> {
@@ -378,12 +383,13 @@ impl ControllerStore {
 
     // Keeps the sandbox for `key` up for the class's idle time from now,
     // creating it on first use, and takes the first step toward running it.
+    // `local` is as for `advance_durables`.
     pub fn activate_durable(
         &mut self,
         class: &str,
         key: &str,
         now: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
+        local: impl Fn(&Instance) -> bool,
     ) -> Result<Inspection> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
@@ -461,15 +467,15 @@ impl ControllerStore {
             return Err(StoreError::conflict("the durable sandbox is being removed"));
         }
 
-        let until = now.as_ms().saturating_add(record.spec.idle_ms);
-        durable.active_until = UnixMillis::from_ms(durable.active_until.as_ms().max(until));
+        durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms));
         save(&tx, &durable)?;
         tx.commit()?;
-        self.advance_durable(durable.id, now, local)?;
+        self.advance_durable(durable.id, now, &local)?;
         self.inspection(find(&self.connection, durable.id)?)
     }
 
-    // Replaces the sandbox's instance now, or at once once it stops.
+    // Replaces the sandbox's instance when it next starts; a running one
+    // stops now.
     pub fn restart_durable(&mut self, class: &str, key: &str) -> Result<Durable> {
         self.change_durable(class, key, |durable| {
             durable.replace = true;
@@ -508,10 +514,7 @@ impl ControllerStore {
     ) -> Result<Durable> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
-        let mut durable: Durable =
-            records::get(&tx, BY_KEY, params![record.id, key])?.ok_or_else(|| {
-                StoreError::not_found(Resource::Durable, format!("{}/{key}", record.spec.name))
-            })?;
+        let mut durable = find_by_key(&tx, &record, key)?;
         change(&mut durable);
         save(&tx, &durable)?;
         tx.commit()?;
@@ -520,20 +523,19 @@ impl ControllerStore {
 
     // Takes the next step for every sandbox that has one: starting, stopping
     // an idle one, replacing an outdated one, and removing. Each runs in its
-    // project, as a request of that project would.
-    // `local` tells whether an instance on this host may start again: its
-    // last attempt ended and the worker confirmed it.
+    // project, as a request of that project would. `local` tells whether an
+    // instance on this host may start again, which only its worker knows.
     pub fn advance_durables(
         &mut self,
         now: UnixMillis,
-        local: &dyn Fn(&Instance) -> bool,
+        local: impl Fn(&Instance) -> bool,
     ) -> Result<()> {
         let scope = self.scope;
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
         for id in pending {
             let durable = find(&self.connection, id)?;
             self.set_scope(Some(durable.project));
-            let advanced = self.advance_durable(id, now, local);
+            let advanced = self.advance_durable(id, now, &local);
             self.set_scope(scope);
             advanced?;
         }
@@ -604,18 +606,14 @@ impl ControllerStore {
         let idle = now >= durable.active_until;
         // The idle time counts from when the sandbox is ready, so a slow boot
         // does not stop it under the request that waits for it.
-        let ready_until = UnixMillis::from_ms(now.as_ms().saturating_add(class.spec.idle_ms));
+        let ready_until = now.after(class.spec.idle_ms);
         match durable.state {
             State::Creating => self.create(durable, class, instance.as_ref()),
             // No request still waits for a sandbox that is not ready this
             // long after its idle time.
             State::Starting
                 if let Some(current) = &instance
-                    && now.as_ms()
-                        >= durable
-                            .active_until
-                            .as_ms()
-                            .saturating_add(class.spec.ready_timeout_ms) =>
+                    && now >= durable.active_until.after(class.spec.ready_timeout_ms) =>
             {
                 durable.state = State::Stopping;
                 self.stop(durable, current)?;
@@ -882,7 +880,7 @@ impl ControllerStore {
             }
 
             // An outdated instance is replaced instead of resumed.
-            if durable.replace || durable.revision < class.revision {
+            if outdated(durable, class) {
                 self.discard_checkpoint(durable, &record)?;
                 return Ok(Some("discarding its idle checkpoint".to_owned()));
             }
@@ -906,7 +904,7 @@ impl ControllerStore {
             };
         }
 
-        if durable.replace || durable.revision < class.revision {
+        if outdated(durable, class) {
             if current.desired != DesiredState::Absent {
                 let request = step(durable, &format!("replace/{}", durable.generation));
                 self.service_request(current.id, request, OperationKind::Remove)?;
@@ -975,7 +973,7 @@ impl ControllerStore {
 
 fn admit_source(
     connection: &Connection,
-    project: capsid_model::ProjectId,
+    project: ProjectId,
     spec: &ClassSpec,
     source: &ClassSource,
 ) -> Result<()> {

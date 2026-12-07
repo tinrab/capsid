@@ -94,7 +94,8 @@ pub(crate) enum ClassCommand {
         request: RequestArgs,
     },
 
-    // A new revision; each sandbox moves to it the next time it starts.
+    // Applies a changed definition; a change to what the sandboxes run makes
+    // a new revision, which each sandbox moves to the next time it starts.
     Update {
         target: String,
 

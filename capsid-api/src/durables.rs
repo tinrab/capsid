@@ -5,7 +5,7 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     api::route,
     durable::{ClassRequest, Durable, DurableClass, Inspection},
@@ -86,7 +86,7 @@ pub(crate) async fn activate(
         .await?;
     while !inspection.ready() {
         if Instant::now() >= deadline {
-            return Err(control::not_ready(&inspection));
+            return Err(not_ready(&inspection));
         }
 
         sleep(READY_POLL).await;
@@ -98,6 +98,18 @@ pub(crate) async fn activate(
             .await?;
     }
     Ok(Json(inspection))
+}
+
+fn not_ready(inspection: &Inspection) -> Error {
+    let reason = inspection
+        .durable
+        .blocked
+        .as_deref()
+        .unwrap_or("it is still starting");
+    Error::timed_out(format!(
+        "durable sandbox {} is not ready: {reason}",
+        inspection.durable.key
+    ))
 }
 
 pub(crate) async fn restart(

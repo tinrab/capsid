@@ -67,12 +67,12 @@ impl Fixture {
     fn activate(&mut self, key: &str, now: u64) -> Result<Inspection> {
         Ok(self
             .store
-            .activate_durable("chat", key, UnixMillis::from_ms(now), &|_| true)?)
+            .activate_durable("chat", key, UnixMillis::from_ms(now), |_| true)?)
     }
 
     fn advance(&mut self, now: u64) -> Result<Inspection> {
         self.store
-            .advance_durables(UnixMillis::from_ms(now), &|_| true)?;
+            .advance_durables(UnixMillis::from_ms(now), |_| true)?;
         Ok(self.store.inspect_durable("chat", "room-1")?)
     }
 
@@ -294,7 +294,7 @@ fn test_a_class_is_removed_only_without_sandboxes_and_holds_its_template() -> Re
     assert_eq!(fixture.advance(10)?.durable.state, State::Removing);
     fixture
         .store
-        .advance_durables(UnixMillis::from_ms(20), &|_| true)?;
+        .advance_durables(UnixMillis::from_ms(20), |_| true)?;
     assert!(fixture.store.inspect_durable("chat", "room-1").is_err());
     assert!(fixture.store.list_durables("chat")?.is_empty());
 
@@ -394,7 +394,7 @@ fn test_a_slow_start_counts_the_idle_time_from_readiness() -> Result {
 }
 
 #[test]
-fn test_a_start_no_request_waits_for_anymore_is_stopped() -> Result {
+fn test_a_start_that_outlasts_every_waiting_request_is_stopped() -> Result {
     let mut fixture = Fixture::create()?;
     let first = fixture.activate("room-1", 0)?;
     let instance = fixture.boot(&first)?;

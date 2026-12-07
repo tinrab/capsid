@@ -1,5 +1,5 @@
 use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection},
@@ -153,7 +153,7 @@ impl Request for Activate {
         let worker = &context.worker;
         Ok(context
             .store
-            .activate_durable(&self.class, &self.key, context.wall, &|instance| {
+            .activate_durable(&self.class, &self.key, context.wall, |instance| {
                 worker.restart_ready(instance).unwrap_or(false)
             })?)
     }
@@ -185,16 +185,4 @@ impl Request for Remove {
     fn run(self, context: Context<'_>) -> Result<Durable> {
         Ok(context.store.remove_durable(&self.class, &self.key)?)
     }
-}
-
-pub(crate) fn not_ready(inspection: &Inspection) -> Error {
-    let reason = inspection
-        .durable
-        .blocked
-        .as_deref()
-        .unwrap_or("it is still starting");
-    Error::timed_out(format!(
-        "durable sandbox {} is not ready: {reason}",
-        inspection.durable.key
-    ))
 }
