@@ -34,7 +34,7 @@ pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_fil
 pub use memory::{HostMemory, host_memory};
 pub use process::{
     boot_id, boot_time, detach_supervisor_session, effective_capabilities, inspect_process,
-    limit_resources, process_identity, process_is_live, terminate_process,
+    limit_resources, parent_pid, process_identity, process_is_live, terminate_process,
 };
 pub use shutdown::Shutdown;
 pub use space::{DISK_HEADROOM, available_disk_bytes, keeps_disk_headroom};

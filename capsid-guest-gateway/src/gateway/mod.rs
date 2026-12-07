@@ -201,8 +201,9 @@ async fn accept(
 
 async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
     let peer = stream.peer_cred()?;
+    let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
     if context.peer_uid.is_some_and(|uid| peer.uid() != uid)
-        || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
+        || !pid.is_some_and(|pid| owned(&context, pid))
         || !capsid_host::process_is_live(&context.process)?
     {
         return Err(Error::denied("guest connection is not the owned VMM"));
@@ -221,6 +222,23 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
         )
         .await
         .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
+}
+
+fn owned(context: &Context, peer: u32) -> bool {
+    if peer == context.process.pid {
+        return true;
+    }
+    // Under gVisor the gofer, not the sandbox Docker reports, opens host
+    // sockets for the container. Both are children of the container's own
+    // shim, which runs nothing else.
+    context.instance.spec.runtime == Runtime::Docker
+        && matches!(
+            (
+                capsid_host::parent_pid(peer),
+                capsid_host::parent_pid(context.process.pid),
+            ),
+            (Ok(parent), Ok(shim)) if parent == shim && shim > 1
+        )
 }
 
 async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {

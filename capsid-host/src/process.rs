@@ -11,8 +11,10 @@ use crate::{
     files::IgnoreNotFound,
 };
 
-// The start time is the 22nd field of /proc/<pid>/stat, the 20th after the
-// command name and the state.
+// Fields of /proc/<pid>/stat counted after the command name: the state, then
+// the parent's PID; the start time is the 22nd field overall.
+const PARENT_FIELD: usize = 1;
+
 const START_TICKS_FIELD: usize = 19;
 
 pub fn boot_id() -> io::Result<BootId> {
@@ -29,24 +31,38 @@ pub fn process_identity(pid: u32) -> Result<ProcessIdentity> {
     inspect_process(pid)?.ok_or_else(|| Error::not_found("process is no longer live"))
 }
 
-pub fn inspect_process(pid: u32) -> Result<Option<ProcessIdentity>> {
+fn stat_fields(pid: u32) -> Result<Vec<String>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let fields = text
+    Ok(text
         .rsplit_once(')')
         .ok_or_else(|| Error::invalid("invalid /proc stat"))?
         .1
         .split_whitespace()
-        .collect::<Vec<_>>();
-    if matches!(fields.first(), Some(&"Z" | &"X")) {
+        .map(str::to_owned)
+        .collect())
+}
+
+fn stat_number(fields: &[String], index: usize, name: &'static str) -> Result<u64> {
+    fields
+        .get(index)
+        .ok_or_else(|| Error::invalid(name))?
+        .parse::<u64>()
+        .map_err(|error| Error::invalid(name).with_source(error))
+}
+
+pub fn inspect_process(pid: u32) -> Result<Option<ProcessIdentity>> {
+    let fields = stat_fields(pid)?;
+    if matches!(fields.first().map(String::as_str), Some("Z" | "X")) {
         return Ok(None);
     }
 
-    let start_ticks = fields
-        .get(START_TICKS_FIELD)
-        .ok_or_else(|| Error::invalid("missing process start time"))?
-        .parse::<u64>()
-        .map_err(|error| Error::invalid("invalid process start time").with_source(error))?;
+    let start_ticks = stat_number(&fields, START_TICKS_FIELD, "invalid process start time")?;
     Ok(Some(ProcessIdentity { pid, start_ticks }))
+}
+
+pub fn parent_pid(pid: u32) -> Result<u32> {
+    let parent = stat_number(&stat_fields(pid)?, PARENT_FIELD, "invalid parent process")?;
+    Ok(u32::try_from(parent)?)
 }
 
 pub fn process_is_live(identity: &ProcessIdentity) -> Result<bool> {

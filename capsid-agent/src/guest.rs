@@ -37,7 +37,8 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
             directory,
             Some("tmpfs"),
             MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-            Some("mode=0755,size=256k"),
+            // Sockets, identity files, and up to 16 secret files of 64 KiB.
+            Some("mode=0755,size=2m"),
         )?;
     }
 
