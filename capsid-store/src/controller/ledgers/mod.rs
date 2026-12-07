@@ -107,13 +107,6 @@ fn sql_position(index: u64) -> Result<i64> {
     i64::try_from(index).map_err(|_| StoreError::quota_exceeded("ledger index limit reached"))
 }
 
-fn released_bytes(connection: &Connection, ledger: LedgerId, position: i64) -> Result<u64> {
-    let released: i64 = connection
-        .prepare_cached(RELEASED_THROUGH)?
-        .query_row(params![ledger, position], |row| row.get(0))?;
-    records::unsigned(released)
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
@@ -460,7 +453,10 @@ impl ControllerStore {
         }
 
         let position = sql_position(request.index)?;
-        let released = released_bytes(&tx, ledger, position)?;
+        let released: i64 = tx
+            .prepare_cached(RELEASED_THROUGH)?
+            .query_row(params![ledger, position], |row| row.get(0))?;
+        let released = records::unsigned(released)?;
         tx.prepare_cached(DELETE_THROUGH)?
             .execute(params![ledger, position])?;
         let snapshot = Snapshot {

@@ -384,6 +384,5 @@ fn test_an_accepted_append_signals_its_ledger_and_every_change_watch() -> Result
     assert!(appended.has_changed()?);
     assert!(!untouched.has_changed()?);
     assert!(changes.has_changed()?);
-
     Ok(())
 }

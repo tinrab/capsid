@@ -13,11 +13,10 @@ use crate::{ApiState, control::events as control};
 
 // A long poll: with `wait_ms`, an empty page waits for the next commit that
 // adds a matching event, for at most `MAX_READ_WAIT`.
-async fn list(state: ApiState, Query(query): Query<EventQuery>) -> Result<Json<Page>> {
+async fn list(state: ApiState, Query(mut query): Query<EventQuery>) -> Result<Json<Page>> {
     let caller = state.caller()?.clone();
     let wait = Duration::from_millis(query.wait_ms.unwrap_or_default()).min(MAX_READ_WAIT);
     let deadline = Instant::now() + wait;
-    let mut query = query;
     loop {
         let mut changes = state.commits.changes();
         let page = state

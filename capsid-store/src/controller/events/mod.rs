@@ -59,10 +59,15 @@ pub struct EventFilter {
 // record it replaces.
 struct Draft {
     project: ProjectId,
+
     kind: Kind,
+
     object: String,
+
     name: Option<String>,
+
     state: String,
+
     details: Vec<Detail>,
 }
 
@@ -309,14 +314,14 @@ pub(crate) fn job_group(
 // there are details. Anything else appends nothing.
 fn append(
     connection: &Connection,
-    before: Option<String>,
+    previous: Option<String>,
     draft: Draft,
     at: UnixMillis,
 ) -> Result<()> {
-    let change = match before.as_deref() {
+    let change = match previous.as_deref() {
         None => Change::Created,
-        Some(before) if before != REMOVED && draft.state == REMOVED => Change::Removed,
-        Some(before) if before == draft.state && draft.details.is_empty() => return Ok(()),
+        Some(previous) if previous != REMOVED && draft.state == REMOVED => Change::Removed,
+        Some(previous) if previous == draft.state && draft.details.is_empty() => return Ok(()),
         Some(_) => Change::Updated,
     };
     let event = Event {

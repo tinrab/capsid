@@ -1,3 +1,5 @@
+use std::fmt;
+
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +48,19 @@ pub enum RunStage {
     Transferring,
 
     Preparing,
+}
+
+impl fmt::Display for RunStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Capacity => "capacity",
+            Self::Quota => "quota",
+            Self::Queued => "queued",
+            Self::Resolving => "resolving",
+            Self::Transferring => "transferring",
+            Self::Preparing => "preparing",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

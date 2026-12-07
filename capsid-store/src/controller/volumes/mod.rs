@@ -123,7 +123,7 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
 }
 
 pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<()> {
-    let before = named::get_id::<Volume>(connection, &volume.id)?;
+    let before: Option<Volume> = named::get_id(connection, &volume.id)?;
     if before.as_ref() == Some(volume) {
         return Ok(());
     }

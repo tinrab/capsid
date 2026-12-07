@@ -78,8 +78,9 @@ impl FromStr for Kind {
             .into_iter()
             .find(|kind| kind.as_str() == value)
             .ok_or_else(|| {
+                let expected = Self::ALL.map(Self::as_str).join(", ");
                 Error::invalid(format!(
-                    "unknown event kind {value:?}; expected one of instance, workload, job_run, run, volume, durable, job_group"
+                    "unknown event kind {value:?}; expected one of {expected}"
                 ))
             })
     }
@@ -123,6 +124,21 @@ pub enum Phase {
     Succeeded,
 
     Failed,
+}
+
+impl Display for Phase {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Preparing => "preparing",
+            Self::Starting => "starting",
+            Self::Switching => "switching",
+            Self::Draining => "draining",
+            Self::Retiring => "retiring",
+            Self::Aborting => "aborting",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        })
+    }
 }
 
 // What changed in a record besides its state.
@@ -219,7 +235,7 @@ impl Display for Detail {
                 ordinal, instance, ..
             } => write!(formatter, "replica={ordinal} bound instance={instance}"),
             Self::Rollout { ordinal, phase, .. } => {
-                write!(formatter, "replica={ordinal} rollout={phase:?}")
+                write!(formatter, "replica={ordinal} rollout={phase}")
             }
             Self::ReplicaBlocked {
                 ordinal, reason, ..
@@ -228,7 +244,7 @@ impl Display for Detail {
                 write!(formatter, "replica={ordinal} unblocked")
             }
             Self::ReplicaRemoved { ordinal, .. } => write!(formatter, "replica={ordinal} removed"),
-            Self::Stage { stage } => write!(formatter, "stage={stage:?}"),
+            Self::Stage { stage } => write!(formatter, "stage={stage}"),
             Self::Attempts { attempts } => write!(formatter, "attempts={attempts}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),
         }

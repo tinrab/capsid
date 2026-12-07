@@ -172,7 +172,7 @@ fn find_by_id(connection: &Connection, id: JobGroupId) -> Result<Group> {
 const UPDATE_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
 
 pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()> {
-    let before = named::get_id::<Group>(connection, &group.id)?;
+    let before: Option<Group> = named::get_id(connection, &group.id)?;
     if before.as_ref() == Some(group) {
         return Ok(());
     }

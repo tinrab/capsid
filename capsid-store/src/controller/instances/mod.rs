@@ -104,7 +104,7 @@ pub(crate) fn insert_instance(
 }
 
 pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
-    let before = named::get_id::<Instance>(connection, &instance.id)?;
+    let before: Option<Instance> = named::get_id(connection, &instance.id)?;
     if before.as_ref() == Some(instance) {
         return Ok(());
     }
