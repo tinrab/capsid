@@ -25,7 +25,10 @@ fn test_replies_parse_with_a_length_or_to_their_end() -> Result<()> {
 fn test_files_are_replaced_whole_and_readable_only_by_their_owner() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let handle = File::open(directory.path())?;
-    let owner = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
+    let owner = (
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    );
     replace(&handle, "aws.jwt", b"first", owner)?;
     replace(&handle, "aws.jwt", b"second", owner)?;
     let path = directory.path().join("aws.jwt");

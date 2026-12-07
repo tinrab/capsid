@@ -117,7 +117,9 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
 
 fn read_token() -> Result<String> {
     if io::stdin().is_terminal() {
-        return Err(Error::invalid("pass the token as an argument or pipe it to stdin"));
+        return Err(Error::invalid(
+            "pass the token as an argument or pipe it to stdin",
+        ));
     }
 
     let mut token = String::new();

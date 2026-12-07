@@ -46,7 +46,11 @@ struct Progress {
 pub(crate) struct Renewal(Arc<Mutex<Progress>>);
 
 impl Renewal {
-    pub(crate) fn start(transport: Transport, delivery: Delivery, owner: &Identity) -> Result<Self> {
+    pub(crate) fn start(
+        transport: Transport,
+        delivery: Delivery,
+        owner: &Identity,
+    ) -> Result<Self> {
         let directory = platform::application_root().join(DIRECTORY.trim_start_matches('/'));
         prepare(&directory, owner)?;
         let progress = Arc::new(Mutex::new(Progress::default()));
@@ -120,10 +124,8 @@ fn renew(
                     *due = Some(now + renew_after(wall_ms(), expires_at_ms));
                 }
                 Err(failure) => {
-                    let message = format!(
-                        "workload identity: {}",
-                        capsid_guest::diagnostic(&failure)
-                    );
+                    let message =
+                        format!("workload identity: {}", capsid_guest::diagnostic(&failure));
                     eprintln!("{message}");
                     error = Some(message);
                     *due = Some(now + RETRY);
@@ -151,7 +153,9 @@ fn renew(
 fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 // Half the time a credential has left, so a missed renewal still leaves the
@@ -189,7 +193,12 @@ fn write(
             // The key first, so a reader that sees the new certificate finds
             // its key.
             replace(&handle, KEY_FILE, issued.key.as_bytes(), owner)?;
-            replace(&handle, CERTIFICATE_FILE, issued.certificate.as_bytes(), owner)?;
+            replace(
+                &handle,
+                CERTIFICATE_FILE,
+                issued.certificate.as_bytes(),
+                owner,
+            )?;
             replace(&handle, BUNDLE_FILE, issued.bundle.as_bytes(), owner)?;
             Ok(issued.expires_at_ms)
         }
@@ -210,7 +219,11 @@ pub(crate) fn replace(directory: &File, name: &str, bytes: &[u8], owner: (u32, u
 
 // One JSON call to the guest API, made on the host channel like the
 // application's own calls, so the host attributes it to this attempt.
-fn call<T: DeserializeOwned>(transport: &Transport, path: &str, body: &impl Serialize) -> Result<T> {
+fn call<T: DeserializeOwned>(
+    transport: &Transport,
+    path: &str,
+    body: &impl Serialize,
+) -> Result<T> {
     let body = serde_json::to_vec(body)?;
     let mut stream = transport.connect(ports::GUEST_API)?;
     stream.set_read_timeout(Some(CALL_TIMEOUT))?;

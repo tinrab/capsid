@@ -69,7 +69,12 @@ def main():
 
     def verify(token, expected=0):
         return session.execute(
-            "--json", "identity", "verify", "--audience", AUDIENCE, token,
+            "--json",
+            "identity",
+            "verify",
+            "--audience",
+            AUDIENCE,
+            token,
             expected=expected,
         )
 

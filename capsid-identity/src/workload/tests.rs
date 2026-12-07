@@ -112,7 +112,10 @@ fn test_workload_certificate_chains_to_its_authority() -> testing::Result {
     let now = UnixMillis::now();
     let id = claims().capsid.spiffe_id("cluster.example");
     let issued = issue_certificate(&authority_pem, &authority.private, &id, now, 600)?;
-    assert_eq!(issued.expires_at, UnixMillis::from_secs(now.as_secs() + 600));
+    assert_eq!(
+        issued.expires_at,
+        UnixMillis::from_secs(now.as_secs() + 600)
+    );
     let der = certificates(&issued.certificate)?;
     let parsed = inspect(der[0].as_ref())?;
     assert!(!parsed.is_ca);
@@ -138,7 +141,11 @@ fn test_workload_certificate_chains_to_its_authority() -> testing::Result {
     )?;
     assert!(
         verifier
-            .verify_client_cert(&certificates(&foreign.certificate)?[0], &[], UnixTime::now())
+            .verify_client_cert(
+                &certificates(&foreign.certificate)?[0],
+                &[],
+                UnixTime::now()
+            )
             .is_err()
     );
     Ok(())

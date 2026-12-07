@@ -89,7 +89,12 @@ fn rows(connection: &Connection) -> Result<Vec<Row>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
-        .map(|(id, row)| Ok(Row { id: key_id(&id)?, ..row }))
+        .map(|(id, row)| {
+            Ok(Row {
+                id: key_id(&id)?,
+                ..row
+            })
+        })
         .collect()
 }
 
@@ -162,9 +167,14 @@ fn insert_key(
     let id = Uuid::new_v4();
     let key = generate(kind, now)?;
     let envelope = root.seal(Context::identity_key(authority, id)?, &key.private)?;
-    connection
-        .prepare_cached(INSERT_KEY)?
-        .execute(params![id.to_string(), kind, state, key.public, envelope, now])?;
+    connection.prepare_cached(INSERT_KEY)?.execute(params![
+        id.to_string(),
+        kind,
+        state,
+        key.public,
+        envelope,
+        now
+    ])?;
     Ok(id)
 }
 
@@ -317,6 +327,7 @@ impl ControllerStore {
         if plan.drop_retired {
             tx.prepare_cached(DROP_RETIRED)?.execute([now])?;
         }
+
         tx.commit()?;
         Ok(true)
     }
@@ -354,6 +365,7 @@ impl ControllerStore {
                 activate(&tx, kind, id, now)?;
             }
         }
+
         tx.commit()?;
         self.identity_status()
     }
@@ -398,11 +410,7 @@ impl ControllerStore {
             capsid: attempt,
         };
         Ok(Token {
-            token: workload::sign_token(
-                signer.private.expose(),
-                &signer.id.to_string(),
-                &claims,
-            )?,
+            token: workload::sign_token(signer.private.expose(), &signer.id.to_string(), &claims)?,
             expires_at_ms: UnixMillis::from_secs(expires_at).as_ms(),
         })
     }

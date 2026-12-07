@@ -53,8 +53,9 @@ pub struct NewKey {
 
 // A P-256 key that signs tokens; `private` is PKCS#8 DER.
 pub fn generate_token_key() -> Result<NewKey> {
-    let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-        .map_err(|_| Error::invalid("token key generation failed"))?;
+    let document =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+            .map_err(|_| Error::invalid("token key generation failed"))?;
     let private = Zeroizing::new(document.as_ref().to_vec());
     let public = token_key(&private)?.public_key().as_ref().to_vec();
     Ok(NewKey { private, public })

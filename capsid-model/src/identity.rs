@@ -222,6 +222,7 @@ impl SettingsUpdate {
         if let Some(lifetime) = self.default_lifetime_secs {
             settings.default_lifetime_secs = lifetime;
         }
+
         settings.validate()?;
         Ok(settings)
     }

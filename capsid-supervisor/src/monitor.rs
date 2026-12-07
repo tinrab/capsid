@@ -711,9 +711,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             ObservedState::Failed {
                 category: None,
                 stage,
-                reason: reason::truncate(&format!(
-                    "{waited} startup deadline expired: {reason}"
-                )),
+                reason: reason::truncate(&format!("{waited} startup deadline expired: {reason}")),
             }
         } else if self.application_attempted {
             ObservedState::Unknown {

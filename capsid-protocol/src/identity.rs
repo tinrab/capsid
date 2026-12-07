@@ -47,7 +47,10 @@ impl Delivery {
 
         for (index, file) in self.tokens.iter().enumerate() {
             file.validate()?;
-            if self.tokens[..index].iter().any(|other| other.name == file.name) {
+            if self.tokens[..index]
+                .iter()
+                .any(|other| other.name == file.name)
+            {
                 return Err(Error::Invalid("token file names must be unique"));
             }
         }

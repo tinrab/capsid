@@ -5,10 +5,10 @@ use capsid_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress, image,
-    identity, instance, job_group, keyring, ledger, node, output, peer, pool, private_network, profile,
-    project, proxy, recovery, registry, script, secret, service, ssh, template, token, usage,
-    volume, workload, workspace,
+    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
+    identity, image, instance, job_group, keyring, ledger, node, output, peer, pool,
+    private_network, profile, project, proxy, recovery, registry, script, secret, service, ssh,
+    template, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
