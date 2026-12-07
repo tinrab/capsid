@@ -9,8 +9,11 @@ use std::{
 
 use capsid_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment, versions};
 use capsid_protocol::{
-    GuestAction, GuestRequest, MAX_FRAME_BYTES, ProcessSettings, VERSION, network, read_frame,
-    validate_process_input, workspace::RequiredMount, write_frame,
+    GuestAction, GuestRequest, MAX_FRAME_BYTES, ProcessSettings, VERSION,
+    network::{self, BROKER_URL},
+    read_frame, validate_process_input,
+    workspace::RequiredMount,
+    write_frame,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -20,8 +23,6 @@ use crate::error::{Error, Result};
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_SECRET_VALUE_BYTES: usize = 4096;
-
-const BROKER_URL: &str = "CAPSID_BROKER_URL";
 
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,

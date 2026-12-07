@@ -22,6 +22,9 @@ pub const DNS_ADDRESS: &str = host!(":53");
 
 pub const PROXY_ADDRESS: &str = host!(":3128");
 
+// The environment variable that names the egress broker to a guest process.
+pub const BROKER_URL: &str = "CAPSID_BROKER_URL";
+
 pub const PRIVATE_GATEWAY_ADDRESS: &str = host!(":1054");
 
 pub const RESOLV_CONF: &str = concat!("nameserver ", host!(""), "\noptions timeout:2 attempts:2\n");

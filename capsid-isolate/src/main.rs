@@ -77,4 +77,7 @@ fn serve(port: u16, executors: Option<NonZeroUsize>) -> Result<()> {
 }
 
 #[cfg(test)]
+mod testing;
+
+#[cfg(test)]
 mod tests;

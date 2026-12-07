@@ -14,11 +14,10 @@ use tokio::{
 use crate::{
     executor::{Breach, Job, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
+    testing::Result,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
-
-type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

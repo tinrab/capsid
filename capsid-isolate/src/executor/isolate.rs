@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use capsid_model::script::LoadedVersion;
+use capsid_protocol::network::BROKER_URL;
 
 use crate::executor::{
     failure::{FetchError, LoadError},
@@ -188,7 +189,14 @@ fn runtime<'s>(
     let Some(ops) = ops::install(tc) else {
         return Err(failed(tc, None));
     };
-    let values = serde_json::to_string(&version.env)?;
+    // A host under brokered egress names its broker in its environment, which
+    // scripts reach only through `env`.
+    let mut env = version.env.clone();
+    if let Ok(url) = std::env::var(BROKER_URL) {
+        env.insert(BROKER_URL.to_owned(), url);
+    }
+
+    let values = serde_json::to_string(&env)?;
     let (Some(source), Some(values)) = (v8::String::new(tc, RUNTIME), v8::String::new(tc, &values))
     else {
         return Err(failed(tc, None));

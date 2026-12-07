@@ -75,6 +75,7 @@ Each invocation may use `limits.cpu_ms` of CPU time, 30 seconds by default, and 
 An invocation that exceeds either fails with a 503, the host drops the isolate, and the next request loads the version again.
 A request that gets no response in `limits.wall_ms` fails with a 504; work passed to `ctx.waitUntil` may run `limits.wait_until_ms` past the response.
 `fetch` from a script leaves through the host's network, so the host's egress policy applies to every script on it.
+Under a brokered policy, `env.CAPSID_BROKER_URL` holds the host's broker address.
 
 `vars` and `secrets` in `script.toml` reach the handlers as `env`.
 A secret is read when a host loads the version, so a new revision of a secret reaches a script with its next deploy.
