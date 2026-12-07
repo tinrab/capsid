@@ -149,7 +149,9 @@ pub fn validate_source(spec: &InstanceSpec) -> Result<()> {
     if !spec.mounts.is_empty()
         || !spec.workspaces.is_empty()
         || spec.private_network.is_some()
-        || !spec.secret_environment.is_empty()
+        // A template's memory would carry the values to every project it is
+        // shared with.
+        || !spec.secrets.is_empty()
         || !spec.restart.is_never()
         || spec.auto_remove
     {

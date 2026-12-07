@@ -14,7 +14,7 @@ use capsid_protocol::{
     boot::{BootConfig, Purpose},
     checkpoint::Status,
     identity::Delivery,
-    readiness,
+    readiness, secrets,
     session::Options,
     workspace::RequiredMount,
 };
@@ -29,7 +29,7 @@ use nix::{
 
 use crate::{
     barrier::Barrier,
-    credentials::Renewal,
+    credentials::{Renewal, Secrets},
     identity::ApplicationRoot,
     process::{LaunchContext, LogBuffer, Process, validate_command},
     readiness::Monitor,
@@ -65,6 +65,7 @@ pub(crate) struct Launch {
     env: BTreeMap<String, String>,
     settings: ProcessSettings,
     identity: Delivery,
+    secrets: secrets::Delivery,
 }
 
 struct RetainedExec {
@@ -138,6 +139,7 @@ pub(crate) struct Agent {
     root: ApplicationRoot,
     transport: Transport,
     credentials: Option<Renewal>,
+    secrets: Option<Secrets>,
     attempt: AttemptId,
     fresh_template: bool,
     main: MainProcess,
@@ -174,6 +176,7 @@ impl Agent {
             root,
             transport,
             credentials: None,
+            secrets: None,
             attempt: boot.attempt,
             fresh_template: boot.fresh_template,
             main: MainProcess::Ready,
@@ -344,6 +347,7 @@ impl Agent {
                 env,
                 settings,
                 identity,
+                secrets,
             } => self.launch(
                 id,
                 Launch {
@@ -352,6 +356,7 @@ impl Agent {
                     env,
                     settings,
                     identity,
+                    secrets,
                 },
             ),
             GuestAction::ExecSession {

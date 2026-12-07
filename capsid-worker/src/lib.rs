@@ -21,13 +21,10 @@ use std::{
 
 use capsid_attempt::{network::NetworkOptions, private_network::GatewayKind};
 use capsid_checkpoint as checkpoint;
-use capsid_error::{Error, Result, retained_category};
-use capsid_host::{
-    StateLayout, diagnostic,
-    secret::{Keyring, LaunchEnvironment},
-};
+use capsid_error::{Error, Result};
+use capsid_host::{StateLayout, diagnostic};
 use capsid_model::{
-    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, Runtime, RuntimeMode,
+    AttemptId, InstanceId, NetworkId, Runtime, RuntimeMode,
     checkpoint::Compatibility, private_network::Network, time::BootId,
 };
 use capsid_network::{self as network, Budget, protection};
@@ -118,8 +115,6 @@ pub struct WorkerConfig {
     pub private_gateway: Option<PrivateGateway>,
 
     pub private_networks: Vec<Network>,
-
-    pub keyring: Keyring,
 }
 
 impl WorkerConfig {
@@ -130,7 +125,6 @@ impl WorkerConfig {
             guest_gateway: None,
             private_gateway: None,
             private_networks: Vec::new(),
-            keyring: Keyring::default(),
         }
     }
 }
@@ -143,7 +137,6 @@ pub struct Worker {
     private_catalog: BTreeMap<NetworkId, Network>,
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
-    keyring: Keyring,
     pub root: PathBuf,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
@@ -179,10 +172,6 @@ impl Worker {
 
         if self.private_api.is_some() && network::preflight_private().is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
-        }
-
-        if self.mode == RuntimeMode::DiagnosticUnjailed {
-            capabilities.insert(Capability::SecretEnvironment);
         }
 
         if self.egress_authority && network::preflight().is_ok() {
@@ -258,7 +247,6 @@ impl Worker {
             guest_gateway,
             private_gateway,
             private_networks,
-            keyring,
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
@@ -300,7 +288,6 @@ impl Worker {
             guest_gateway,
             private_catalog: Default::default(),
             egress_authority: false,
-            keyring,
             root,
             mode,
             drivers,
@@ -317,25 +304,6 @@ impl Worker {
         worker.update_private_networks(private_networks);
         worker.reserve_peer_network(peer_network)?;
         Ok(worker)
-    }
-
-    fn launch_environment(
-        &self,
-        instance: &Instance,
-        store: &impl IntentStore,
-    ) -> Result<Option<LaunchEnvironment>> {
-        store
-            .launch_environment(instance, &self.keyring)
-            .map_err(|error| {
-                if error.category() == Category::Busy
-                    && !retained_category(&error)
-                        .is_some_and(Category::is_terminal_startup_rejection)
-                {
-                    PendingReason::SecretDeliveryUnavailable.into()
-                } else {
-                    error
-                }
-            })
     }
 
     pub fn enable_egress_authority(&mut self) {

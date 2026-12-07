@@ -10,6 +10,8 @@ pub struct Commits {
     any: watch::Sender<u64>,
 
     ledgers: Mutex<HashMap<LedgerId, watch::Sender<u64>>>,
+
+    secrets: watch::Sender<u64>,
 }
 
 impl Default for Commits {
@@ -17,6 +19,7 @@ impl Default for Commits {
         Self {
             any: watch::Sender::new(0),
             ledgers: Mutex::default(),
+            secrets: watch::Sender::new(0),
         }
     }
 }
@@ -39,6 +42,16 @@ impl Commits {
 
     pub fn any(&self) -> watch::Receiver<u64> {
         self.any.subscribe()
+    }
+
+    pub fn secret_changed(&self) {
+        self.secrets
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    // Wakes on each commit that stores a secret revision.
+    pub fn secrets(&self) -> watch::Receiver<u64> {
+        self.secrets.subscribe()
     }
 }
 

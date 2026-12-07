@@ -474,7 +474,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             provide: vec!["db:5433".parse()?],
             allow: vec![],
         }),
-        secret_environment: Default::default(),
+        secrets: Default::default(),
         ledgers: Default::default(),
         children: None,
         restart: Default::default(),

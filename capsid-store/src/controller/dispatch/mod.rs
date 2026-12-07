@@ -197,22 +197,6 @@ impl ControllerStore {
             .collect())
     }
 
-    pub fn secret_execution_instance(
-        &self,
-        node: NodeId,
-        id: InstanceId,
-        attempt: AttemptId,
-        command: NonZeroU64,
-    ) -> Result<Instance> {
-        let instance = self.accepted_execution_instance(node, id, attempt, command)?;
-        if instance.spec.secret_environment.is_empty() {
-            return Err(StoreError::conflict(
-                "execution has no managed secret environment",
-            ));
-        }
-        Ok(instance)
-    }
-
     pub fn accepted_execution_instance(
         &self,
         node: NodeId,
@@ -231,7 +215,7 @@ impl ControllerStore {
         }
 
         let assignment = assignment(&self.connection, id)?
-            .ok_or_else(|| StoreError::conflict("secret delivery has no assignment"))?;
+            .ok_or_else(|| StoreError::conflict("delivery has no assignment"))?;
         let channel = channel(&self.connection, node)?.unwrap_or_default();
         if assignment.command != command
             || channel

@@ -1,7 +1,7 @@
 use capsid_authority::Transaction;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
+    DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
     publication::PublicationTarget,
     time::UnixMillis,
@@ -10,14 +10,16 @@ use capsid_model::{
         Workload,
     },
 };
-use capsid_protocol::reason;
+use capsid_protocol::{reason, secrets::OnChange};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore, drain,
     instances::{find_instance, get_intent, update_intent},
     workloads::{
-        cleanup_request, created, find_by_id, manual_stop, revision,
+        cleanup_request, created,
+        deploy::insert_revision,
+        find_by_id, manual_stop, revision,
         scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
         update_workload,
     },
@@ -71,6 +73,40 @@ pub(crate) fn begin_rollout(
         cancel_remove: RequestId::new(),
     });
     update_workload(tx, workload, wall)
+}
+
+// Replaces each workload's replicas one at a time, as a rollout of the same
+// template does, when its revision restarts on a new revision of `secret`.
+pub(crate) fn restart_for_secret(
+    tx: &Transaction<'_>,
+    workloads: &[WorkloadId],
+    secret: &str,
+    wall: UnixMillis,
+) -> Result<()> {
+    for id in workloads {
+        let mut workload = find_by_id(tx, *id)?;
+        if workload.state != Lifecycle::Active || workload.job.is_some() {
+            continue;
+        }
+
+        let current = revision(tx, workload.revision)?;
+        if !current.spec.launch.secrets.bindings().any(|binding| {
+            binding.secret == secret
+                && binding.follows()
+                && binding.on_change == OnChange::Restart
+        }) {
+            continue;
+        }
+
+        let next = RevisionId::new();
+        insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
+        workload.revision = next;
+        workload.template_generation = increment(workload.template_generation)?;
+        workload.generation = increment(workload.generation)?;
+        start_rollout(tx, &mut workload, wall)?;
+        update_workload(tx, &workload, wall)?;
+    }
+    Ok(())
 }
 
 fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool> {

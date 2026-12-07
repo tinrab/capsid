@@ -70,7 +70,9 @@ pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
 pub use runtime::{ARCHITECTURE, Isolation, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
-pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
+pub use secrets::{
+    SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
+};
 pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, Source, process_defaults,
 };

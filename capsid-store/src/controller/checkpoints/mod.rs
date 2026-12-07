@@ -185,8 +185,8 @@ pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> 
     Ok(())
 }
 
-// A standalone sandbox in any state: no owner, shared workspaces, private
-// network, or managed secrets.
+// A standalone sandbox in any state: no owner, shared workspaces, or private
+// network.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
@@ -218,12 +218,6 @@ pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instanc
     if instance.spec.private_network.is_some() {
         return Err(StoreError::conflict(
             "checkpoints with private-network attachments are not supported",
-        ));
-    }
-
-    if !instance.spec.secret_environment.is_empty() {
-        return Err(StoreError::conflict(
-            "checkpoints with managed-secret references are not supported",
         ));
     }
     Ok(())

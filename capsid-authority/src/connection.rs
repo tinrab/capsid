@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
     sync::{
@@ -241,6 +241,7 @@ impl ReplicatedConnection {
             database: self.database,
             projection: &self.projection,
             appended: RefCell::new(BTreeSet::new()),
+            secrets: Cell::new(false),
             _permit: permit,
             _writer: writer,
         })
@@ -311,6 +312,7 @@ pub struct Transaction<'a> {
     database: Database,
     projection: &'a Sqlite,
     appended: RefCell<BTreeSet<LedgerId>>,
+    secrets: Cell<bool>,
     _permit: MutationPermit,
     // Held until the changeset is applied, so no writer starts from older state.
     _writer: MutexGuard<'a, ()>,
@@ -321,6 +323,10 @@ impl Transaction<'_> {
         self.appended.borrow_mut().insert(ledger);
     }
 
+    pub fn secret_changed(&self) {
+        self.secrets.set(true);
+    }
+
     pub fn commit(self) -> Result<()> {
         let Self {
             transaction,
@@ -329,6 +335,7 @@ impl Transaction<'_> {
             database,
             projection,
             appended,
+            secrets,
             _permit,
             _writer,
         } = self;
@@ -358,6 +365,10 @@ impl Transaction<'_> {
         if outcome.is_ok() {
             for ledger in appended.into_inner() {
                 replica.commits.committed(ledger);
+            }
+
+            if secrets.get() {
+                replica.commits.secret_changed();
             }
         } else {
             // The change may or may not have been accepted. No caller,

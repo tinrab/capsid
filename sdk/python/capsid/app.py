@@ -108,7 +108,8 @@ class App:
         Packages are installed with pip into a template built once per image
         and package list. `retries` reruns a failed call in a new sandbox, and
         `timeout` (seconds) stops a call that runs longer. `secrets` maps
-        environment names to `capsid secret` references (`UUID:REVISION`).
+        environment names to secrets of the project, by name (`NAME`, or
+        `NAME@REVISION` to keep one revision).
         `warm` keeps that many sandboxes booted while `app.run()` is open.
 
         `schedule` is a cron pattern, with an optional leading seconds field;
@@ -126,10 +127,9 @@ class App:
                 "warm sandboxes take no secrets; Capsid pools have none yet"
             )
         packages = tuple(sorted({*self.packages, *packages}))
-        if self.cluster and (warm or secrets):
+        if self.cluster and warm:
             raise ValueError(
-                "cluster functions take no warm pools or secrets yet: pools stay "
-                "on one host, and workers run no managed secrets"
+                "cluster functions take no warm pools yet: pools stay on one host"
             )
         options = Options(
             image=image or self.image,

@@ -5,10 +5,14 @@ use capsid_host::secret::{
     Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value,
 };
 use capsid_model::{
-    ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata,
+    Instance, ProjectId, RequestId, SECRET_NAME, WorkloadId, SecretBindings, SecretReference,
+    api::{SecretInspection, SecretMetadata, SecretUse},
+    time::UnixMillis,
     validate_secret_bindings,
 };
-use capsid_protocol::ProcessSettings;
+use capsid_protocol::secrets::{
+    SecretBinding, SecretValue, SecretValues, SecretsRequest, validate_environment_value,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,6 +21,7 @@ use crate::{
     controller::{
         ControllerStore,
         keyring::{current_project_key, project_key},
+        workloads::restart_for_secret,
     },
     receipts::{self, RequestKind},
     scope::Scope,
@@ -38,58 +43,102 @@ const LIST: &str = "
     SELECT project, name, id, revision FROM managed_secrets
     WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY name";
 
-// What still names a secret, by kind: a query for up to ten records of the
-// project ?1 whose record holds the secret's ID ?2. A secret's ID is a UUID, so
-// a match in the record text is a reference. Every revision of a live
-// workload counts, since a rollback can return to it.
-const USERS: [(&str, &str); 7] = [
+// Whether a record binds the secret named ?2: a binding is the name, or the
+// name followed by `@` or `:`, under a `secrets` map or its `environment` and
+// `files` maps.
+macro_rules! binds {
+    () => {
+        "EXISTS (SELECT 1 FROM json_tree(record) b
+            WHERE b.type = 'text'
+                AND (b.path GLOB '*.secrets' OR b.path GLOB '*.secrets.environment'
+                    OR b.path GLOB '*.secrets.files')
+                AND (b.atom = ?2 OR substr(b.atom, 1, length(?2) + 1) IN (?2 || '@', ?2 || ':')))"
+    };
+}
+
+// What still binds a secret, by kind: a query for up to ten records of the
+// project ?1 that bind the secret named ?2. Every revision of a live workload
+// counts, since a rollback can return to it.
+const USERS: [(&str, &str); 6] = [
     (
         "instances",
-        "SELECT COALESCE(name, id) FROM instances
-        WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT COALESCE(name, id) FROM instances
+            WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0 AND ",
+            binds!(),
+            " ORDER BY 1 LIMIT 10"
+        ),
     ),
     (
         "pending runs",
-        "SELECT COALESCE(name, request) FROM run_intents
-        WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
-            AND instr(record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT COALESCE(name, request) FROM run_intents
+            WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
+                AND instr(record, ?2) > 0 AND ",
+            binds!(),
+            " ORDER BY 1 LIMIT 10"
+        ),
     ),
     (
         "workloads",
-        "SELECT DISTINCT COALESCE(w.name, w.id) FROM workloads w
-        JOIN workload_revisions r ON r.workload = w.id
-        WHERE w.project = ?1 AND w.state <> 'removed' AND instr(r.record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT DISTINCT COALESCE(w.name, w.id) FROM workloads w
+            JOIN workload_revisions r ON r.workload = w.id
+            WHERE w.project = ?1 AND w.state <> 'removed' AND r.id IN (
+                SELECT id FROM workload_revisions WHERE instr(record, ?2) > 0 AND ",
+            binds!(),
+            ") ORDER BY 1 LIMIT 10"
+        ),
     ),
     (
         "pools",
-        "SELECT name FROM sandbox_pools
-        WHERE project = ?1 AND name IS NOT NULL AND instr(record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT name FROM sandbox_pools
+            WHERE project = ?1 AND name IS NOT NULL AND instr(record, ?2) > 0 AND ",
+            binds!(),
+            " ORDER BY 1 LIMIT 10"
+        ),
     ),
     (
         "durable classes",
-        "SELECT COALESCE(name, id) FROM durable_classes
-        WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT COALESCE(name, id) FROM durable_classes
+            WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0 AND ",
+            binds!(),
+            " ORDER BY 1 LIMIT 10"
+        ),
     ),
     (
         "scripts",
-        "SELECT DISTINCT COALESCE(s.name, s.id) FROM scripts s
-        JOIN script_versions v ON v.script = s.id
-        WHERE s.project = ?1 AND s.state <> 'removed' AND instr(v.record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "egress policies",
-        "SELECT c.name FROM egress_catalog c
-        JOIN egress_revisions r ON r.id = c.id AND r.revision = c.revision
-        WHERE c.project = ?1 AND c.name IS NOT NULL AND instr(r.record, ?2) > 0
-        ORDER BY 1 LIMIT 10",
+        concat!(
+            "SELECT DISTINCT COALESCE(s.name, s.id) FROM scripts s
+            JOIN script_versions v ON v.script = s.id
+            WHERE s.project = ?1 AND s.state <> 'removed' AND v.rowid IN (
+                SELECT rowid FROM script_versions WHERE instr(record, ?2) > 0 AND ",
+            binds!(),
+            ") ORDER BY 1 LIMIT 10"
+        ),
     ),
 ];
+
+// Egress brokers name a secret by its ID ?2, so a match in the record text is
+// a reference.
+const EGRESS_USERS: &str = "
+    SELECT c.name FROM egress_catalog c
+    JOIN egress_revisions r ON r.id = c.id AND r.revision = c.revision
+    WHERE c.project = ?1 AND c.name IS NOT NULL AND instr(r.record, ?2) > 0
+    ORDER BY 1 LIMIT 10";
+
+// The live workloads of the project ?1 whose current revision binds the
+// secret named ?2.
+const FOLLOWING_WORKLOADS: &str = concat!(
+    "SELECT w.id FROM workloads w
+    JOIN workload_revisions r ON r.id = w.revision
+    WHERE w.project = ?1 AND w.state <> 'removed' AND w.job IS NULL AND r.id IN (
+        SELECT id FROM workload_revisions WHERE instr(record, ?2) > 0 AND ",
+    binds!(),
+    ") ORDER BY w.id"
+);
 
 const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
 
@@ -176,31 +225,118 @@ fn resolve(
     Ok(key.open(context, &envelope)?)
 }
 
-impl ControllerStore {
-    // Secrets resolve in the instance's project, whoever asks.
-    pub fn resolve_secret_environment(
-        &self,
-        keyring: &Keyring,
-        project: ProjectId,
-        bindings: &SecretBindings,
-        ordinary: &BTreeMap<String, String>,
-        argv: &[String],
-        settings: &ProcessSettings,
-    ) -> Result<LaunchEnvironment> {
-        let environment = self.secret_values(keyring, project, bindings, ordinary)?;
-        environment.validate_launch(argv, settings, &[])?;
-        Ok(environment)
+// The stored revision a binding takes in `project`: the one it names, or the
+// newest.
+fn bound(connection: &Connection, project: ProjectId, binding: &SecretBinding) -> Result<SecretReference> {
+    let current = metadata(connection, project, &binding.secret)?.ok_or_else(|| {
+        StoreError::conflict(format!(
+            "secret {} does not exist in the project",
+            binding.secret
+        ))
+    })?;
+    match binding.revision {
+        Some(revision) if revision > current.reference.revision => Err(StoreError::conflict(
+            format!("secret {} has no revision {revision}", binding.secret),
+        )),
+        Some(revision) => Ok(SecretReference {
+            id: current.reference.id,
+            revision,
+        }),
+        None => Ok(current.reference),
+    }
+}
+
+fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<SecretUse>> {
+    let project = secret.project;
+    let mut users = Vec::new();
+    for (kind, query) in USERS {
+        let names: Vec<String> = records::values(connection, query, params![project, secret.name])?;
+        if !names.is_empty() {
+            users.push(SecretUse {
+                kind: kind.to_owned(),
+                names,
+            });
+        }
     }
 
-    pub fn check_secret_bindings(
+    let id = secret.reference.id.to_string();
+    let names: Vec<String> = records::values(connection, EGRESS_USERS, params![project, id])?;
+    if !names.is_empty() {
+        users.push(SecretUse {
+            kind: "egress policies".to_owned(),
+            names,
+        });
+    }
+    Ok(users)
+}
+
+impl ControllerStore {
+    // Checks that each binding names a secret of the request's project and a
+    // revision it has; the values are read only when an attempt asks.
+    pub fn check_secret_bindings<'a>(
+        &self,
+        bindings: impl IntoIterator<Item = &'a SecretBinding>,
+    ) -> Result<()> {
+        let project = self.project();
+        for binding in bindings {
+            SECRET_NAME.validate(&binding.secret)?;
+            bound(&self.connection, project, binding)?;
+        }
+        Ok(())
+    }
+
+    // The values of the instance's bindings whose revision differs from what
+    // the attempt already has, keyed by selector.
+    pub fn deliver_secrets(
         &self,
         keyring: &Keyring,
-        bindings: &SecretBindings,
-        ordinary: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        // A request's records go to `project()`, so its secrets must be there.
-        self.secret_values(keyring, self.project(), bindings, ordinary)
-            .map(drop)
+        instance: &Instance,
+        request: &SecretsRequest,
+    ) -> Result<SecretValues> {
+        let secrets = &instance.spec.secrets;
+        let mut values = BTreeMap::new();
+        let mut root = None;
+        for binding in secrets.bindings() {
+            let selector = binding.selector();
+            if values.contains_key(&selector) {
+                continue;
+            }
+
+            let reference = bound(&self.connection, instance.project, binding)?;
+            if request.known.get(&selector) == Some(&reference.revision) {
+                continue;
+            }
+
+            let root = match &mut root {
+                Some(root) => root,
+                None => root.insert(keyring.root()?),
+            };
+            let value = resolve(
+                &self.connection,
+                root,
+                self.authority_epoch()?.uuid(),
+                Scope::Project(instance.project),
+                reference,
+            )?;
+            if secrets
+                .environment
+                .values()
+                .any(|bound| bound.selector() == selector)
+            {
+                validate_environment_value(value.expose()).map_err(|error| {
+                    StoreError::invalid(format!("secret {selector}: {error}"))
+                })?;
+            }
+
+            values.insert(
+                selector,
+                SecretValue {
+                    revision: reference.revision,
+                    value: value.expose().to_vec(),
+                },
+            );
+        }
+        Ok(SecretValues { values })
     }
 
     pub(crate) fn secret_values(
@@ -215,13 +351,14 @@ impl ControllerStore {
         if !bindings.is_empty() {
             let root = keyring.root()?;
             let authority = self.authority_epoch()?.uuid();
-            for (name, reference) in bindings {
+            for (name, binding) in bindings {
+                let reference = bound(&self.connection, project, binding)?;
                 let value = resolve(
                     &self.connection,
                     &root,
                     authority,
                     Scope::Project(project),
-                    *reference,
+                    reference,
                 )?;
                 environment.insert_secret(name, value.expose())?;
             }
@@ -254,6 +391,7 @@ impl ControllerStore {
         name: &str,
         expected: Option<SecretReference>,
         plaintext: &[u8],
+        wall: UnixMillis,
     ) -> Result<SecretMetadata> {
         let project = self.project();
         SECRET_NAME.validate(name)?;
@@ -336,32 +474,33 @@ impl ControllerStore {
             request,
             &receipt,
         )?;
+        let following: Vec<WorkloadId> =
+            records::values(&tx, FOLLOWING_WORKLOADS, params![project, name])?;
+        restart_for_secret(&tx, &following, name, wall)?;
+        tx.secret_changed();
         tx.commit()?;
         Ok(result)
     }
 
-    // Removes a secret and its revisions once no instance binds it.
+    // Removes a secret and its revisions once nothing binds it.
     pub fn remove_secret(&mut self, name: &str) -> Result<SecretMetadata> {
         let project = self.project();
         let tx = self.connection.write()?;
         let current = metadata(&tx, project, name)?
             .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
-        let id = current.reference.id.to_string();
-        let mut users = Vec::new();
-        for (kind, query) in USERS {
-            let names: Vec<String> = records::values(&tx, query, params![project, id])?;
-            if !names.is_empty() {
-                users.push(format!("{kind} {}", names.join(", ")));
-            }
-        }
-
+        let users = users(&tx, &current)?;
         if !users.is_empty() {
+            let users: Vec<String> = users
+                .iter()
+                .map(|used| format!("{} {}", used.kind, used.names.join(", ")))
+                .collect();
             return Err(StoreError::conflict(format!(
                 "secret {name} is still used by {}; remove them or bind another secret first",
                 users.join("; ")
             )));
         }
 
+        let id = current.reference.id.to_string();
         tx.prepare_cached(DELETE_REVISIONS)?.execute([&id])?;
         tx.prepare_cached(DELETE_SECRET)?.execute([&id])?;
         tx.commit()?;
@@ -371,6 +510,16 @@ impl ControllerStore {
     pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>> {
         SECRET_NAME.validate(name)?;
         metadata(&self.connection, self.project(), name)
+    }
+
+    pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
+        let metadata = self
+            .get_secret(name)?
+            .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
+        Ok(SecretInspection {
+            users: users(&self.connection, &metadata)?,
+            metadata,
+        })
     }
 
     pub fn resolve_secret(

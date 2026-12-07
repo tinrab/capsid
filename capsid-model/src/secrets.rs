@@ -1,10 +1,14 @@
 use std::{collections::BTreeMap, fmt, num::NonZeroU64, str::FromStr};
 
-use capsid_protocol::{MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES};
+use capsid_protocol::{
+    MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
+    secrets::{Delivery, OnChange, SecretBinding},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    SECRET_NAME,
     error::{Error, Result},
     revision,
 };
@@ -38,8 +42,9 @@ impl SecretReference {
     }
 }
 
-pub type SecretBindings = BTreeMap<String, SecretReference>;
+pub type SecretBindings = BTreeMap<String, SecretBinding>;
 
+// Secrets bound to environment variables, beside the `ordinary` ones.
 pub fn validate_secret_bindings(
     bindings: &SecretBindings,
     ordinary: &BTreeMap<String, String>,
@@ -50,7 +55,7 @@ pub fn validate_secret_bindings(
         )));
     }
 
-    for (name, reference) in bindings {
+    for (name, binding) in bindings {
         if name.is_empty() || name.len() > MAX_ENVIRONMENT_NAME_BYTES || name.contains(['=', '\0'])
         {
             return Err(Error::invalid("invalid secret environment name"));
@@ -61,9 +66,23 @@ pub fn validate_secret_bindings(
                 "secret and ordinary environment names overlap",
             ));
         }
-        if !reference.is_valid() {
-            return Err(Error::invalid("invalid secret environment reference"));
-        }
+        SECRET_NAME.validate(&binding.secret)?;
     }
     Ok(())
+}
+
+pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>) -> Result<()> {
+    secrets.validate()?;
+    validate_secret_bindings(&secrets.environment, ordinary)?;
+    for binding in secrets.files.values() {
+        SECRET_NAME.validate(&binding.secret)?;
+    }
+    Ok(())
+}
+
+// Whether a new revision of a secret the attempt follows replaces it.
+pub fn restarts_on_change(secrets: &Delivery) -> bool {
+    secrets
+        .bindings()
+        .any(|binding| binding.follows() && binding.on_change == OnChange::Restart)
 }

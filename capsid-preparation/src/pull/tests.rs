@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
-use capsid_model::api::RegistryLogin;
+use capsid_model::{api::RegistryLogin, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_registry::RegistryClient;
 use capsid_store::testing::keyring;
@@ -137,6 +137,7 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
         "registry",
         None,
         PASSWORD.as_bytes(),
+        UnixMillis::now(),
     )?;
     let reference: RegistryReference = format!("{registry}/team/app:latest").parse()?;
     store.put_registry_login(&RegistryLogin {

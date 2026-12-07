@@ -41,7 +41,6 @@ use crate::{
     dispatch::{Artifact, Caller, DirectCall, Upload, WorkerCall, WorkerPoll, WorkerRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     private_services::PrivateServiceRequest,
-    secret_environment::SecretEnvironmentRequest,
     transport::{Connection, require_peer},
 };
 
@@ -117,17 +116,6 @@ pub(crate) async fn handle(
         ),
         Route::Upload => json_reply(
             worker::<Upload>(request, route, peer, connection, "invalid upload request").await,
-        ),
-        Route::SecretEnvironment => reply(
-            worker::<SecretEnvironmentRequest>(
-                request,
-                route,
-                peer,
-                connection,
-                "invalid secret environment request",
-            )
-            .await,
-            JSON,
         ),
         Route::Private => json_reply(
             worker::<PrivateServiceRequest>(

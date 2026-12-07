@@ -24,6 +24,7 @@ use capsid_protocol::{
     ContentDigest,
     identity::{Certificate, CertificateRequest, Token, TokenRequest},
     network::PROXY_ADDRESS,
+    secrets::{SecretValues, SecretsRequest},
 };
 use capsid_store::{ControllerStore, Scope};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,9 @@ pub enum GuestOperation {
     Token(TokenRequest),
 
     Certificate(CertificateRequest),
+
+    // The values of the secrets the attempt's spec binds.
+    Secrets(SecretsRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +102,7 @@ impl GuestOperation {
                 operation: LedgerOperation::Read { wait_ms, .. },
                 ..
             } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
             _ => Duration::ZERO,
         }
     }
@@ -131,6 +136,8 @@ pub enum GuestReply {
     Token(Token),
 
     Certificate(Box<Certificate>),
+
+    Secrets(SecretValues),
 
     Done,
 }
@@ -254,6 +261,10 @@ pub fn execute(
         GuestOperation::Certificate(request) => {
             certificate(store, keyring, &instance, request, now)
         }
+        GuestOperation::Secrets(request) => store
+            .deliver_secrets(keyring, &instance, request)
+            .map(GuestReply::Secrets)
+            .map_err(Error::from),
     };
     store.set_scope(previous);
     reply
@@ -268,24 +279,27 @@ where
     D: FnMut() -> F,
     F: Future<Output = Result<GuestReply, E>>,
 {
-    let GuestOperation::Ledger { ledger, .. } = call.operation else {
-        return decide().await;
-    };
     let deadline = Instant::now() + call.operation.wait();
     loop {
-        // Subscribe first, so an append between the read and the wait still wakes it.
-        let mut appended = commits.ledger(ledger);
+        // Subscribe first, so a commit between the read and the wait still wakes it.
+        let mut changed = match call.operation {
+            GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
+            GuestOperation::Secrets(_) => commits.secrets(),
+            _ => return decide().await,
+        };
         let reply = decide().await?;
-        let empty = matches!(
-            &reply,
-            GuestReply::Ledger(LedgerReply::Page(page))
-                if page.entries.is_empty() && page.snapshot.is_none()
-        );
-        if !empty || Instant::now() >= deadline {
+        let unchanged = match &reply {
+            GuestReply::Ledger(LedgerReply::Page(page)) => {
+                page.entries.is_empty() && page.snapshot.is_none()
+            }
+            GuestReply::Secrets(secrets) => secrets.values.is_empty(),
+            _ => false,
+        };
+        if !unchanged || Instant::now() >= deadline {
             return Ok(reply);
         }
 
-        let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
+        let _ = tokio::time::timeout_at(deadline, changed.changed()).await;
     }
 }
 

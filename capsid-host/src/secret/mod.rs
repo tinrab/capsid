@@ -19,10 +19,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use keyring::Keyring;
-pub use launch::{
-    LaunchEnvironment, decode_launch_environment, encode_launch_environment,
-    receive_launch_environment, send_launch_environment,
-};
+pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::{MAX_SECRET_BYTES, Value};

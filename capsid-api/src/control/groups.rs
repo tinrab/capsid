@@ -8,6 +8,8 @@ use capsid_model::{
 use capsid_network as network;
 use capsid_workload::{inspect, sources};
 
+use crate::control::secrets::require_no_restart;
+
 pub(crate) struct Create {
     pub request_id: RequestId,
     pub spec: Valid<group::Spec>,
@@ -89,13 +91,10 @@ impl Request for Submit {
                 network::preflight_private()?;
             }
 
-            if !launch.secret_environment.is_empty() {
-                context.store.check_secret_bindings(
-                    context.keyring,
-                    &launch.secret_environment,
-                    &launch.environment,
-                )?;
-            }
+            require_no_restart(&launch.secrets)?;
+            context
+                .store
+                .check_secret_bindings(launch.secrets.bindings())?;
 
             let source = sources::select_template(&context, &spec)?;
             context.store.submit_group_job_with_source(

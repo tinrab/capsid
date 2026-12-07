@@ -1,16 +1,12 @@
 use std::{
     collections::HashSet,
     fs, io,
-    net::Shutdown,
     num::NonZeroU64,
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt, symlink},
-        net::UnixStream,
-    },
+    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::PathBuf,
 };
 
-use capsid_model::{AttemptId, Category, InstanceId, InstanceSpec, SecretReference};
+use capsid_model::{Category, SecretReference};
 
 use super::*;
 use crate::{secret::shamir::MAX_SHARES, testing};
@@ -323,134 +319,6 @@ fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections
     ] {
         assert!(value.parse::<SecretReference>().is_err());
     }
-    Ok(())
-}
-
-fn handoff_fixture() -> Result<(InstanceSpec, LaunchEnvironment)> {
-    let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"bound", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{"LANG":"C"},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))
-    .map_err(io::Error::other)?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
-    let mut environment = LaunchEnvironment::new(&spec.environment);
-    environment.insert_secret("TOKEN", b"private-handoff-value")?;
-    Ok((spec, environment))
-}
-
-#[test]
-fn test_inherited_socket_handoff_preserves_exact_values_and_scope() -> testing::Result {
-    let (spec, environment) = handoff_fixture()?;
-    let instance = InstanceId::new();
-    let attempt = AttemptId::new();
-    let (mut sender, mut receiver) = UnixStream::pair()?;
-    send_launch_environment(&mut sender, instance, attempt, &environment)?;
-    sender.shutdown(Shutdown::Write)?;
-    let received = receive_launch_environment(&mut receiver, instance, attempt, &spec)?;
-    assert_eq!(received.expose(), environment.expose());
-    assert_eq!(spec.environment.len(), 1);
-    assert!(
-        !serde_json::to_string(&spec)
-            .map_err(io::Error::other)?
-            .contains("private-handoff-value")
-    );
-    Ok(())
-}
-
-#[test]
-fn test_inherited_handoff_rejects_wrong_attempt_or_instance() -> testing::Result {
-    let (spec, environment) = handoff_fixture()?;
-    let instance = InstanceId::new();
-    let attempt = AttemptId::new();
-    for (sent_instance, sent_attempt) in
-        [(instance, AttemptId::new()), (InstanceId::new(), attempt)]
-    {
-        let (mut sender, mut receiver) = UnixStream::pair()?;
-        send_launch_environment(&mut sender, sent_instance, sent_attempt, &environment)?;
-        sender.shutdown(Shutdown::Write)?;
-        assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn test_inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> testing::Result {
-    let (spec, mut environment) = handoff_fixture()?;
-    let instance = InstanceId::new();
-    let attempt = AttemptId::new();
-    for (name, value) in [
-        ("LANG", b"changed".as_slice()),
-        ("UNBOUND", b"extra".as_slice()),
-    ] {
-        environment.insert_secret(name, value)?;
-        let (mut sender, mut receiver) = UnixStream::pair()?;
-        send_launch_environment(&mut sender, instance, attempt, &environment)?;
-        sender.shutdown(Shutdown::Write)?;
-        assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn test_malformed_or_extra_handoff_data_fails_without_echoing_values() -> testing::Result {
-    use std::io::Write;
-    let (spec, environment) = handoff_fixture()?;
-    let instance = InstanceId::new();
-    let attempt = AttemptId::new();
-    let (mut sender, mut receiver) = UnixStream::pair()?;
-    capsid_protocol::write_frame(
-        &mut sender,
-        &serde_json::json!({"version":"private-handoff-value"}),
-    )?;
-    sender.shutdown(Shutdown::Write)?;
-    let error = receive_launch_environment(&mut receiver, instance, attempt, &spec)
-        .err()
-        .ok_or_else(|| io::Error::other("expected malformed handoff rejection"))?;
-    assert!(!error.to_string().contains("private-handoff-value"));
-    let (mut sender, mut receiver) = UnixStream::pair()?;
-    send_launch_environment(&mut sender, instance, attempt, &environment)?;
-    sender.write_all(b"unexpected")?;
-    sender.shutdown(Shutdown::Write)?;
-    assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment()
--> testing::Result {
-    let (spec, environment) = handoff_fixture()?;
-    let instance = InstanceId::new();
-    let attempt = AttemptId::new();
-    let bytes = encode_launch_environment(instance, attempt, &environment)?;
-    assert_eq!(
-        decode_launch_environment(&bytes, instance, attempt, &spec)?.expose(),
-        environment.expose()
-    );
-    assert!(decode_launch_environment(&bytes, InstanceId::new(), attempt, &spec).is_err());
-    assert!(decode_launch_environment(&bytes, instance, AttemptId::new(), &spec).is_err());
-    let mut other = spec.clone();
-    other.environment.insert("LANG".into(), "changed".into());
-    assert!(decode_launch_environment(&bytes, instance, attempt, &other).is_err());
-    assert!(
-        decode_launch_environment(
-            &vec![b' '; capsid_protocol::MAX_FRAME_BYTES + 1],
-            instance,
-            attempt,
-            &spec
-        )
-        .is_err()
-    );
-    let error =
-        decode_launch_environment(br#"{"version":"private-value"}"#, instance, attempt, &spec)
-            .err()
-            .ok_or_else(|| io::Error::other("accepted invalid envelope"))?;
-    assert!(!error.to_string().contains("private-value"));
     Ok(())
 }
 

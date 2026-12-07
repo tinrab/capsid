@@ -1,79 +1,42 @@
+mod renewal;
+mod secrets;
+
 use std::{
     fs::{self, DirBuilder, File},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt, fchown},
-    path::Path,
-    sync::{Arc, Mutex},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 use capsid_guest::{Error, Result, files::write_atomic, transport::Transport};
-use capsid_protocol::{
-    guest::PATH_PREFIX,
-    identity::{
-        BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest,
-        DIRECTORY, Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
-    },
-    ports,
-};
+use capsid_protocol::{guest::PATH_PREFIX, ports};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
 
+pub(crate) use self::{renewal::Renewal, secrets::Secrets};
 use crate::{identity::Identity, platform};
 
-// How soon a credential the host refused is asked for again.
-const RETRY: Duration = Duration::from_secs(2);
+// How soon a call the host refused is made again.
+pub(crate) const RETRY: Duration = Duration::from_secs(2);
 
-// How long one call to the guest API may take.
+// How long one call to the guest API may take, a held secrets call included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-const MAX_REPLY_BYTES: u64 = 64 * 1024;
+// Sixteen secret files of 64 KiB and the environment, in base64.
+const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
 
-const FILE_MODE: u32 = 0o400;
+pub(crate) const FILE_MODE: u32 = 0o400;
 
 const DIRECTORY_MODE: u32 = 0o700;
 
-#[derive(Default)]
-struct Progress {
-    // Every credential has been written once.
-    written: bool,
-    error: Option<String>,
+// `directory`, a path in the guest such as `/run/capsid/identity`, under the
+// application's root.
+pub(crate) fn guest_directory(directory: &str) -> PathBuf {
+    platform::application_root().join(directory.trim_start_matches('/'))
 }
 
-// Writes the attempt's credentials under the identity directory and renews
-// each at half its lifetime, for as long as the guest runs.
-pub(crate) struct Renewal(Arc<Mutex<Progress>>);
-
-impl Renewal {
-    pub(crate) fn start(
-        transport: Transport,
-        delivery: Delivery,
-        owner: &Identity,
-    ) -> Result<Self> {
-        let directory = platform::application_root().join(DIRECTORY.trim_start_matches('/'));
-        prepare(&directory, owner)?;
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        let shared = Arc::clone(&progress);
-        let owner = owner.clone();
-        thread::spawn(move || renew(&transport, &delivery, &directory, &owner, &shared));
-        Ok(Self(progress))
-    }
-
-    // Why the application cannot start yet, or `None` once every credential
-    // is in place.
-    pub(crate) fn pending(&self) -> Option<String> {
-        let progress = capsid_guest::lock(&self.0);
-        (!progress.written).then(|| {
-            progress
-                .error
-                .clone()
-                .unwrap_or_else(|| "waiting for workload identity credentials".to_owned())
-        })
-    }
-}
-
-fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
+pub(crate) fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(DIRECTORY_MODE)
@@ -83,7 +46,7 @@ fn prepare(directory: &Path, owner: &Identity) -> Result<()> {
     Ok(())
 }
 
-fn open_directory(directory: &Path) -> Result<File> {
+pub(crate) fn open_directory(directory: &Path) -> Result<File> {
     Ok(File::from(open(
         directory,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -96,130 +59,7 @@ fn chown(file: &File, owner: &Identity) -> Result<()> {
     Ok(())
 }
 
-enum Credential<'a> {
-    Token(&'a TokenFile),
-    Certificate,
-}
-
-// When a credential is next fetched, and whether it has been written once.
-struct Schedule<'a> {
-    credential: Credential<'a>,
-    due: Option<Instant>,
-    written: bool,
-}
-
-fn renew(
-    transport: &Transport,
-    delivery: &Delivery,
-    directory: &Path,
-    owner: &Identity,
-    progress: &Mutex<Progress>,
-) {
-    let certificate = delivery.certificate.then_some(Credential::Certificate);
-    let mut schedules: Vec<Schedule<'_>> = delivery
-        .tokens
-        .iter()
-        .map(Credential::Token)
-        .chain(certificate)
-        .map(|credential| Schedule {
-            credential,
-            due: None,
-            written: false,
-        })
-        .collect();
-    loop {
-        let now = Instant::now();
-        let mut error = None;
-        for schedule in schedules
-            .iter_mut()
-            .filter(|schedule| schedule.due.is_none_or(|due| due <= now))
-        {
-            match write(transport, &schedule.credential, directory, owner) {
-                Ok(expires_at_ms) => {
-                    schedule.written = true;
-                    schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
-                }
-                Err(failure) => {
-                    let message =
-                        format!("workload identity: {}", capsid_guest::diagnostic(&failure));
-                    eprintln!("{message}");
-                    error = Some(message);
-                    schedule.due = Some(now + RETRY);
-                }
-            }
-        }
-
-        {
-            let mut progress = capsid_guest::lock(progress);
-            progress.written = schedules.iter().all(|schedule| schedule.written);
-            // The last failure explains a launch that still waits; a success
-            // clears it only once nothing waits.
-            if error.is_some() || progress.written {
-                progress.error = error;
-            }
-        }
-
-        let next = schedules
-            .iter()
-            .filter_map(|schedule| schedule.due)
-            .min()
-            .unwrap_or(now + RETRY);
-        thread::sleep(next.saturating_duration_since(Instant::now()));
-    }
-}
-
-fn wall_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}
-
-// Half the time a credential has left, so a missed renewal still leaves the
-// other half to retry in.
-fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
-    Duration::from_millis(expires_at_ms.saturating_sub(now_ms) / 2).max(RETRY)
-}
-
-// Fetches one credential and replaces its files; returns when it expires.
-fn write(
-    transport: &Transport,
-    credential: &Credential<'_>,
-    directory: &Path,
-    owner: &Identity,
-) -> Result<u64> {
-    let handle = open_directory(directory)?;
-    match credential {
-        Credential::Token(file) => {
-            let request = TokenRequest {
-                audience: file.audience.clone(),
-                lifetime_seconds: file.lifetime_seconds,
-            };
-            let token: Token = call(transport, TOKEN_PATH, &request)?;
-            let name = format!("{}.{TOKEN_EXTENSION}", file.name);
-            replace(&handle, &name, token.token.as_bytes(), owner)?;
-            Ok(token.expires_at_ms)
-        }
-        Credential::Certificate => {
-            let issued: Certificate =
-                call(transport, CERTIFICATE_PATH, &CertificateRequest::default())?;
-            // The key first, so a reader that sees the new certificate finds
-            // its key.
-            replace(&handle, KEY_FILE, issued.key.as_bytes(), owner)?;
-            replace(
-                &handle,
-                CERTIFICATE_FILE,
-                issued.certificate.as_bytes(),
-                owner,
-            )?;
-            replace(&handle, BUNDLE_FILE, issued.bundle.as_bytes(), owner)?;
-            Ok(issued.expires_at_ms)
-        }
-    }
-}
-
-fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
+pub(crate) fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
     write_atomic(directory, name, bytes, FILE_MODE)?;
     let file = File::from(openat(
         directory,
@@ -232,7 +72,7 @@ fn replace(directory: &File, name: &str, bytes: &[u8], owner: &Identity) -> Resu
 
 // One JSON call to the guest API, made on the host channel like the
 // application's own calls, so the host attributes it to this attempt.
-fn call<T: DeserializeOwned>(
+pub(crate) fn call<T: DeserializeOwned>(
     transport: &Transport,
     path: &str,
     body: &impl Serialize,
@@ -265,7 +105,7 @@ fn call<T: DeserializeOwned>(
 }
 
 // The status and body of an HTTP/1.1 reply with a length or read to its end.
-fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
+pub(crate) fn parse_reply(reply: &[u8]) -> Result<(u16, &[u8])> {
     let end = reply
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

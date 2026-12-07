@@ -29,7 +29,7 @@ pub fn parent_on(
         runtime,
         workspaces: Vec::new(),
         private_network: None,
-        secret_environment: Default::default(),
+        secrets: Default::default(),
         ledgers: vec![Binding {
             name: valid_name("results"),
             access: Access::Read,

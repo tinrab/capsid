@@ -13,18 +13,19 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
     ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
-    SecretBindings, Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle,
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
     run::{self, RunResponse, RunStage},
-    validate_secret_bindings, volume, workspace,
+    validate_secrets, volume, workspace,
 };
 use capsid_protocol::{
-    ContentDigest, ReadinessProbe, StopSignal,
+    ContentDigest, ReadinessProbe, Signal,
     identity::{Delivery, TokenFile},
+    secrets,
 };
 use clap::Args;
 
@@ -68,8 +69,14 @@ pub(crate) struct RunArgs {
     #[arg(short = 'e', long = "env")]
     environment: Vec<String>,
 
+    // ENV=SECRET, ENV=SECRET@REVISION, or either with :restart.
     #[arg(long = "secret-env")]
     secret_environment: Vec<String>,
+
+    // FILE=SECRET under /run/capsid/secrets, with :restart or :SIGNAL to
+    // react to a new revision.
+    #[arg(long = "secret-file")]
+    secret_files: Vec<String>,
 
     #[arg(long = "ledger")]
     ledgers: Vec<Binding>,
@@ -81,7 +88,7 @@ pub(crate) struct RunArgs {
     user: Option<String>,
 
     #[arg(long)]
-    stop_signal: Option<StopSignal>,
+    stop_signal: Option<Signal>,
 
     #[arg(long, conflicts_with = "readiness_file")]
     readiness_http: Option<String>,
@@ -189,10 +196,10 @@ struct Settings {
     auto_remove: bool,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
-    secret_environment: SecretBindings,
+    secrets: secrets::Delivery,
     working_directory: Option<String>,
     user: Option<String>,
-    stop_signal: Option<StopSignal>,
+    stop_signal: Option<Signal>,
     readiness: Option<ReadinessProbe>,
     restart: Policy,
     lifetime_ms: Option<u64>,
@@ -325,8 +332,11 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     )
     .await?;
     let environment = environment(args.environment)?;
-    let secret_environment = secret::parse_bindings(args.secret_environment)?;
-    validate_secret_bindings(&secret_environment, &environment)?;
+    let secrets = secrets::Delivery {
+        environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
+        files: secret::parse_bindings("--secret-file", args.secret_files)?,
+    };
+    validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
@@ -347,7 +357,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         auto_remove: args.auto_remove,
         argv: args.argv,
         environment,
-        secret_environment,
+        secrets,
         working_directory: args.working_directory,
         user: args.user,
         stop_signal: args.stop_signal,
@@ -395,7 +405,7 @@ fn run_spec(
             entrypoint,
             argv: settings.argv,
             environment: settings.environment,
-            secret_environment: settings.secret_environment,
+            secrets: settings.secrets,
             working_directory: settings.working_directory,
             user: settings.user,
             stop_signal: settings.stop_signal,
@@ -457,7 +467,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
 
     process.validate()?;
     let mut environment = prepared.env;
-    environment.retain(|name, _| !settings.secret_environment.contains_key(name));
+    environment.retain(|name, _| !settings.secrets.environment.contains_key(name));
     environment.extend(settings.environment);
     Ok(InstanceSpec {
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
@@ -465,7 +475,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         bundles: settings.bundles,
         template: None,
         private_network: settings.private_network,
-        secret_environment: settings.secret_environment,
+        secrets: settings.secrets,
         ledgers: settings.ledgers,
         children: None,
         restart: settings.restart,

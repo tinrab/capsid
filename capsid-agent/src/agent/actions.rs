@@ -18,7 +18,7 @@ use crate::{
         AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
         RetainedSession,
     },
-    credentials::Renewal,
+    credentials::{Renewal, Secrets},
     identity,
     process::{LaunchContext, spawn, validate_command},
     readiness::Monitor,
@@ -235,20 +235,33 @@ impl Agent {
             });
         }
 
-        // The application starts with its credentials already in place.
-        if !launch.identity.is_empty() {
-            if self.credentials.is_none() {
-                let owner = self.root.resolve(&launch.settings.user)?;
-                self.credentials = Some(Renewal::start(
-                    self.transport.clone(),
-                    launch.identity.clone(),
-                    &owner,
-                )?);
-            }
+        // The application starts with its credentials and secrets already in
+        // place.
+        if !launch.identity.is_empty() && self.credentials.is_none() {
+            let owner = self.root.resolve(&launch.settings.user)?;
+            self.credentials = Some(Renewal::start(
+                self.transport.clone(),
+                launch.identity.clone(),
+                &owner,
+            )?);
+        }
 
-            if let Some(message) = self.credentials.as_ref().and_then(Renewal::pending) {
-                return Ok(GuestResult::IdentityPending { message });
-            }
+        if !launch.secrets.is_empty() && self.secrets.is_none() {
+            let owner = self.root.resolve(&launch.settings.user)?;
+            self.secrets = Some(Secrets::start(
+                self.transport.clone(),
+                launch.secrets.clone(),
+                &owner,
+            )?);
+        }
+
+        if let Some(message) = self
+            .credentials
+            .as_ref()
+            .and_then(Renewal::pending)
+            .or_else(|| self.secrets.as_ref().and_then(Secrets::pending))
+        {
+            return Ok(GuestResult::CredentialsPending { message });
         }
 
         self.boot = BootMode::Application {
@@ -265,10 +278,16 @@ impl Agent {
     }
 
     fn start_main(&mut self, launch: Launch) -> Result<MainProcess> {
+        let mut env = launch.env;
+        if let Some(secrets) = &self.secrets {
+            env.extend(secrets.environment());
+            validate_command(&launch.argv, &env)?;
+        }
+
         let context = LaunchContext {
             identity: self.root.resolve(&launch.settings.user)?,
             settings: launch.settings,
-            env: launch.env,
+            env,
         };
         identity::remember_owner(&context.settings.user, &context.identity)?;
         let monitor = match &context.settings.readiness {
@@ -276,6 +295,10 @@ impl Agent {
             Some(ReadinessProbe::File { .. }) | None => None,
         };
         let process = spawn(&launch.argv, &context, Some(Arc::clone(&self.logs)))?;
+        if let Some(secrets) = &self.secrets {
+            secrets.started(process.pid);
+        }
+
         self.readiness = monitor;
         Ok(MainProcess::Started { process, context })
     }

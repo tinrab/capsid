@@ -156,6 +156,25 @@ pub struct SecretMetadata {
     pub reference: SecretReference,
 }
 
+// Flattened, so it cannot deny unknown fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretInspection {
+    #[serde(flatten)]
+    pub metadata: SecretMetadata,
+
+    // What binds the secret, which keeps it from being removed.
+    pub users: Vec<SecretUse>,
+}
+
+// Up to ten records of one kind, such as instances or workloads, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretUse {
+    pub kind: String,
+
+    pub names: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegistryLogin {

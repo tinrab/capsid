@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, checkpoint,
-    encoding, identity::Delivery, readiness, session, volume, workspace,
+    encoding, identity::Delivery, readiness, secrets, session, volume, workspace,
 };
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
@@ -89,6 +89,9 @@ pub enum GuestAction {
 
         #[serde(default, skip_serializing_if = "Delivery::is_empty")]
         identity: Delivery,
+
+        #[serde(default, skip_serializing_if = "secrets::Delivery::is_empty")]
+        secrets: secrets::Delivery,
     },
 
     Exec {
@@ -221,8 +224,8 @@ pub enum GuestResult {
         message: String,
     },
 
-    // The launch waits for its workload identity credentials.
-    IdentityPending {
+    // The launch waits for its workload identity credentials or secrets.
+    CredentialsPending {
         message: String,
     },
 

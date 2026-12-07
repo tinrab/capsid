@@ -108,8 +108,7 @@ pub(crate) enum Command {
     },
 }
 
-// script.toml: a script's spec, with its secrets written ENV = "UUID:REVISION"
-// and the module files it deploys.
+// script.toml: a script's spec and the module files it deploys.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Definition {
@@ -130,7 +129,7 @@ struct Definition {
     vars: BTreeMap<String, String>,
 
     #[serde(default)]
-    secrets: BTreeMap<String, String>,
+    secrets: SecretBindings,
 
     #[serde(default)]
     limits: LimitRequest,
@@ -286,17 +285,12 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let definition: Definition = capsid_host::read_toml(&file, MAX_DEFINITION_BYTES)?;
-    let mut secrets = SecretBindings::new();
-    for (name, reference) in &definition.secrets {
-        secrets.insert(name.clone(), reference.parse()?);
-    }
-
     let spec = Spec {
         name: definition.name,
         main: definition.main,
         routes: definition.routes,
         vars: definition.vars,
-        secrets,
+        secrets: definition.secrets,
         limits: definition.limits,
         crons: definition.crons,
     };

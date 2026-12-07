@@ -365,7 +365,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,
-                secret_environment: Default::default(),
+                secrets: Default::default(),
                 ledgers: Default::default(),
                 children: None,
                 restart: Default::default(),

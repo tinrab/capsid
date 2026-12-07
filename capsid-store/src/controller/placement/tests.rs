@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    num::NonZeroU64,
     slice,
 };
 
@@ -10,7 +9,7 @@ use capsid_database::Resource;
 use capsid_host::StateLayout;
 use capsid_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, SecretReference, Valid, VolumeId, cluster::Labels, drain::DrainRequest,
+    RunSpec, Runtime, Valid, VolumeId, cluster::Labels, drain::DrainRequest,
     job::Outcome, private_network::Attachment, run::RunSource, time::UnixMillis, versions,
     workload::Placement,
 };
@@ -370,51 +369,6 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         ),
         Err(StoreError::Busy(_))
     ));
-    Ok(())
-}
-
-#[test]
-fn test_secret_workloads_require_the_supported_worker_delivery_capability() -> Result {
-    let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    let connection = Connection::open(root.path().controller_db())?;
-    let (_, mut spec) = input("secret-capability")?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
-    let mut worker = candidate(2);
-    {
-        worker
-            .report
-            .capabilities
-            .remove(&Capability::SecretEnvironment);
-        assert!(matches!(
-            select(
-                &connection,
-                RequestId::new(),
-                &spec,
-                slice::from_ref(&worker)
-            ),
-            Err(StoreError::Busy(_))
-        ));
-    }
-    worker
-        .report
-        .capabilities
-        .insert(Capability::SecretEnvironment);
-    assert_eq!(
-        select(
-            &connection,
-            RequestId::new(),
-            &spec,
-            slice::from_ref(&worker)
-        )?,
-        worker.node
-    );
     Ok(())
 }
 

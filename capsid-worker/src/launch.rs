@@ -1,8 +1,6 @@
 use std::{
     fs::{self, File},
     io::Write,
-    net::Shutdown,
-    os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -16,14 +14,10 @@ use capsid_bundle as bundle;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{
-    StateLayout,
-    secret::{self, LaunchEnvironment},
-    systemd,
-};
+use capsid_host::{StateLayout, secret::LaunchEnvironment, systemd};
 use capsid_model::{
-    AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
-    Runtime, RuntimeMode, Validate, private_network::Network,
+    AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
+    private_network::Network,
 };
 use capsid_network as network;
 use capsid_protocol::network::PROXY_ADDRESS;
@@ -34,8 +28,6 @@ use capsid_volume as volume;
 use crate::{IntentStore, Worker, admission::reserved_memory_mib};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
-const SECRET_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Worker {
     pub fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
@@ -115,12 +107,6 @@ impl Worker {
     pub fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
         spec.runtime.validate(spec)?;
         spec.validate()?;
-        if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
-            return Err(Error::unsupported(
-                "managed secret environments currently require the diagnostic direct supervisor",
-            ));
-        }
-
         spec.process.validate()?;
         image::check_prepared(&self.root, &spec.image, spec.runtime)?;
         bundle::check(&self.root, &spec.bundles)?;
@@ -134,6 +120,7 @@ impl Worker {
                 env: spec.environment.clone(),
                 settings: spec.process.clone(),
                 identity: spec.identity.clone(),
+                secrets: spec.secrets.clone(),
             },
         };
         let mut frame = Vec::new();
@@ -151,16 +138,7 @@ impl Worker {
         instance: &Instance,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        // Resolve before the durable external-spawn authorization. A missing
-        // key or value cannot make a never-launched attempt look uncertain.
-        let environment = self.launch_environment(instance, store)?;
-        let mut validation = LaunchEnvironment::new(
-            environment
-                .as_ref()
-                .map_or(&instance.spec.environment, |environment| {
-                    environment.expose()
-                }),
-        );
+        let mut validation = LaunchEnvironment::new(&instance.spec.environment);
         let address = PROXY_ADDRESS;
         match gateway::proxied(instance.spec.egress) {
             Proxied::Everything => {
@@ -217,7 +195,7 @@ impl Worker {
         intent.sync_all()?;
         capsid_host::sync_directory(&directory)?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
-        self.spawn_supervisor(instance, environment.as_ref())
+        self.spawn_supervisor(instance)
     }
 
     fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {
@@ -244,11 +222,7 @@ impl Worker {
         }))
     }
 
-    pub(crate) fn retry_bootstrap(
-        &mut self,
-        instance: &Instance,
-        store: &impl IntentStore,
-    ) -> Result<()> {
+    pub(crate) fn retry_bootstrap(&mut self, instance: &Instance) -> Result<()> {
         // The supervisor's lock and durable status claim permit retrying only
         // bootstrap. A claimed attempt is never launched a second time.
         let now = Instant::now();
@@ -257,35 +231,15 @@ impl Worker {
             .get(&instance.attempt)
             .is_none_or(|last| now.duration_since(*last) >= BOOTSTRAP_RETRY_INTERVAL)
         {
-            self.bootstrap_retries.insert(instance.attempt, now);
-            let environment = match if instance.desired == DesiredState::Stopped {
-                // stop.json is checked before the supervisor reads launch input.
-                // Cleanup must work after the controller has stopped authorizing values.
-                Ok(None)
-            } else {
-                self.launch_environment(instance, store)
-            } {
-                Ok(environment) => environment,
-                Err(error) if error.category() == Category::Busy => return Ok(()),
-                Err(error) => return Err(error),
-            };
-            self.spawn_supervisor(instance, environment.as_ref())?;
+            self.spawn_supervisor(instance)?;
         }
         Ok(())
     }
 
-    pub(crate) fn spawn_supervisor(
-        &mut self,
-        instance: &Instance,
-        environment: Option<&LaunchEnvironment>,
-    ) -> Result<()> {
+    pub(crate) fn spawn_supervisor(&mut self, instance: &Instance) -> Result<()> {
         self.bootstrap_retries
             .insert(instance.attempt, Instant::now());
-        self.launch_supervisor_input(
-            instance.attempt,
-            &instance.spec,
-            environment.map(|env| (instance.id, env)),
-        )
+        self.launch_supervisor(instance.attempt, &instance.spec)
     }
 
     pub(crate) fn launch_supervisor(
@@ -293,16 +247,6 @@ impl Worker {
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
-        self.launch_supervisor_input(attempt, spec, None)
-    }
-
-    pub(crate) fn launch_supervisor_input(
-        &mut self,
-        attempt: AttemptId,
-        spec: &InstanceSpec,
-        environment: Option<(InstanceId, &LaunchEnvironment)>,
-    ) -> Result<()> {
-        let mut handoff = None;
         let mut command = if self.mode == RuntimeMode::Jailed {
             systemd::run_command(
                 attempt,
@@ -319,30 +263,12 @@ impl Worker {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if environment.is_some() {
-            if self.mode != RuntimeMode::DiagnosticUnjailed {
-                return Err(Error::unsupported(
-                    "managed secret handoff requires a direct supervisor",
-                ));
-            }
-
-            let (sender, receiver) = UnixStream::pair()?;
-            sender.set_write_timeout(Some(SECRET_WRITE_TIMEOUT))?;
-            command.stdin(Stdio::from(OwnedFd::from(receiver)));
-            handoff = Some(sender);
-        }
-
         if self.mode == RuntimeMode::Jailed {
             if !command.status()?.success() {
                 return Err(Error::internal("systemd supervisor launch failed"));
             }
         } else {
             self.children.push(command.spawn()?);
-        }
-
-        if let (Some(mut handoff), Some((instance, environment))) = (handoff, environment) {
-            secret::send_launch_environment(&mut handoff, instance, attempt, environment)?;
-            handoff.shutdown(Shutdown::Write)?;
         }
         Ok(())
     }

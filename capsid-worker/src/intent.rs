@@ -2,9 +2,8 @@ use std::{num::NonZeroU64, path::PathBuf};
 
 use capsid_egress::grants::{Handle, Scope};
 use capsid_error::{Error, Result};
-use capsid_host::secret::{Keyring, LaunchEnvironment};
 use capsid_model::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
+    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{RestoreSource, State},
     logs::RetainedLog,
     time::UnixMillis,
@@ -46,20 +45,6 @@ pub trait IntentStore {
         _attempt: AttemptId,
     ) -> Result<Option<RestoreSource>> {
         Ok(None)
-    }
-
-    fn launch_environment(
-        &self,
-        instance: &Instance,
-        _keyring: &Keyring,
-    ) -> Result<Option<LaunchEnvironment>> {
-        if instance.spec.secret_environment.is_empty() {
-            Ok(None)
-        } else {
-            Err(Error::unsupported(
-                "this runtime cannot deliver managed secret environments",
-            ))
-        }
     }
 
     fn management_busy(&self, _id: InstanceId) -> Result<bool> {
@@ -130,37 +115,6 @@ impl IntentStore for ControllerStore {
     ) -> Result<Option<RestoreSource>> {
         self.checkpoint_restore(instance, attempt)
             .map_err(Error::from)
-    }
-
-    fn launch_environment(
-        &self,
-        instance: &Instance,
-        keyring: &Keyring,
-    ) -> Result<Option<LaunchEnvironment>> {
-        if instance.spec.secret_environment.is_empty() {
-            return Ok(None);
-        }
-
-        let accepted = self.find_instance(instance.id)?;
-        if accepted.attempt != instance.attempt
-            || accepted.spec != instance.spec
-            || accepted.worker.is_some()
-            || accepted.desired != DesiredState::Running
-        {
-            return Err(Error::denied(
-                "secret handoff requires the accepted current local attempt",
-            ));
-        }
-        self.resolve_secret_environment(
-            keyring,
-            accepted.project,
-            &accepted.spec.secret_environment,
-            &accepted.spec.environment,
-            &accepted.spec.argv,
-            &accepted.spec.process,
-        )
-        .map(Some)
-        .map_err(Error::from)
     }
 
     fn instances(&self) -> Result<Vec<Instance>> {

@@ -98,7 +98,6 @@ pub async fn serve(config: Config) -> Result<()> {
         &gateways,
         &socket,
         &store,
-        keyring.clone(),
     )?;
     recovery::check_worker_history(&root)?;
     let cache = ArtifactCache::create(&root, cache_limit_bytes)?;
@@ -177,7 +176,6 @@ fn open_worker(
     gateways: &Gateways,
     socket: &Path,
     store: &ControllerStore,
-    keyring: Keyring,
 ) -> Result<Worker> {
     let mut worker = Worker::open(WorkerConfig {
         workspace_gateway: Some(gateways.workspace.handle()),
@@ -187,7 +185,6 @@ fn open_worker(
             socket: absolute(socket)?,
         }),
         private_networks: store.list_private_networks()?,
-        keyring,
         ..WorkerConfig::new(host)
     })?;
     worker.bind_controller(store)?;

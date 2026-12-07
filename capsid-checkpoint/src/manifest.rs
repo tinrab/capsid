@@ -103,12 +103,6 @@ pub(crate) fn validate(config: &SupervisorConfig, in_place: bool) -> Result<()> 
             "checkpoints with private-network attachments are not supported",
         ));
     }
-
-    if !config.spec.secret_environment.is_empty() {
-        return Err(Error::unsupported(
-            "checkpoints with managed-secret references are not supported",
-        ));
-    }
     Ok(())
 }
 

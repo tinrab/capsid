@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, num::NonZeroU16, str::FromStr};
+use std::{collections::BTreeMap, fmt, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,23 +42,31 @@ pub fn validate_process_input(
     Ok(())
 }
 
+// The Linux signals 1 to 31, by number; `SIGRTMIN` and above are not
+// accepted.
+const SIGNALS: [&str; 31] = [
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+    "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG",
+    "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
-pub struct StopSignal(u8);
+pub struct Signal(u8);
 
-impl StopSignal {
+impl Signal {
     pub fn number(self) -> i32 {
         i32::from(self.0)
     }
 }
 
-impl Default for StopSignal {
+impl Default for Signal {
     fn default() -> Self {
         Self(15)
     }
 }
 
-impl TryFrom<u8> for StopSignal {
+impl TryFrom<u8> for Signal {
     type Error = Error;
 
     fn try_from(value: u8) -> Result<Self> {
@@ -66,60 +74,42 @@ impl TryFrom<u8> for StopSignal {
             Ok(Self(value))
         } else {
             Err(Error::Invalid(
-                "unsupported stop signal; use a Linux signal from 1 to 31",
+                "unsupported signal; use a Linux signal from 1 to 31",
             ))
         }
     }
 }
 
-impl From<StopSignal> for u8 {
-    fn from(value: StopSignal) -> Self {
+impl From<Signal> for u8 {
+    fn from(value: Signal) -> Self {
         value.0
     }
 }
 
-impl FromStr for StopSignal {
+impl fmt::Display for Signal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SIG{}", SIGNALS[usize::from(self.0) - 1])
+    }
+}
+
+impl FromStr for Signal {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
         let name = value.strip_prefix("SIG").unwrap_or(value);
-        let signal = match name {
-            "HUP" => 1,
-            "INT" => 2,
-            "QUIT" => 3,
-            "ILL" => 4,
-            "TRAP" => 5,
-            "ABRT" | "IOT" => 6,
-            "BUS" => 7,
-            "FPE" => 8,
-            "KILL" => 9,
-            "USR1" => 10,
-            "SEGV" => 11,
-            "USR2" => 12,
-            "PIPE" => 13,
-            "ALRM" => 14,
-            "TERM" => 15,
-            "STKFLT" => 16,
-            "CHLD" | "CLD" => 17,
-            "CONT" => 18,
-            "STOP" => 19,
-            "TSTP" => 20,
-            "TTIN" => 21,
-            "TTOU" => 22,
-            "URG" => 23,
-            "XCPU" => 24,
-            "XFSZ" => 25,
-            "VTALRM" => 26,
-            "PROF" => 27,
-            "WINCH" => 28,
-            "IO" | "POLL" => 29,
-            "PWR" => 30,
-            "SYS" => 31,
-            _ => value
-                .parse::<u8>()
-                .map_err(|_| Error::Invalid("unsupported stop signal name or number"))?,
+        let alias = match name {
+            "IOT" => "ABRT",
+            "CLD" => "CHLD",
+            "POLL" => "IO",
+            name => name,
         };
-        Self::try_from(signal)
+        let number = match SIGNALS.iter().position(|known| *known == alias) {
+            Some(index) => u8::try_from(index + 1).map_err(|_| Error::Invalid("unsupported signal"))?,
+            None => value
+                .parse::<u8>()
+                .map_err(|_| Error::Invalid("unsupported signal name or number"))?,
+        };
+        Self::try_from(number)
     }
 }
 
@@ -230,7 +220,7 @@ pub struct ProcessSettings {
 
     pub user: String,
 
-    pub stop_signal: StopSignal,
+    pub stop_signal: Signal,
 
     pub readiness: Option<ReadinessProbe>,
 }
@@ -240,7 +230,7 @@ impl Default for ProcessSettings {
         Self {
             working_directory: "/".to_owned(),
             user: "0".to_owned(),
-            stop_signal: StopSignal::default(),
+            stop_signal: Signal::default(),
             readiness: None,
         }
     }
@@ -350,12 +340,12 @@ mod tests {
 
     #[test]
     fn test_validates_stop_signals_at_text_and_wire_boundaries() -> Result {
-        assert_eq!("SIGUSR1".parse::<StopSignal>()?.number(), 10);
-        assert_eq!("TERM".parse::<StopSignal>()?, "15".parse()?);
+        assert_eq!("SIGUSR1".parse::<Signal>()?.number(), 10);
+        assert_eq!("TERM".parse::<Signal>()?, "15".parse()?);
         for value in ["0", "32", "64", "-1", "SIGBOGUS"] {
-            assert!(value.parse::<StopSignal>().is_err());
+            assert!(value.parse::<Signal>().is_err());
         }
-        assert!(serde_json::from_str::<StopSignal>("255").is_err());
+        assert!(serde_json::from_str::<Signal>("255").is_err());
         Ok(())
     }
 

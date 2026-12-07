@@ -9,13 +9,15 @@ use capsid_model::{
     job::{RetryRequest, Run},
     publication::Http,
     workload::{
-        DeployRequest, Inspection, Placement, RevisionInspection, RollbackRequest, ScaleRequest,
-        Workload,
+        DeployRequest, Inspection, Kind, Placement, RevisionInspection, RollbackRequest,
+        ScaleRequest, Workload,
     },
 };
 use capsid_network as network;
 use capsid_store::ControllerStore;
 use capsid_workload::{inspect, sources};
+
+use crate::control::secrets::require_no_restart;
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(
@@ -75,13 +77,13 @@ impl Request for Deploy {
             network::preflight_private()?;
         }
 
-        if !template.launch.secret_environment.is_empty() {
-            context.store.check_secret_bindings(
-                context.keyring,
-                &template.launch.secret_environment,
-                &template.launch.environment,
-            )?;
+        if template.kind == Kind::Job {
+            require_no_restart(&template.launch.secrets)?;
         }
+
+        context
+            .store
+            .check_secret_bindings(template.launch.secrets.bindings())?;
 
         if !template.launch.published_ports.is_empty() {
             match context.store.find_workload(&template.name) {

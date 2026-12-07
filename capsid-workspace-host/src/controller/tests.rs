@@ -47,7 +47,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 process: Default::default(),
                 resources: Default::default(),
                 private_network: None,
-                secret_environment: Default::default(),
+                secrets: Default::default(),
                 ledgers: Default::default(),
                 children: None,
                 restart: Default::default(),

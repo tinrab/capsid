@@ -6,14 +6,14 @@ use std::{
 };
 
 use capsid_protocol::{
-    ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
-    identity::Delivery, image::ImageDefaults, validate_process_input,
+    ContentDigest, ExecOverrides, MAX_ARG_BYTES, ProcessSettings, ReadinessProbe, Signal,
+    identity::Delivery, image::ImageDefaults, secrets, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
-    Validate, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, Validate,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
     ledger::Binding,
@@ -21,7 +21,7 @@ use crate::{
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
-    script, template, validate_secret_bindings,
+    script, secrets::validate_secrets, template,
 };
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
@@ -163,8 +163,8 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, String>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_environment: SecretBindings,
+    #[serde(default, skip_serializing_if = "secrets::Delivery::is_empty")]
+    pub secrets: secrets::Delivery,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<String>,
@@ -173,7 +173,7 @@ pub struct Launch {
     pub user: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_signal: Option<StopSignal>,
+    pub stop_signal: Option<Signal>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<ReadinessProbe>,
@@ -239,7 +239,7 @@ impl Launch {
             entrypoint: None,
             argv: Vec::new(),
             environment: BTreeMap::new(),
-            secret_environment: SecretBindings::new(),
+            secrets: secrets::Delivery::default(),
             working_directory: None,
             user: None,
             stop_signal: None,
@@ -281,7 +281,7 @@ impl Validate for Launch {
             attachment.validate()?;
         }
 
-        validate_secret_bindings(&self.secret_environment, &self.environment)?;
+        validate_secrets(&self.secrets, &self.environment)?;
         validate_lifetime(self.lifetime_ms)?;
         Binding::validate_all(&self.ledgers)?;
         if let Some(budget) = &self.children {
@@ -378,16 +378,16 @@ impl RunSpec {
         }
 
         process.validate()?;
-        validate_secret_bindings(&launch.secret_environment, &launch.environment)?;
+        validate_secrets(&launch.secrets, &launch.environment)?;
         let mut environment = defaults.environment.clone();
-        environment.retain(|name, _| !launch.secret_environment.contains_key(name));
+        environment.retain(|name, _| !launch.secrets.environment.contains_key(name));
         environment.extend(launch.environment.clone());
         Ok(InstanceSpec {
             name: self.name.clone(),
             image: prepared.clone(),
             argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
             environment,
-            secret_environment: launch.secret_environment.clone(),
+            secrets: launch.secrets.clone(),
             process,
             restart: launch.restart,
             lifetime_ms: launch.lifetime_ms,
@@ -442,8 +442,8 @@ pub struct InstanceSpec {
 
     pub environment: BTreeMap<String, String>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_environment: SecretBindings,
+    #[serde(default, skip_serializing_if = "secrets::Delivery::is_empty")]
+    pub secrets: secrets::Delivery,
 
     #[serde(default)]
     pub process: ProcessSettings,
@@ -537,7 +537,7 @@ impl Validate for InstanceSpec {
     fn validate(&self) -> Result<()> {
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
-        validate_secret_bindings(&self.secret_environment, &self.environment)?;
+        validate_secrets(&self.secrets, &self.environment)?;
         self.process.validate()?;
         self.restart.validate(self.auto_remove)?;
         validate_lifetime(self.lifetime_ms)?;

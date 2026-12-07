@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_protocol::{ContentDigest, named_enum};
+use capsid_protocol::{ContentDigest, named_enum, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -314,6 +314,15 @@ impl Validate for Spec {
         }
 
         validate_secret_bindings(&self.secrets, &self.vars)?;
+        // A host reads the newest revision each time it loads the version.
+        if self
+            .secrets
+            .values()
+            .any(|binding| binding.on_change != OnChange::Nothing)
+        {
+            return Err(Error::invalid("a script's secrets take no change reaction"));
+        }
+
         self.limits.validate()?;
         if self.crons.len() > MAX_CRONS {
             return Err(Error::invalid(format!(

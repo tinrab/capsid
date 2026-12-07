@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 
 use capsid_error::find;
 
@@ -86,14 +85,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
 
 #[test]
 fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen() -> Result {
-    let (root, mut worker, mut spec, _) = admission_fixture()?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
+    let (root, mut worker, spec, _) = admission_fixture()?;
     let path = root.path().controller_db();
     let mut store = open_store(&path)?;
     let instance = store
@@ -118,7 +110,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
         }
     );
     drop(store);
-    let mut store = open_store(&path)?;
+    let store = open_store(&path)?;
     let retained = store.find_instance(instance.id)?;
     assert_eq!(retained.attempt, instance.attempt);
     assert_eq!(
@@ -128,23 +120,6 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             reason: Some(PendingReason::ReservationsUnavailable),
         }
     );
-    worker.reserve_auxiliary(Some(Reservations::default()));
-    worker.reconcile_one(&retained, slice::from_ref(&retained), &mut store)?;
-    assert_eq!(
-        store.find_instance(instance.id)?.observed,
-        ObservedState::Pending {
-            stage: StartupStage::Preparation,
-            reason: Some(PendingReason::SecretDeliveryUnavailable),
-        }
-    );
-    assert!(
-        !worker
-            .root
-            .attempt(instance.attempt)
-            .launch_intent()
-            .exists()
-    );
-    assert!(worker.children.is_empty());
     Ok(())
 }
 
@@ -180,13 +155,6 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
 #[test]
 fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reopen() -> Result {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
     let mut store = open_store(&root.path().controller_db())?;
     spec.name = valid_name("queued-first");
     let first = store
@@ -210,13 +178,13 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     worker.reconcile_one(&first, &queued, &mut store)?;
     let retained = store.find_instance(first.id)?;
     assert_eq!(retained.attempt, first.attempt);
-    assert!(matches!(
-        retained.observed,
-        ObservedState::Pending {
-            stage: StartupStage::Preparation,
-            reason: Some(PendingReason::SecretDeliveryUnavailable)
-        }
-    ));
+    // The fixture has no supervisor to spawn, so the admitted launch is left
+    // uncertain, still holding its claim.
+    assert!(
+        matches!(retained.observed, ObservedState::Unknown { .. }),
+        "{:?}",
+        retained.observed
+    );
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
         reserved_memory_mib(&first.spec)?
@@ -501,79 +469,6 @@ fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_res
     worker.reserve_peer_network(None)?;
     worker.admit_capacity(0, full, 0)?;
     assert_eq!(worker.inspect_node()?.peer_network, None);
-    Ok(())
-}
-
-#[test]
-fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning() -> Result {
-    let (root, mut worker, mut spec, _path) = admission_fixture()?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
-    let mut store = open_store(&root.path().controller_db())?;
-    let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
-        .instance;
-    worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
-    let pending = store.find_instance(instance.id)?;
-    assert!(matches!(
-        pending.observed,
-        ObservedState::Pending {
-            stage: StartupStage::Preparation,
-            reason: Some(PendingReason::SecretDeliveryUnavailable),
-        }
-    ));
-    assert_eq!(pending.attempt, instance.attempt);
-    assert!(
-        !worker
-            .root
-            .attempt(instance.attempt)
-            .launch_intent()
-            .exists()
-    );
-    assert!(worker.children.is_empty());
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let stopped = store.find_instance(instance.id)?;
-    worker.reconcile_one(&stopped, slice::from_ref(&stopped), &mut store)?;
-    assert!(matches!(
-        store.find_instance(instance.id)?.observed,
-        ObservedState::Stopped { .. }
-    ));
-    assert!(worker.children.is_empty());
-    Ok(())
-}
-
-#[test]
-fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -> Result {
-    let (root, mut worker, mut spec, _path) = admission_fixture()?;
-    spec.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
-    let mut store = open_store(&root.path().controller_db())?;
-    let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))?
-        .instance;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let instance = store.find_instance(instance.id)?;
-    // The stub records that cleanup process creation was reached. Resolving
-    // this unconfigured secret first would fail before any child was spawned.
-    worker.drivers.executable = root.path().join("cleanup-probe");
-    fs::write(&worker.drivers.executable, "#!/bin/sh\nexit 0\n")?;
-    fs::set_permissions(
-        &worker.drivers.executable,
-        fs::Permissions::from_mode(0o700),
-    )?;
-    worker.retry_bootstrap(&instance, &store)?;
-    assert_eq!(worker.children.len(), 1);
-    assert!(worker.children[0].wait()?.success());
     Ok(())
 }
 

@@ -124,8 +124,6 @@ fn missing_capability(
         Some(Rejection::RestrictedEgress)
     } else if spec.egress.public() && !capabilities.public_egress {
         Some(Rejection::PublicEgress)
-    } else if !spec.secret_environment.is_empty() && !report.has(Capability::SecretEnvironment) {
-        Some(Rejection::SecretEnvironment)
     } else if !spec.published_ports.is_empty() && !report.serves_ingress() {
         Some(Rejection::Ingress)
     } else {
@@ -209,7 +207,6 @@ enum Rejection {
     RestrictedEgress,
     PublicEgress,
     PrivateNetwork,
-    SecretEnvironment,
     Ingress,
     Workspaces,
     Storage,
@@ -235,9 +232,6 @@ impl Rejected {
             }
             Some(Rejection::PrivateNetwork) => {
                 "placement blocked: no online worker supports private networks"
-            }
-            Some(Rejection::SecretEnvironment) => {
-                "placement blocked: no online worker supports managed secret environment delivery"
             }
             Some(Rejection::Ingress) => {
                 "placement blocked: no online worker supports published ports"

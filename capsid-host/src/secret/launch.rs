@@ -1,29 +1,20 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    io::Read as _,
-    mem,
-    os::unix::net::UnixStream,
-    time::Duration,
 };
 
-use capsid_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment, versions};
+use capsid_model::{AttemptId, private_network::Attachment};
 use capsid_protocol::{
-    GuestAction, GuestRequest, MAX_FRAME_BYTES, ProcessSettings, VERSION,
-    identity::Delivery,
+    GuestAction, GuestRequest, ProcessSettings, VERSION,
     network::{self, BROKER_URL},
-    read_frame, validate_process_input,
+    secrets::validate_environment_value,
+    validate_process_input,
     workspace::RequiredMount,
     write_frame,
 };
-use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
-
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
-
-const MAX_SECRET_VALUE_BYTES: usize = 4096;
 
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,
@@ -37,12 +28,7 @@ impl LaunchEnvironment {
     }
 
     pub fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > MAX_SECRET_VALUE_BYTES || bytes.contains(&0) {
-            return Err(Error::invalid(
-                "secret environment value exceeds 4096 bytes or contains NUL",
-            ));
-        }
-
+        validate_environment_value(bytes)?;
         let value = std::str::from_utf8(bytes)
             .map_err(|_| Error::invalid("secret environment values must be UTF-8"))?;
         self.values.insert(name.to_owned(), value.to_owned());
@@ -116,7 +102,8 @@ impl LaunchEnvironment {
                 argv: argv.to_vec(),
                 env: self.values.clone(),
                 settings: settings.clone(),
-                identity: Delivery::default(),
+                identity: Default::default(),
+                secrets: Default::default(),
             },
         };
         let mut frame = Zeroizing::new(Vec::new());
@@ -144,139 +131,4 @@ impl Drop for LaunchEnvironment {
             value.zeroize();
         }
     }
-}
-
-#[derive(Serialize)]
-struct Outgoing<'a> {
-    version: u32,
-    instance: InstanceId,
-    attempt: AttemptId,
-    env: &'a BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Incoming {
-    version: u32,
-    instance: InstanceId,
-    attempt: AttemptId,
-    env: BTreeMap<String, String>,
-}
-
-impl Drop for Incoming {
-    fn drop(&mut self) {
-        for value in self.env.values_mut() {
-            value.zeroize();
-        }
-    }
-}
-
-pub fn send_launch_environment(
-    writer: &mut UnixStream,
-    instance: InstanceId,
-    attempt: AttemptId,
-    environment: &LaunchEnvironment,
-) -> Result<()> {
-    writer.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
-    write_frame(
-        writer,
-        &Outgoing {
-            version: versions::CLUSTER_PROTOCOL,
-            instance,
-            attempt,
-            env: environment.expose(),
-        },
-    )
-    .map_err(|_| Error::internal("private secret handoff could not be sent"))
-}
-
-pub fn receive_launch_environment(
-    reader: &mut UnixStream,
-    instance: InstanceId,
-    attempt: AttemptId,
-    spec: &InstanceSpec,
-) -> Result<LaunchEnvironment> {
-    reader.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
-    let incoming: Incoming =
-        read_frame(reader).map_err(|_| Error::invalid("invalid private secret handoff"))?;
-    let mut extra = [0];
-    if reader
-        .read(&mut extra)
-        .map_err(|_| Error::invalid("private secret handoff did not finish"))?
-        != 0
-    {
-        return Err(Error::invalid("private secret handoff has trailing bytes"));
-    }
-    launch_environment(incoming, instance, attempt, spec)
-}
-
-pub fn encode_launch_environment(
-    instance: InstanceId,
-    attempt: AttemptId,
-    environment: &LaunchEnvironment,
-) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(&Outgoing {
-        version: versions::CLUSTER_PROTOCOL,
-        instance,
-        attempt,
-        env: environment.expose(),
-    })
-    .map_err(|_| Error::internal("secret delivery encoding failed"))?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(Error::invalid("secret delivery exceeds the frame limit"));
-    }
-    Ok(bytes)
-}
-
-pub fn decode_launch_environment(
-    bytes: &[u8],
-    instance: InstanceId,
-    attempt: AttemptId,
-    spec: &InstanceSpec,
-) -> Result<LaunchEnvironment> {
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(Error::invalid("secret delivery exceeds the frame limit"));
-    }
-
-    let incoming =
-        serde_json::from_slice(bytes).map_err(|_| Error::invalid("invalid secret delivery"))?;
-    launch_environment(incoming, instance, attempt, spec)
-}
-
-fn launch_environment(
-    mut incoming: Incoming,
-    instance: InstanceId,
-    attempt: AttemptId,
-    spec: &InstanceSpec,
-) -> Result<LaunchEnvironment> {
-    if incoming.version != versions::CLUSTER_PROTOCOL
-        || incoming.instance != instance
-        || incoming.attempt != attempt
-    {
-        return Err(Error::invalid(
-            "private secret handoff has the wrong identity",
-        ));
-    }
-
-    capsid_model::validate_secret_bindings(&spec.secret_environment, &spec.environment)?;
-    if incoming.env.len() != spec.environment.len() + spec.secret_environment.len()
-        || spec
-            .environment
-            .iter()
-            .any(|(name, value)| incoming.env.get(name) != Some(value))
-        || spec
-            .secret_environment
-            .keys()
-            .any(|name| !incoming.env.contains_key(name))
-    {
-        return Err(Error::invalid(
-            "private secret handoff does not match the retained environment",
-        ));
-    }
-
-    let environment = LaunchEnvironment {
-        values: mem::take(&mut incoming.env),
-    };
-    environment.validate_launch(&spec.argv, &spec.process, &[])?;
-    Ok(environment)
 }

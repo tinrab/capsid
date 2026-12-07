@@ -163,7 +163,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         || !spec.template.launch.mounts.is_empty()
         || !spec.template.launch.workspaces.is_empty()
         || spec.template.launch.private_network.is_some()
-        || !spec.template.launch.secret_environment.is_empty()
+        || !spec.template.launch.secrets.is_empty()
         || spec.template.http.is_some()
         || spec.autoscale.is_some()
         || spec.template.placement != Placement::Local

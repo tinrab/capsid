@@ -41,7 +41,6 @@ pub enum Route {
     Execution,
     Artifact,
     Upload,
-    SecretEnvironment,
     Egress,
     EgressCredential,
     Private,
@@ -106,7 +105,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 31] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -126,7 +125,6 @@ impl Route {
         Self::Execution,
         Self::Artifact,
         Self::Upload,
-        Self::SecretEnvironment,
         Self::Egress,
         Self::EgressCredential,
         Self::Private,
@@ -182,7 +180,6 @@ impl Route {
                 request_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/upload", Leader, Bulk, BODY_LIMIT)
             },
-            Self::SecretEnvironment => execution("/worker/v1/secret-environment"),
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,
                 ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)

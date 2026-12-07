@@ -9,7 +9,6 @@ pub mod enrolled;
 pub mod ingress_server;
 mod polling;
 pub mod private_services;
-pub mod secret_environment;
 mod transport;
 pub mod workspaces;
 

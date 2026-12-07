@@ -33,7 +33,7 @@ use crate::{
 
 pub(crate) use self::{
     deploy::deploy_with_source,
-    rollout::{retire_selected, scale_in_transaction},
+    rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 
 const OWNER: &str = "

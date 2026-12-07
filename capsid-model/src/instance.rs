@@ -29,7 +29,7 @@ pub enum StartupStage {
 
     Workspaces,
 
-    Identity,
+    Credentials,
 
     Application,
 }
@@ -41,7 +41,7 @@ impl fmt::Display for StartupStage {
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
             Self::Workspaces => "required workspace mounts",
-            Self::Identity => "workload identity credentials",
+            Self::Credentials => "credentials and secrets",
             Self::Application => "application launch",
         })
     }
@@ -70,9 +70,6 @@ pub enum PendingReason {
 
     #[error("authenticated controller authority is unavailable")]
     AuthorityUnavailable,
-
-    #[error("managed secret delivery is unavailable")]
-    SecretDeliveryUnavailable,
 
     #[error("instance preparation is temporarily unavailable")]
     PreparationUnavailable,

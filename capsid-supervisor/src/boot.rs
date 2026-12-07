@@ -1,11 +1,8 @@
 use std::{
     error::Error as StdError,
     fs::{self, File},
-    io, iter,
-    os::{
-        fd::AsFd,
-        unix::{fs::PermissionsExt as _, net::UnixStream},
-    },
+    iter,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{self, Stdio},
     thread::JoinHandle,
@@ -18,10 +15,7 @@ use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{
-    AttemptDir, FileLock, InstanceDir, StateLayout,
-    secret::{self, LaunchEnvironment},
-};
+use capsid_host::{AttemptDir, FileLock, InstanceDir, StateLayout, secret::LaunchEnvironment};
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
     logs::LogStream, mib, versions,
@@ -312,16 +306,7 @@ impl Attempt<'_> {
             return self.status.stopped();
         }
 
-        if self.config.mode == RuntimeMode::DiagnosticUnjailed {
-            // Secret bytes arrive only through the inherited anonymous socket.
-            capsid_host::detach_supervisor_session()?;
-        }
-
-        let environment = match secret_environment(self.config) {
-            Ok(environment) => environment,
-            Err(error) => return self.status.fail(StartupStage::Application, &error),
-        };
-        let environment = proxy_environment(self.config, environment)?;
+        let environment = proxy_environment(self.config)?;
         let mut disk = match self.claim_resources() {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
@@ -705,36 +690,13 @@ impl Attempt<'_> {
     }
 }
 
-fn secret_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
-    if !matches!(config.purpose, Purpose::Application) || config.spec.secret_environment.is_empty()
-    {
+fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
+    let proxied = gateway::proxied(config.spec.egress);
+    if proxied == Proxied::Nothing {
         return Ok(None);
     }
 
-    if config.mode != RuntimeMode::DiagnosticUnjailed {
-        return Err(Error::unsupported(
-            "private secret handoff requires a direct supervisor",
-        ));
-    }
-
-    let input = io::stdin().as_fd().try_clone_to_owned()?;
-    let mut reader = UnixStream::from(input);
-    secret::receive_launch_environment(&mut reader, config.instance, config.attempt, &config.spec)
-        .map(Some)
-        .map_err(Into::into)
-}
-
-fn proxy_environment(
-    config: &SupervisorConfig,
-    mut environment: Option<LaunchEnvironment>,
-) -> Result<Option<LaunchEnvironment>> {
-    let proxied = gateway::proxied(config.spec.egress);
-    if proxied == Proxied::Nothing {
-        return Ok(environment);
-    }
-
-    let launch =
-        environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.environment));
+    let mut launch = LaunchEnvironment::new(&config.spec.environment);
     let address = PROXY_ADDRESS;
     if proxied == Proxied::Brokers {
         launch.configure_broker(address);
@@ -747,7 +709,7 @@ fn proxy_environment(
         &config.spec.process,
         &config.startup_workspaces,
     )?;
-    Ok(environment)
+    Ok(Some(launch))
 }
 
 fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {

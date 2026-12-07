@@ -78,6 +78,12 @@ impl Agent {
         }
 
         let status = barrier.status().clone();
+        if attempt != self.attempt
+            && let Some(credentials) = &self.credentials
+        {
+            credentials.refresh();
+        }
+
         self.attempt = attempt;
         Ok(status)
     }

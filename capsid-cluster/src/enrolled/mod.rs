@@ -13,7 +13,6 @@ use capsid_egress::grants::{Handle, Scope};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout, diagnostic,
-    secret::{Keyring, LaunchEnvironment},
 };
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, MIB, NodeId, ObservedState,
@@ -30,13 +29,10 @@ use capsid_worker::{IntentStore, Worker};
 use capsid_worker_journal::WorkerJournal;
 pub use management::Handle as ManagementHandle;
 
-use crate::secret_environment;
-
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Default)]
 pub struct Authority {
-    pub secrets: Option<secret_environment::Source>,
     pub egress: Option<capsid_egress_authority::Source>,
 }
 
@@ -76,21 +72,6 @@ impl IntentStore for Journal<'_> {
             .as_ref()
             .ok_or_else(|| unavailable("network authority"))?;
         source.launch(instance, self.journal.accepted_command(instance)?)
-    }
-
-    fn launch_environment(
-        &self,
-        instance: &Instance,
-        _keyring: &Keyring,
-    ) -> Result<Option<LaunchEnvironment>> {
-        if instance.spec.secret_environment.is_empty() {
-            return Ok(None);
-        }
-        self.authority
-            .secrets
-            .as_ref()
-            .ok_or_else(|| unavailable("secret delivery"))?
-            .fetch(instance)
     }
 
     fn management_busy(&self, id: InstanceId) -> Result<bool> {

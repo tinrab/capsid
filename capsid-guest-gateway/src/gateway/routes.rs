@@ -28,6 +28,7 @@ use capsid_protocol::{
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
     },
+    secrets::{self, SecretValues, SecretsRequest},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
@@ -109,6 +110,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/self", get(identity))
         .route(TOKEN_PATH, post(token))
         .route(CERTIFICATE_PATH, post(certificate))
+        .route(secrets::PATH, post(bound_secrets))
         .route("/result", post(result))
         .route("/brokers", get(brokers))
         .route("/scripts", get(scripts))
@@ -225,6 +227,16 @@ async fn certificate(
 ) -> Reply<Certificate> {
     match authority(&context, GuestOperation::Certificate(request)).await? {
         GuestReply::Certificate(certificate) => Ok(Json(*certificate)),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn bound_secrets(
+    State(context): State<Arc<Context>>,
+    Json(request): Json<SecretsRequest>,
+) -> Reply<SecretValues> {
+    match authority(&context, GuestOperation::Secrets(request)).await? {
+        GuestReply::Secrets(values) => Ok(Json(values)),
         _ => Err(unexpected()),
     }
 }

@@ -40,7 +40,7 @@ use crate::{
     attachments::worker::Attachments,
     delivery::{Assignment, Delivery},
     enrolled::{Authority, Enrolled},
-    ingress_server, private_services, secret_environment, workspaces,
+    ingress_server, private_services, workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -503,7 +503,6 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     worker: Enrolled,
-    secrets: secret_environment::Source,
     egress: capsid_egress_authority::Authority,
     workspace_gateway: workspace::gateway::Service,
     guest_gateway: guest::gateway::Service,
@@ -523,7 +522,6 @@ impl Services {
         network: Option<Network>,
         connectivity: Connectivity,
     ) -> Result<Self> {
-        let secrets = secret_environment::Source::create(root.to_owned())?;
         let egress = capsid_egress_authority::Authority::start(root.to_owned())?;
         let workspace_gateway = workspace::gateway::Service::start(
             root.to_owned(),
@@ -552,7 +550,6 @@ impl Services {
         let worker = Enrolled::start(
             worker,
             Authority {
-                secrets: Some(secrets.clone()),
                 egress: Some(egress.source()),
             },
         )?;
@@ -588,7 +585,6 @@ impl Services {
             .transpose()?;
         Ok(Self {
             worker,
-            secrets,
             egress,
             workspace_gateway,
             guest_gateway,
@@ -622,7 +618,6 @@ impl Services {
             volumes: ack.volumes,
         }));
         self.attachments.update(session);
-        self.secrets.update(session);
         self.egress.source().update(session);
         self.workspace_gateway.update(session);
         self.guest_gateway.update(session);
@@ -632,7 +627,7 @@ impl Services {
     }
 
     fn execution_error(&self) -> Option<String> {
-        self.secrets.error().or_else(|| self.delivery.error())
+        self.delivery.error()
     }
 
     async fn shutdown(self) -> Result<()> {

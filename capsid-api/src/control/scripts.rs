@@ -29,9 +29,7 @@ impl Request for Deploy {
         let spec = Valid::create(request.spec)?;
         // A host resolves the secrets each time it loads the version, so a
         // deploy checks now that they exist in the project.
-        context
-            .store
-            .check_secret_bindings(context.keyring, &spec.secrets, &spec.vars)?;
+        context.store.check_secret_bindings(spec.secrets.values())?;
         Ok(context
             .store
             .deploy_script(request.request_id, spec, request.modules, context.wall)?)

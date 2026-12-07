@@ -31,7 +31,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
-            secret_environment: Default::default(),
+            secrets: Default::default(),
             ledgers: Default::default(),
             children: None,
             restart: Default::default(),

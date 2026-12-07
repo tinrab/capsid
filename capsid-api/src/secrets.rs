@@ -8,7 +8,7 @@ use axum::{
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
-    api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route},
+    api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretInspection, SecretMetadata, route},
 };
 
 use crate::{ApiState, control::secrets as control};
@@ -71,9 +71,9 @@ pub(crate) async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
 pub(crate) async fn inspect(
     state: ApiState,
     Path(name): Path<String>,
-) -> Result<Json<SecretMetadata>> {
+) -> Result<Json<SecretInspection>> {
     capsid_model::SECRET_NAME.validate(&name)?;
-    state.call(control::Get { name }).await.map(Json)
+    state.call(control::Inspect { name }).await.map(Json)
 }
 
 async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretMetadata>> {

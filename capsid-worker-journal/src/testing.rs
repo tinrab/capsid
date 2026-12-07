@@ -25,7 +25,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
-        secret_environment: Default::default(),
+        secrets: Default::default(),
         ledgers: Default::default(),
         children: None,
         restart: Default::default(),

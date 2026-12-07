@@ -31,7 +31,7 @@ use capsid_worker::{
     management::{self, Disposal, staging},
 };
 
-use crate::GuestEndpoint;
+use crate::{GuestEndpoint, control::secrets::require_no_restart};
 
 fn remote_attachment_guard(instance: &Instance) -> Result<()> {
     if instance.worker.is_some() {
@@ -441,19 +441,10 @@ fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
         || store.get_run_intent(request.request_id)?.is_some();
     if !replay {
         let launch = &request.run.launch;
-        store.check_secret_bindings(
-            context.keyring,
-            &launch.secret_environment,
-            &launch.environment,
-        )?;
+        require_no_restart(&launch.secrets)?;
+        store.check_secret_bindings(launch.secrets.bindings())?;
         if let Some(node) = request.worker {
-            require_remote_worker(
-                &context,
-                node,
-                launch.egress,
-                false,
-                !launch.secret_environment.is_empty(),
-            )?;
+            require_remote_worker(&context, node, launch.egress, false)?;
             require_unpublished(&launch.published_ports)?;
         }
     }
@@ -486,12 +477,12 @@ fn create(
             node,
             spec.egress,
             spec.private_network.is_some(),
-            !spec.secret_environment.is_empty(),
         )?;
         require_unpublished(&spec.published_ports)?;
     }
 
-    store.check_secret_bindings(context.keyring, &spec.secret_environment, &spec.environment)?;
+    require_no_restart(&spec.secrets)?;
+    store.check_secret_bindings(spec.secrets.bindings())?;
     // A token names an image by digest only when its project published it or
     // sees a name for it; the digest alone grants nothing.
     if store.requires_references() {
@@ -580,15 +571,10 @@ pub(crate) fn start(
             node,
             instance.spec.egress,
             instance.spec.private_network.is_some(),
-            !instance.spec.secret_environment.is_empty(),
         )?;
     }
 
-    store.check_secret_bindings(
-        context.keyring,
-        &instance.spec.secret_environment,
-        &instance.spec.environment,
-    )?;
+    store.check_secret_bindings(instance.spec.secrets.bindings())?;
     worker::admit_metadata(context.root)?;
     Ok(StartReply::Accepted {
         operation: context.store.request_operation(
@@ -605,22 +591,12 @@ fn require_remote_worker(
     node: NodeId,
     egress: EgressPolicy,
     private_network: bool,
-    secret_environment: bool,
 ) -> Result<()> {
     let (store, root) = (&*context.store, context.root);
     require_worker(store, root, node, &[Capability::Execution])?;
     cluster::egress_authority::require(store, root, node, egress)?;
     if private_network {
         require_private_worker(store, root, node)?;
-    }
-
-    if secret_environment {
-        require_worker(
-            store,
-            root,
-            node,
-            &[Capability::Execution, Capability::SecretEnvironment],
-        )?;
     }
     Ok(())
 }

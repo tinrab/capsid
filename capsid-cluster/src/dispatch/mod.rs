@@ -10,7 +10,7 @@ use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::secret::{self, Keyring};
+use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
@@ -31,7 +31,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     egress_authority::{self, EgressCall},
     private_services::{self, Dial, PrivateServiceRequest},
-    secret_environment::SecretEnvironmentRequest,
     workspaces::{self, WorkspaceDataRequest},
 };
 
@@ -228,14 +227,6 @@ impl WorkerCall for Upload {
     }
 }
 
-impl WorkerCall for SecretEnvironmentRequest {
-    type Reply = Vec<u8>;
-
-    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
-        secret_environment(worker, self, keyring)
-    }
-}
-
 impl WorkerCall for GuestCallRequest {
     type Reply = GuestReply;
 
@@ -366,45 +357,6 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             &request.call,
             now.wall,
         )
-    })
-}
-
-fn secret_environment(
-    worker: Worker<'_>,
-    request: SecretEnvironmentRequest,
-    keyring: &Keyring,
-) -> Result<Vec<u8>> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
-        if !report.has(Capability::SecretEnvironment) {
-            return Err(Error::denied(
-                "worker has no managed environment capability",
-            ));
-        }
-
-        let instance = store.secret_execution_instance(
-            request.session.node,
-            request.instance,
-            request.attempt,
-            request.command,
-        )?;
-        let environment = store.resolve_secret_environment(
-            keyring,
-            instance.project,
-            &instance.spec.secret_environment,
-            &instance.spec.environment,
-            &instance.spec.argv,
-            &instance.spec.process,
-        )?;
-        secret::encode_launch_environment(instance.id, instance.attempt, &environment)
-            .map_err(Into::into)
     })
 }
 

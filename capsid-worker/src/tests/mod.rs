@@ -3,16 +3,17 @@ mod reconcile;
 mod remote_history;
 mod retention;
 
-use std::{num::NonZeroU64, path::Path, process::Command, slice, thread, time::Duration};
+use std::{path::Path, process::Command, slice, thread, time::Duration};
 
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_authority::Authority;
 use capsid_host::{StateLayout, host_memory};
 use capsid_model::{
-    Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
-    ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
-    Runtime as InstanceRuntime, SecretReference, StartupStage,
+    Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId,
+    NetworkId, ObservedState, OperationKind, OperationState, PendingReason, ProcessIdentity,
+    RequestId, Resources,
+    Runtime as InstanceRuntime, StartupStage,
     job::Outcome,
     private_network::Attachment,
     versions,
@@ -55,7 +56,7 @@ fn uncreated_attempt(
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,
-                secret_environment: Default::default(),
+                secrets: Default::default(),
                 ledgers: Default::default(),
                 children: None,
                 restart: Default::default(),

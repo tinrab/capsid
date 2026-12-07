@@ -449,8 +449,8 @@ fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Res
         ("auto_remove", serde_json::json!(true)),
         ("restart", serde_json::json!("unless_stopped")),
         (
-            "secret_environment",
-            serde_json::json!({"TOKEN":{"id":uuid::Uuid::new_v4(),"revision":1}}),
+            "secrets",
+            serde_json::json!({"environment": {"TOKEN": "api-token"}}),
         ),
     ] {
         let mut input = baseline.clone();

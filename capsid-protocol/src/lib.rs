@@ -21,6 +21,7 @@ mod process;
 pub mod readiness;
 pub mod reason;
 mod report;
+pub mod secrets;
 pub mod session;
 #[cfg(test)]
 mod testing;
@@ -51,7 +52,7 @@ pub use ids::{
 };
 pub use process::{
     ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
-    MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, ProcessSettings, ReadinessProbe, StopSignal,
+    MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, ProcessSettings, ReadinessProbe, Signal,
     validate_process_input,
 };
 pub use report::{ErrorReport, Report, truncate};

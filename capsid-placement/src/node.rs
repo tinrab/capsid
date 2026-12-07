@@ -36,8 +36,6 @@ pub enum Capability {
 
     PrivateNetworks,
 
-    SecretEnvironment,
-
     RestrictedEgress,
 
     Gvisor,

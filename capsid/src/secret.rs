@@ -8,8 +8,7 @@ use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
     SECRET_NAME, SecretBindings, SecretReference,
-    api::{Health, SecretMetadata, route},
-    validate_secret_bindings,
+    api::{Health, SecretInspection, SecretMetadata, route},
 };
 use clap::Subcommand;
 
@@ -91,10 +90,10 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             })?;
         }
         Command::Inspect { name } => {
-            let metadata: SecretMetadata = client
+            let inspection: SecretInspection = client
                 .get(&route::secret(route::secret_name(&name)?))
                 .await?;
-            output::describe(json, &metadata)?;
+            output::describe(json, &inspection)?;
         }
         Command::Rm { name } => {
             let metadata: SecretMetadata = client
@@ -109,20 +108,16 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn parse_bindings(values: Vec<String>) -> Result<SecretBindings> {
+// NAME=BINDING values of `flag`, by name.
+pub(crate) fn parse_bindings(flag: &str, values: Vec<String>) -> Result<SecretBindings> {
     let mut bindings = SecretBindings::new();
     for value in values {
-        let (name, reference) = value
+        let (name, binding) = value
             .split_once('=')
-            .ok_or_else(|| Error::invalid("--secret-env expects ENV=UUID:REVISION"))?;
-        if bindings
-            .insert(name.to_owned(), reference.parse()?)
-            .is_some()
-        {
-            return Err(Error::invalid("duplicate secret environment name"));
+            .ok_or_else(|| Error::invalid(format!("{flag} expects NAME=SECRET")))?;
+        if bindings.insert(name.to_owned(), binding.parse()?).is_some() {
+            return Err(Error::invalid(format!("{flag} names {name} twice")));
         }
     }
-
-    validate_secret_bindings(&bindings, &Default::default())?;
     Ok(bindings)
 }

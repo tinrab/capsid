@@ -57,7 +57,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
-            secret_environment: Default::default(),
+            secrets: Default::default(),
             ledgers: Default::default(),
             children: None,
             restart: Default::default(),

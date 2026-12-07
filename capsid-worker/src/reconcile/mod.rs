@@ -347,7 +347,7 @@ impl Worker {
         }
 
         if !terminated && snapshot.is_none() && directory.launch_intent().exists() {
-            self.retry_bootstrap(instance, store)?;
+            self.retry_bootstrap(instance)?;
             return Ok(());
         }
 
@@ -422,7 +422,7 @@ impl Worker {
 
         if directory.launch_intent().exists() {
             if snapshot.is_none() {
-                self.retry_bootstrap(instance, store)?;
+                self.retry_bootstrap(instance)?;
             }
             return Ok(());
         }

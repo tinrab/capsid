@@ -600,6 +600,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             env,
             settings: config.spec.process.clone(),
             identity: config.spec.identity.clone(),
+            secrets: config.spec.secrets.clone(),
         };
         match self.request(limit, label::MAIN_LAUNCH, action) {
             Ok(GuestResult::WorkspacesPending { version, message })
@@ -611,10 +612,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     reason: None,
                 });
             }
-            Ok(GuestResult::IdentityPending { message }) => {
-                self.launch_blocked = Some((StartupStage::Identity, message));
+            Ok(GuestResult::CredentialsPending { message }) => {
+                self.launch_blocked = Some((StartupStage::Credentials, message));
                 self.observe(ObservedState::Pending {
-                    stage: StartupStage::Identity,
+                    stage: StartupStage::Credentials,
                     reason: None,
                 });
             }

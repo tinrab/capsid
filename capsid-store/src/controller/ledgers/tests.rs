@@ -226,7 +226,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
-        secret_environment: Default::default(),
+        secrets: Default::default(),
         ledgers: bindings,
         children: None,
         restart: Default::default(),

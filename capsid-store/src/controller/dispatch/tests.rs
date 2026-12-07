@@ -4,7 +4,7 @@ use capsid_authority::{Authority, CONTROLLER_SCHEMA};
 use capsid_database::schema;
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, DesiredState, OperationKind, RequestId, SecretReference,
+    AttemptId, DesiredState, OperationKind, RequestId,
     execution::{ACTIVE_CAPACITY, Completion},
     logs::{LogStream, RetainedLog},
     worker::WorkerRecord,
@@ -17,35 +17,27 @@ use crate::{
 };
 
 #[test]
-fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
+fn test_delivery_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
-    let mut selected = small_spec("remote");
-    selected.secret_environment.insert(
-        "TOKEN".into(),
-        SecretReference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        },
-    );
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), selected).on(node))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     assert!(
         store
-            .secret_execution_instance(node, instance.id, instance.attempt, NonZeroU64::MIN)
+            .accepted_execution_instance(node, instance.id, instance.attempt, NonZeroU64::MIN)
             .is_err()
     );
     let command = store.worker_command(node, None)?.ok_or("missing command")?;
     assert!(
         store
-            .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)
+            .accepted_execution_instance(node, instance.id, instance.attempt, command.sequence)
             .is_err()
     );
     store.worker_command(node, Some(&command.receipt()?))?;
     assert_eq!(
         store
-            .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)?
+            .accepted_execution_instance(node, instance.id, instance.attempt, command.sequence)?
             .id,
         instance.id
     );
@@ -67,29 +59,14 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
     ] {
         assert!(
             store
-                .secret_execution_instance(other_node, other_instance, other_attempt, other_command)
+                .accepted_execution_instance(other_node, other_instance, other_attempt, other_command)
                 .is_err()
         );
     }
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(
         store
-            .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)
-            .is_err()
-    );
-    let ordinary = store
-        .create_instance(
-            NewInstance::new(RequestId::new(), {
-                let mut spec = small_spec("remote");
-                spec.name = valid_name("ordinary");
-                spec
-            })
-            .on(node),
-        )?
-        .instance;
-    assert!(
-        store
-            .secret_execution_instance(node, ordinary.id, ordinary.attempt, command.sequence)
+            .accepted_execution_instance(node, instance.id, instance.attempt, command.sequence)
             .is_err()
     );
     Ok(())
