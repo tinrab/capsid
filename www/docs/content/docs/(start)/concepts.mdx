@@ -214,6 +214,7 @@ The project's usage stays exportable for its 35 days.
 `capsid secret put` stores a value sealed with AES-256-GCM under its project's key, which the controller creates with the project's first secret.
 Project keys are sealed under the keyring's current term key, and the terms under a root key that controllers hold only in memory.
 The controller store and backups of the state directory hold no readable secret without the root key.
+Root on a running, unsealed controller can still read the root key from its memory.
 
 A controller starts sealed and gets the root key in one of three ways:
 

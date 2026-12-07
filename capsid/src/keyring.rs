@@ -28,6 +28,12 @@ pub(crate) enum Command {
         output: PathBuf,
     },
 
+    #[command(flatten)]
+    Daemon(DaemonCommand),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DaemonCommand {
     Inspect,
 
     // Creates the keyring with a Shamir seal, for a cluster whose
@@ -84,7 +90,7 @@ impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Keygen { .. } => Scope::Host,
-            _ => Scope::Daemon,
+            Self::Daemon(_) => Scope::Daemon,
         }
     }
 }
@@ -94,11 +100,12 @@ pub(crate) async fn run(
     target: session::Target<'_>,
     json: bool,
 ) -> Result<ExitCode> {
-    if let Command::Keygen { output } = &command {
-        return keygen(output, json);
+    match command {
+        Command::Keygen { output } => keygen(&output, json),
+        Command::Daemon(command) => {
+            session::run(target, async |client| remote(client, command, json).await).await
+        }
     }
-
-    session::run(target, async |client| remote(client, command, json).await).await
 }
 
 fn keygen(path: &Path, json: bool) -> Result<ExitCode> {
@@ -109,18 +116,17 @@ fn keygen(path: &Path, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn remote(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<ExitCode> {
     match command {
-        Command::Keygen { .. } => return Err(Error::internal("keygen runs on the host")),
-        Command::Inspect => {
+        DaemonCommand::Inspect => {
             let status: Status = client.get(route::KEYRING).await?;
             show_status(json, &status)?;
         }
-        Command::Init(split) => {
+        DaemonCommand::Init(split) => {
             let added: Added = client.post(route::KEYRING_INIT, &split.request()).await?;
             show_added(json, &added, split.threshold)?;
         }
-        Command::Unseal => {
+        DaemonCommand::Unseal => {
             let share = read_share()?;
             let status: Status = client
                 .post(
@@ -132,17 +138,17 @@ async fn remote(client: &Client, command: Command, json: bool) -> Result<ExitCod
                 .await?;
             show_status(json, &status)?;
         }
-        Command::Seal(SealCommand::File) => {
+        DaemonCommand::Seal(SealCommand::File) => {
             let added: Added = client
                 .post(route::KEYRING_SEALS, &SealRequest::File)
                 .await?;
             show_added(json, &added, 0)?;
         }
-        Command::Seal(SealCommand::Shamir(split)) => {
+        DaemonCommand::Seal(SealCommand::Shamir(split)) => {
             let added: Added = client.post(route::KEYRING_SEALS, &split.request()).await?;
             show_added(json, &added, split.threshold)?;
         }
-        Command::Seal(SealCommand::Rm { kind }) => {
+        DaemonCommand::Seal(SealCommand::Rm { kind }) => {
             let status: Status = client
                 .post(
                     &route::keyring_seal_remove(kind.as_str()),
@@ -151,7 +157,7 @@ async fn remote(client: &Client, command: Command, json: bool) -> Result<ExitCod
                 .await?;
             show_status(json, &status)?;
         }
-        Command::Rotate => {
+        DaemonCommand::Rotate => {
             let status: Status = client
                 .post(route::KEYRING_ROTATE, &serde_json::json!({}))
                 .await?;
