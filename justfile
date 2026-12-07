@@ -310,6 +310,11 @@ test-identity *args:
 test-secrets *args:
     {{ python }} scripts/test_secrets.py "$@"
 
+# Plan deploys on two workers: placement, refusals per worker, --expect, and why a replica waits.
+[positional-arguments]
+test-plan *args:
+    {{ python }} scripts/test_plan.py "$@"
+
 # Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
 [positional-arguments]
 test-usage *args:

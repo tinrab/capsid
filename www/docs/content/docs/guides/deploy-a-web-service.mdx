@@ -70,6 +70,36 @@ ready_timeout_ms = 60000
 drain_timeout_ms = 5000
 ```
 
+## Plan a deploy
+
+`--plan` shows what a deploy would do without doing it:
+
+```sh
+capsid deploy --plan web.toml
+```
+
+```text
+web	update	generation=4	replicas=2->2	strategy=rolling
+change	image
+replica	0	replace	instance=…	worker=…
+replica	1	replace	instance=…	worker=…
+image	resolved when deployed
+apply	capsid deploy --expect 4 web.toml
+```
+
+The first line says whether the deploy creates the service, makes a new revision, only changes the replica count, or changes nothing.
+Each `change` line names a manifest field that differs from the current revision.
+Each replica is kept, launched, replaced, or retired, in the order Capsid takes them.
+On a cluster, each launch or replacement names the worker it would get; one that would wait for room shows `blocked` and a `refused` line per worker with that worker's reason, such as `not enough unreserved memory`.
+The plan does not pull the image, so it places replicas by the resources the manifest asks for.
+
+The last line deploys exactly what the plan showed.
+`--expect` takes the generation from the plan, or `new` for a service that must not exist yet, and the deploy fails if the service changed in between, for example because someone else deployed or scaled it.
+`capsid deploy --plan --json` prints the plan as JSON.
+
+A replica that is waiting to be placed says why in `capsid workload inspect`: a `blocked` line with the reason, and on a cluster a `refused` line for each worker that turned it down.
+`capsid run` prints the same reason while a sandbox waits for room.
+
 ## Roll back
 
 List the revisions and roll back to one of them:
