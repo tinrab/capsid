@@ -526,16 +526,21 @@ def main():
         invocations = sum(
             total["milli"] for total in usage if total["meter"] == "script_invocations"
         )
-        logs = session.command("--project", "other", "script", "logs", "hello")
-        outcomes = {
-            json.loads(line)["outcome"] for line in logs.splitlines() if line.strip()
-        }
-        check(
-            "script meters count invocations and a used-up budget answers 429",
-            "used its budget of 2 script_invocations" in refusal.stdout
-            and invocations >= 3000
-            and "budget" in outcomes,
-        )
+
+        def outcomes():
+            logs = session.command("--project", "other", "script", "logs", "hello")
+            return {
+                json.loads(line)["outcome"]
+                for line in logs.splitlines()
+                if line.strip()
+            }
+
+        # The budget refuses once the reports the controller holds reach it,
+        # which may be before the host reports the last fetches.
+        assert "used its budget of 2 script_invocations" in refusal.stdout, refusal
+        assert invocations >= 2000, usage
+        session.wait(lambda: "budget" in outcomes(), timeout=30)
+        check("script meters count invocations and a used-up budget answers 429")
         session.command("profile", "set", "scripts-plan", "--clear-budgets")
         session.wait(
             lambda: fetch("hello", project="other", expected=None).returncode == 0,
