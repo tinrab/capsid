@@ -195,7 +195,7 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
-# List the crates whose version crates.io does not have; --publish publishes them.
+# List the crates whose version crates.io does not have; --dry-run builds them as crates.io would, --publish publishes them.
 [positional-arguments]
 publish *args:
     {{ python }} scripts/publish.py "$@"

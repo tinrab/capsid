@@ -54,7 +54,7 @@ struct Kind {
 // sandbox before its class, a class before its template, a job group before
 // its member workloads, a workspace before its storage instance and volume, a
 // checkpoint and a template before their source instance.
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 19] = [
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
         children: &[],
@@ -78,6 +78,36 @@ const KINDS: [Kind; 17] = [
         expired: "SELECT id FROM job_groups WHERE removed_at <= ?1 LIMIT ?2",
         children: &["DELETE FROM job_group_members WHERE group_id = ?1"],
         parent: "DELETE FROM job_groups WHERE id = ?1",
+    },
+    // A removed member leaves its live group, which frees its place in the
+    // group's membership; then its workload goes as any other.
+    Kind {
+        expired: "
+            SELECT m.workload FROM job_group_members m
+            JOIN workloads w ON w.id = m.workload
+            WHERE w.removed_at <= ?1
+            LIMIT ?2",
+        children: &[],
+        parent: "DELETE FROM job_group_members WHERE workload = ?1",
+    },
+    // A live workload keeps its 16 newest revisions for rollbacks, and any
+    // older one that its record, a launch, or a job run still names. Live
+    // records are not removed, so the query leaves out the horizon.
+    Kind {
+        expired: "
+            SELECT r.id FROM workload_revisions r
+            JOIN workloads w ON w.id = r.workload
+            WHERE w.state <> 'removed'
+                AND (SELECT COUNT(*) FROM workload_revisions newer
+                    WHERE newer.workload = r.workload AND newer.number > r.number) >= 16
+                AND instr(w.record, r.id) = 0
+                AND NOT EXISTS (SELECT 1 FROM workload_launches l WHERE l.revision = r.id)
+                AND NOT EXISTS (
+                    SELECT 1 FROM job_runs j
+                    WHERE j.workload = r.workload AND instr(j.record, r.id) > 0)
+            LIMIT ?2",
+        children: &["DELETE FROM workload_sources WHERE revision = ?1"],
+        parent: "DELETE FROM workload_revisions WHERE id = ?1",
     },
     Kind {
         expired: "

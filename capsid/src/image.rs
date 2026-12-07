@@ -15,7 +15,12 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 
-use crate::{cli::RequestArgs, output, wait};
+use crate::{
+    cli::RequestArgs,
+    output,
+    project::{self, ProjectNames},
+    wait,
+};
 
 const PULL_TIMEOUT: Duration = Duration::from_secs(420);
 
@@ -197,12 +202,19 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
         }
         ImageCommand::Ls => {
             let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &images, |out| {
-                writeln!(out, "NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM")?;
+                writeln!(
+                    out,
+                    "{}NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM",
+                    ProjectNames::header(projects)
+                )?;
                 for entry in &images {
                     writeln!(
                         out,
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}{}\t{}\t{}\t{}\t{}",
+                        ProjectNames::cell(projects, entry.project),
                         entry.name,
                         entry.preparation.request.runtime,
                         preparation_name(&entry.preparation.state),

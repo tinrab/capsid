@@ -6,7 +6,7 @@ use capsid_protocol::{ExecOverrides, copy, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
+    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
     RuntimeMode, SecretReference, bundle, project::Share,
 };
 
@@ -149,6 +149,8 @@ pub struct CopyRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretMetadata {
+    pub project: ProjectId,
+
     pub name: String,
 
     pub reference: SecretReference,

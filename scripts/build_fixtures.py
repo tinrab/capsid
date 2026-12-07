@@ -140,6 +140,20 @@ def fixtures(capsid):
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
+    def isolate():
+        # Cargo rebuilds only when the isolate's sources changed, and the
+        # stamp follows the binary it produced.
+        binary = build_guest_packages(REPO, ["capsid-isolate"]) / "capsid-isolate"
+
+        def build(staging):
+            staging.mkdir(parents=True)
+            shutil.copy2(binary, staging / "capsid-isolate")
+            run(["strip", staging / "capsid-isolate"])
+
+        return Fixture(
+            "isolate", FIXTURES / "isolate", lambda: {"binary": digest(binary)}, build
+        )
+
     def wheel(staging):
         staging.mkdir(parents=True)
         run(
@@ -230,6 +244,7 @@ def fixtures(capsid):
         workspace("workspace-sshfs"),
         image("ledger", "ledgers"),
         image("crawler", "crawler"),
+        isolate(),
         Fixture(
             "wheel",
             FIXTURES / "wheels",

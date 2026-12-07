@@ -524,3 +524,32 @@ fn test_a_captured_template_counts_its_private_disk_toward_snapshots() -> Result
     assert_eq!(store.project_usage(project)?.snapshot_mib, 32);
     Ok(())
 }
+
+#[test]
+fn test_a_top_level_project_holds_a_share_of_template_storage_unless_its_profile_sizes_snapshots()
+-> Result {
+    let share = STORAGE_BUDGET.div_ceil(DEFAULT_SHARE);
+    for (name, limits, refused) in [
+        ("team-a", vec![], true),
+        ("team-b", vec![(Limit::SnapshotMib, Some(4096))], false),
+    ] {
+        let mut store = testing::store()?;
+        let team = testing::limited_project(&mut store, name, limits)?;
+        store.set_scope(Scope::Project(team.id));
+        stopped(&mut store)?;
+        let request = |name: &str| CreateRequest {
+            request_id: RequestId::new(),
+            instance: "source".into(),
+            name: Some(name.into()),
+        };
+        let first = store.create_template(&request("first"), share)?;
+        ready(&mut store, &first)?;
+        let second = store.create_template(&request("second"), 1);
+        assert_eq!(
+            matches!(second, Err(StoreError::QuotaExceeded(_))),
+            refused,
+            "{name}: {second:?}"
+        );
+    }
+    Ok(())
+}

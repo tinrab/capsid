@@ -13,6 +13,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     controller::{ControllerStore, projects::quota},
@@ -129,6 +130,23 @@ pub struct Backend {
 pub struct Backends {
     pub service: ServiceId,
     pub instances: Vec<Instance>,
+}
+
+impl Backends {
+    // The backends in random order, so that connections spread over the
+    // replicas instead of all going to the first.
+    pub fn shuffled(mut self) -> Self {
+        shuffle(&mut self.instances);
+        self
+    }
+}
+
+// A Fisher-Yates shuffle drawing from the random bits of a version 4 UUID.
+fn shuffle<T>(items: &mut [T]) {
+    for index in (1..items.len()).rev() {
+        let other = (Uuid::new_v4().as_u128() % (index as u128 + 1)) as usize;
+        items.swap(index, other);
+    }
 }
 
 impl ControllerStore {
@@ -303,7 +321,8 @@ impl ControllerStore {
         request: &ConnectRequest,
         worker: Option<NodeId>,
     ) -> Result<Backend> {
-        let Backends { service, instances } = self.private_destinations(request, worker)?;
+        let Backends { service, instances } =
+            self.private_destinations(request, worker)?.shuffled();
         let instance = instances.into_iter().next().ok_or_else(|| {
             StoreError::conflict("private service has no ready backend on a reachable worker")
         })?;

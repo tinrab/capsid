@@ -300,7 +300,7 @@ impl ControllerStore {
         let workload = find(&self.connection, self.scope, &target)?;
         records::list(
             &self.connection,
-            "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY rowid",
+            "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number",
             [workload.id],
         )
     }

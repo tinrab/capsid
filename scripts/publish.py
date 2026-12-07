@@ -1,4 +1,8 @@
-"""Lists the workspace crates whose version crates.io does not have, and publishes them with --publish."""
+"""Lists the workspace crates whose version crates.io does not have, and publishes them with --publish.
+
+--dry-run packages and builds them as crates.io would, without uploading; it catches files a crate's
+`include` leaves out and calls into dependency versions that crates.io lacks.
+"""
 
 import argparse
 import json
@@ -33,7 +37,9 @@ def published_versions(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--publish", action="store_true", help="run cargo publish")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--publish", action="store_true", help="run cargo publish")
+    mode.add_argument("--dry-run", action="store_true", help="run cargo publish --dry-run")
     arguments = parser.parse_args()
 
     metadata = json.loads(
@@ -60,13 +66,15 @@ def main():
             print(f"publish {name} {version}")
             pending.append(name)
 
-    if not pending or not arguments.publish:
+    if not pending or not (arguments.publish or arguments.dry_run):
         return
-    # Cargo publishes the packages in dependency order.
+    # Cargo builds every package before it uploads any, then uploads them in
+    # dependency order.
     command = [
         "cargo",
         "publish",
         "--locked",
+        *(["--dry-run"] if arguments.dry_run else []),
         *(f"--package={name}" for name in pending),
     ]
     sys.exit(subprocess.run(command, check=False).returncode)

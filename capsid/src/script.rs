@@ -23,7 +23,13 @@ use clap::Subcommand;
 use serde::Deserialize;
 use tokio::time::sleep;
 
-use crate::{cli::RequestArgs, definition::MAX_DEFINITION_BYTES, http, output, wait};
+use crate::{
+    cli::RequestArgs,
+    definition::MAX_DEFINITION_BYTES,
+    http, output,
+    project::{self, ProjectNames},
+    wait,
+};
 
 const DEFINITION: &str = "script.toml";
 
@@ -174,12 +180,19 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
         Command::Ls => {
             let scripts: Vec<Script> = client.get(route::SCRIPTS).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &scripts, |out| {
-                writeln!(out, "NAME\tACTIVE\tVERSIONS")?;
+                writeln!(
+                    out,
+                    "{}NAME\tACTIVE\tVERSIONS",
+                    ProjectNames::header(projects)
+                )?;
                 for script in &scripts {
                     writeln!(
                         out,
-                        "{}\t{}\t{}",
+                        "{}{}\t{}\t{}",
+                        ProjectNames::cell(projects, script.project),
                         script.name,
                         script.active.as_ref().map_or_else(|| "-".to_owned(), short),
                         script.next_version - 1

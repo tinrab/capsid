@@ -4,7 +4,10 @@ use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use capsid_model::{ProjectId, SecretReference};
 
+use rusqlite::ToSql;
+
 use crate::{
+    NewInstance,
     controller::secrets::*,
     scope::Scope,
     testing::{self, Result},
@@ -653,5 +656,103 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() -> Result {
+    let root = tempfile::tempdir()?;
+    let key = key(root.path(), 7)?;
+    let mut store = testing::store()?;
+    let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
+    let mut spec = testing::small_spec("web");
+    spec.secret_environment.insert("TOKEN".to_owned(), stored.reference);
+    store.create_instance(NewInstance::new(RequestId::new(), spec))?;
+    let refused = store.remove_secret("database").err().ok_or("removed a bound secret")?;
+    assert!(refused.to_string().contains("instances web"), "{refused}");
+    let tx = store.connection.write()?;
+    tx.execute("UPDATE instances SET state = 'removed'", [])?;
+    tx.commit()?;
+    assert_eq!(store.remove_secret("database")?, stored);
+    Ok(())
+}
+
+// One record of each kind that names a secret in its record, as the store
+// writes them, and how to retire it.
+const USERS: [(&str, &[&str], &str); 6] = [
+    (
+        "pending runs",
+        &["INSERT INTO run_intents (request, project, name, record)
+        VALUES ('r', ?1, 'queued', json_object('state', json_object('kind', 'pending'), 'secret', ?2))"],
+        "UPDATE run_intents SET record = json_set(record, '$.state.kind', 'started')",
+    ),
+    (
+        "workloads",
+        &[
+            "INSERT INTO workloads (id, project, name, state, revision, record)
+            VALUES ('w', ?1, 'api', 'running', 'v2', '{}')",
+            "INSERT INTO workload_revisions (id, workload, number, record) VALUES ('v1', 'w', 1, ?2)",
+            "INSERT INTO workload_revisions (id, workload, number, record) VALUES ('v2', 'w', 2, '{}')",
+        ],
+        "UPDATE workloads SET state = 'removed'",
+    ),
+    (
+        "pools",
+        &["INSERT INTO sandbox_pools (id, project, name, template, record)
+        VALUES ('p', ?1, 'warm', 't', ?2)"],
+        "UPDATE sandbox_pools SET removed_at = 1",
+    ),
+    (
+        "durable classes",
+        &["INSERT INTO durable_classes (id, project, name, template, state, record)
+        VALUES ('d', ?1, 'session', 't', 'active', ?2)"],
+        "UPDATE durable_classes SET state = 'removed'",
+    ),
+    (
+        "scripts",
+        &[
+            "INSERT INTO scripts (id, project, name, state, record)
+            VALUES ('s', ?1, 'hello', 'active', '{}')",
+            "INSERT INTO script_versions (script, id, number, state, record, modules)
+            VALUES ('s', 'v', 1, 'ready', ?2, '{}')",
+        ],
+        "UPDATE scripts SET state = 'removed'",
+    ),
+    (
+        "egress policies",
+        &[
+            "INSERT INTO egress_catalog (id, project, name, revision) VALUES ('e', ?1, 'broker', 2)",
+            "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 1, '{}')",
+            "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 2, ?2)",
+        ],
+        "UPDATE egress_catalog SET removed_at = 1",
+    ),
+];
+
+#[test]
+fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result {
+    let root = tempfile::tempdir()?;
+    let key = key(root.path(), 7)?;
+    for (kind, inserts, retire) in USERS {
+        let mut store = testing::store()?;
+        let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
+        let record = serde_json::json!({ "secret": stored.reference }).to_string();
+        let values: [&dyn ToSql; 2] = [&ProjectId::DEFAULT, &record];
+        let tx = store.connection.write()?;
+        for insert in inserts {
+            let mut statement = tx.prepare(insert)?;
+            for index in 1..=statement.parameter_count() {
+                statement.raw_bind_parameter(index, values[index - 1])?;
+            }
+            statement.raw_execute()?;
+        }
+        tx.commit()?;
+        let refused = store.remove_secret("database").err().ok_or(kind)?;
+        assert!(refused.to_string().contains(kind), "{kind}: {refused}");
+        let tx = store.connection.write()?;
+        tx.execute(retire, [])?;
+        tx.commit()?;
+        assert_eq!(store.remove_secret("database")?, stored, "{kind}");
+    }
     Ok(())
 }

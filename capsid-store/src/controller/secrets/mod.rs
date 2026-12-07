@@ -36,14 +36,61 @@ const SECRETS: &str = "SELECT COUNT(*) FROM managed_secrets";
 const METADATA: &str = "SELECT id, revision FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
 const LIST: &str = "
-    SELECT name, id, revision FROM managed_secrets
+    SELECT project, name, id, revision FROM managed_secrets
     WHERE ?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1) ORDER BY name";
 
-// Instances that still bind a secret, by the ID their spec carries.
-const BOUND: &str = "
-    SELECT name FROM instances
-    WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
-    ORDER BY name LIMIT 10";
+// What still names a secret, by kind: a query for up to ten records of the
+// project ?1 whose record holds the secret's ID ?2. A secret's ID is a UUID, so
+// a match in the record text is a reference. Every revision of a live
+// workload counts, since a rollback can return to it.
+const USERS: [(&str, &str); 7] = [
+    (
+        "instances",
+        "SELECT COALESCE(name, id) FROM instances
+        WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "pending runs",
+        "SELECT COALESCE(name, request) FROM run_intents
+        WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
+            AND instr(record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "workloads",
+        "SELECT DISTINCT COALESCE(w.name, w.id) FROM workloads w
+        JOIN workload_revisions r ON r.workload = w.id
+        WHERE w.project = ?1 AND w.state <> 'removed' AND instr(r.record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "pools",
+        "SELECT COALESCE(name, id) FROM sandbox_pools
+        WHERE project = ?1 AND removed_at IS NULL AND instr(record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "durable classes",
+        "SELECT COALESCE(name, id) FROM durable_classes
+        WHERE project = ?1 AND state <> 'removed' AND instr(record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "scripts",
+        "SELECT DISTINCT COALESCE(s.name, s.id) FROM scripts s
+        JOIN script_versions v ON v.script = s.id
+        WHERE s.project = ?1 AND s.state <> 'removed' AND instr(v.record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "egress policies",
+        "SELECT COALESCE(c.name, c.id) FROM egress_catalog c
+        JOIN egress_revisions r ON r.id = c.id AND r.revision = c.revision
+        WHERE c.project = ?1 AND c.removed_at IS NULL AND instr(r.record, ?2) > 0
+        ORDER BY 1 LIMIT 10",
+    ),
+];
 
 const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
 
@@ -92,12 +139,18 @@ pub(crate) fn metadata(
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })
         .optional()?;
-    row.map(|(id, revision)| stored_metadata(name.to_owned(), id, revision))
+    row.map(|(id, revision)| stored_metadata(project, name.to_owned(), id, revision))
         .transpose()
 }
 
-fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMetadata> {
+fn stored_metadata(
+    project: ProjectId,
+    name: String,
+    id: String,
+    revision: i64,
+) -> Result<SecretMetadata> {
     Ok(SecretMetadata {
+        project,
         name,
         reference: SecretReference {
             id: Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("secret identity"))?,
@@ -199,14 +252,15 @@ impl ControllerStore {
             .prepare_cached(LIST)?
             .query_map([self.scope.glob()], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, ProjectId>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(name, id, revision)| stored_metadata(name, id, revision))
+            .map(|(project, name, id, revision)| stored_metadata(project, name, id, revision))
             .collect()
     }
 
@@ -265,6 +319,7 @@ impl ControllerStore {
                 .ok_or_else(|| StoreError::corrupt("secret revision"))?,
         };
         let result = SecretMetadata {
+            project,
             name: name.to_owned(),
             reference,
         };
@@ -308,12 +363,18 @@ impl ControllerStore {
         let current = metadata(&tx, project, name)?
             .ok_or_else(|| StoreError::not_found(Resource::Secret, name))?;
         let id = current.reference.id.to_string();
-        let bound: Vec<Option<String>> = records::values(&tx, BOUND, params![project, id])?;
-        if !bound.is_empty() {
-            let names: Vec<String> = bound.into_iter().flatten().collect();
+        let mut users = Vec::new();
+        for (kind, query) in USERS {
+            let names: Vec<String> = records::values(&tx, query, params![project, id])?;
+            if !names.is_empty() {
+                users.push(format!("{kind} {}", names.join(", ")));
+            }
+        }
+
+        if !users.is_empty() {
             return Err(StoreError::conflict(format!(
-                "secret {name} is bound by instances {}; remove them first",
-                names.join(", ")
+                "secret {name} is still used by {}; remove them or bind another secret first",
+                users.join("; ")
             )));
         }
 

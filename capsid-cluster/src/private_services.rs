@@ -102,7 +102,9 @@ fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -
     let Backends {
         service,
         instances: targets,
-    } = store.private_destinations(&source, Some(session.node))?;
+    } = store
+        .private_destinations(&source, Some(session.node))?
+        .shuffled();
     let nodes = registry.nodes(epoch, now.boot_ms)?;
     let (target, node) = targets
         .into_iter()

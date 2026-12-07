@@ -146,7 +146,9 @@ pub(crate) const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS workload_revisions (
         id TEXT PRIMARY KEY,
         workload TEXT NOT NULL REFERENCES workloads(id),
-        record TEXT NOT NULL
+        number INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(workload, number)
     );
     CREATE TABLE IF NOT EXISTS workload_sources (
         revision TEXT PRIMARY KEY REFERENCES workload_revisions(id),

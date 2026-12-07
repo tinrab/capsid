@@ -113,14 +113,14 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     )?;
     let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;
-    for _ in 1..128 {
+    for number in 1..128 {
         let extra = Revision {
             id: RevisionId::new(),
             ..revision.clone()
         };
         store.connection.execute_unreplicated(
-            "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
-            params![extra.id, extra.workload, serde_json::to_string(&extra)?],
+            "INSERT INTO workload_revisions(id,workload,number,record) VALUES(?1,?2,?3,?4)",
+            params![extra.id, extra.workload, number + 1, serde_json::to_string(&extra)?],
         )?;
         let tx = store.connection.write()?;
         insert(&tx, extra.id)?;
@@ -132,7 +132,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         ..revision
     };
     store.connection.execute_unreplicated(
-        "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
+        "INSERT INTO workload_revisions(id,workload,number,record) VALUES(?1,?2,129,?3)",
         params![extra.id, extra.workload, serde_json::to_string(&extra)?],
     )?;
     let tx = store.connection.write()?;

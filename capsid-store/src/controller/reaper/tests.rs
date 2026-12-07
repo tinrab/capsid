@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use capsid_database::{StoreError, records};
 use capsid_model::{
-    Instance, ObservedState, OperationKind, RequestId, Valid,
+    Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid,
     ledger::{Limits, Spec},
     private_network::NetworkSpec,
 };
@@ -147,5 +147,88 @@ fn test_reaping_uses_the_retention_from_when_the_removal_was_first_seen() -> Res
     store.find_instance(instance.id)?;
     store.reap_removed(at(REMOVED_RETENTION_MS / 2 + REMOVED_RETENTION_MS))?;
     assert!(store.find_instance(instance.id).is_err());
+    Ok(())
+}
+
+fn count(store: &ControllerStore, query: &str) -> Result<i64> {
+    Ok(store.connection.query_row(query, [], |row| row.get(0))?)
+}
+
+#[test]
+fn test_a_live_workload_keeps_its_newest_revisions_and_any_still_named() -> Result {
+    let mut store = testing::store()?;
+    let tx = store.connection.write()?;
+    tx.execute(
+        "INSERT INTO workloads (id, project, name, state, revision, record)
+        VALUES ('w', ?1, 'api', 'running', 'rev-20', '{\"pinned\":\"rev-01\"}')",
+        [ProjectId::DEFAULT],
+    )?;
+    for number in 1..=20 {
+        let id = format!("rev-{number:02}");
+        tx.execute(
+            "INSERT INTO workload_revisions (id, workload, number, record) VALUES (?1, 'w', ?2, '{}')",
+            params![id, number],
+        )?;
+        tx.execute(
+            "INSERT INTO workload_sources (revision, state, record) VALUES (?1, 'ready', '{}')",
+            [&id],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO workload_launches (request, workload, revision) VALUES ('l', 'w', 'rev-02')",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO job_runs (id, workload, state, record)
+        VALUES ('j', 'w', 'running', '{\"revision\":\"rev-03\"}')",
+        [],
+    )?;
+    tx.commit()?;
+    let reaped = store.reap_removed(at(0))?;
+    let kept: Vec<String> = records::values(
+        &store.connection,
+        "SELECT id FROM workload_revisions ORDER BY number",
+        [],
+    )?;
+    let expected: Vec<String> = [1, 2, 3]
+        .into_iter()
+        .chain(5..=20)
+        .map(|number| format!("rev-{number:02}"))
+        .collect();
+    assert_eq!(kept, expected);
+    assert_eq!(reaped, 1);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM workload_sources WHERE revision = 'rev-04'")?,
+        0
+    );
+    assert_eq!(store.reap_removed(at(1))?, 0);
+    Ok(())
+}
+
+#[test]
+fn test_a_removed_job_group_member_leaves_its_live_group_after_a_day() -> Result {
+    let mut store = testing::store()?;
+    let tx = store.connection.write()?;
+    tx.execute(
+        "INSERT INTO job_groups (id, project, name, record) VALUES ('g', ?1, 'batch', '{}')",
+        [ProjectId::DEFAULT],
+    )?;
+    tx.execute(
+        "INSERT INTO workloads (id, project, name, state, revision, record)
+        VALUES ('m', ?1, NULL, 'removed', 'r', '{}')",
+        [ProjectId::DEFAULT],
+    )?;
+    tx.execute(
+        "INSERT INTO job_group_members
+            (workload, group_id, submission, queue_order, cancel_request, remove_request)
+        VALUES ('m', 'g', 's', 1, 'c', 'x')",
+        [],
+    )?;
+    tx.commit()?;
+    assert_eq!(store.reap_removed(at(0))?, 0);
+    assert_eq!(store.reap_removed(at(REMOVED_RETENTION_MS))?, 2);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM job_group_members")?, 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM workloads")?, 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM job_groups")?, 1);
     Ok(())
 }

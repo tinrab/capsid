@@ -306,25 +306,28 @@ pub fn import_manifest(
     }
 
     let staging = publication.image_staging()?;
-    let build = (|| -> io::Result<()> {
-        fs::create_dir(&staging)?;
+    // Each error names the file that failed: a missing cached artifact is
+    // the usual cause, not the staging directory.
+    let build = (|| -> Result<(), ImageError> {
+        fs::create_dir(&staging).map_err(io_error(&staging))?;
         for artifact in manifest.artifacts() {
             let target = staging.join(&artifact.path);
             if !target.exists() {
-                fs::hard_link(root.artifact(&artifact.digest), target)?;
+                let source = root.artifact(&artifact.digest);
+                fs::hard_link(&source, target).map_err(io_error(&source))?;
             }
         }
 
         let path = staging.join(IMAGE_MANIFEST);
-        fs::write(&path, bytes)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
-        File::open(&path)?.sync_all()?;
-        capsid_host::sync_directory(&staging)?;
-        Ok(())
+        (|| {
+            fs::write(&path, bytes)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+            File::open(&path)?.sync_all()
+        })()
+        .map_err(io_error(&path))?;
+        capsid_host::sync_directory(&staging).map_err(io_error(&staging))
     })();
-    let result = build
-        .map_err(io_error(&staging))
-        .and_then(|()| verify_prepared(&manifest, &staging));
+    let result = build.and_then(|()| verify_prepared(&manifest, &staging));
     if let Err(error) = result {
         // The writer's staging directory goes with its lease, so a failed
         // removal only keeps the space until then; the build error matters.
@@ -393,10 +396,14 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 mod tests {
     use std::path::PathBuf;
 
+    use capsid_model::TransferId;
     use capsid_runtime::ArtifactError;
 
     use super::*;
-    use crate::testing::Result;
+    use crate::{
+        WriterKind,
+        testing::{self, Result},
+    };
 
     fn fixture(root: &Path) -> Result<PathBuf> {
         let path = root.join("data");
@@ -422,6 +429,35 @@ mod tests {
         let path = root.join("prepared.json");
         fs::write(&path, serde_json::to_vec(&manifest)?)?;
         Ok(path)
+    }
+
+    #[test]
+    fn test_import_names_the_cached_artifact_it_could_not_link() -> Result {
+        let root = tempfile::tempdir()?;
+        let cache = testing::configure(root.path(), None)?;
+        let content = b"never written to the cache";
+        let digest = ContentDigest::of(content);
+        let bytes = testing::manifest(digest.hex(), &digest, content.len() as u64, "/app")?;
+        let id = ContentDigest::of(&bytes);
+        let (objects, metadata) = manifest_requirements(&id, &bytes)?;
+        let writer = cache.reserve(
+            TransferId::new(),
+            objects,
+            Some(metadata),
+            WriterKind::Transfer,
+        )?;
+        let error = import_manifest(root.path(), &id, &bytes, &writer)
+            .err()
+            .ok_or("import succeeded without its artifact")?;
+        assert!(
+            matches!(
+                &error,
+                capsid_error::Error::Image(ImageError::Io { path, .. })
+                    if *path == root.path().artifact(&digest)
+            ),
+            "{error:?}"
+        );
+        Ok(())
     }
 
     #[test]

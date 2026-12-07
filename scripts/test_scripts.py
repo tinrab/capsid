@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Scripts: JavaScript handlers in V8 isolates, served by script hosts.
 
-The suite builds `capsid-isolate` for musl, pushes it as a bundle, and runs two
-script hosts on the Python image in the default project, one of them on a
-published port.
+The suite pushes the `capsid-isolate` fixture that `just fixtures` builds as a
+bundle, and runs two script hosts on the Python image in the default project,
+one of them on a published port.
 It deploys `examples/scripts/hello`, and checks that a deploy waits for a host
 to load the version, that requests reach the script by route through the
 published port and by name through `capsid script fetch`, that vars and
@@ -31,13 +31,12 @@ import urllib.request
 from pathlib import Path
 
 import scratch
-from acceptance_arguments import suite_parser
+from acceptance_arguments import ISOLATE, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import terminal
 from acceptance_report import Report
 from cli_session import CliSession
 from cluster_fixture import enroll
-from guest_images import build_guest_packages
 from host_prerequisites import block, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
@@ -50,7 +49,9 @@ BUNDLE_PATH = "/opt/capsid-isolate"
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "diagnostic-unjailed", isolate=ISOLATE
+    )
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -81,15 +82,6 @@ def main():
     def check(name, condition=True):
         assert condition, name
         report.checked(name)
-
-    def build():
-        binaries = build_guest_packages(REPO, ["capsid-isolate"])
-        directory = base / "isolate"
-        directory.mkdir()
-        binary = directory / "capsid-isolate"
-        shutil.copy2(binaries / "capsid-isolate", binary)
-        subprocess.run(["strip", str(binary)], check=True)
-        return directory
 
     def scoped(project):
         return ["--project", project] if project else []
@@ -191,7 +183,7 @@ def main():
 
     worker = None
     try:
-        isolate = build()
+        isolate = args.isolate.resolve()
         session.start()
         worker = enroll(session, base, base / "worker", output)
         controller = session.json("whoami")["controller"]

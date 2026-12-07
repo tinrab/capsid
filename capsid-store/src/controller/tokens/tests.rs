@@ -65,6 +65,6 @@ fn test_a_replayed_token_request_never_returns_a_second_secret() -> Result {
         store.create_token(request, &token(None, "admin", 1000), "bb", None),
         Err(StoreError::Conflict(_))
     ));
-    assert_eq!(store.list_cluster_tokens()?.len(), 1);
+    assert_eq!(store.list_tokens(Scope::All)?.len(), 1);
     Ok(())
 }

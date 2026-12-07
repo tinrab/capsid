@@ -155,9 +155,13 @@ impl ControllerStore {
             ));
         }
 
+        // A removed member's place is free at once, though the reaper keeps
+        // its row for the retention.
         records::ensure_capacity(
             &tx,
-            "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1",
+            "SELECT COUNT(*) FROM job_group_members m
+            JOIN workloads w ON w.id = m.workload
+            WHERE m.group_id = ?1 AND w.state <> 'removed'",
             [group.id],
             group::MAX_MEMBERS as u64,
             StoreError::quota_exceeded("retained job-group membership is full"),

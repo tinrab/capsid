@@ -11,6 +11,7 @@ use capsid_store::{
     NewInstance,
     testing::{management::Fixture, reporting, small_spec, store},
 };
+use tokio::io::AsyncReadExt as _;
 
 use super::*;
 use crate::testing::Result;
@@ -682,6 +683,40 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
             .is_err()
     );
     assert!(capsid_host::lock(&broker.entries).is_empty());
+    broker.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Result {
+    let broker = Arc::new(Broker::default());
+    let revoked = target();
+    let other = target();
+    let selected = session(revoked.node);
+    let open = queued(&broker, revoked.clone()).await;
+    let tickets = broker.poll(selected, &reporting(&[]))?;
+    let claimed = broker.claim(Claim {
+        session: selected,
+        ticket: tickets[0].id,
+    })?;
+    let (wire, _worker) = tokio::io::duplex(64);
+    claimed
+        .response
+        .send(Ok(wire))
+        .map_err(|_| "receiver disappeared")?;
+    let mut channel = open.await??;
+    let pending = queued(&broker, revoked).await;
+    let survivor = queued(&broker, other).await;
+    broker.revoke_node(selected.node);
+    let mut byte = [0; 1];
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), channel.read(&mut byte))
+            .await?
+            .is_err()
+    );
+    assert!(pending.await?.is_err());
+    assert_eq!(capsid_host::lock(&broker.entries).len(), 1);
+    survivor.abort();
     broker.shutdown().await;
     Ok(())
 }

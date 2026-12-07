@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
@@ -507,4 +509,17 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             .is_err()
     );
     Ok(())
+}
+
+#[test]
+fn test_shuffled_backends_keep_every_backend_and_put_each_one_first() {
+    let mut first = BTreeSet::new();
+    for _ in 0..200 {
+        let mut backends = [0, 1, 2, 3];
+        shuffle(&mut backends);
+        first.insert(backends[0]);
+        backends.sort_unstable();
+        assert_eq!(backends, [0, 1, 2, 3]);
+    }
+    assert_eq!(first, BTreeSet::from([0, 1, 2, 3]));
 }

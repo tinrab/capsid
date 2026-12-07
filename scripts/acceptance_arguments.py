@@ -18,6 +18,7 @@ PYTHON = REPO / "fixtures/python/prepared.json"
 WORKSPACE = REPO / "fixtures/workspace/prepared.json"
 SSHFS = REPO / "fixtures/workspace-sshfs/prepared.json"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"
+ISOLATE = REPO / "fixtures/isolate"
 PROBE = REPO / "target/debug/examples/worker_intent_probe"
 EGRESS_PROXY = REPO / "target/debug/examples/egress_proxy"
 

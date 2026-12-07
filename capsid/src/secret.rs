@@ -17,7 +17,9 @@ use serde::Serialize;
 
 use crate::{
     cli::{RequestArgs, Scope},
-    output, session,
+    output,
+    project::{self, ProjectNames},
+    session,
 };
 
 #[derive(Subcommand)]
@@ -121,9 +123,18 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
         }
         StoreCommand::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &metadata, |out| {
+                writeln!(out, "{}NAME\tREFERENCE", ProjectNames::header(projects))?;
                 for item in &metadata {
-                    writeln!(out, "{} {}", item.name, item.reference)?;
+                    writeln!(
+                        out,
+                        "{}{}\t{}",
+                        ProjectNames::cell(projects, item.project),
+                        item.name,
+                        item.reference
+                    )?;
                 }
                 Ok(())
             })?;

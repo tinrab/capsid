@@ -258,6 +258,7 @@ impl Controller {
             .catalog(lineage)?
             .into_iter()
             .map(|name| CatalogEntry {
+                project: name.project,
                 name: name.name,
                 shared: name.shared,
                 preparation: name.record,
@@ -276,6 +277,7 @@ impl Controller {
             .resolve(lineage, name, runtime)?
             .ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
+            project: found.project,
             name: found.name,
             shared: found.shared,
             preparation: found.record,
@@ -310,6 +312,7 @@ impl Controller {
 
                 let preparation = self.find(id)?;
                 CatalogEntry {
+                    project: lineage.project(),
                     name: preparation.request.name.clone(),
                     shared: false,
                     preparation,

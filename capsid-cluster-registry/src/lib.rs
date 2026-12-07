@@ -266,6 +266,9 @@ impl Registry {
             "UPDATE nodes SET revoked=1, forgotten=1 WHERE id=?1",
             [node],
         )?;
+        // A forgotten worker never returns, so its proxy route would only
+        // hold a place under the cluster's cap.
+        tx.execute("DELETE FROM proxy_routes WHERE node=?1", [node])?;
         Ok(tx.commit()?)
     }
 

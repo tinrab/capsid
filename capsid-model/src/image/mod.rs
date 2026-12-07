@@ -155,6 +155,9 @@ pub enum Availability {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CatalogEntry {
+    // The project that holds the name.
+    pub project: ProjectId,
+
     pub name: String,
 
     // Shared by a project above the caller's or with every project, rather

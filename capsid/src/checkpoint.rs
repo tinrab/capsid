@@ -17,7 +17,9 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
-    daemon, instance, output, wait,
+    daemon, instance, output,
+    project::{self, ProjectNames},
+    wait,
 };
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -134,8 +136,11 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
         }
         CheckpointCommand::Ls => {
             let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+            let projects = project::column(client).await?;
+            let projects = projects.as_ref();
             output::show(json, &records, |out| {
                 for record in &records {
+                    write!(out, "{}", ProjectNames::cell(projects, record.project))?;
                     describe(out, record)?;
                 }
                 Ok(())

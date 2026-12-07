@@ -452,7 +452,7 @@ named_enum! {
 
 // A project other than `default` that leaves a cluster-wide limit unset gets
 // this fraction of it.
-const DEFAULT_SHARE: u64 = 8;
+pub const DEFAULT_SHARE: u64 = 8;
 
 // A project other than `default` holds at most this fraction of a queue that
 // every project shares, so a queue one project fills still admits others.

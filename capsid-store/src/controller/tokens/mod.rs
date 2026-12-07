@@ -30,8 +30,6 @@ const LIST: &str = "
     WHERE (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))
     ORDER BY name, id";
 
-const LIST_PROJECT: &str = "SELECT record FROM api_tokens WHERE project IS ?1 ORDER BY name, id";
-
 const INSERT: &str =
     "INSERT INTO api_tokens (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
@@ -127,10 +125,6 @@ impl ControllerStore {
     // The tokens of the projects in scope, with the cluster's for `Scope::All`.
     pub fn list_tokens(&self, scope: Scope) -> Result<Vec<Token>> {
         records::list(&self.connection, LIST, [scope.glob()])
-    }
-
-    pub fn list_cluster_tokens(&self) -> Result<Vec<Token>> {
-        records::list(&self.connection, LIST_PROJECT, [Option::<ProjectId>::None])
     }
 
     // Finds a token by ID or name among the tokens in `scope`.

@@ -3,7 +3,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, MIB, ObservedState, ProjectId, RequestId, RevisionId,
     TemplateId, WorkloadId,
     access::Principal,
-    project::{Limit, Share, Usage},
+    project::{DEFAULT_SHARE, Limit, Share, Usage},
     run::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, RevisionConsumer, STORAGE_BUDGET, State,
@@ -19,7 +19,7 @@ use crate::{
         ControllerStore, checkpoints, durables,
         instances::{find_instance, get_intent},
         management, pools,
-        projects::{quota, usage},
+        projects::{self, quota, usage},
         workloads, workspaces,
     },
     named::{self, Named},
@@ -43,7 +43,8 @@ const OPERATION_BUSY: &str = "
 const RESERVED_BYTES: &str = "
     SELECT CAST(COALESCE(SUM(json_extract(record, '$.reserved_bytes')), 0) AS INTEGER)
     FROM templates
-    WHERE state <> 'deleted'";
+    WHERE state <> 'deleted'
+        AND (?1 IS NULL OR project IN (SELECT id FROM projects WHERE ancestry GLOB ?1))";
 
 const CONSUMERS: &str = "
     SELECT r.request FROM run_intents r
@@ -158,8 +159,32 @@ pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Resul
     Ok(())
 }
 
-fn reserved(connection: &Connection) -> Result<u64> {
-    records::unsigned(connection.query_row(RESERVED_BYTES, [], |row| row.get(0))?)
+fn reserved(connection: &Connection, scope: Scope) -> Result<u64> {
+    records::unsigned(connection.query_row(RESERVED_BYTES, [scope.glob()], |row| row.get(0))?)
+}
+
+// A top-level project other than `default` whose terms set no snapshot limit
+// gets a share of the cluster's template storage for its whole subtree, so
+// that no tree takes all of it.
+fn check_share(connection: &Connection, project: ProjectId, reservation: u64) -> Result<()> {
+    let terms = projects::terms(connection, project)?;
+    let Some(top) = terms.levels.first().map(|level| level.project) else {
+        return Ok(());
+    };
+    if top == ProjectId::DEFAULT || terms.limit(Limit::SnapshotMib).is_some() {
+        return Ok(());
+    }
+
+    let share = STORAGE_BUDGET.div_ceil(DEFAULT_SHARE);
+    let held = reserved(connection, Scope::Subtree(top))?;
+    if held.saturating_add(reservation) > share {
+        return Err(StoreError::quota_exceeded(format!(
+            "templates in this project tree hold {} of their {} MiB share of the cluster's template storage; a snapshot_mib limit in the project's profile replaces the share",
+            held.div_ceil(MIB),
+            share / MIB
+        )));
+    }
+    Ok(())
 }
 
 // A shared template's consumers in other projects are theirs to see; the
@@ -262,13 +287,13 @@ fn check_capacity(
     )?;
     if reservation == 0
         || reservation > STORAGE_BUDGET
-        || reserved(connection)?.saturating_add(reservation) > STORAGE_BUDGET
+        || reserved(connection, Scope::All)?.saturating_add(reservation) > STORAGE_BUDGET
     {
         return Err(StoreError::quota_exceeded(
             "template storage budget is full",
         ));
     }
-    Ok(())
+    check_share(connection, project, reservation)
 }
 
 fn new_template(
@@ -393,7 +418,7 @@ impl ControllerStore {
             workload_consumers,
             revision_consumers,
             record,
-            catalogue_reserved_bytes: reserved(&tx)?,
+            catalogue_reserved_bytes: reserved(&tx, Scope::All)?,
             storage_budget: STORAGE_BUDGET,
         })
     }

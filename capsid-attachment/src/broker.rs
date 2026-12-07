@@ -290,6 +290,18 @@ impl Broker {
         })
     }
 
+    // Ends every attachment to a revoked node, open or still pending; the
+    // node's sessions can no longer claim or serve them.
+    pub fn revoke_node(&self, node: NodeId) {
+        capsid_host::lock(&self.entries).retain(|_, entry| {
+            let keep = entry.ticket.target.node != node;
+            if !keep {
+                entry.cancel.cancel();
+            }
+            keep
+        });
+    }
+
     pub async fn shutdown(&self) {
         self.stop.cancel();
         {
