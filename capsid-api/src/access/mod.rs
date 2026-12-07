@@ -138,6 +138,9 @@ fn entry(pattern: &str) -> Option<Entry> {
         | KEYRING_ROTATE
         | KEYRING_SEALS
         | KEYRING_SEAL_REMOVE
+        | IDENTITY
+        | IDENTITY_SETTINGS
+        | IDENTITY_ROTATE
         | CACHE
         | CACHE_PRUNES
         | CACHE_PRUNE
@@ -226,7 +229,7 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         })
     };
     Some(match pattern {
-        HEALTH => Rule::Open,
+        HEALTH | IDENTITY_DISCOVERY | IDENTITY_JWKS => Rule::Open,
         GUEST | NODE | EGRESS_LOCAL | EGRESS_CREDENTIAL | PRIVATE_CONNECT | WORKSPACE_DATA
         | TRANSFER_RELEASE | CLUSTER_RECOVER | PEER_DATA => Rule::Internal,
         // Grants, tokens, and the activity log check the objects they touch

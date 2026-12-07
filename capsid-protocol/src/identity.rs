@@ -67,6 +67,24 @@ pub struct TokenFile {
     pub lifetime_secs: Option<u32>,
 }
 
+impl std::str::FromStr for TokenFile {
+    type Err = Error;
+
+    // `name=audience`.
+    fn from_str(value: &str) -> Result<Self> {
+        let (name, audience) = value
+            .split_once('=')
+            .ok_or(Error::Invalid("a token file is NAME=AUDIENCE"))?;
+        let file = Self {
+            name: name.to_owned(),
+            audience: audience.to_owned(),
+            lifetime_secs: None,
+        };
+        file.validate()?;
+        Ok(file)
+    }
+}
+
 impl TokenFile {
     pub fn validate(&self) -> Result<()> {
         let name = self.name.as_bytes();

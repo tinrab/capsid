@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     AttemptId, InstanceId, NodeId, ProjectId,
+    api::route::IDENTITY_JWKS,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -17,11 +18,6 @@ pub const DEFAULT_LIFETIME_SECS: u32 = 15 * 60;
 pub const MAX_LIFETIME_SECS: u32 = 60 * 60;
 
 pub const MIN_LIFETIME_SECS: u32 = 10;
-
-// Where verifiers find the discovery document and the keys, under the issuer.
-pub const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
-
-pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 
 const MAX_TRUST_DOMAIN_BYTES: usize = 255;
 
@@ -313,7 +309,7 @@ impl Discovery {
     pub fn for_issuer(issuer: &str) -> Self {
         Self {
             issuer: issuer.to_owned(),
-            jwks_uri: format!("{issuer}{JWKS_PATH}"),
+            jwks_uri: format!("{issuer}{IDENTITY_JWKS}"),
             response_types_supported: vec!["id_token".to_owned()],
             subject_types_supported: vec!["public".to_owned()],
             id_token_signing_alg_values_supported: vec![ALGORITHM.to_owned()],

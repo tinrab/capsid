@@ -300,6 +300,11 @@ test-cli *args:
 test-projects *args:
     {{ python }} scripts/test_projects.py "$@"
 
+# Give a sandbox a token and a certificate, renew and verify them, and rotate the signing key.
+[positional-arguments]
+test-identity *args:
+    {{ python }} scripts/test_identity.py "$@"
+
 # Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
 [positional-arguments]
 test-usage *args:

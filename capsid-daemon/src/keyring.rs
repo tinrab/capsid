@@ -17,10 +17,15 @@ const UNSEAL_INTERVAL: Duration = Duration::from_secs(1);
 // How often the leader moves keys and values sealed under old keys forward.
 const REWRAP_INTERVAL: Duration = Duration::from_secs(1);
 
+// How often the leader creates, activates, rotates, and drops workload
+// identity keys.
+const IDENTITY_INTERVAL: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 pub(crate) struct Sealing {
     attempted: Option<Instant>,
     rewrapped: Option<Instant>,
+    identity: Option<Instant>,
     reported: Option<String>,
 }
 
@@ -43,11 +48,19 @@ impl Sealing {
         if leading && due(&mut self.rewrapped, REWRAP_INTERVAL) {
             report("keyring rewrap", rewrap(store, keyring));
         }
+
+        if leading && due(&mut self.identity, IDENTITY_INTERVAL) {
+            report("workload identity keys", maintain_identity(store, keyring));
+        }
     }
 }
 
 fn rewrap(store: &mut ControllerStore, keyring: &Keyring) -> Result<u64> {
     Ok(store.rewrap_keyring(&keyring.root()?)?)
+}
+
+fn maintain_identity(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {
+    Ok(store.maintain_identity(&keyring.root()?, UnixMillis::now())?)
 }
 
 // Opens the keyring with the seal file, or creates it when this controller

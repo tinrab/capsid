@@ -29,7 +29,7 @@ pub(crate) fn stdout() -> Output<io::Stdout> {
     Output(io::stdout())
 }
 
-fn print_json(value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn print_json(value: &impl Serialize) -> io::Result<()> {
     json(&mut stdout().lock(), value, true)
 }
 

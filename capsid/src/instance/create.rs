@@ -22,7 +22,10 @@ use capsid_model::{
     run::{self, RunResponse, RunStage},
     validate_secret_bindings, volume, workspace,
 };
-use capsid_protocol::{ContentDigest, ReadinessProbe, StopSignal};
+use capsid_protocol::{
+    ContentDigest, ReadinessProbe, StopSignal,
+    identity::{Delivery, TokenFile},
+};
 use clap::Args;
 
 use crate::{
@@ -134,6 +137,16 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     lifetime_seconds: Option<u64>,
 
+    // A token for AUDIENCE that the guest agent writes to
+    // /run/capsid/identity/NAME.jwt and renews.
+    #[arg(long = "identity-token", value_name = "NAME=AUDIENCE")]
+    identity_tokens: Vec<TokenFile>,
+
+    // An X.509 certificate naming the sandbox's SPIFFE ID, written under
+    // /run/capsid/identity and renewed.
+    #[arg(long)]
+    identity_certificate: bool,
+
     #[command(flatten)]
     request: RequestArgs,
 
@@ -192,6 +205,7 @@ struct Settings {
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
+    identity: Delivery,
     resources: Resources,
     runtime: Runtime,
     isolation: Isolation,
@@ -351,6 +365,10 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         private_network,
         egress,
         ledgers: args.ledgers,
+        identity: Delivery {
+            tokens: args.identity_tokens,
+            certificate: args.identity_certificate,
+        },
         resources: Resources {
             vcpus: args.cpus,
             memory_mib: args.memory_mib,
@@ -394,6 +412,7 @@ fn run_spec(
             egress: settings.egress,
             ledgers: settings.ledgers,
             children: None,
+            identity: settings.identity,
             resources: settings.resources,
             runtime: settings.runtime,
             isolation: settings.isolation,
@@ -468,7 +487,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         resources: settings.resources,
         runtime: settings.runtime,
         isolation: settings.isolation,
-        identity: Default::default(),
+        identity: settings.identity,
     })
 }
 

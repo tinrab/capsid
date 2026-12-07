@@ -15,6 +15,7 @@ mod http;
 mod image;
 mod instance;
 mod job_group;
+mod identity;
 mod keyring;
 mod ledger;
 mod membership;
@@ -113,6 +114,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Proxy(command) => block_on(proxy::run(command, json)),
         Commands::Node(command) => block_on(node::run(command, target, json)),
         Commands::Keyring(command) => block_on(keyring::run(command, target, json)),
+        Commands::Identity(command) => connected(target, async |client| {
+            identity::run(command, client, json).await
+        }),
         Commands::Secret(command) => connected(target, async |client| {
             secret::run(command, client, json).await
         }),

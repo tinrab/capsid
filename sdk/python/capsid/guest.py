@@ -7,6 +7,7 @@ are needed.
     import capsid
 
     me = capsid.identity()
+    jwt = capsid.token("sts.amazonaws.com")  # verifiable outside Capsid
     tasks = capsid.Ledger("tasks")
     index = tasks.append({"url": "https://example.com"})
     worker = capsid.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
@@ -124,6 +125,29 @@ def _client(client):
 def identity(client: Client | None = None) -> dict[str, Any]:
     """This sandbox's identity: instance, attempt, workload, replica, and grants."""
     return _client(client).call("GET", "/self")
+
+
+def token(
+    audience: str, lifetime: float | None = None, client: Client | None = None
+) -> str:
+    """A signed JWT naming this attempt, for `audience`.
+
+    Services outside Capsid check it against the cluster's published keys.
+    `lifetime` is in seconds; the cluster's default applies when it is None.
+    """
+    body: dict[str, Any] = {"audience": audience}
+    if lifetime is not None:
+        body["lifetime_secs"] = round(lifetime)
+    return _client(client).call("POST", "/identity", body=body)["token"]
+
+
+def certificate(client: Client | None = None) -> dict[str, Any]:
+    """An X.509 certificate naming this attempt's SPIFFE ID.
+
+    Returns `spiffe_id`, `certificate`, `key`, `bundle` (the CA certificates
+    that verify it), all in PEM, and `expires_at_ms`.
+    """
+    return _client(client).call("POST", "/identity/certificate", body={})
 
 
 def result(data: bytes, client: Client | None = None) -> Any:

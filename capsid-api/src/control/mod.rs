@@ -8,6 +8,7 @@ pub(crate) mod egress;
 pub(crate) mod groups;
 pub(crate) mod images;
 pub(crate) mod instances;
+pub(crate) mod identity;
 pub(crate) mod keyring;
 pub(crate) mod ledgers;
 pub(crate) mod metrics;

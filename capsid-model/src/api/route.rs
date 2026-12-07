@@ -120,6 +120,17 @@ pub const KEYRING_ROTATE: &str = "/v1/cluster/keyring/rotate";
 
 pub const KEYRING_SEALS: &str = "/v1/cluster/keyring/seals";
 
+pub const IDENTITY: &str = "/v1/identity";
+
+pub const IDENTITY_SETTINGS: &str = "/v1/identity/settings";
+
+pub const IDENTITY_ROTATE: &str = "/v1/identity/rotate";
+
+// Served without a credential, for verifiers outside Capsid.
+pub const IDENTITY_DISCOVERY: &str = "/.well-known/openid-configuration";
+
+pub const IDENTITY_JWKS: &str = "/.well-known/jwks.json";
+
 pub const PROJECTS: &str = "/v1/projects";
 
 pub const TOKENS: &str = "/v1/tokens";

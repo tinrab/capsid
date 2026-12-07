@@ -55,6 +55,12 @@ fn test_routes_need_the_action_their_method_implies() {
     );
     assert_eq!(rule(&Method::POST, route::GUEST), Some(Rule::Internal));
     assert_eq!(rule(&Method::GET, route::HEALTH), Some(Rule::Open));
+    assert_eq!(rule(&Method::GET, route::IDENTITY_JWKS), Some(Rule::Open));
+    assert_eq!(rule(&Method::GET, route::IDENTITY_DISCOVERY), Some(Rule::Open));
+    assert_eq!(
+        rule(&Method::POST, route::IDENTITY_ROTATE),
+        on_cluster(ObjectKind::Cluster, Verb::Write)
+    );
     assert_eq!(rule(&Method::GET, "/v1/unlisted"), None);
 }
 

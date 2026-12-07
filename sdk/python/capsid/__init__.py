@@ -10,10 +10,12 @@ from capsid.guest import (
     Ledger,
     broker,
     brokers,
+    certificate,
     children,
     identity,
     result,
     spawn,
+    token,
 )
 from capsid.host import Cli, CliError
 from capsid.remote import RemoteError
@@ -39,8 +41,10 @@ __all__ = [
     "SandboxError",
     "broker",
     "brokers",
+    "certificate",
     "children",
     "identity",
     "result",
     "spawn",
+    "token",
 ]
