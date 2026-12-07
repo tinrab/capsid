@@ -15,7 +15,7 @@ const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp forward start stop
                        cancel rm move moves checkpoint restore
-  Jobs and services    deploy workload scale job-group
+  Jobs and services    deploy workload scale job-group events
   Templates            template pool image pull bundle
   Resources            volume network secret keyring identity egress workspace ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery

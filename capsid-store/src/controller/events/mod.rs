@@ -3,7 +3,7 @@ use capsid_database::{
     records::{self, decode, encode},
 };
 use capsid_model::{
-    Instance, InstanceId, ProjectId, RevisionId,
+    Instance, InstanceId, NodeId, ProjectId, RevisionId,
     durable::Durable,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
     job::{self, Run, group::Group},
@@ -66,15 +66,6 @@ struct Draft {
     details: Vec<Detail>,
 }
 
-// Whether writing `after` over `before` would store the same record; such a
-// write is skipped, so it neither replicates nor appends an event.
-pub(crate) fn unchanged<T: Serialize>(before: Option<&T>, after: &T) -> Result<bool> {
-    Ok(match before {
-        Some(before) => encode(before)? == encode(after)?,
-        None => false,
-    })
-}
-
 pub(crate) fn instance(
     connection: &Connection,
     before: Option<&Instance>,
@@ -82,7 +73,7 @@ pub(crate) fn instance(
     at: UnixMillis,
 ) -> Result<()> {
     let mut details = Vec::new();
-    if before.map(|before| before.worker) != Some(after.worker) {
+    if moved(before.map(|before| before.worker), after.worker) {
         details.push(Detail::Worker {
             worker: after.worker,
         });
@@ -243,7 +234,7 @@ pub(crate) fn volume(
     at: UnixMillis,
 ) -> Result<()> {
     let mut details = Vec::new();
-    if before.map(|before| before.worker) != Some(after.worker) {
+    if moved(before.map(|before| before.worker), after.worker) {
         details.push(Detail::Worker {
             worker: after.worker,
         });
@@ -354,6 +345,15 @@ fn append(
         records::signed(sequence.saturating_sub(MAX_EVENTS))?,
     ])?;
     Ok(())
+}
+
+// Whether a record's worker is news: a new record placed on one, or an
+// existing record whose worker changed.
+fn moved(before: Option<Option<NodeId>>, after: Option<NodeId>) -> bool {
+    match before {
+        Some(before) => before != after,
+        None => after.is_some(),
+    }
 }
 
 // The name of a record's state: a plain string, or the `kind` of a tagged

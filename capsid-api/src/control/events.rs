@@ -63,7 +63,7 @@ mod tests {
     use serde_json::json;
 
     use super::List;
-    use crate::testing::{self, Result, caller};
+    use crate::testing::{Result, caller};
 
     #[test]
     fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {

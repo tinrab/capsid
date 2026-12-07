@@ -105,7 +105,7 @@ pub(crate) fn insert_instance(
 
 pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
     let before = named::get_id::<Instance>(connection, &instance.id)?;
-    if events::unchanged(before.as_ref(), instance)? {
+    if before.as_ref() == Some(instance) {
         return Ok(());
     }
 
@@ -261,7 +261,7 @@ pub(crate) fn find_instance(connection: &Connection, id: InstanceId) -> Result<I
 
 pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Result<()> {
     let before = get_intent(connection, intent.request_id)?;
-    if events::unchanged(before.as_ref(), intent)? {
+    if before.as_ref() == Some(intent) {
         return Ok(());
     }
 

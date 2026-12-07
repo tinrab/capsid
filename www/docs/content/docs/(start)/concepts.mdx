@@ -359,6 +359,24 @@ Each daemon counts on its own, so a client that spreads its requests over three 
 `GET /v1/metrics` on each daemon serves Prometheus text to callers with `metrics.read` on the cluster: instances by project and state, suspended projects, usage totals by project and meter, and the API requests that daemon answered, by route and status.
 Labels name projects but never individual records, so the number of series grows with projects, not instances.
 
+## Events
+
+`capsid events` lists changes to instances, workloads, job runs, pending runs, volumes, durable sandboxes, and job groups, in the order they were committed, and `--follow` keeps printing them as they happen.
+Each event names the record, whether it was created, updated, or removed, its new state, and details such as a replica bound to an instance, a rollout phase, or the reason a replica or run waits.
+A write that changes nothing about a record's state or details adds no event.
+
+```sh
+capsid events --follow --kind workload --name web
+```
+
+`GET /v1/events` serves the same list a page at a time.
+Pass each page's `next` as `after` to read the following one; with `wait_ms`, an empty read waits up to 30 seconds for the next matching event.
+Capsid keeps events for one day, and at most the newest 100,000 across the cluster.
+When `after` is older than the oldest kept event, the page sets `truncated`: the reader missed changes and should read the records it follows again.
+
+A caller sees the events of its project and the projects below it, and only of the kinds its roles let it read: instance reads cover instances and pending runs, and workload reads cover workloads and job runs.
+`/v1/activity` is different: it records the API requests that changed something and who sent them, not the state that followed.
+
 ## Request IDs
 
 Commands that change state print a request ID, and `--request-id` retries a command under that ID: the retry returns the first result instead of acting twice.

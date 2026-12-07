@@ -61,6 +61,14 @@ Each deploy creates a revision.
 By default Capsid rolls it out one replica at a time: it starts a new replica, waits until it is ready, then drains and stops an old one.
 If a new replica doesn't become ready within the update's timeout, the deploy fails with `rollout failed`, Capsid removes that replica, and the old ones keep serving.
 
+To watch the replicas move through an update, follow the service's events in another terminal:
+
+```sh
+capsid events --follow --kind workload --name web
+```
+
+Each line is one change: a new revision, a replica bound to its instance, and each rollout phase from `preparing` to `succeeded`.
+
 Tune the rollout in an `[update]` table:
 
 ```toml
