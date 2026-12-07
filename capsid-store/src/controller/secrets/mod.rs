@@ -165,18 +165,15 @@ fn resolve(
         .optional()?
         .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     let generation = records::unsigned(generation)?;
-    Ok(
-        project_key(connection, root, authority, project, generation)?.open(
-            Context::value(
-                authority,
-                project.as_uuid(),
-                reference.id,
-                reference.revision.get(),
-                generation,
-            )?,
-            &envelope,
-        )?,
-    )
+    let context = Context::value(
+        authority,
+        project.as_uuid(),
+        reference.id,
+        reference.revision.get(),
+        generation,
+    )?;
+    let key = project_key(connection, root, authority, project, generation)?;
+    Ok(key.open(context, &envelope)?)
 }
 
 impl ControllerStore {

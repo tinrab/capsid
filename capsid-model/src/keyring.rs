@@ -1,34 +1,44 @@
 use std::str::FromStr;
 
+use capsid_protocol::named_enum;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, ProjectId, time::UnixMillis};
+use crate::{
+    ProjectId,
+    error::{Error, Result},
+    time::UnixMillis,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SealKind {
-    File,
-    Shamir,
-}
-
-impl SealKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Shamir => "shamir",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum SealKind {
+        File = "file",
+        Shamir = "shamir",
     }
 }
 
 impl FromStr for SealKind {
     type Err = Error;
 
-    fn from_str(name: &str) -> Result<Self, Error> {
-        match name {
-            "file" => Ok(Self::File),
-            "shamir" => Ok(Self::Shamir),
-            _ => Err(Error::invalid("a seal kind is file or shamir")),
-        }
+    fn from_str(value: &str) -> Result<Self> {
+        Self::from_name(value).ok_or_else(|| Error::invalid("seal kind must be file or shamir"))
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::ToSql for SealKind {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::types::FromSql for SealKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
     }
 }
 

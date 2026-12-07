@@ -24,7 +24,7 @@ pub use launch::{
     receive_launch_environment, send_launch_environment,
 };
 pub use private::{read_private, read_private_at};
-pub use shamir::{MAX_SHARES, Share, combine, split};
+pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::{MAX_SECRET_BYTES, Value};
 
 use crate::error::{Error, Result};
@@ -32,7 +32,7 @@ use crate::error::{Error, Result};
 const HEADER: &[u8; 8] = b"CAPSIDK1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
-pub const KEY_BYTES: usize = 32;
+const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {

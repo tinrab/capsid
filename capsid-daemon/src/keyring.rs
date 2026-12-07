@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::{
     diagnostic,
     secret::{Keyring, SealingKey},
@@ -41,13 +41,13 @@ impl Sealing {
         }
 
         if leading && due(&mut self.rewrapped, REWRAP_INTERVAL) {
-            let rewrapped = keyring
-                .root()
-                .map_err(Error::from)
-                .and_then(|root| Ok(store.rewrap_keyring(&root)?));
-            report("keyring rewrap", rewrapped);
+            report("keyring rewrap", rewrap(store, keyring));
         }
     }
+}
+
+fn rewrap(store: &mut ControllerStore, keyring: &Keyring) -> Result<u64> {
+    Ok(store.rewrap_keyring(&keyring.root()?)?)
 }
 
 // Opens the keyring with the seal file, or creates it when this controller

@@ -13,7 +13,7 @@ use std::{
 use capsid_model::{AttemptId, Category, InstanceId, InstanceSpec, SecretReference};
 
 use super::*;
-use crate::testing;
+use crate::{secret::shamir::MAX_SHARES, testing};
 
 fn context() -> Result<Context> {
     Context::value(

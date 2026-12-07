@@ -21,6 +21,12 @@ struct State {
 }
 
 impl Keyring {
+    pub fn unsealed(root: SealingKey) -> Self {
+        let keyring = Self::default();
+        keyring.unseal(root);
+        keyring
+    }
+
     pub fn configure_seal_file(&self, file: Option<SealingKey>) {
         lock(&self.0).file = file;
     }
@@ -33,12 +39,6 @@ impl Keyring {
     // keyring's errors then say.
     pub fn set_missing(&self, missing: bool) {
         lock(&self.0).missing = missing;
-    }
-
-    pub fn unsealed(root: SealingKey) -> Self {
-        let keyring = Self::default();
-        keyring.unseal(root);
-        keyring
     }
 
     pub fn root(&self) -> Result<SealingKey> {

@@ -1,5 +1,5 @@
 use capsid_database::{Result, StoreError, records};
-use capsid_host::secret::{self, Context, SealingKey, Share};
+use capsid_host::secret::{self, Context, Keyring, SealingKey, Share};
 use capsid_model::{
     ProjectId,
     keyring::{Seal, SealKind, Status, Term},
@@ -28,9 +28,13 @@ const TERMS: &str = "
 
 const SEALS: &str = "SELECT kind, threshold, shares, created_at FROM keyring_seals ORDER BY kind";
 
-const FILE_SEAL: &str = "SELECT envelope FROM keyring_seals WHERE kind = 'file'";
+const COUNT_SEALS: &str = "SELECT COUNT(*) FROM keyring_seals";
 
-const SHAMIR_THRESHOLD: &str = "SELECT threshold FROM keyring_seals WHERE kind = 'shamir'";
+const SEAL_ENVELOPE: &str = "SELECT envelope FROM keyring_seals WHERE kind = ?1";
+
+const SEAL_THRESHOLD: &str = "SELECT threshold FROM keyring_seals WHERE kind = ?1";
+
+const DELETE_SEAL: &str = "DELETE FROM keyring_seals WHERE kind = ?1";
 
 const PUT_SEAL: &str = "
     INSERT INTO keyring_seals (kind, threshold, shares, envelope, created_at)
@@ -45,6 +49,19 @@ const NEWEST_GENERATION: &str = "SELECT MAX(generation) FROM project_keys WHERE 
 
 const INSERT_PROJECT_KEY: &str =
     "INSERT INTO project_keys (project, generation, term, envelope) VALUES (?1, ?2, ?3, ?4)";
+
+// Whether a rewrap pass has anything to do, read before it takes a write.
+// A value under an older key implies that older key, so the last clause
+// covers values too.
+const REWRAP_PENDING: &str = "
+    SELECT EXISTS(SELECT 1 FROM project_keys
+            WHERE term < (SELECT MAX(number) FROM keyring_terms))
+        OR EXISTS(SELECT 1 FROM keyring_terms t
+            WHERE t.number < (SELECT MAX(number) FROM keyring_terms)
+                AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = t.number))
+        OR EXISTS(SELECT 1 FROM project_keys k
+            WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
+                WHERE newer.project = k.project))";
 
 const STALE_PROJECT_KEYS: &str = "
     SELECT project, generation, term, envelope FROM project_keys
@@ -77,17 +94,6 @@ const DROP_PROJECT_KEYS: &str = "
             SELECT 1 FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
             WHERE s.project = project_keys.project AND r.generation = project_keys.generation)";
 
-// Whether a rewrap pass has anything to do, read before it takes a write.
-const REWRAP_PENDING: &str = "
-    SELECT EXISTS(SELECT 1 FROM project_keys
-            WHERE term < (SELECT MAX(number) FROM keyring_terms))
-        OR EXISTS(SELECT 1 FROM keyring_terms t
-            WHERE t.number < (SELECT MAX(number) FROM keyring_terms)
-                AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = t.number))
-        OR EXISTS(SELECT 1 FROM project_keys k
-            WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
-                WHERE newer.project = k.project))";
-
 const DROP_TERMS: &str = "
     DELETE FROM keyring_terms
     WHERE number < (SELECT MAX(number) FROM keyring_terms)
@@ -100,7 +106,7 @@ pub enum NewSeal<'a> {
 }
 
 impl NewSeal<'_> {
-    fn kind(&self) -> SealKind {
+    pub fn kind(&self) -> SealKind {
         match self {
             Self::File(_) => SealKind::File,
             Self::Shamir { .. } => SealKind::Shamir,
@@ -239,7 +245,7 @@ fn write_seal(
         ),
     };
     connection.prepare_cached(PUT_SEAL)?.execute(params![
-        seal.kind().as_str(),
+        seal.kind(),
         threshold,
         shares,
         envelope,
@@ -253,15 +259,14 @@ impl ControllerStore {
         Ok(newest_term(&self.connection)?.is_some())
     }
 
-    // The keyring as the store sees it; the caller knows whether it is
-    // sealed.
-    pub fn keyring_status(&self) -> Result<Status> {
+    // The keyring as this controller sees it, with `keyring` its own handle.
+    pub fn keyring_status(&self, keyring: &Keyring) -> Result<Status> {
         let seals = self
             .connection
             .prepare_cached(SEALS)?
             .query_map([], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, SealKind>(0)?,
                     row.get::<_, Option<u8>>(1)?,
                     row.get::<_, Option<u8>>(2)?,
                     row.get::<_, i64>(3)?,
@@ -271,9 +276,7 @@ impl ControllerStore {
             .into_iter()
             .map(|(kind, threshold, shares, created)| {
                 Ok(Seal {
-                    kind: kind
-                        .parse()
-                        .map_err(|_| StoreError::corrupt("keyring seal"))?,
+                    kind,
                     threshold,
                     shares,
                     created_at: UnixMillis::from_ms(records::unsigned(created)?),
@@ -301,8 +304,8 @@ impl ControllerStore {
             })
             .collect::<Result<_>>()?;
         Ok(Status {
-            sealed: true,
-            shares_held: 0,
+            sealed: keyring.is_sealed(),
+            shares_held: u8::try_from(keyring.shares_held()).unwrap_or(u8::MAX),
             seals,
             terms,
             values_to_rewrap: records::count(&self.connection, COUNT_STALE_VALUES, [])?,
@@ -350,12 +353,10 @@ impl ControllerStore {
 
     pub fn remove_seal(&mut self, kind: SealKind) -> Result<()> {
         let tx = self.connection.write()?;
-        let seals = records::count(&tx, "SELECT COUNT(*) FROM keyring_seals", [])?;
-        let removed = tx.execute("DELETE FROM keyring_seals WHERE kind = ?1", [kind.as_str()])?;
-        if removed == 0 {
+        let seals = records::count(&tx, COUNT_SEALS, [])?;
+        if tx.prepare_cached(DELETE_SEAL)?.execute([kind])? == 0 {
             return Err(StoreError::conflict(format!(
-                "the keyring has no {} seal",
-                kind.as_str()
+                "the keyring has no {kind} seal"
             )));
         }
 
@@ -369,18 +370,11 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn has_seal(&self, kind: SealKind) -> Result<bool> {
-        records::exists(
-            &self.connection,
-            "SELECT EXISTS(SELECT 1 FROM keyring_seals WHERE kind = ?1)",
-            [kind.as_str()],
-        )
-    }
-
     // Opens the root key with a seal file, if the keyring has a file seal.
     pub fn open_file_seal(&self, file: &SealingKey) -> Result<Option<SealingKey>> {
         let Some(envelope) =
-            records::value::<Option<Vec<u8>>>(&self.connection, FILE_SEAL, [])?.flatten()
+            records::value::<Option<Vec<u8>>>(&self.connection, SEAL_ENVELOPE, [SealKind::File])?
+                .flatten()
         else {
             return Ok(None);
         };
@@ -394,7 +388,10 @@ impl ControllerStore {
     }
 
     pub fn shamir_threshold(&self) -> Result<Option<u8>> {
-        Ok(records::value::<Option<u8>>(&self.connection, SHAMIR_THRESHOLD, [])?.flatten())
+        Ok(
+            records::value::<Option<u8>>(&self.connection, SEAL_THRESHOLD, [SealKind::Shamir])?
+                .flatten(),
+        )
     }
 
     // Checks that a candidate root key, from shares or a peer, opens the

@@ -99,7 +99,7 @@ fn test_shamir_shares_rebuild_the_root_and_the_last_seal_stays() -> Result {
     store.remove_seal(SealKind::File)?;
     assert!(store.open_file_seal(&file)?.is_none());
     assert!(store.remove_seal(SealKind::Shamir).is_err());
-    let status = store.keyring_status()?;
+    let status = store.keyring_status(&Keyring::unsealed(root))?;
     assert_eq!(status.seals.len(), 1);
     assert_eq!(status.seals[0].threshold, Some(3));
     Ok(())
@@ -139,9 +139,9 @@ fn test_rotation_and_rewrap_move_every_key_and_value_forward() -> Result {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM keyring_terms")?, 1);
 
     assert_eq!(store.rotate_project_key(&root, acme)?, 2);
-    assert_eq!(store.keyring_status()?.values_to_rewrap, 1);
+    assert_eq!(store.keyring_status(&keyring)?.values_to_rewrap, 1);
     assert_eq!(store.rewrap_keyring(&root)?, 1);
-    assert_eq!(store.keyring_status()?.values_to_rewrap, 0);
+    assert_eq!(store.keyring_status(&keyring)?.values_to_rewrap, 0);
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM project_keys")?,
         2,

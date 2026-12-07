@@ -5,46 +5,27 @@ use capsid_model::keyring::{Added, SealKind, SealRequest, Status};
 use capsid_store::NewSeal;
 
 fn status(context: &Context<'_>) -> Result<Status> {
-    let mut status = context.store.keyring_status()?;
-    status.sealed = context.keyring.is_sealed();
-    status.shares_held = u8::try_from(context.keyring.shares_held()).unwrap_or(u8::MAX);
-    Ok(status)
+    Ok(context.store.keyring_status(context.keyring)?)
 }
 
-// Seals the root key for `request`: with a new root when the cluster has no
-// keyring yet, otherwise with the unsealed one.
-fn seal(context: &mut Context<'_>, request: SealRequest, create: bool) -> Result<Added> {
-    let file = context.keyring.seal_file();
-    let (kind, seal) = match request {
-        SealRequest::File => (
-            SealKind::File,
-            NewSeal::File(file.as_ref().ok_or_else(|| {
-                Error::invalid(
-                    "this controller has no seal file; start its daemon with --seal-file",
-                )
-            })?),
-        ),
-        SealRequest::Shamir { shares, threshold } => {
-            (SealKind::Shamir, NewSeal::Shamir { shares, threshold })
-        }
-    };
-    let shares = if create {
-        let root = SealingKey::random()?;
-        let shares = context.store.create_keyring(&root, &seal, context.wall)?;
-        context.keyring.unseal(root);
-        shares
-    } else {
-        context
-            .store
-            .add_seal(&context.keyring.root()?, &seal, context.wall)?
-    };
-    Ok(Added {
-        kind,
+// The seal `request` names, with `file` this controller's seal file.
+fn new_seal(request: SealRequest, file: Option<&SealingKey>) -> Result<NewSeal<'_>> {
+    Ok(match request {
+        SealRequest::File => NewSeal::File(file.ok_or_else(|| {
+            Error::invalid("this controller has no seal file; start its daemon with --seal-file")
+        })?),
+        SealRequest::Shamir { shares, threshold } => NewSeal::Shamir { shares, threshold },
+    })
+}
+
+fn added(seal: &NewSeal<'_>, shares: &[Share]) -> Added {
+    Added {
+        kind: seal.kind(),
         shares: shares
             .iter()
             .map(|share| share.encode().to_string())
             .collect(),
-    })
+    }
 }
 
 pub(crate) struct Inspect;
@@ -64,8 +45,13 @@ pub(crate) struct Initialize {
 impl Request for Initialize {
     type Reply = Added;
 
-    fn run(self, mut context: Context<'_>) -> Result<Added> {
-        seal(&mut context, self.seal, true)
+    fn run(self, context: Context<'_>) -> Result<Added> {
+        let file = context.keyring.seal_file();
+        let seal = new_seal(self.seal, file.as_ref())?;
+        let root = SealingKey::random()?;
+        let shares = context.store.create_keyring(&root, &seal, context.wall)?;
+        context.keyring.unseal(root);
+        Ok(added(&seal, &shares))
     }
 }
 
@@ -76,8 +62,13 @@ pub(crate) struct AddSeal {
 impl Request for AddSeal {
     type Reply = Added;
 
-    fn run(self, mut context: Context<'_>) -> Result<Added> {
-        seal(&mut context, self.seal, false)
+    fn run(self, context: Context<'_>) -> Result<Added> {
+        let file = context.keyring.seal_file();
+        let seal = new_seal(self.seal, file.as_ref())?;
+        let shares = context
+            .store
+            .add_seal(&context.keyring.root()?, &seal, context.wall)?;
+        Ok(added(&seal, &shares))
     }
 }
 

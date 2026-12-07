@@ -48,7 +48,7 @@ const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
-    keyring: ServiceTask<Error>,
+    unsealing: ServiceTask<Error>,
     task: ServiceTask<Error>,
 }
 
@@ -142,7 +142,7 @@ impl Listener {
         });
         Ok(Self {
             artifacts,
-            keyring: unsealing,
+            unsealing,
             task,
         })
     }
@@ -153,7 +153,7 @@ impl Listener {
         }
 
         drop(self.artifacts);
-        drop(self.keyring);
+        drop(self.unsealing);
     }
 }
 

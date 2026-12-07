@@ -6,7 +6,7 @@ use std::{
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::secret::SealingKey;
+use capsid_host::secret::{MAX_SHARE_TEXT, SealingKey};
 use capsid_model::{
     api::route,
     keyring::{Added, SealKind, SealRequest, Status, UnsealRequest},
@@ -16,9 +16,6 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::{cli::Scope, output, session};
-
-// A share is two hex digits for its index and two per key byte.
-const MAX_SHARE_BYTES: u64 = 1024;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -120,11 +117,11 @@ async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<E
     match command {
         DaemonCommand::Inspect => {
             let status: Status = client.get(route::KEYRING).await?;
-            show_status(json, &status)?;
+            output::describe(json, &status)?;
         }
         DaemonCommand::Init(split) => {
             let added: Added = client.post(route::KEYRING_INIT, &split.request()).await?;
-            show_added(json, &added, split.threshold)?;
+            output::describe(json, &added)?;
         }
         DaemonCommand::Unseal => {
             let share = read_share()?;
@@ -136,17 +133,17 @@ async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<E
                     },
                 )
                 .await?;
-            show_status(json, &status)?;
+            output::describe(json, &status)?;
         }
         DaemonCommand::Seal(SealCommand::File) => {
             let added: Added = client
                 .post(route::KEYRING_SEALS, &SealRequest::File)
                 .await?;
-            show_added(json, &added, 0)?;
+            output::describe(json, &added)?;
         }
         DaemonCommand::Seal(SealCommand::Shamir(split)) => {
             let added: Added = client.post(route::KEYRING_SEALS, &split.request()).await?;
-            show_added(json, &added, split.threshold)?;
+            output::describe(json, &added)?;
         }
         DaemonCommand::Seal(SealCommand::Rm { kind }) => {
             let status: Status = client
@@ -155,13 +152,13 @@ async fn remote(client: &Client, command: DaemonCommand, json: bool) -> Result<E
                     &serde_json::json!({}),
                 )
                 .await?;
-            show_status(json, &status)?;
+            output::describe(json, &status)?;
         }
         DaemonCommand::Rotate => {
             let status: Status = client
                 .post(route::KEYRING_ROTATE, &serde_json::json!({}))
                 .await?;
-            show_status(json, &status)?;
+            output::describe(json, &status)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -174,66 +171,12 @@ fn read_share() -> Result<Zeroizing<String>> {
         ));
     }
 
+    // One byte over the limit, so that an oversized share reaches the
+    // controller's check instead of being cut short here.
     let mut share = Zeroizing::new(String::new());
     io::stdin()
         .lock()
-        .take(MAX_SHARE_BYTES)
+        .take(MAX_SHARE_TEXT as u64 + 1)
         .read_to_string(&mut share)?;
-    Ok(Zeroizing::new(share.trim().to_owned()))
-}
-
-fn show_added(json: bool, added: &Added, threshold: u8) -> io::Result<()> {
-    output::show(json, added, |out| {
-        if added.shares.is_empty() {
-            return writeln!(
-                out,
-                "sealed the keyring with the {} seal",
-                added.kind.as_str()
-            );
-        }
-
-        writeln!(
-            out,
-            "keep each share apart; any {threshold} of these {} unseal the keyring, and they are not shown again:",
-            added.shares.len()
-        )?;
-        for share in &added.shares {
-            writeln!(out, "{share}")?;
-        }
-        Ok(())
-    })
-}
-
-fn show_status(json: bool, status: &Status) -> io::Result<()> {
-    output::show(json, status, |out| {
-        if status.terms.is_empty() {
-            return writeln!(out, "the cluster has no keyring");
-        }
-
-        let state = match (status.sealed, status.shares_held) {
-            (false, _) => "unsealed".to_owned(),
-            (true, 0) => "sealed".to_owned(),
-            (true, held) => format!("sealed, {held} shares entered"),
-        };
-        writeln!(out, "STATE\t{state}")?;
-        for seal in &status.seals {
-            match (seal.threshold, seal.shares) {
-                (Some(threshold), Some(shares)) => writeln!(
-                    out,
-                    "SEAL\t{} ({threshold} of {shares})",
-                    seal.kind.as_str()
-                )?,
-                _ => writeln!(out, "SEAL\t{}", seal.kind.as_str())?,
-            }
-        }
-
-        for term in &status.terms {
-            writeln!(
-                out,
-                "TERM\t{}\t{} project keys",
-                term.number, term.project_keys
-            )?;
-        }
-        writeln!(out, "REWRAP\t{} secret values", status.values_to_rewrap)
-    })
+    Ok(share)
 }

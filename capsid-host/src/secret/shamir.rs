@@ -4,7 +4,12 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
-pub const MAX_SHARES: u8 = 16;
+pub(crate) const MAX_SHARES: u8 = 16;
+
+// The longest share text accepted, in hex digits, far above a key's share.
+pub const MAX_SHARE_TEXT: usize = 1024;
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 // One share of a secret split with Shamir's scheme over GF(256): the x
 // coordinate, and the polynomials' values there, one per secret byte.
@@ -37,7 +42,7 @@ impl Share {
 
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
-        if text.len() < 4 || !text.len().is_multiple_of(2) || text.len() > 2 * 1024 {
+        if text.len() < 4 || !text.len().is_multiple_of(2) || text.len() > MAX_SHARE_TEXT {
             return Err(Error::invalid("a share is an even number of hex digits"));
         }
 
@@ -55,8 +60,6 @@ impl Share {
         })
     }
 }
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 fn nibble(digit: u8) -> Result<u8> {
     match digit {

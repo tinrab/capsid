@@ -252,9 +252,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                     &serde_json::json!({}),
                 )
                 .await?;
-            output::show(json, &key, |out| {
-                writeln!(out, "{target} key generation {}", key.generation)
-            })?;
+            output::describe(json, &key)?;
         }
         Command::Resume { target } => {
             let transition: Transition = client
