@@ -240,7 +240,7 @@ impl Timing {
             || !(1..=10).contains(&self.failure_threshold)
         {
             return Err(Error::Invalid(
-                "checks require interval 100..60000 ms, timeout 50..30000 ms no greater than interval, and thresholds 1..10",
+                "readiness and liveness checks require interval 100..60000 ms, timeout 50..30000 ms no greater than interval, and thresholds 1..10",
             ));
         }
         Ok(())
@@ -275,11 +275,11 @@ impl Probe {
     pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or(Error::Invalid("HTTP checks expect PORT:/path"))?;
+            .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
             port: port
                 .parse()
-                .map_err(|_| Error::Invalid("HTTP check port must be 1..65535"))?,
+                .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
             path: path.into(),
             interval_ms: default_interval(),
             timeout_ms: default_timeout(),
@@ -335,7 +335,7 @@ fn validate_http_path(path: &str) -> Result<()> {
             .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
     {
         return Err(Error::Invalid(
-            "HTTP checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
+            "HTTP readiness and liveness checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
         ));
     }
     Ok(())

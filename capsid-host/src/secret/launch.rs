@@ -101,7 +101,7 @@ impl LaunchEnvironment {
                 workspaces: workspaces.to_vec(),
                 argv: argv.to_vec(),
                 env: self.values.clone(),
-                settings: settings.clone(),
+                settings: Box::new(settings.clone()),
                 identity: Default::default(),
                 secrets: Default::default(),
             },

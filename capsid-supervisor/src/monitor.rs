@@ -594,7 +594,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             workspaces: config.startup_workspaces.clone(),
             argv: config.spec.argv.clone(),
             env,
-            settings: config.spec.process.clone(),
+            settings: Box::new(config.spec.process.clone()),
             identity: config.spec.identity.clone(),
             secrets: config.spec.secrets.clone(),
         };

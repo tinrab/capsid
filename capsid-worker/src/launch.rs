@@ -118,7 +118,7 @@ impl Worker {
                 workspaces: Vec::new(),
                 argv: spec.argv.clone(),
                 env: spec.environment.clone(),
-                settings: spec.process.clone(),
+                settings: Box::new(spec.process.clone()),
                 identity: spec.identity.clone(),
                 secrets: spec.secrets.clone(),
             },

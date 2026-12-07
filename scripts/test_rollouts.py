@@ -90,9 +90,7 @@ def main():
         return session.json("events", "--kind", "workload", "--name", name)
 
     def revisions(name):
-        return {
-            entry["replica"]["revision"] for entry in inspect(name)["replicas"]
-        }
+        return {entry["replica"]["revision"] for entry in inspect(name)["replicas"]}
 
     try:
         session.start()
@@ -101,7 +99,9 @@ def main():
             "deploy", manifest("web", "one", replicas=3, update=batches), timeout=300
         )
         healthy = first["workload"]["revision"]
-        assert session.wait(lambda: status("web").get("state", {}).get("kind") == "succeeded", 60)
+        assert session.wait(
+            lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
+        )
         assert inspect("web")["workload"]["healthy"] == healthy
 
         second = session.json(
@@ -135,16 +135,15 @@ def main():
         three = inspect("web")["workload"]["revision"]
         assert status("web")["state"]["kind"] == "paused"
         assert sorted(
-            entry["replica"]["revision"] == three for entry in inspect("web")["replicas"]
+            entry["replica"]["revision"] == three
+            for entry in inspect("web")["replicas"]
         ) == [False, False, True]
         session.json("workload", "promote", "web", timeout=300)
         assert revisions("web") == {three}
         assert status("web")["state"]["kind"] == "succeeded"
         checked("a_canary_update_pauses_until_promoted")
 
-        broken = manifest(
-            "web", "broken", replicas=3, update=canary, ready="/absent"
-        )
+        broken = manifest("web", "broken", replicas=3, update=canary, ready="/absent")
         # The canary never becomes ready, so it fails at once; no promotion
         # is involved.
         failed = session.execute("deploy", broken, expected=1, timeout=300)
@@ -152,7 +151,9 @@ def main():
         reverted = inspect("web")["workload"]
         assert reverted["revision"] == three
         assert reverted["update_status"]["reverts"]["reason"]
-        session.wait(lambda: status("web").get("state", {}).get("kind") == "succeeded", 60)
+        session.wait(
+            lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
+        )
         assert revisions("web") == {three}
         states = [detail["state"] for detail in details(events("web"), "update")]
         assert "reverting" in states, states
@@ -163,7 +164,9 @@ def main():
             'liveness = { kind = "http", port = 8080, path = "/alive", '
             "interval_ms = 200, timeout_ms = 100, failure_threshold = 2 }\n"
         )
-        live = session.json("deploy", manifest("live", "one", extra=liveness), timeout=300)
+        live = session.json(
+            "deploy", manifest("live", "one", extra=liveness), timeout=300
+        )
         instance = live["replicas"][0]["instance"]["id"]
         session.command("exec", instance, "--", "/bin/rm", "/tmp/www/alive")
 

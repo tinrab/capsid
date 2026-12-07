@@ -307,7 +307,10 @@ impl Agent {
         self.readiness = readiness;
         self.liveness = None;
         self.unhealthy = false;
-        Ok(MainProcess::Started { process, context })
+        Ok(MainProcess::Started {
+            process,
+            context: Box::new(context),
+        })
     }
 
     pub(crate) fn exec_session(

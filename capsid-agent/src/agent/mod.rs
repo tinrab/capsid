@@ -48,7 +48,7 @@ pub(crate) enum MainProcess {
     Failed(String),
     Started {
         process: Process,
-        context: LaunchContext,
+        context: Box<LaunchContext>,
     },
 }
 
@@ -287,12 +287,14 @@ impl Agent {
             if !status.failed(timing.failure_threshold) {
                 return Ok(());
             }
+
             status.last_result
         };
         match failure {
             Some(result) => eprintln!("liveness check failed: {result}; stopping the application"),
             None => eprintln!("liveness check failed; stopping the application"),
         }
+
         self.unhealthy = true;
         self.stop(LIVENESS_STOP_GRACE_MS)?;
         Ok(())
@@ -401,7 +403,7 @@ impl Agent {
                     workspaces,
                     argv,
                     env,
-                    settings,
+                    settings: *settings,
                     identity,
                     secrets,
                 },

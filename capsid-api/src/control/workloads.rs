@@ -318,7 +318,7 @@ impl Request for Promote {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload = context.store.promote_workload(&self.target, context.wall)?;
-        Ok(inspect(context.store, context.root, workload)?)
+        inspect(context.store, context.root, workload)
     }
 }
 

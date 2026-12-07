@@ -85,7 +85,7 @@ pub enum GuestAction {
 
         env: BTreeMap<String, String>,
 
-        settings: ProcessSettings,
+        settings: Box<ProcessSettings>,
 
         #[serde(default, skip_serializing_if = "Delivery::is_empty")]
         identity: Delivery,
