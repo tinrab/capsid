@@ -49,7 +49,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
         root.path(),
         store,
-        None,
+        &Keyring::default(),
         None,
         call,
         UnixMillis::from_ms(1000),

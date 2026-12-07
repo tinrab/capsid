@@ -113,7 +113,7 @@ impl Fixture {
                 action,
             },
             channel,
-            None,
+            &Keyring::default(),
         )?
         .encode()
     }

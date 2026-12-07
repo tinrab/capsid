@@ -17,7 +17,10 @@ use capsid_cluster::{
 use capsid_controller::{Channel, Core};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway as guest;
-use capsid_host::{FileLock, Shutdown, StateLayout, secret::HostKey};
+use capsid_host::{
+    FileLock, Shutdown, StateLayout,
+    secret::{Keyring, SealingKey},
+};
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_recovery as recovery;
@@ -42,7 +45,7 @@ pub struct Config {
 
     pub socket: PathBuf,
 
-    pub secret_key_file: Option<PathBuf>,
+    pub seal_file: Option<PathBuf>,
 
     pub guest_assets: Option<PathBuf>,
 
@@ -59,7 +62,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let Config {
         host,
         socket,
-        secret_key_file,
+        seal_file,
         guest_assets,
         cache_limit_bytes,
         builder_concurrency,
@@ -69,8 +72,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let lock = lock_state(&host.root)?;
     let root = fs::canonicalize(&host.root)?;
     let mode = host.mode;
-    let secret_key = load_secret_key(secret_key_file.as_deref(), &root)?;
-    let secret_key_configured = secret_key.is_some();
+    let seal_file = load_seal_file(seal_file.as_deref(), &root)?;
     check_state(&root)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
     let authority = Authority::start(
@@ -79,10 +81,9 @@ pub async fn serve(config: Config) -> Result<()> {
     )?;
     let store = ControllerStore::open(&authority)?;
     let leadership = authority.leadership();
-    let key_checked = match &secret_key {
-        Some(key) => store.check_secret_key(key)?,
-        None => true,
-    };
+    let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
+    let keyring = cluster.keyring.clone();
+    keyring.configure_seal_file(seal_file);
     let drivers = host.drivers.clone();
     let gateways = Gateways::start(&root, mode, &socket);
     let worker = open_worker(
@@ -93,9 +94,8 @@ pub async fn serve(config: Config) -> Result<()> {
         &gateways,
         &socket,
         &store,
-        secret_key.clone(),
+        keyring.clone(),
     )?;
-    let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
     recovery::check_worker_history(&root)?;
     let cache = ArtifactCache::create(&root, cache_limit_bytes)?;
     let controllers = Controllers::open(
@@ -117,9 +117,8 @@ pub async fn serve(config: Config) -> Result<()> {
         root.clone(),
         store,
         worker,
-        secret_key,
+        keyring.clone(),
         &cluster,
-        key_checked,
     );
     let actor = thread::spawn(move || actor.run(receiver));
     let uploads = Arc::new(Semaphore::new(api::UPLOAD_CONCURRENCY as usize));
@@ -133,7 +132,7 @@ pub async fn serve(config: Config) -> Result<()> {
             cache,
             commits,
             uploads: Arc::clone(&uploads),
-            secret_key_configured,
+            keyring,
             leadership,
             api_listen,
         },
@@ -180,7 +179,7 @@ fn open_worker(
     gateways: &Gateways,
     socket: &Path,
     store: &ControllerStore,
-    secret_key: Option<Arc<HostKey>>,
+    keyring: Keyring,
 ) -> Result<Worker> {
     let mut worker = Worker::open(WorkerConfig {
         workspace_gateway: Some(gateways.workspace.handle()),
@@ -190,7 +189,7 @@ fn open_worker(
             socket: absolute(socket)?,
         }),
         private_networks: store.list_private_networks()?,
-        secret_key,
+        keyring,
         ..WorkerConfig::new(host)
     })?;
     worker.bind_controller(store)?;
@@ -254,9 +253,8 @@ impl Controllers {
         root: PathBuf,
         store: ControllerStore,
         worker: Worker,
-        secret_key: Option<Arc<HostKey>>,
+        keyring: Keyring,
         cluster: &Service,
-        key_checked: bool,
     ) -> Actor {
         let workspaces = workspace::Controller::new(
             tokio::runtime::Handle::current(),
@@ -272,14 +270,14 @@ impl Controllers {
                 pruner: self.pruner,
                 management: self.management,
                 pool_claims: capsid_controller::PoolClaimWaiters::default(),
-                secret_key,
+                keyring,
             },
             publishers: self.publishers,
             volumes: self.volumes,
             workspaces,
             autoscale: workload::autoscale::Controller::new(),
             templates: template::Controller::new(),
-            key_checked,
+            sealing: Default::default(),
             leading: false,
             bundles_swept: None,
             reaped: None,
@@ -325,14 +323,14 @@ fn lock_state(root: &Path) -> Result<FileLock> {
         .ok_or_else(|| Error::busy("another daemon owns this state directory"))
 }
 
-fn load_secret_key(path: Option<&Path>, root: &Path) -> Result<Option<Arc<HostKey>>> {
+fn load_seal_file(path: Option<&Path>, root: &Path) -> Result<Option<SealingKey>> {
     let Some(path) = path else {
         return Ok(None);
     };
     if fs::canonicalize(path)?.starts_with(root) {
         return Err(Error::invalid(
-            "managed secret key must be outside the node state directory",
+            "the seal file must be outside the node state directory",
         ));
     }
-    Ok(Some(Arc::new(HostKey::load(path)?)))
+    Ok(Some(SealingKey::load(path)?))
 }

@@ -132,6 +132,12 @@ fn entry(pattern: &str) -> Option<Entry> {
         | CLUSTER_NODE_PROXY_OWNERSHIP
         | CLUSTER_NODE_FENCE_PROXY
         | CLUSTER_TOKENS
+        | KEYRING
+        | KEYRING_INIT
+        | KEYRING_UNSEAL
+        | KEYRING_ROTATE
+        | KEYRING_SEALS
+        | KEYRING_SEAL_REMOVE
         | CACHE
         | CACHE_PRUNES
         | CACHE_PRUNE
@@ -229,7 +235,7 @@ pub(crate) fn rule(method: &Method, pattern: &str) -> Option<Rule> {
         // a project's parent, or the owner of a profile or role.
         WHOAMI | ACTIVITY | ACCESS | ACCESS_REVOKE | ROLES | ROLE | ROLE_REMOVE | TOKENS
         | TOKEN | TOKEN_REVOKE | PROJECTS | PROJECT | PROJECT_REMOVE | PROJECT_SUSPEND
-        | PROJECT_RESUME | PROFILES | PROFILE | PROFILE_REMOVE => Rule::Authenticated,
+        | PROJECT_RESUME | PROJECT_ROTATE_KEY | PROFILES | PROFILE | PROFILE_REMOVE => Rule::Authenticated,
         CLUSTER if read => Rule::Authenticated,
         CLUSTER => act(ObjectKind::Cluster, Verb::Write, true, None),
         pattern => {

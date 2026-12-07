@@ -7,6 +7,7 @@ use capsid_model::{
     access::Whoami,
     api::route,
     cluster::Labels,
+    keyring::ProjectKey,
     profile::{Summary, Terms},
     project::{
         CreateRequest, Inspection, Limit, Project, RemoveRequest, Transition, UpdateRequest, Usage,
@@ -106,6 +107,12 @@ pub(crate) enum Command {
 
     // Starts again what suspension stopped.
     Resume {
+        target: String,
+    },
+
+    // Gives the project a new data key and reseals its secret values under
+    // it in the background.
+    RotateKey {
         target: String,
     },
 
@@ -237,6 +244,17 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
                 )
                 .await?;
             output::describe(json, &transition)?;
+        }
+        Command::RotateKey { target } => {
+            let key: ProjectKey = client
+                .post(
+                    &route::project_rotate_key(route::project_target(&target)),
+                    &serde_json::json!({}),
+                )
+                .await?;
+            output::show(json, &key, |out| {
+                writeln!(out, "{target} key generation {}", key.generation)
+            })?;
         }
         Command::Resume { target } => {
             let transition: Transition = client

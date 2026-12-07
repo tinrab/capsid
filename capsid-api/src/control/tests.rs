@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, num::NonZeroU16, path::Path};
+use std::{collections::BTreeSet, fs, num::NonZeroU16};
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
@@ -8,7 +8,7 @@ use capsid_egress::access::{
     RemoveRequest,
 };
 use capsid_error::Error;
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::StateLayout;
 use capsid_model::{
     Category, IdempotentRequest, JobRunId, Launch, ObservedState, OperationKind, ReporterId,
     RequestId, RunSpec, Runtime, RuntimeMode, Source, TransferId, Valid, VolumeMount,
@@ -42,7 +42,7 @@ use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
     ClassSource, NewInstance, Scope,
-    testing::{boot, spec, templates, valid_name},
+    testing::{boot, keyring, spec, templates, valid_name},
 };
 use serde_json::json;
 
@@ -166,12 +166,6 @@ fn policy() -> Result<Definition> {
     }))
 }
 
-fn host_key(root: &Path) -> Result<HostKey> {
-    let path = root.join("host.key");
-    HostKey::generate(&path)?;
-    Ok(HostKey::load(&path)?)
-}
-
 fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
     volume::Spec {
         runtime: Default::default(),
@@ -219,7 +213,6 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = capsid_controller::testing::core(&root)?;
-    let key = host_key(temporary.path())?;
     let assets = guest_assets(&temporary.path().join("assets"))?;
     core.images = preparation::Controller::open(
         &root,
@@ -230,6 +223,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     )?;
     let a = project(&mut core, "team-a")?;
     let b = project(&mut core, "team-b")?;
+    core.keyring = keyring(&mut core.store)?;
 
     // Project A's records.
     core.store.set_scope(Scope::Project(a.id));
@@ -389,7 +383,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         },
     )?;
     core.store
-        .put_secret(RequestId::new(), &key, "token", None, b"private")?;
+        .put_secret(RequestId::new(), &core.keyring, "token", None, b"private")?;
     core.store.put_registry_login(&RegistryLogin {
         registry: "registry.example".into(),
         username: "operator".into(),
@@ -1616,6 +1610,16 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
         &[route::PROJECT_RESUME],
         dispatch(
             projects::Resume {
+                caller: caller.clone(),
+                target: other(),
+            },
+            &mut core,
+        ),
+    );
+    cases.hidden(
+        &[route::PROJECT_ROTATE_KEY],
+        dispatch(
+            projects::RotateKey {
                 caller: caller.clone(),
                 target: other(),
             },

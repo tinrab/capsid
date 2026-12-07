@@ -2,6 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
+use capsid_store::testing::keyring;
 use capsid_model::api::RegistryLogin;
 use capsid_protocol::ContentDigest;
 use capsid_registry::RegistryClient;
@@ -129,9 +130,7 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
     let registry = private_registry().await?;
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    let key_path = root.path().join("host.key");
-    HostKey::generate(&key_path)?;
-    let key = HostKey::load(&key_path)?;
+    let key = keyring(&mut store)?;
     store.put_secret(
         RequestId::new(),
         &key,
@@ -147,14 +146,14 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
     })?;
     let client = RegistryClient::create(registry_options(vec![registry], &[])?)?;
 
-    let owner = registry_login(&store, Some(&key), ProjectId::DEFAULT, &reference)?;
+    let owner = registry_login(&store, &key, ProjectId::DEFAULT, &reference)?;
     assert!(owner.is_some());
     client
         .session(reference.clone(), owner.as_ref())?
         .resolve()
         .await?;
 
-    let other = registry_login(&store, Some(&key), ProjectId::new(), &reference)?;
+    let other = registry_login(&store, &key, ProjectId::new(), &reference)?;
     assert!(other.is_none());
     let refused = client.session(reference, other.as_ref())?.resolve().await;
     assert!(

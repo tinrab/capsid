@@ -8,7 +8,7 @@ use std::{
 use capsid_artifact::{ArtifactCache, Writer};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::HostKey;
+use capsid_host::secret::Keyring;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     Instance, PendingReason, PreparationId, ProjectId, RequestId,
@@ -53,7 +53,7 @@ pub struct Launch<'a> {
 
     pub instances: Option<&'a [Instance]>,
 
-    pub key: Option<&'a HostKey>,
+    pub keyring: &'a Keyring,
 }
 
 impl Launch<'_> {
@@ -62,7 +62,7 @@ impl Launch<'_> {
             store: &mut *self.store,
             worker: &mut *self.worker,
             instances: self.instances,
-            key: self.key,
+            keyring: self.keyring,
         }
     }
 }
@@ -392,7 +392,7 @@ impl Puller {
             store,
             worker,
             instances,
-            key,
+            keyring,
         } = launch;
         worker.reserve_acquisitions(self.reservations());
         let waiting = match instances {
@@ -418,7 +418,7 @@ impl Puller {
         self.save(&job)?;
         let credentials = registry_login(
             store,
-            key,
+            keyring,
             job.request.project.unwrap_or(ProjectId::DEFAULT),
             &job.request.reference,
         )?;

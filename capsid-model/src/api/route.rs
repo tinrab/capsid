@@ -110,6 +110,16 @@ pub const CLUSTER_TOKENS: &str = "/v1/cluster/tokens";
 
 pub const CLUSTER_RECOVER: &str = "/v1/cluster/recover";
 
+pub const KEYRING: &str = "/v1/cluster/keyring";
+
+pub const KEYRING_INIT: &str = "/v1/cluster/keyring/init";
+
+pub const KEYRING_UNSEAL: &str = "/v1/cluster/keyring/unseal";
+
+pub const KEYRING_ROTATE: &str = "/v1/cluster/keyring/rotate";
+
+pub const KEYRING_SEALS: &str = "/v1/cluster/keyring/seals";
+
 pub const PROJECTS: &str = "/v1/projects";
 
 pub const TOKENS: &str = "/v1/tokens";
@@ -140,6 +150,7 @@ routes! {
     PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
     PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
     PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);
+    PROJECT_ROTATE_KEY, project_rotate_key = "/v1/projects/{target}/rotate-key" (target);
     TOKEN, token = "/v1/tokens/{target}" (target);
     TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
     ROLE, role = "/v1/roles/{name}" (name);
@@ -269,6 +280,7 @@ routes! {
     CLUSTER_NODE_FORGET, cluster_node_forget = "/v1/cluster/nodes/{node}/forget" (node);
     CLUSTER_NODE_PROXY_OWNERSHIP, cluster_node_proxy_ownership = "/v1/cluster/nodes/{node}/proxy-ownership" (node);
     CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
+    KEYRING_SEAL_REMOVE, keyring_seal_remove = "/v1/cluster/keyring/seals/{kind}/remove" (kind);
 }
 
 // A project path as one route segment: `x/acme` becomes `x%2Facme`, which

@@ -59,6 +59,7 @@ tokio = { workspace = true, features = [
     "process",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

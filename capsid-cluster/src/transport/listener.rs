@@ -18,7 +18,7 @@ use capsid_cluster_protocol::HttpError;
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_error::{self as error, Error, Result};
-use capsid_host::{ServiceTask, StateLayout, diagnostic};
+use capsid_host::{ServiceTask, StateLayout, diagnostic, secret::Keyring};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
@@ -48,6 +48,7 @@ const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+    keyring: ServiceTask<Error>,
     task: ServiceTask<Error>,
 }
 
@@ -68,6 +69,7 @@ impl Listener {
         operations: Operations,
         execution: Arc<OnceLock<ExecutionHandle>>,
         attachments: Arc<Broker>,
+        keyring: Keyring,
     ) -> Result<Self> {
         if let Some(expected) = identity.info.libp2p
             && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected
@@ -96,11 +98,20 @@ impl Listener {
                 .await?
         };
         let leadership = authority.leadership();
+        let connections = Arc::new(controllers::ControllerConnections::new(&root));
         let artifacts = {
             let (root, authority) = (root.as_ref().clone(), authority.clone());
-            let connections = Arc::new(controllers::ControllerConnections::new(&root));
+            let connections = Arc::clone(&connections);
             ServiceTask::spawn("controller artifact replication", move |_| async move {
                 artifacts::run(root, authority, connections).await;
+                Ok(())
+            })
+        };
+        let unsealing = {
+            let (root, authority, keyring) =
+                (root.as_ref().clone(), authority.clone(), keyring.clone());
+            ServiceTask::spawn("keyring unsealing", move |_| async move {
+                controllers::keyring::run(root, authority, connections, keyring).await;
                 Ok(())
             })
         };
@@ -114,6 +125,7 @@ impl Listener {
                 epoch,
                 execution,
                 attachments,
+                keyring,
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,
@@ -128,7 +140,11 @@ impl Listener {
         let task = ServiceTask::spawn("cluster listener", move |stop| {
             accepting.run(tcp, network, stop)
         });
-        Ok(Self { artifacts, task })
+        Ok(Self {
+            artifacts,
+            keyring: unsealing,
+            task,
+        })
     }
 
     pub(crate) async fn shutdown(self) {
@@ -137,6 +153,7 @@ impl Listener {
         }
 
         drop(self.artifacts);
+        drop(self.keyring);
     }
 }
 

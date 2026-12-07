@@ -1,45 +1,26 @@
 use std::{
     io::{self, IsTerminal, Write},
-    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::secret::{HostKey, Value};
+use capsid_host::secret::Value;
 use capsid_model::{
     SECRET_NAME, SecretBindings, SecretReference,
     api::{Health, SecretMetadata, route},
     validate_secret_bindings,
 };
 use clap::Subcommand;
-use serde::Serialize;
 
 use crate::{
-    cli::{RequestArgs, Scope},
+    cli::RequestArgs,
     output,
     project::{self, ProjectNames},
-    session,
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Keygen {
-        #[arg(long)]
-        output: PathBuf,
-    },
-
-    #[command(flatten)]
-    Store(StoreCommand),
-}
-
-#[derive(Serialize)]
-struct KeyCreated<'a> {
-    path: &'a Path,
-}
-
-#[derive(Subcommand)]
-pub(crate) enum StoreCommand {
     Put {
         name: String,
 
@@ -61,48 +42,18 @@ pub(crate) enum StoreCommand {
     },
 }
 
-impl Command {
-    pub(crate) fn scope(&self) -> Scope {
-        match self {
-            Self::Keygen { .. } => Scope::Host,
-            Self::Store(_) => Scope::Daemon,
-        }
-    }
-}
-
-pub(crate) async fn run(
-    command: Command,
-    target: session::Target<'_>,
-    json: bool,
-) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
-        Command::Keygen { output } => keygen(&output, json),
-        Command::Store(command) => {
-            session::run(target, async |client| store(client, command, json).await).await
-        }
-    }
-}
-
-fn keygen(path: &Path, json: bool) -> Result<ExitCode> {
-    HostKey::generate(path)?;
-    output::show(json, &KeyCreated { path }, |out| {
-        writeln!(out, "host key created on this machine: {}", path.display())
-    })?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<ExitCode> {
-    match command {
-        StoreCommand::Put {
+        Command::Put {
             name,
             expect,
             request,
         } => {
             SECRET_NAME.validate(&name)?;
             let health: Health = client.get(route::HEALTH).await?;
-            if !health.managed_secret_key_configured {
-                return Err(Error::unsupported(
-                    "selected daemon requires --secret-key-file before accepting secrets",
+            if health.keyring_sealed {
+                return Err(Error::busy(
+                    "the cluster's keyring is sealed; see capsid cluster keyring",
                 ));
             }
 
@@ -121,7 +72,7 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
                 writeln!(out, "{} {}", metadata.name, metadata.reference)
             })?;
         }
-        StoreCommand::Ls => {
+        Command::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
             let projects = project::column(client).await?;
             let projects = projects.as_ref();
@@ -139,13 +90,13 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
                 Ok(())
             })?;
         }
-        StoreCommand::Inspect { name } => {
+        Command::Inspect { name } => {
             let metadata: SecretMetadata = client
                 .get(&route::secret(route::secret_name(&name)?))
                 .await?;
             output::describe(json, &metadata)?;
         }
-        StoreCommand::Rm { name } => {
+        Command::Rm { name } => {
             let metadata: SecretMetadata = client
                 .post(
                     &route::secret_remove(route::secret_name(&name)?),

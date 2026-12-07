@@ -214,13 +214,10 @@ impl Request for Credential {
         }
 
         local_owner(context.worker, context.store, &request.handle)?;
-        let key = context
-            .secret_key
-            .ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
         Ok(context.store.egress_credential(
             &request.handle,
             request.operation,
-            key,
+            context.keyring,
             context.wall,
         )?)
     }

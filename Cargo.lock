@@ -649,6 +649,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

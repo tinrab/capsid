@@ -93,7 +93,7 @@ fn execute(
     match crate::execute(
         Path::new("/nonexistent"),
         store,
-        None,
+        &Keyring::default(),
         node,
         call,
         UnixMillis::from_ms(now),

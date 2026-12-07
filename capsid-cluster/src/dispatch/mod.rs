@@ -10,7 +10,7 @@ use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::secret::{self, HostKey};
+use capsid_host::secret::{self, Keyring};
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, ClusterId, DesiredState, InstanceId, NodeId, TemplateId,
@@ -170,7 +170,7 @@ pub(crate) struct Caller {
 pub(crate) trait WorkerCall: Send + 'static {
     type Reply: Send + 'static;
 
-    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<Self::Reply>;
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Self::Reply>;
 }
 
 pub(crate) struct WorkerRequest<C> {
@@ -194,14 +194,14 @@ impl<C: WorkerCall> Request for WorkerRequest<C> {
                 boot_ms: context.boot.ms,
             },
         };
-        self.call.execute(worker, context.secret_key)
+        self.call.execute(worker, context.keyring)
     }
 }
 
 impl WorkerCall for WorkerPoll {
     type Reply = Polled;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Polled> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Polled> {
         poll(worker, self)
     }
 }
@@ -209,7 +209,7 @@ impl WorkerCall for WorkerPoll {
 impl WorkerCall for Artifact {
     type Reply = Vec<u8>;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Vec<u8>> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<u8>> {
         match self {
             Self::Image(request) => chunks::asset(worker, &request),
             Self::Bundle(request) => chunks::bundle(worker, &request),
@@ -223,7 +223,7 @@ impl WorkerCall for Artifact {
 impl WorkerCall for Upload {
     type Reply = bool;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<bool> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<bool> {
         chunks::upload(worker, self)
     }
 }
@@ -231,16 +231,16 @@ impl WorkerCall for Upload {
 impl WorkerCall for SecretEnvironmentRequest {
     type Reply = Vec<u8>;
 
-    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<Vec<u8>> {
-        secret_environment(worker, self, secret_key)
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
+        secret_environment(worker, self, keyring)
     }
 }
 
 impl WorkerCall for GuestCallRequest {
     type Reply = GuestReply;
 
-    fn execute(self, worker: Worker<'_>, secret_key: Option<&HostKey>) -> Result<GuestReply> {
-        guest(worker, self, secret_key)
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<GuestReply> {
+        guest(worker, self, keyring)
     }
 }
 
@@ -252,7 +252,7 @@ pub(crate) struct DirectCall {
 impl WorkerCall for DirectCall {
     type Reply = direct::Reply;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<direct::Reply> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<direct::Reply> {
         direct_attachment(worker, &self.request, &self.broker)
     }
 }
@@ -263,7 +263,7 @@ impl WorkerCall for RoutePoll {
     fn execute(
         self,
         worker: Worker<'_>,
-        _: Option<&HostKey>,
+        _: &Keyring,
     ) -> Result<proxy_routes::RouteAssignment> {
         proxy_routes::poll_routes(worker, self)
     }
@@ -272,7 +272,7 @@ impl WorkerCall for RoutePoll {
 impl WorkerCall for Close {
     type Reply = Released;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Released> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Released> {
         proxy_routes::close(worker.registry, worker.peer, self, worker.now.wall)
     }
 }
@@ -280,7 +280,7 @@ impl WorkerCall for Close {
 impl WorkerCall for WorkspaceDataRequest {
     type Reply = data::Plan;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<data::Plan> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<data::Plan> {
         workspaces::execute(worker, self)
     }
 }
@@ -288,7 +288,7 @@ impl WorkerCall for WorkspaceDataRequest {
 impl WorkerCall for PrivateServiceRequest {
     type Reply = Option<Dial>;
 
-    fn execute(self, worker: Worker<'_>, _: Option<&HostKey>) -> Result<Option<Dial>> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<Dial>> {
         private_services::execute(worker, self)
     }
 }
@@ -299,9 +299,9 @@ impl WorkerCall for EgressCall {
     fn execute(
         self,
         worker: Worker<'_>,
-        secret_key: Option<&HostKey>,
+        keyring: &Keyring,
     ) -> Result<egress_authority::Reply> {
-        egress_authority::execute(worker, self.request, self.channel, secret_key)
+        egress_authority::execute(worker, self.request, self.channel, keyring)
     }
 }
 
@@ -359,7 +359,7 @@ impl Request for ConfigurePeer {
 fn guest(
     worker: Worker<'_>,
     request: GuestCallRequest,
-    secret_key: Option<&HostKey>,
+    keyring: &Keyring,
 ) -> Result<GuestReply> {
     let Worker {
         root,
@@ -373,7 +373,7 @@ fn guest(
         guest::execute(
             root,
             store,
-            secret_key,
+            keyring,
             Some(request.session.node),
             &request.call,
             now.wall,
@@ -384,7 +384,7 @@ fn guest(
 fn secret_environment(
     worker: Worker<'_>,
     request: SecretEnvironmentRequest,
-    secret_key: Option<&HostKey>,
+    keyring: &Keyring,
 ) -> Result<Vec<u8>> {
     let Worker {
         registry,
@@ -408,7 +408,7 @@ fn secret_environment(
             request.command,
         )?;
         let environment = store.resolve_secret_environment(
-            secret_key,
+            keyring,
             instance.project,
             &instance.spec.secret_environment,
             &instance.spec.environment,

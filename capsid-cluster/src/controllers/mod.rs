@@ -1,5 +1,6 @@
 pub mod artifacts;
 mod connections;
+pub mod keyring;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 

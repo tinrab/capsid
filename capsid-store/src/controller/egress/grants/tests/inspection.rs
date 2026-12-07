@@ -3,7 +3,7 @@ use capsid_egress::{
     access::{BrokerRoute, Destination},
     grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
 };
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid, time::UnixMillis};
 
 use crate::{
@@ -248,9 +248,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
     let Fixture {
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
-    let key_path = root.path().join("host.key");
-    HostKey::generate(&key_path)?;
-    let key = HostKey::load(&key_path)?;
+    let key = testing::keyring(&mut store)?;
     let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"provider-token")?;
     let route = store.put_egress(
         RequestId::new(),

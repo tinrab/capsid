@@ -19,7 +19,7 @@ fn execute(command: &mut Command) -> std::io::Result<Output> {
         .wait_with_output()
 }
 
-const HEALTH: &[u8] = br#"{"api_version":1,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#;
+const HEALTH: &[u8] = br#"{"api_version":1,"mode":"diagnostic_unjailed","keyring_sealed":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#;
 
 // A user service with a mock systemctl that reports it loaded and running as
 // the test process.
@@ -176,7 +176,7 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
 #[test]
 fn test_up_rejects_an_unsupported_health_api_version() -> Result {
     let service = Service::create()?;
-    let server = service.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
+    let server = service.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","keyring_sealed":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = execute(&mut service.up())?;
     server.join().map_err(|_| "health server panicked")??;
     assert_eq!(output.status.code(), Some(1));

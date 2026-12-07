@@ -9,7 +9,7 @@ use std::{
 
 use capsid_artifact::Roots;
 use capsid_error::{Error, Result};
-use capsid_host::secret::HostKey;
+use capsid_host::secret::Keyring;
 use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
@@ -68,15 +68,12 @@ pub fn registry_options(
 
 pub fn registry_login(
     store: &ControllerStore,
-    key: Option<&HostKey>,
+    keyring: &Keyring,
     project: ProjectId,
     reference: &RegistryReference,
 ) -> Result<Option<Credentials>> {
-    let Some(key) = key else {
-        return Ok(None);
-    };
     Ok(store
-        .resolve_registry_login(key, project, reference.registry())?
+        .resolve_registry_login(keyring, project, reference.registry())?
         .map(|(username, password)| Credentials {
             username,
             password: Zeroizing::new(password.expose().to_vec()),

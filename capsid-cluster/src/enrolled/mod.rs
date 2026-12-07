@@ -13,7 +13,7 @@ use capsid_egress::grants::{Handle, Scope};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateLayout, diagnostic,
-    secret::{HostKey, LaunchEnvironment},
+    secret::{Keyring, LaunchEnvironment},
 };
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, MIB, NodeId, ObservedState,
@@ -81,7 +81,7 @@ impl IntentStore for Journal<'_> {
     fn launch_environment(
         &self,
         instance: &Instance,
-        _key: Option<&HostKey>,
+        _keyring: &Keyring,
     ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);

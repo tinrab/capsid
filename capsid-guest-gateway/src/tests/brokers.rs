@@ -3,14 +3,14 @@ use capsid_egress::{
     access::{BrokerRoute, Definition, Destination, Limits},
     grants::{Handle, Issue, Scope, Target},
 };
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::{StateLayout, secret::Keyring};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
 use capsid_store::{
     NewInstance,
     testing::{
         Result,
         egress::{Fixture, fixture},
-        spec,
+        keyring, spec,
     },
 };
 
@@ -22,9 +22,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let Fixture {
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
-    let key_path = root.path().join("host.key");
-    HostKey::generate(&key_path)?;
-    let key = HostKey::load(&key_path)?;
+    let key = keyring(&mut store)?;
     let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"fixture-key")?;
     let route = store.put_egress(
         RequestId::new(),
@@ -77,7 +75,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         execute(
             root.path(),
             &mut store,
-            None,
+            &Keyring::default(),
             None,
             &call,
             UnixMillis::from_ms(1000)
@@ -108,7 +106,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let GuestReply::Brokers(routes) = execute(
         root.path(),
         &mut store,
-        None,
+        &Keyring::default(),
         None,
         &call,
         UnixMillis::from_ms(1000),

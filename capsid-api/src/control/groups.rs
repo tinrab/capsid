@@ -91,7 +91,7 @@ impl Request for Submit {
 
             if !launch.secret_environment.is_empty() {
                 context.store.check_secret_bindings(
-                    context.secret_key,
+                    context.keyring,
                     &launch.secret_environment,
                     &launch.environment,
                 )?;

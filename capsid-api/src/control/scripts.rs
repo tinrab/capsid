@@ -31,7 +31,7 @@ impl Request for Deploy {
         // deploy checks now that they exist in the project.
         context
             .store
-            .check_secret_bindings(context.secret_key, &spec.secrets, &spec.vars)?;
+            .check_secret_bindings(context.keyring, &spec.secrets, &spec.vars)?;
         Ok(context
             .store
             .deploy_script(request.request_id, spec, request.modules, context.wall)?)

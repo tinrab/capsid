@@ -6,3 +6,4 @@ pub mod daemon;
 pub mod doctor;
 mod helper_process;
 pub mod internal;
+mod keyring;

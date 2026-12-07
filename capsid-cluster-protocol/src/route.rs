@@ -29,6 +29,7 @@ pub enum Route {
     Raft,
     JoinController,
     ControllerArtifact,
+    ControllerKeyring,
     Enroll,
     Identity(Role),
     Renew(Role),
@@ -105,10 +106,11 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 32] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
+        Self::ControllerKeyring,
         Self::Enroll,
         Self::Identity(Role::Worker),
         Self::Identity(Role::Proxy),
@@ -151,6 +153,7 @@ impl Route {
             Self::Raft => controller("/controller/v1/raft", Control),
             Self::JoinController => controller("/cluster/v1/join-controller", Control),
             Self::ControllerArtifact => controller("/controller/v1/artifact", Bulk),
+            Self::ControllerKeyring => controller("/controller/v1/keyring", Control),
             Self::Enroll => leader("/cluster/v1/enroll"),
             Self::Identity(role) => Attributes {
                 method: Method::GET,

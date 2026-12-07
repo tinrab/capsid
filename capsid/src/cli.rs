@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress, image,
-    instance, job_group, ledger, node, output, peer, pool, private_network, profile, project,
+    instance, job_group, keyring, ledger, node, output, peer, pool, private_network, profile, project,
     proxy, recovery, registry, script, secret, service, ssh, template, token, usage, volume,
     workload, workspace,
 };
@@ -17,7 +17,7 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale job-group
   Templates            template pool image pull bundle
-  Resources            volume network secret egress workspace ledger
+  Resources            volume network secret keyring egress workspace ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        doctor version";
 
@@ -100,6 +100,11 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Secret(secret::Command),
+
+    // The cluster's keyring, which seals every secret value: its seals,
+    // unsealing, and rotation.
+    #[command(subcommand)]
+    Keyring(keyring::Command),
 
     #[command(subcommand)]
     Registry(registry::Command),
@@ -224,8 +229,9 @@ impl Commands {
             | Self::Whoami
             | Self::Activity(_)
             | Self::Usage(_)
+            | Self::Secret(_)
             | Self::Cluster(_) => Scope::Daemon,
-            Self::Secret(command) => command.scope(),
+            Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
             Self::Up(_) | Self::Daemon(_) | Self::Transport(_) => Scope::LocalSocket,
             Self::Ssh(_) => Scope::Ssh,

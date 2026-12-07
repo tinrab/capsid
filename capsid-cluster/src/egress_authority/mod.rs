@@ -4,7 +4,7 @@ use capsid_cluster_registry::{Worker, placement::require_online_worker};
 use capsid_egress::grants::{self, Handle, Scope};
 use capsid_egress_authority::{Action, AuthorityRequest, AuthorityRoute, Termination};
 use capsid_error::{Error, Result};
-use capsid_host::secret::{HostKey, Value};
+use capsid_host::secret::{Keyring, Value};
 use capsid_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, time::UnixMillis, versions,
     worker::CleanupState,
@@ -112,7 +112,7 @@ pub(crate) fn execute(
     worker: Worker<'_>,
     request: AuthorityRequest,
     channel: AuthorityRoute,
-    key: Option<&HostKey>,
+    keyring: &Keyring,
 ) -> Result<Reply> {
     let credential_action = matches!(&request.action, Action::Credential { .. });
     if request.version != versions::CLUSTER_PROTOCOL
@@ -149,7 +149,7 @@ pub(crate) fn execute(
                 command,
             } => owner.launch(instance, attempt, command),
             Action::Account { request } => owner.account(request),
-            Action::Credential { request } => owner.credential(request, key),
+            Action::Credential { request } => owner.credential(request, keyring),
             Action::Terminated {
                 owner: scope,
                 proof,
@@ -201,17 +201,16 @@ impl Owner<'_> {
     fn credential(
         &mut self,
         request: grants::CredentialRequest,
-        key: Option<&HostKey>,
+        keyring: &Keyring,
     ) -> Result<Reply> {
         self.owns(&request.handle.scope)?;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(denied());
         }
 
-        let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
         let value =
             self.store
-                .egress_credential(&request.handle, request.operation, key, self.now)?;
+                .egress_credential(&request.handle, request.operation, keyring, self.now)?;
         Ok(Reply::Credential(value.expose().to_vec()))
     }
 

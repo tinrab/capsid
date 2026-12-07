@@ -58,6 +58,10 @@ impl Error {
         Self::new(Category::PermissionDenied, message)
     }
 
+    pub fn busy(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(Category::Busy, message)
+    }
+
     pub fn timed_out(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(Category::TimedOut, message)
     }

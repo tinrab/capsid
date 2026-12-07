@@ -21,12 +21,9 @@ impl Request for Put {
     }
 
     fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
-        let key = context
-            .secret_key
-            .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
         Ok(context.store.put_secret(
             self.request_id,
-            key,
+            context.keyring,
             &self.name,
             self.expected,
             self.value.expose(),

@@ -18,7 +18,7 @@ use capsid_authority::{Commits, Leadership};
 use capsid_cluster::{Service, egress_authority};
 use capsid_controller::Channel;
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket};
+use capsid_host::{ServiceTask, diagnostic, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState, PeerSocket, Transport, access, activity, bundles, cache, checkpoints, cluster,
     control::cluster::{ApiEndpoints, MemberNode},
-    durables, egress, grants, groups, health, images, instances, ledgers, metrics, networks, pools,
+    durables, egress, grants, groups, health, images, instances, keyring, ledgers, metrics, networks, pools,
     profiles, projects, registry_logins, relocations, scripts, secrets, templates, tls, usage,
     volumes, workloads, workspaces,
 };
@@ -56,7 +56,7 @@ pub struct Config {
 
     pub uploads: Arc<Semaphore>,
 
-    pub secret_key_configured: bool,
+    pub keyring: Keyring,
 
     pub leadership: Leadership,
 
@@ -69,7 +69,7 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let state = ApiState {
-        secret_key_configured: config.secret_key_configured,
+        keyring: config.keyring,
         cluster: config.cluster,
         root: Arc::new(config.root),
         controller: config.controller,
@@ -174,6 +174,7 @@ fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Rout
     let leaders = Arc::new(Leaders::default());
     Router::new()
         .merge(cluster::routes())
+        .merge(keyring::routes())
         .merge(workspaces::routes())
         .merge(networks::routes())
         .merge(ledgers::routes())

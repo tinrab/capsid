@@ -6,6 +6,7 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb, Whoami},
     api::InstanceRequest,
     cluster::Labels,
+    keyring::ProjectKey,
     profile::{LimitsUpdate, Terms},
     project::{
         CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
@@ -245,6 +246,29 @@ impl Request for Suspend {
         Ok(context
             .store
             .suspend_project(project.id, context.wall, None)?)
+    }
+}
+
+// Gives the project a new data key; the leader reseals its secret values under
+// it in the background.
+pub(crate) struct RotateKey {
+    pub caller: Caller,
+
+    pub target: String,
+}
+
+impl Request for RotateKey {
+    type Reply = ProjectKey;
+
+    fn run(self, context: Context<'_>) -> Result<ProjectKey> {
+        let project = changed(&context, &self.caller, &self.target)?;
+        let generation = context
+            .store
+            .rotate_project_key(&context.keyring.root()?, project.id)?;
+        Ok(ProjectKey {
+            project: project.id,
+            generation,
+        })
     }
 }
 

@@ -54,6 +54,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         epoch,
         execution: Arc::new(OnceLock::new()),
         attachments: Arc::default(),
+        keyring: Default::default(),
         transport_peer: Some(Peer::new(peer_identity.peer_id())),
         certificate: None,
         leading: true,

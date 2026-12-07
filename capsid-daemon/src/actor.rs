@@ -20,6 +20,8 @@ use capsid_volume as volume;
 use capsid_workload::{self as workload, pool};
 use capsid_workspace_host as workspace;
 
+use crate::keyring::Sealing;
+
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
 // How often the leader deletes records whose removal finished a day ago.
@@ -40,7 +42,7 @@ pub(crate) struct Actor {
     pub workspaces: workspace::Controller,
     pub autoscale: workload::autoscale::Controller,
     pub templates: relocation::template::Controller,
-    pub key_checked: bool,
+    pub sealing: Sealing,
     pub leading: bool,
     pub bundles_swept: Option<Instant>,
     pub reaped: Option<Instant>,
@@ -49,7 +51,7 @@ pub(crate) struct Actor {
 }
 
 // Whether `interval` passed since `last`, which it then resets.
-fn due(last: &mut Option<Instant>, interval: Duration) -> bool {
+pub(crate) fn due(last: &mut Option<Instant>, interval: Duration) -> bool {
     if last.is_some_and(|last| last.elapsed() < interval) {
         return false;
     }
@@ -58,7 +60,7 @@ fn due(last: &mut Option<Instant>, interval: Duration) -> bool {
     true
 }
 
-fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
+pub(crate) fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
     if let Err(error) = result {
         diagnostic::error!("{step}: {}", error.report());
     }
@@ -125,8 +127,10 @@ impl Actor {
     }
 
     fn reconcile(&mut self) {
-        self.check_secret_key();
-        if !self.core.store.is_leader() {
+        let leader = self.core.store.is_leader();
+        self.sealing
+            .poll(&mut self.core.store, &self.core.keyring, leader);
+        if !leader {
             self.leading = false;
             report("service publications", self.publishers.withdraw());
             return;
@@ -143,26 +147,6 @@ impl Actor {
         }
 
         self.lead();
-    }
-
-    fn check_secret_key(&mut self) {
-        if self.key_checked {
-            return;
-        }
-
-        let Some(key) = &self.core.secret_key else {
-            return;
-        };
-        match self.core.store.check_secret_key(key) {
-            Ok(bound) => self.key_checked = bound,
-            Err(error) => {
-                diagnostic::error!(
-                    "managed secret key differs from the cluster's: {}",
-                    error.report()
-                );
-                self.key_checked = true;
-            }
-        }
     }
 
     fn lead(&mut self) {
@@ -317,7 +301,7 @@ fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
         store: context.store,
         worker: context.worker,
         instances: instances.as_deref().ok(),
-        key: context.secret_key,
+        keyring: context.keyring,
     };
     context.pulls.poll(context.images, launch)
 }

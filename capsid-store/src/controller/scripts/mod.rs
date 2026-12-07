@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
-use capsid_host::secret::HostKey;
+use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
     project::{Limit, Overrun},
@@ -485,7 +485,7 @@ impl ControllerStore {
     // A version of a script in the project, with its vars and secrets.
     pub fn load_script_version(
         &self,
-        key: Option<&HostKey>,
+        keyring: &Keyring,
         id: ContentDigest,
     ) -> Result<LoadedVersion> {
         let project = self.project();
@@ -496,7 +496,7 @@ impl ControllerStore {
                 .ok_or_else(|| StoreError::not_found(Resource::Script, id.to_string()))?;
         let modules: Vec<Module> = records::decode(&encoded)?;
         let mut env: BTreeMap<String, String> = self
-            .secret_values(key, project, &version.spec.secrets, &version.spec.vars)?
+            .secret_values(keyring, project, &version.spec.secrets, &version.spec.vars)?
             .expose()
             .clone();
         env.extend(version.spec.vars.clone());

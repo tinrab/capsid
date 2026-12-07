@@ -7,7 +7,7 @@ use capsid_egress::{
     access::{BrokerRoute, Destination, Operation},
     grants::{Issue, OperationState, Outcome},
 };
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::StateLayout;
 use capsid_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use crate::{
@@ -611,9 +611,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     let Fixture {
         mut store, grant, ..
     } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
-    let key_path = root.path().join("host.key");
-    HostKey::generate(&key_path)?;
-    let key = HostKey::load(&key_path)?;
+    let key = testing::keyring(&mut store)?;
     let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"fixture-key")?;
     let route = store.put_egress(
         RequestId::new(),

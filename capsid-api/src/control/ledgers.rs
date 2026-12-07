@@ -131,7 +131,7 @@ impl Request for Guest {
         guest::execute(
             context.root,
             context.store,
-            context.secret_key,
+            context.keyring,
             None,
             &self.call,
             context.wall,

@@ -15,6 +15,7 @@ mod groups;
 mod health;
 mod images;
 mod instances;
+mod keyring;
 mod ledgers;
 mod metrics;
 mod networks;
@@ -56,7 +57,7 @@ use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::{net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 pub use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
@@ -92,7 +93,7 @@ impl
 
 #[derive(Clone)]
 struct ApiState {
-    secret_key_configured: bool,
+    keyring: Keyring,
     cluster: Arc<Service>,
     root: Arc<PathBuf>,
     controller: controller::Channel,

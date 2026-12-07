@@ -1,5 +1,7 @@
+mod keyring;
 mod launch;
 mod private;
+mod shamir;
 mod value;
 
 use std::{
@@ -16,61 +18,156 @@ use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use keyring::Keyring;
 pub use launch::{
     LaunchEnvironment, decode_launch_environment, encode_launch_environment,
     receive_launch_environment, send_launch_environment,
 };
 pub use private::{read_private, read_private_at};
+pub use shamir::{MAX_SHARES, Share, combine, split};
 pub use value::{MAX_SECRET_BYTES, Value};
 
 use crate::error::{Error, Result};
 
-const HEADER: &[u8; 8] = b"CAPSIDS1";
+const HEADER: &[u8; 8] = b"CAPSIDK1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
-const KEY_BYTES: usize = 32;
+pub const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Root = 1,
+    Term = 2,
+    ProjectKey = 3,
+    Value = 4,
+}
+
+// What a sealed envelope is for, bound into its authentication: an envelope
+// opens only for the purpose, cluster, and identities it was sealed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
+    purpose: Purpose,
     authority: Uuid,
+    project: Uuid,
     secret: Uuid,
-    revision: u64,
+    numbers: [u64; 2],
 }
 
 impl Context {
-    pub fn create(authority: Uuid, secret: Uuid, revision: u64) -> Result<Self> {
-        if authority.is_nil() || secret.is_nil() || revision == 0 {
-            return Err(Error::invalid("invalid secret context"));
-        }
-        Ok(Self {
+    // The root key, sealed by a seal file.
+    pub fn root(authority: Uuid) -> Result<Self> {
+        Self::create(Purpose::Root, authority, Uuid::nil(), Uuid::nil(), [0, 0])
+    }
+
+    // A keyring term, sealed by the root key.
+    pub fn term(authority: Uuid, term: u64) -> Result<Self> {
+        nonzero(term)?;
+        Self::create(Purpose::Term, authority, Uuid::nil(), Uuid::nil(), [term, 0])
+    }
+
+    // A project's data key of one generation, sealed by a keyring term.
+    pub fn project_key(authority: Uuid, project: Uuid, generation: u64, term: u64) -> Result<Self> {
+        nonzero(generation)?;
+        nonzero(term)?;
+        identity(project)?;
+        Self::create(
+            Purpose::ProjectKey,
             authority,
+            project,
+            Uuid::nil(),
+            [generation, term],
+        )
+    }
+
+    // A secret's value at one revision, sealed by a project data key.
+    pub fn value(
+        authority: Uuid,
+        project: Uuid,
+        secret: Uuid,
+        revision: u64,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(revision)?;
+        nonzero(generation)?;
+        identity(project)?;
+        identity(secret)?;
+        Self::create(
+            Purpose::Value,
+            authority,
+            project,
             secret,
-            revision,
+            [revision, generation],
+        )
+    }
+
+    fn create(
+        purpose: Purpose,
+        authority: Uuid,
+        project: Uuid,
+        secret: Uuid,
+        numbers: [u64; 2],
+    ) -> Result<Self> {
+        identity(authority)?;
+        Ok(Self {
+            purpose,
+            authority,
+            project,
+            secret,
+            numbers,
         })
     }
 
-    fn aad(self) -> [u8; 48] {
-        let mut aad = [0; 48];
+    fn aad(self) -> [u8; 73] {
+        let mut aad = [0; 73];
         aad[..8].copy_from_slice(HEADER);
-        aad[8..24].copy_from_slice(self.authority.as_bytes());
-        aad[24..40].copy_from_slice(self.secret.as_bytes());
-        aad[40..].copy_from_slice(&self.revision.to_be_bytes());
+        aad[8] = self.purpose as u8;
+        aad[9..25].copy_from_slice(self.authority.as_bytes());
+        aad[25..41].copy_from_slice(self.project.as_bytes());
+        aad[41..57].copy_from_slice(self.secret.as_bytes());
+        aad[57..65].copy_from_slice(&self.numbers[0].to_be_bytes());
+        aad[65..].copy_from_slice(&self.numbers[1].to_be_bytes());
         aad
     }
 }
 
-pub struct HostKey(RandomizedNonceKey);
+fn nonzero(number: u64) -> Result<()> {
+    if number == 0 {
+        return Err(Error::invalid("invalid secret context"));
+    }
+    Ok(())
+}
 
-impl fmt::Debug for HostKey {
+fn identity(id: Uuid) -> Result<()> {
+    if id.is_nil() {
+        return Err(Error::invalid("invalid secret context"));
+    }
+    Ok(())
+}
+
+// An AES-256-GCM key: a seal file's, the root key, a keyring term, or a
+// project's data key.
+#[derive(Clone)]
+pub struct SealingKey(Zeroizing<[u8; KEY_BYTES]>);
+
+impl fmt::Debug for SealingKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HostKey([redacted])")
+        f.write_str("SealingKey([redacted])")
     }
 }
 
-impl HostKey {
+impl SealingKey {
+    pub fn random() -> Result<Self> {
+        let mut bytes = Zeroizing::new([0; KEY_BYTES]);
+        aws_lc_rs::rand::fill(bytes.as_mut())
+            .map_err(|_| Error::internal("key generation failed"))?;
+        Ok(Self(bytes))
+    }
+
+    // Writes a new random key to `path`, which must not exist, readable only
+    // by its owner.
     pub fn generate(path: &Path) -> Result<()> {
         let (directory, name) = key_parent(path)?;
-        let temporary = format!(".capsid-secret-key-{}.tmp", Uuid::new_v4());
+        let temporary = format!(".capsid-seal-key-{}.tmp", Uuid::new_v4());
         let mut file = File::from(openat(
             &directory,
             temporary.as_str(),
@@ -78,10 +175,7 @@ impl HostKey {
             Mode::RUSR | Mode::WUSR,
         )?);
         let result = (|| {
-            let mut bytes = Zeroizing::new([0; KEY_BYTES]);
-            aws_lc_rs::rand::fill(bytes.as_mut())
-                .map_err(|_| Error::internal("host key generation failed"))?;
-            file.write_all(bytes.as_ref())?;
+            file.write_all(Self::random()?.expose())?;
             file.sync_all()?;
             linkat(
                 &directory,
@@ -102,16 +196,25 @@ impl HostKey {
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
         let bytes = read_private_at(&directory, Path::new(&name), KEY_BYTES as u64)?;
-        if bytes.len() != KEY_BYTES {
-            return Err(Error::invalid("secret key must be 32 bytes"));
-        }
         Self::from_bytes(&bytes)
     }
 
-    fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        RandomizedNonceKey::new(&AES_256_GCM, bytes)
-            .map(Self)
-            .map_err(|_| Error::invalid("invalid secret encryption key"))
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let bytes: [u8; KEY_BYTES] = bytes
+            .try_into()
+            .map_err(|_| Error::invalid("a sealing key must be 32 bytes"))?;
+        Ok(Self(Zeroizing::new(bytes)))
+    }
+
+    // The key's bytes, to seal it under another key, split it into shares,
+    // or hand it to a peer controller.
+    pub fn expose(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+
+    fn aead(&self) -> Result<RandomizedNonceKey> {
+        RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())
+            .map_err(|_| Error::invalid("invalid sealing key"))
     }
 
     pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -121,7 +224,7 @@ impl HostKey {
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
         let nonce = self
-            .0
+            .aead()?
             .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
             .map_err(|_| Error::internal("secret encryption failed"))?;
         let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
@@ -144,12 +247,21 @@ impl HostKey {
                 .map_err(|_| Error::invalid("invalid secret envelope"))?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
         let length = self
-            .0
+            .aead()?
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
             .map_err(|_| Error::invalid("secret authentication failed"))?
             .len();
         plaintext.truncate(length);
         Ok(Value::new(plaintext))
+    }
+
+    // Seals another key under this one.
+    pub fn seal_key(&self, context: Context, key: &SealingKey) -> Result<Vec<u8>> {
+        self.seal(context, key.expose())
+    }
+
+    pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<SealingKey> {
+        Self::from_bytes(self.open(context, envelope)?.expose())
     }
 }
 
@@ -157,10 +269,10 @@ fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| Error::invalid("secret key needs an explicit parent directory"))?;
+        .ok_or_else(|| Error::invalid("a seal file needs an explicit parent directory"))?;
     let name = path
         .file_name()
-        .ok_or_else(|| Error::invalid("invalid secret key path"))?
+        .ok_or_else(|| Error::invalid("invalid seal file path"))?
         .to_owned();
     let directory = open(
         parent,
@@ -169,7 +281,7 @@ fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
     )?;
     let metadata = File::from(directory.try_clone()?).metadata()?;
     if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
-        return Err(Error::invalid("secret key directory is not protected"));
+        return Err(Error::invalid("the seal file's directory is not protected"));
     }
     Ok((directory, name))
 }

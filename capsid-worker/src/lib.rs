@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Child,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     thread,
     time::Instant,
 };
@@ -24,7 +24,7 @@ use capsid_checkpoint as checkpoint;
 use capsid_error::{Error, Result, retained_category};
 use capsid_host::{
     StateLayout, diagnostic,
-    secret::{HostKey, LaunchEnvironment},
+    secret::{Keyring, LaunchEnvironment},
 };
 use capsid_model::{
     AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, Runtime, RuntimeMode,
@@ -119,7 +119,7 @@ pub struct WorkerConfig {
 
     pub private_networks: Vec<Network>,
 
-    pub secret_key: Option<Arc<HostKey>>,
+    pub keyring: Keyring,
 }
 
 impl WorkerConfig {
@@ -130,7 +130,7 @@ impl WorkerConfig {
             guest_gateway: None,
             private_gateway: None,
             private_networks: Vec::new(),
-            secret_key: None,
+            keyring: Keyring::default(),
         }
     }
 }
@@ -143,7 +143,7 @@ pub struct Worker {
     private_catalog: BTreeMap<NetworkId, Network>,
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
-    secret_key: Option<Arc<HostKey>>,
+    keyring: Keyring,
     pub root: PathBuf,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
@@ -258,7 +258,7 @@ impl Worker {
             guest_gateway,
             private_gateway,
             private_networks,
-            secret_key,
+            keyring,
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
@@ -300,7 +300,7 @@ impl Worker {
             guest_gateway,
             private_catalog: Default::default(),
             egress_authority: false,
-            secret_key,
+            keyring,
             root,
             mode,
             drivers,
@@ -325,7 +325,7 @@ impl Worker {
         store: &impl IntentStore,
     ) -> Result<Option<LaunchEnvironment>> {
         store
-            .launch_environment(instance, self.secret_key.as_deref())
+            .launch_environment(instance, &self.keyring)
             .map_err(|error| {
                 if error.category() == Category::Busy
                     && !retained_category(&error)

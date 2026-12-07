@@ -8,7 +8,7 @@ use capsid_egress::{
         Usage,
     },
 };
-use capsid_host::secret::{HostKey, Value};
+use capsid_host::secret::{Keyring, Value};
 use capsid_model::{EgressGrantId, RequestId, api::valid_credential, time::UnixMillis};
 use rusqlite::{Connection, params};
 
@@ -209,7 +209,7 @@ impl ControllerStore {
         &self,
         handle: &Handle,
         id: RequestId,
-        key: &HostKey,
+        keyring: &Keyring,
         now: UnixMillis,
     ) -> Result<Value> {
         let now_ms = millis(now)?;
@@ -237,7 +237,7 @@ impl ControllerStore {
         else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
-        let value = self.resolve_secret(key, StoreScope::All, route.secret)?;
+        let value = self.resolve_secret(keyring, StoreScope::All, route.secret)?;
         if value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
             return Err(StoreError::invalid(
                 "broker credential must contain 1..4096 visible ASCII bytes",

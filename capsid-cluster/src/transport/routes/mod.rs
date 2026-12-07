@@ -37,7 +37,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::{
-    controllers::{self, artifacts},
+    controllers::{self, artifacts, keyring},
     dispatch::{Artifact, Caller, DirectCall, Upload, WorkerCall, WorkerPoll, WorkerRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     private_services::PrivateServiceRequest,
@@ -96,6 +96,7 @@ pub(crate) async fn handle(
         Route::JoinController => json_reply(join(request, connection).await),
         Route::Raft => reply(raft(request, connection).await, JSON),
         Route::ControllerArtifact => reply(controller_artifact(request, connection).await, JSON),
+        Route::ControllerKeyring => reply(controller_keyring(request, connection).await, JSON),
         Route::Enroll => reply(enroll(request, connection).await, JSON),
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
@@ -540,6 +541,15 @@ async fn controller_artifact(
         .operations
         .run(move || artifacts::serve(&root, &body))
         .await
+}
+
+async fn controller_keyring(
+    request: Request<Incoming>,
+    connection: &Connection,
+) -> Result<Vec<u8>> {
+    controller_member(connection).await?;
+    body(request, Route::ControllerKeyring).await?;
+    keyring::serve(&connection.keyring)
 }
 
 fn switching_protocols(protocol: &'static str) -> Result<Response<Full<Bytes>>> {

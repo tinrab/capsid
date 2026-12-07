@@ -77,7 +77,7 @@ impl Request for Deploy {
 
         if !template.launch.secret_environment.is_empty() {
             context.store.check_secret_bindings(
-                context.secret_key,
+                context.keyring,
                 &template.launch.secret_environment,
                 &template.launch.environment,
             )?;

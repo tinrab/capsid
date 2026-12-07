@@ -20,12 +20,6 @@ pub(crate) async fn put(
     body: Bytes,
 ) -> Result<Json<SecretMetadata>> {
     capsid_model::SECRET_NAME.validate(&name)?;
-    if !state.secret_key_configured {
-        return Err(Error::busy(
-            "managed secrets require daemon --secret-key-file",
-        ));
-    }
-
     if headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

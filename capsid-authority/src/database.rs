@@ -382,10 +382,26 @@ pub(crate) const CONTROLLER: &str = "
         storage TEXT NOT NULL REFERENCES instances(id),
         next_uid INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS managed_secret_key (
-        id INTEGER PRIMARY KEY CHECK(id = 1),
-        envelope BLOB NOT NULL
+    CREATE TABLE IF NOT EXISTS keyring_terms (
+        number INTEGER PRIMARY KEY CHECK(number > 0),
+        envelope BLOB NOT NULL,
+        created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS keyring_seals (
+        kind TEXT PRIMARY KEY,
+        threshold INTEGER,
+        shares INTEGER,
+        envelope BLOB,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_keys (
+        project TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK(generation > 0),
+        term INTEGER NOT NULL REFERENCES keyring_terms(number),
+        envelope BLOB NOT NULL,
+        PRIMARY KEY(project, generation)
+    );
+    CREATE INDEX IF NOT EXISTS project_keys_term ON project_keys(term);
     CREATE TABLE IF NOT EXISTS managed_secrets (
         id TEXT PRIMARY KEY,
         project TEXT NOT NULL,
@@ -396,6 +412,7 @@ pub(crate) const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS managed_secret_revisions (
         secret TEXT NOT NULL REFERENCES managed_secrets(id),
         revision INTEGER NOT NULL CHECK(revision > 0),
+        generation INTEGER NOT NULL CHECK(generation > 0),
         envelope BLOB NOT NULL,
         PRIMARY KEY(secret, revision)
     );

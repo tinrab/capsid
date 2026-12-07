@@ -3,7 +3,7 @@ use std::{mem, path::Path};
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_error::Result;
-use capsid_host::StateLayout;
+use capsid_host::{StateLayout, secret::Keyring};
 use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_runtime::testing::drivers;
@@ -43,7 +43,7 @@ pub fn core(state: &Path) -> Result<Core> {
         pulls: Puller::open(state, Default::default())?,
         management,
         pool_claims: Default::default(),
-        secret_key: None,
+        keyring: Keyring::default(),
     })
 }
 

@@ -7,12 +7,11 @@ pub mod testing;
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     time::Instant,
 };
 
 use capsid_error::Result;
-use capsid_host::secret::HostKey;
+use capsid_host::secret::Keyring;
 use capsid_model::{
     Instance,
     time::{BootTime, UnixMillis},
@@ -43,7 +42,7 @@ pub struct Core {
     pub pruner: Pruner,
     pub management: management::Controller,
     pub pool_claims: PoolClaimWaiters,
-    pub secret_key: Option<Arc<HostKey>>,
+    pub keyring: Keyring,
 }
 
 impl Core {
@@ -57,7 +56,7 @@ impl Core {
             pruner: &mut self.pruner,
             management: &mut self.management,
             pool_claims: &mut self.pool_claims,
-            secret_key: self.secret_key.as_deref(),
+            keyring: &self.keyring,
             now: Instant::now(),
             wall: UnixMillis::now(),
             boot: capsid_host::boot_time()?,
@@ -74,7 +73,7 @@ pub struct Context<'a> {
     pub pruner: &'a mut Pruner,
     pub management: &'a mut management::Controller,
     pub pool_claims: &'a mut PoolClaimWaiters,
-    pub secret_key: Option<&'a HostKey>,
+    pub keyring: &'a Keyring,
     pub now: Instant,
     pub wall: UnixMillis,
     pub boot: BootTime,

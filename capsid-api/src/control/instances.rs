@@ -442,7 +442,7 @@ fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
     if !replay {
         let launch = &request.run.launch;
         store.check_secret_bindings(
-            context.secret_key,
+            context.keyring,
             &launch.secret_environment,
             &launch.environment,
         )?;
@@ -492,7 +492,7 @@ fn create(
     }
 
     store.check_secret_bindings(
-        context.secret_key,
+        context.keyring,
         &spec.secret_environment,
         &spec.environment,
     )?;
@@ -589,7 +589,7 @@ pub(crate) fn start(
     }
 
     store.check_secret_bindings(
-        context.secret_key,
+        context.keyring,
         &instance.spec.secret_environment,
         &instance.spec.environment,
     )?;

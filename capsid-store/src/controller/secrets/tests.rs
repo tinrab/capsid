@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{collections::BTreeMap, fs};
 
 use capsid_authority::Authority;
 use capsid_host::{StateLayout, secret::MAX_SECRET_BYTES};
-use capsid_model::{ProjectId, SecretReference};
+use capsid_model::{Category, ProjectId, SecretReference};
 
 use rusqlite::ToSql;
 
@@ -10,26 +10,19 @@ use crate::{
     NewInstance,
     controller::secrets::*,
     scope::Scope,
-    testing::{self, Result},
+    testing::{self, Result, keyring},
 };
 
-fn key(root: &Path, byte: u8) -> Result<HostKey> {
-    let path = root.join(format!("key-{byte}"));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(&[byte; 32])?;
-    Ok(HostKey::load(&path)?)
+fn wrong() -> Result<Keyring> {
+    Ok(Keyring::unsealed(SealingKey::random()?))
 }
 
 #[test]
 fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisions() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+    let key = keyring(&mut store)?;
     let create = RequestId::new();
     let first = store.put_secret(create, &key, "database", None, b"first-credential")?;
     let update = RequestId::new();
@@ -91,8 +84,8 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
 #[test]
 fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let request = RequestId::new();
     let first = store.put_secret(request, &key, "credential", None, b"original-value")?;
     for (name, expected, value) in [
@@ -164,9 +157,9 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
 #[test]
 fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result {
     let root = tempfile::tempdir()?;
-    let correct = key(root.path(), 7)?;
-    let wrong = key(root.path(), 8)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let correct = keyring(&mut store)?;
+    let wrong = wrong()?;
     let request = RequestId::new();
     let first = store.put_secret(request, &correct, "credential", None, b"value")?;
     assert!(
@@ -201,12 +194,13 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
 }
 
 #[test]
-fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() -> Result {
+fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_root_key() -> Result {
     let root = tempfile::tempdir()?;
     let database = root.path().join("state");
     fs::create_dir(&database)?;
-    let key = key(root.path(), 0xa7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&database.controller_db())?)?;
+    let key = keyring(&mut store)?;
+    let root_key = key.root()?.expose().to_vec();
     let marker = b"CAPSID-PRIVATE-SENTINEL-670f367d-6c6e-45b3-8319-27401403d2f8";
     let item = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
     assert_eq!(
@@ -230,8 +224,8 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
             entry.file_name()
         );
         assert!(
-            !bytes.windows(32).any(|window| window == [0xa7; 32]),
-            "host key in {:?}",
+            !bytes.windows(32).any(|window| window == root_key),
+            "root key in {:?}",
             entry.file_name()
         );
     }
@@ -239,10 +233,10 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
 }
 
 #[test]
-fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
+fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     store.connection.execute_unreplicated(
         "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
@@ -253,9 +247,9 @@ fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
             .resolve_secret(&key, Scope::All, item.reference)
             .is_err()
     );
-    store
-        .connection
-        .execute_unreplicated("DELETE FROM managed_secret_key", [])?;
+    store.connection.execute_batch_unreplicated(
+        "DELETE FROM project_keys; DELETE FROM keyring_seals; DELETE FROM keyring_terms;",
+    )?;
     assert!(
         store
             .resolve_secret(&key, Scope::All, item.reference)
@@ -271,10 +265,10 @@ fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
 }
 
 #[test]
-fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Result {
+fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     for name in [
         "",
         "../credential",
@@ -303,7 +297,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -
     let count: i64 =
         store
             .connection
-            .query_row("SELECT count(*) FROM managed_secret_key", [], |row| {
+            .query_row("SELECT count(*) FROM project_keys", [], |row| {
                 row.get(0)
             })?;
     assert_eq!(count, 0);
@@ -312,11 +306,11 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -
 }
 
 #[test]
-fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result {
+fn test_failed_database_write_rolls_back_project_key_revision_and_receipt() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    // Failure after the key binding and catalogue INSERTs exercises atomic rollback.
+    let key = keyring(&mut store)?;
+    // Failure after the project key and catalogue INSERTs exercises atomic rollback.
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN
         NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt
@@ -329,7 +323,7 @@ fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> R
             .is_err()
     );
     for table in [
-        "managed_secret_key",
+        "project_keys",
         "managed_secrets",
         "managed_secret_revisions",
         "requests",
@@ -353,9 +347,8 @@ fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> R
 #[test]
 fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
-    store.check_secret_key(&key)?;
+    let key = keyring(&mut store)?;
     assert!(store.list_secrets()?.is_empty());
     let last = store.put_secret(RequestId::new(), &key, "z-last", None, b"last-value")?;
     let first = store.put_secret(RequestId::new(), &key, "a-first", None, b"first-value")?;
@@ -377,8 +370,8 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
     fs::create_dir(&state)?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let key = keyring(&mut store)?;
     let marker = b"PRIVATE-LAUNCH-SENTINEL-3559c623-268a-4502-873f-29b9a5df2bc4";
     let first = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
     let second = store.put_secret(
@@ -391,7 +384,7 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
     let bindings = BTreeMap::from([("TOKEN".to_owned(), first.reference)]);
     let ordinary = BTreeMap::from([("LANG".to_owned(), "C".to_owned())]);
     let environment = store.resolve_secret_environment(
-        Some(&key),
+        &key,
         ProjectId::DEFAULT,
         &bindings,
         &ordinary,
@@ -419,14 +412,14 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
 #[test]
 fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let argv = vec!["/bin/true".to_owned()];
     let ordinary = BTreeMap::from([("LANG".to_owned(), "C".to_owned())]);
     assert_eq!(
         store
             .resolve_secret_environment(
-                None,
+                &Keyring::default(),
                 ProjectId::DEFAULT,
                 &BTreeMap::new(),
                 &ordinary,
@@ -438,22 +431,23 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
     );
     let value = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     let bindings = BTreeMap::from([("TOKEN".to_owned(), value.reference)]);
-    assert!(matches!(
-        store.resolve_secret_environment(
-            None,
+    let sealed = store
+        .resolve_secret_environment(
+            &Keyring::default(),
             ProjectId::DEFAULT,
             &bindings,
             &ordinary,
             &argv,
-            &Default::default()
-        ),
-        Err(StoreError::Busy(_))
-    ));
-    let wrong = self::key(root.path(), 8)?;
+            &Default::default(),
+        )
+        .err()
+        .ok_or("resolved with a sealed keyring")?;
+    assert_eq!(sealed.category(), Category::Busy);
+    let wrong = wrong()?;
     assert!(
         store
             .resolve_secret_environment(
-                Some(&wrong),
+                &wrong,
                 ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
@@ -468,8 +462,8 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
 #[test]
 fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revisions() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     let argv = vec!["/bin/true".to_owned()];
     let ordinary = BTreeMap::from([("TOKEN".to_owned(), "ordinary-value".to_owned())]);
@@ -477,7 +471,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
     assert!(
         store
             .resolve_secret_environment(
-                Some(&key),
+                &key,
                 ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
@@ -492,7 +486,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
         assert!(
             store
                 .resolve_secret_environment(
-                    Some(&key),
+                    &key,
                     ProjectId::DEFAULT,
                     &bindings,
                     &BTreeMap::new(),
@@ -513,7 +507,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
     assert!(
         store
             .resolve_secret_environment(
-                Some(&key),
+                &key,
                 ProjectId::DEFAULT,
                 &bindings,
                 &BTreeMap::new(),
@@ -528,8 +522,8 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
 #[test]
 fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoing_them() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let argv = vec!["/bin/true".to_owned()];
     for (name, value) in [
         ("binary", vec![0xff; 32]),
@@ -540,7 +534,7 @@ fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoin
         let bindings = BTreeMap::from([("TOKEN".to_owned(), item.reference)]);
         let error = store
             .resolve_secret_environment(
-                Some(&key),
+                &key,
                 ProjectId::DEFAULT,
                 &bindings,
                 &BTreeMap::new(),
@@ -563,8 +557,8 @@ fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoin
 #[test]
 fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits() -> Result {
     let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = keyring(&mut store)?;
     let argv = vec!["/bin/true".to_owned()];
     let item = store.put_secret(
         RequestId::new(),
@@ -578,7 +572,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
     assert_eq!(
         store
             .resolve_secret_environment(
-                Some(&key),
+                &key,
                 ProjectId::DEFAULT,
                 &bindings,
                 &ordinary,
@@ -594,7 +588,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
     assert!(
         store
             .resolve_secret_environment(
-                Some(&key),
+                &key,
                 ProjectId::DEFAULT,
                 &bindings,
                 &too_many,
@@ -610,7 +604,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
     ]);
     let error = store
         .resolve_secret_environment(
-            Some(&key),
+            &key,
             ProjectId::DEFAULT,
             &expanded,
             &BTreeMap::new(),
@@ -630,7 +624,7 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
         assert!(
             store
                 .resolve_secret_environment(
-                    None,
+                    &Keyring::default(),
                     ProjectId::DEFAULT,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
@@ -647,7 +641,7 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
     assert!(
         store
             .resolve_secret_environment(
-                None,
+                &Keyring::default(),
                 ProjectId::DEFAULT,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
@@ -661,9 +655,8 @@ fn test_launch_environment_rejects_invalid_complete_command_and_process_settings
 
 #[test]
 fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() -> Result {
-    let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     let mut store = testing::store()?;
+    let key = keyring(&mut store)?;
     let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
     let mut spec = testing::small_spec("web");
     spec.secret_environment
@@ -735,10 +728,9 @@ const RECORDS: [(&str, &[&str], &str); 6] = [
 
 #[test]
 fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result {
-    let root = tempfile::tempdir()?;
-    let key = key(root.path(), 7)?;
     for (kind, inserts, retire) in RECORDS {
         let mut store = testing::store()?;
+        let key = keyring(&mut store)?;
         let stored = store.put_secret(RequestId::new(), &key, "database", None, b"value")?;
         let record = serde_json::json!({ "secret": stored.reference }).to_string();
         let values: [&dyn ToSql; 2] = [&ProjectId::DEFAULT, &record];

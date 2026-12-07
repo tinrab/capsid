@@ -1,5 +1,5 @@
 use capsid_database::{Result, StoreError};
-use capsid_host::secret::{HostKey, Value};
+use capsid_host::secret::{Keyring, Value};
 use capsid_model::{ProjectId, SECRET_NAME, api::RegistryLogin};
 use rusqlite::{OptionalExtension, params};
 
@@ -67,7 +67,7 @@ impl ControllerStore {
 
     pub fn resolve_registry_login(
         &self,
-        key: &HostKey,
+        keyring: &Keyring,
         project: ProjectId,
         registry: &str,
     ) -> Result<Option<(String, Value)>> {
@@ -88,7 +88,7 @@ impl ControllerStore {
             .reference;
         Ok(Some((
             username,
-            self.resolve_secret(key, Scope::Project(project), reference)?,
+            self.resolve_secret(keyring, Scope::Project(project), reference)?,
         )))
     }
 }

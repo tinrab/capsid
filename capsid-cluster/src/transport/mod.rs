@@ -15,6 +15,7 @@ use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
 use capsid_error::{Error, Result};
+use capsid_host::secret::Keyring;
 use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::sync::Semaphore;
@@ -73,6 +74,7 @@ struct Connection {
     epoch: NonZeroU64,
     execution: Arc<OnceLock<ExecutionHandle>>,
     attachments: Arc<Broker>,
+    keyring: Keyring,
     transport_peer: Option<control::Peer>,
     transport_protocol: Option<&'static str>,
     certificate: Option<Arc<Vec<u8>>>,

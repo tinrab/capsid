@@ -19,6 +19,7 @@ use capsid_host::{
     StateLayout,
     net::{self, ErrorLog},
     present,
+    secret::Keyring,
 };
 use capsid_identity::{ControlTransport, Identity, Info, private_read};
 use capsid_membership::p2p;
@@ -56,6 +57,7 @@ pub struct Service {
     authority: Authority,
     identity: OnceLock<Arc<Identity>>,
     pub attachments: Arc<Broker>,
+    pub keyring: Keyring,
     listener: Mutex<Option<Listener>>,
     operations: Operations,
     execution: Arc<OnceLock<ExecutionHandle>>,
@@ -70,6 +72,7 @@ impl Service {
             authority,
             identity: OnceLock::new(),
             attachments: Arc::default(),
+            keyring: Keyring::default(),
             listener: Mutex::new(None),
             operations: Operations::default(),
             execution: Arc::new(OnceLock::new()),
@@ -230,6 +233,7 @@ impl Service {
                     self.operations.clone(),
                     Arc::clone(&self.execution),
                     Arc::clone(&self.attachments),
+                    self.keyring.clone(),
                 )
                 .await?,
             );

@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, path::PathBuf};
 
 use capsid_egress::grants::{Handle, Scope};
 use capsid_error::{Error, Result};
-use capsid_host::secret::{HostKey, LaunchEnvironment};
+use capsid_host::secret::{Keyring, LaunchEnvironment};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{RestoreSource, State},
@@ -51,7 +51,7 @@ pub trait IntentStore {
     fn launch_environment(
         &self,
         instance: &Instance,
-        _key: Option<&HostKey>,
+        _keyring: &Keyring,
     ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             Ok(None)
@@ -135,7 +135,7 @@ impl IntentStore for ControllerStore {
     fn launch_environment(
         &self,
         instance: &Instance,
-        key: Option<&HostKey>,
+        keyring: &Keyring,
     ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
@@ -152,7 +152,7 @@ impl IntentStore for ControllerStore {
             ));
         }
         self.resolve_secret_environment(
-            key,
+            keyring,
             accepted.project,
             &accepted.spec.secret_environment,
             &accepted.spec.environment,

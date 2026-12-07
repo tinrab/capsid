@@ -7,6 +7,7 @@ pub mod workspace;
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
+use capsid_host::secret::{Keyring, SealingKey};
 use capsid_model::{
     ClusterId, InstanceSpec, Name, NodeId, RequestId, Resources, Runtime,
     cluster::{Role, WorkerSession},
@@ -18,7 +19,7 @@ use capsid_placement::node::{Capability, Capacity, Report};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 
-use crate::ControllerStore;
+use crate::{ControllerStore, NewSeal};
 
 pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -108,6 +109,21 @@ pub fn boot() -> BootTime {
 // A controller store in its own temporary directory, for tests that never reopen it.
 pub fn store() -> capsid_database::Result<ControllerStore> {
     ControllerStore::open(&Authority::ephemeral()?)
+}
+
+// Creates the store's keyring, sealed by one Shamir share, and returns it
+// unsealed.
+pub fn keyring(store: &mut ControllerStore) -> capsid_database::Result<Keyring> {
+    let root = SealingKey::random()?;
+    store.create_keyring(
+        &root,
+        &NewSeal::Shamir {
+            shares: 1,
+            threshold: 1,
+        },
+        UnixMillis::from_ms(1),
+    )?;
+    Ok(Keyring::unsealed(root))
 }
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster

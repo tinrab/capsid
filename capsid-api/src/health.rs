@@ -11,7 +11,7 @@ async fn health(state: ApiState) -> Json<Health> {
     Json(Health {
         api_version: VERSION,
         mode: state.mode,
-        managed_secret_key_configured: state.secret_key_configured,
+        keyring_sealed: state.keyring.is_sealed(),
         remote_attachment_channels: Some(state.cluster.attachments.usage()),
         max_published_ports: capsid_protocol::forwarding::MAX_PORTS,
         max_routed_targets: MAX_ROUTED_ATTEMPTS,

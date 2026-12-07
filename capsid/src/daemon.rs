@@ -53,7 +53,7 @@ pub(crate) struct DaemonArgs {
     state_dir: PathBuf,
 
     #[arg(long)]
-    secret_key_file: Option<PathBuf>,
+    seal_file: Option<PathBuf>,
 
     #[arg(long)]
     cache_limit_mib: Option<u64>,
@@ -154,7 +154,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
     daemon::serve(daemon::Config {
         host: runtime.host,
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
-        secret_key_file: args.secret_key_file,
+        seal_file: args.seal_file,
         guest_assets: runtime.guest_assets,
         cache_limit_bytes,
         builder_concurrency: args.builder_concurrency,

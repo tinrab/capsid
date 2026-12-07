@@ -250,7 +250,7 @@ pub struct Health {
 
     pub mode: RuntimeMode,
 
-    pub managed_secret_key_configured: bool,
+    pub keyring_sealed: bool,
 
     #[serde(default)]
     pub remote_attachment_channels: Option<AttachmentUsage>,

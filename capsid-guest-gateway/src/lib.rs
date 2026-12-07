@@ -11,7 +11,7 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_error::{Error, Result};
-use capsid_host::secret::HostKey;
+use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
     ledger::{LedgerOperation, LedgerReply},
@@ -209,7 +209,7 @@ pub enum ChildOperation {
 pub fn execute(
     root: &Path,
     store: &mut ControllerStore,
-    secret_key: Option<&HostKey>,
+    keyring: &Keyring,
     node: Option<NodeId>,
     call: &GuestCall,
     now: UnixMillis,
@@ -236,7 +236,7 @@ pub fn execute(
             .map_err(Error::from),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
-        GuestOperation::Script(operation) => script(store, secret_key, &instance, operation, now),
+        GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),
     };
     store.set_scope(previous);
     reply
@@ -292,7 +292,7 @@ where
 
 fn script(
     store: &mut ControllerStore,
-    secret_key: Option<&HostKey>,
+    keyring: &Keyring,
     instance: &Instance,
     operation: &ScriptOperation,
     now: UnixMillis,
@@ -306,7 +306,7 @@ fn script(
     Ok(match operation {
         ScriptOperation::List => GuestReply::Scripts(store.script_host_view()?),
         ScriptOperation::Load { version } => GuestReply::ScriptVersion(Box::new(
-            store.load_script_version(secret_key, version.clone())?,
+            store.load_script_version(keyring, version.clone())?,
         )),
         ScriptOperation::Validated {
             version,

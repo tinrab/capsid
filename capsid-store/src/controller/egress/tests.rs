@@ -2,7 +2,7 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
-use capsid_host::{StateLayout, secret::HostKey};
+use capsid_host::StateLayout;
 use capsid_model::{
     EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
     SecretReference,
@@ -168,10 +168,8 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     let root = tempfile::tempdir()?;
-    let key_path = root.path().join("host.key");
-    HostKey::generate(&key_path)?;
-    let key = HostKey::load(&key_path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let key = testing::keyring(&mut store)?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {
         unreachable!()
     };

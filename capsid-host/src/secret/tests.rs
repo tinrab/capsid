@@ -16,11 +16,11 @@ use super::*;
 use crate::testing;
 
 fn context() -> Result<Context> {
-    Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 1)
+    Context::value(Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2), 1, 1)
 }
 
-fn key() -> Result<HostKey> {
-    HostKey::from_bytes(&[7; 32])
+fn key() -> Result<SealingKey> {
+    SealingKey::from_bytes(&[7; 32])
 }
 
 fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
@@ -40,9 +40,9 @@ fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
 #[test]
 fn test_loaded_key_decrypts_after_independent_reload() -> testing::Result {
     let (_directory, path) = key_file()?;
-    let envelope = HostKey::load(&path)?.seal(context()?, b"database-password")?;
+    let envelope = SealingKey::load(&path)?.seal(context()?, b"database-password")?;
     assert_eq!(
-        HostKey::load(&path)?.open(context()?, &envelope)?.expose(),
+        SealingKey::load(&path)?.open(context()?, &envelope)?.expose(),
         b"database-password"
     );
     assert!(
@@ -66,13 +66,19 @@ fn test_every_changed_envelope_byte_is_rejected() -> testing::Result {
 }
 
 #[test]
-fn test_authority_secret_and_revision_are_authenticated_independently() -> testing::Result {
+fn test_every_context_field_and_purpose_is_authenticated_independently() -> testing::Result {
     let key = key()?;
+    let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
     let envelope = key.seal(context()?, b"credential")?;
     for changed in [
-        Context::create(Uuid::from_u128(3), Uuid::from_u128(2), 1)?,
-        Context::create(Uuid::from_u128(1), Uuid::from_u128(3), 1)?,
-        Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 2)?,
+        Context::value(Uuid::from_u128(3), project, secret, 1, 1)?,
+        Context::value(authority, Uuid::from_u128(3), secret, 1, 1)?,
+        Context::value(authority, project, Uuid::from_u128(3), 1, 1)?,
+        Context::value(authority, project, secret, 2, 1)?,
+        Context::value(authority, project, secret, 1, 2)?,
+        Context::project_key(authority, project, 1, 1)?,
+        Context::term(authority, 1)?,
+        Context::root(authority)?,
     ] {
         assert!(key.open(changed, &envelope).is_err());
     }
@@ -80,9 +86,63 @@ fn test_authority_secret_and_revision_are_authenticated_independently() -> testi
 }
 
 #[test]
+fn test_a_key_sealed_under_another_opens_only_in_its_context() -> testing::Result {
+    let (root, term) = (SealingKey::random()?, SealingKey::random()?);
+    let authority = Uuid::from_u128(1);
+    let envelope = root.seal_key(Context::term(authority, 1)?, &term)?;
+    let opened = root.open_key(Context::term(authority, 1)?, &envelope)?;
+    assert_eq!(opened.expose(), term.expose());
+    assert!(root.open_key(Context::term(authority, 2)?, &envelope).is_err());
+    assert!(term.open_key(Context::term(authority, 1)?, &envelope).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testing::Result {
+    let secret = SealingKey::random()?;
+    let shares = split(secret.expose(), 5, 3)?;
+    assert_eq!(shares.len(), 5);
+    for chosen in [[0, 1, 2], [0, 2, 4], [1, 3, 4], [4, 3, 2]] {
+        let picked: Vec<_> = chosen.iter().map(|&index| shares[index].clone()).collect();
+        assert_eq!(combine(&picked)?.as_slice(), secret.expose());
+    }
+    assert_ne!(combine(&shares[..2])?.as_slice(), secret.expose());
+    let parsed: Vec<_> = shares
+        .iter()
+        .map(|share| Share::parse(&share.encode()))
+        .collect::<Result<_>>()?;
+    assert_eq!(combine(&parsed[2..])?.as_slice(), secret.expose());
+    assert!(combine(&[shares[0].clone(), shares[0].clone()]).is_err());
+    assert!(split(secret.expose(), 3, 4).is_err());
+    assert!(split(secret.expose(), MAX_SHARES + 1, 2).is_err());
+    assert!(split(secret.expose(), 3, 0).is_err());
+    for invalid in ["", "00ab", "1", "zz00", "01abc"] {
+        assert!(Share::parse(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(format!("{:?}", shares[0]), "Share(1, [redacted])");
+    Ok(())
+}
+
+#[test]
+fn test_a_sealed_keyring_refuses_its_root_until_unsealed() -> testing::Result {
+    let keyring = Keyring::default();
+    assert!(keyring.is_sealed());
+    assert!(keyring.root().is_err());
+    let shares = split(SealingKey::random()?.expose(), 3, 2)?;
+    assert_eq!(keyring.add_share(shares[0].clone()).len(), 1);
+    assert_eq!(keyring.add_share(shares[0].clone()).len(), 1);
+    assert_eq!(keyring.add_share(shares[1].clone()).len(), 2);
+    let root = SealingKey::random()?;
+    keyring.unseal(root.clone());
+    assert_eq!(keyring.shares_held(), 0);
+    assert_eq!(keyring.root()?.expose(), root.expose());
+    Ok(())
+}
+
+#[test]
 fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> testing::Result {
     let envelope = key()?.seal(context()?, b"sensitive-value")?;
-    let error = HostKey::from_bytes(&[8; 32])?
+    let error = SealingKey::from_bytes(&[8; 32])?
         .open(context()?, &envelope)
         .err()
         .ok_or_else(|| io::Error::other("expected authentication rejection"))?;
@@ -124,10 +184,16 @@ fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() ->
 }
 
 #[test]
-fn test_zero_context_identities_and_revision_are_rejected() -> testing::Result {
-    assert!(Context::create(Uuid::nil(), Uuid::from_u128(2), 1).is_err());
-    assert!(Context::create(Uuid::from_u128(1), Uuid::nil(), 1).is_err());
-    assert!(Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 0).is_err());
+fn test_zero_context_identities_and_numbers_are_rejected() -> testing::Result {
+    let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
+    assert!(Context::value(Uuid::nil(), project, secret, 1, 1).is_err());
+    assert!(Context::value(authority, Uuid::nil(), secret, 1, 1).is_err());
+    assert!(Context::value(authority, project, Uuid::nil(), 1, 1).is_err());
+    assert!(Context::value(authority, project, secret, 0, 1).is_err());
+    assert!(Context::value(authority, project, secret, 1, 0).is_err());
+    assert!(Context::term(authority, 0).is_err());
+    assert!(Context::project_key(authority, project, 0, 1).is_err());
+    assert!(Context::root(Uuid::nil()).is_err());
     Ok(())
 }
 
@@ -135,7 +201,7 @@ fn test_zero_context_identities_and_revision_are_rejected() -> testing::Result {
 fn test_debug_output_redacts_key_and_plaintext() -> testing::Result {
     let key = key()?;
     let envelope = key.seal(context()?, b"do-not-log")?;
-    assert_eq!(format!("{key:?}"), "HostKey([redacted])");
+    assert_eq!(format!("{key:?}"), "SealingKey([redacted])");
     assert_eq!(
         format!("{:?}", key.open(context()?, &envelope)?),
         "secret::Value([redacted])"
@@ -147,10 +213,10 @@ fn test_debug_output_redacts_key_and_plaintext() -> testing::Result {
 fn test_insecure_permissions_and_writable_parent_are_rejected() -> testing::Result {
     let (directory, path) = key_file()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
-    assert!(HostKey::load(&path).is_err());
+    assert!(SealingKey::load(&path).is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o770))?;
-    assert!(HostKey::load(&path).is_err());
+    assert!(SealingKey::load(&path).is_err());
     Ok(())
 }
 
@@ -159,13 +225,13 @@ fn test_file_links_and_parent_symlinks_are_rejected() -> testing::Result {
     let (directory, path) = key_file()?;
     let alias = directory.path().join("alias");
     symlink(&path, &alias)?;
-    assert!(HostKey::load(&alias).is_err());
+    assert!(SealingKey::load(&alias).is_err());
     fs::remove_file(&alias)?;
     fs::hard_link(&path, &alias)?;
-    assert!(HostKey::load(&path).is_err());
+    assert!(SealingKey::load(&path).is_err());
     fs::remove_file(&alias)?;
     symlink(directory.path(), &alias)?;
-    assert!(HostKey::load(&alias.join("host.key")).is_err());
+    assert!(SealingKey::load(&alias.join("host.key")).is_err());
     Ok(())
 }
 
@@ -174,11 +240,11 @@ fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> testing::Res
     let (_directory, path) = key_file()?;
     for bytes in [vec![], vec![7; 31], vec![7; 33]] {
         fs::write(&path, &bytes)?;
-        assert!(HostKey::load(&path).is_err());
+        assert!(SealingKey::load(&path).is_err());
         assert_eq!(fs::read(&path)?, bytes);
     }
     fs::remove_file(&path)?;
-    assert!(HostKey::load(&path).is_err());
+    assert!(SealingKey::load(&path).is_err());
     assert!(!path.exists());
     Ok(())
 }
@@ -194,7 +260,7 @@ fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Resu
         Mode::RUSR | Mode::WUSR,
         0,
     )?;
-    assert!(HostKey::load(&path).is_err());
+    assert!(SealingKey::load(&path).is_err());
     Ok(())
 }
 
@@ -204,19 +270,19 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.key");
     let second = root.path().join("second.key");
-    HostKey::generate(&first)?;
+    SealingKey::generate(&first)?;
     let bytes = fs::read(&first)?;
     assert_eq!(bytes.len(), 32);
     assert_eq!(fs::metadata(&first)?.permissions().mode() & 0o777, 0o600);
-    assert!(HostKey::generate(&first).is_err());
+    assert!(SealingKey::generate(&first).is_err());
     assert_eq!(fs::read(&first)?, bytes);
-    HostKey::generate(&second)?;
+    SealingKey::generate(&second)?;
     assert_ne!(bytes, fs::read(&second)?);
-    let envelope = HostKey::load(&first)?.seal(context()?, b"value")?;
-    assert!(HostKey::load(&second)?.open(context()?, &envelope).is_err());
+    let envelope = SealingKey::load(&first)?.seal(context()?, b"value")?;
+    assert!(SealingKey::load(&second)?.open(context()?, &envelope).is_err());
     let alias = root.path().join("alias");
     symlink(&first, &alias)?;
-    assert!(HostKey::generate(&alias).is_err());
+    assert!(SealingKey::generate(&alias).is_err());
     assert_eq!(fs::read(&first)?, bytes);
     assert_eq!(fs::read_dir(root.path())?.count(), 3);
     Ok(())

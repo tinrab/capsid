@@ -1,3 +1,4 @@
+use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, RequestId, Valid,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
@@ -70,7 +71,7 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     assert_eq!(inspection.versions[1].state, VersionState::Failed);
     assert_eq!(inspection.versions[1].error.as_deref(), Some("SyntaxError"));
 
-    let loaded = store.load_script_version(None, first.id.clone())?;
+    let loaded = store.load_script_version(&Keyring::default(), first.id.clone())?;
     assert_eq!(loaded.script.as_str(), "hello");
     assert_eq!(loaded.env.get("GREETING").map(String::as_str), Some("hi"));
     assert_eq!(loaded.modules.len(), 1);
@@ -176,7 +177,7 @@ fn test_a_removed_script_frees_its_name_and_drops_its_versions() -> Result {
     let removed = store.remove_script("hello")?;
     assert_eq!(removed.state, ScriptState::Removed);
     assert!(store.list_scripts()?.is_empty());
-    assert!(store.load_script_version(None, first.id).is_err());
+    assert!(store.load_script_version(&Keyring::default(), first.id).is_err());
     let again = deploy(&mut store, "one")?;
     assert_eq!(again.number, 1);
     assert_ne!(store.find_script("hello")?.id, removed.id);
