@@ -108,10 +108,6 @@ impl GuestOperation {
 pub enum GuestReply {
     Ledger(LedgerReply),
 
-    Token(Token),
-
-    Certificate(Box<Certificate>),
-
     Brokers(Vec<Broker>),
 
     Children(Vec<Child>),
@@ -131,6 +127,10 @@ pub enum GuestReply {
     ScriptVersion(Box<LoadedVersion>),
 
     Claimed(Claimed),
+
+    Token(Token),
+
+    Certificate(Box<Certificate>),
 
     Done,
 }
@@ -307,34 +307,6 @@ where
     }
 }
 
-// Credentials name the calling attempt; their keys are sealed under the
-// keyring.
-fn token(
-    store: &ControllerStore,
-    keyring: &Keyring,
-    instance: &Instance,
-    request: &TokenRequest,
-    now: UnixMillis,
-) -> Result<GuestReply> {
-    let root = keyring.root()?;
-    Ok(GuestReply::Token(
-        store.issue_identity_token(&root, instance, request, now)?,
-    ))
-}
-
-fn certificate(
-    store: &ControllerStore,
-    keyring: &Keyring,
-    instance: &Instance,
-    request: &CertificateRequest,
-    now: UnixMillis,
-) -> Result<GuestReply> {
-    let root = keyring.root()?;
-    Ok(GuestReply::Certificate(Box::new(
-        store.issue_identity_certificate(&root, instance, request, now)?,
-    )))
-}
-
 fn script(
     store: &mut ControllerStore,
     keyring: &Keyring,
@@ -392,6 +364,34 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
             remaining: broker.remaining,
         })
         .collect())
+}
+
+// Credentials name the calling attempt; their keys are sealed under the
+// keyring.
+fn token(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    instance: &Instance,
+    request: &TokenRequest,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let root = keyring.root()?;
+    Ok(GuestReply::Token(
+        store.issue_identity_token(&root, instance, request, now)?,
+    ))
+}
+
+fn certificate(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    instance: &Instance,
+    request: &CertificateRequest,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let root = keyring.root()?;
+    Ok(GuestReply::Certificate(Box::new(
+        store.issue_identity_certificate(&root, instance, request, now)?,
+    )))
 }
 
 #[cfg(test)]
