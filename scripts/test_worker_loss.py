@@ -40,8 +40,8 @@ def main():
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     observers = [NodeObserver(session), *[NodeObserver(worker) for worker in workers]]
     available = sorted(os.sched_getaffinity(0))
-    assert len(available) >= 6, "the suite gives each worker three CPUs"
-    cpus = [available[0:3], available[3:6]]
+    assert len(available) >= 8, "the suite gives each worker four CPUs"
+    cpus = [available[0:4], available[4:8]]
     agents, nodes = [], []
     report = Report(output, capsid=capsid, state_root=str(root))
     checked = report.checked
@@ -172,6 +172,42 @@ def main():
             ),
         )
         service = wait(lambda: serving_on(nodes[0], "stateful"))
+        # A durable sandbox whose class keeps each key's volume on the first
+        # worker.
+        session.command(
+            "run",
+            "-d",
+            "--node",
+            nodes[0],
+            "--name",
+            "source",
+            "--memory-mib",
+            "128",
+            "--writable-mib",
+            "32",
+            "--entrypoint",
+            "/bin/busybox",
+            "base",
+            "--",
+            "sleep",
+            "3600",
+        )
+        session.command("stop", "source", timeout=120)
+        session.json("template", "create", "busybox", "--from", "source", timeout=300)
+        session.command("rm", "source", timeout=120)
+        rooms = root / "rooms.toml"
+        rooms.write_text(
+            'name = "rooms"\ntemplate = "busybox"\nport = 8080\nidle_ms = 600000\n'
+            f'node = "{nodes[0]}"\negress = "none"\n'
+            'argv = ["/bin/busybox", "sleep", "3600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+            '[volume]\nsize_mib = 32\npath = "/data"\n'
+        )
+        session.json("durable", "class", "create", rooms)
+        durable = session.json("durable", "activate", "rooms/r1", timeout=300)
+        sandbox = durable["durable"]["instance_name"]
+        shell(sandbox, "echo durable > /data/marker; /bin/busybox sync")
+        session.json("volume", "backup", "create", sandbox, timeout=300)
         shell("held", "echo before > /data/marker; /bin/busybox sync")
         shell(
             service["instance"]["id"], "echo service > /data/marker; /bin/busybox sync"
@@ -205,7 +241,8 @@ def main():
         kill_worker(0)
         lost = session.json("cluster", "forget", nodes[0])
         assert lost["node"] == nodes[0]
-        assert sorted(lost["volumes"]) == sorted(originals.values()), lost
+        expected = [*originals.values(), durable["durable"]["volume"]]
+        assert sorted(lost["volumes"]) == sorted(expected), lost
         assert lost == session.json(
             "cluster", "forget", nodes[0], "--request-id", lost["request_id"]
         )
@@ -238,6 +275,23 @@ def main():
             for entry in moves
         ), moves
         checked("a_sandbox_on_the_lost_worker_comes_back_with_its_newest_backup")
+
+        def durable_back():
+            current = session.json("durable", "inspect", "rooms/r1")
+            instance = current.get("instance")
+            return (
+                current
+                if instance
+                and instance["worker"] == nodes[1]
+                and current["durable"]["state"] == "running"
+                and current["durable"]["generation"] == 2
+                else None
+            )
+
+        recovered = wait(durable_back, timeout=400)
+        assert recovered["durable"]["volume"] != durable["durable"]["volume"]
+        assert "durable" in shell(sandbox, "/bin/busybox cat /data/marker")
+        checked("a_durable_sandbox_on_the_lost_worker_follows_its_restored_volume")
 
         moved = wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
         assert moved["revision"]["id"] != service["revision"]["id"]
