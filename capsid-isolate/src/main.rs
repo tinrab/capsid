@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use crate::{
     catalog::Catalog,
     error::Result,
-    executor::{Heap, Pool, heap_budget_mib},
+    executor::{Heap, Pool, host_budget_mib},
     server::Port,
 };
 
@@ -83,7 +83,7 @@ fn serve(port: u16, executors: Option<NonZeroUsize>, heap_mib: Option<u64>) -> R
         .map_or(1, NonZeroUsize::get);
     let heap_mib = match heap_mib {
         Some(heap_mib) => heap_mib,
-        None => heap_budget_mib()?,
+        None => host_budget_mib()?,
     };
     let pool = Pool::start(executors, Heap::new(heap_mib))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()

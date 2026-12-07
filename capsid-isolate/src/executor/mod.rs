@@ -1,5 +1,6 @@
 mod clients;
 mod failure;
+mod heap;
 mod isolate;
 mod limits;
 mod modules;
@@ -8,18 +9,17 @@ mod state;
 
 use std::{
     collections::{HashMap, hash_map::Entry},
-    fs,
     hash::{DefaultHasher, Hash, Hasher},
     mem,
-    sync::{Arc, Mutex, Once},
+    sync::{Arc, Once},
     thread,
     time::{Duration, Instant},
 };
 
-use capsid_guest::lock;
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::{ContentDigest, ErrorReport};
 pub(crate) use failure::LoadError;
+pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
 pub(crate) use state::{Invocation, LogLine};
 use tokio::{
@@ -47,53 +47,6 @@ const MAX_ISOLATES: usize = 64;
 
 // How often an executor drops invocations past their deadline.
 const SWEEP_INTERVAL: Duration = Duration::from_millis(100);
-
-// The share of the host's memory that isolate heaps may hold; the rest is
-// for the host itself and for what V8 allocates outside the heap.
-const HEAP_PERCENT: u64 = 75;
-
-// The isolate heap budget of a host with `MemTotal` in `/proc/meminfo`.
-pub(crate) fn heap_budget_mib() -> Result<u64> {
-    let meminfo = fs::read_to_string("/proc/meminfo")?;
-    let total_kib: u64 = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))
-        .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
-        .ok_or(Error::Invalid("/proc/meminfo has no MemTotal"))?;
-    Ok(total_kib / 1024 * HEAP_PERCENT / 100)
-}
-
-// The heap that the executors' isolates share: the sum of their memory
-// limits stays under the budget.
-pub(crate) struct Heap {
-    budget_mib: u64,
-
-    held_mib: Mutex<u64>,
-}
-
-impl Heap {
-    pub(crate) fn new(budget_mib: u64) -> Self {
-        Self {
-            budget_mib,
-            held_mib: Mutex::new(0),
-        }
-    }
-
-    fn reserve(&self, mib: u64) -> bool {
-        let mut held = lock(&self.held_mib);
-        if held.saturating_add(mib) > self.budget_mib {
-            return false;
-        }
-
-        *held += mib;
-        true
-    }
-
-    fn release(&self, mib: u64) {
-        let mut held = lock(&self.held_mib);
-        *held = held.saturating_sub(mib);
-    }
-}
 
 pub(crate) enum Job {
     Invoke {
@@ -294,10 +247,10 @@ impl Executor {
     // fits and the executor holds fewer than its most.
     fn make_room(&mut self, memory_mib: u32) -> Result<(), LoadError> {
         let needed = u64::from(memory_mib);
-        if needed > self.heap.budget_mib {
+        if needed > self.heap.budget_mib() {
             return Err(LoadError::Heap {
                 memory_mib,
-                budget_mib: self.heap.budget_mib,
+                budget_mib: self.heap.budget_mib(),
             });
         }
 

@@ -54,7 +54,6 @@ use crate::{
         templates as template_requests, tokens, usage, volumes, workloads, workspaces,
     },
     testing::{self, Result},
-    tokens::Caller,
 };
 
 // Routes that the cross-project test does not call, with where their scoping
@@ -434,7 +433,7 @@ fn test_another_projects_records_read_as_missing_on_every_route() -> Result {
     )?;
     let token = dispatch(
         tokens::Create {
-            caller: Caller::root(),
+            caller: testing::root(),
             request: CreateTokenRequest {
                 request_id: RequestId::new(),
                 name: "deploy".into(),

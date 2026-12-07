@@ -197,15 +197,9 @@ impl LimitRequest {
 
     fn validate(&self) -> Result<()> {
         for (ceiling, value) in self.requested() {
-            if let Some(value) = value
-                && !(ceiling.minimum()..=ceiling.maximum()).contains(&value)
-            {
+            if let Some(value) = value {
                 let field = ceiling.as_str().trim_start_matches("script_");
-                return Err(Error::invalid(format!(
-                    "limits.{field} must be between {} and {}",
-                    ceiling.minimum(),
-                    ceiling.maximum()
-                )));
+                ceiling.check_range(&format!("limits.{field}"), value)?;
             }
         }
         Ok(())

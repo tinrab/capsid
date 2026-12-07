@@ -328,10 +328,10 @@ pub(crate) fn add(
     hour: UnixMillis,
     project: ProjectId,
     meter: Meter,
-    resource: (&str, &str),
+    resource: &str,
+    name: &str,
     milli: u64,
 ) -> Result<()> {
-    let (resource, name) = resource;
     connection.prepare_cached(ADD)?.execute(params![
         hour,
         project,

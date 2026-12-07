@@ -76,10 +76,10 @@ impl Request for Get {
     }
 }
 
-// What applies in the selected project.
-pub(crate) struct Restriction;
+// What applies in the selected project: its profile and its restriction.
+pub(crate) struct Limits;
 
-impl Request for Restriction {
+impl Request for Limits {
     type Reply = Terms;
 
     fn run(self, context: Context<'_>) -> Result<Terms> {

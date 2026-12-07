@@ -12,8 +12,8 @@ use clap::{Args, Subcommand};
 
 use crate::{daemon, output};
 
-#[derive(Default, Args)]
-pub(crate) struct QuotaArgs {
+#[derive(Args)]
+struct QuotaArgs {
     #[arg(long)]
     vcpus: Option<u64>,
 
@@ -94,8 +94,8 @@ impl QuotaArgs {
 }
 
 // What a project may spend: budgets on meters, and API request rates.
-#[derive(Default, Args)]
-pub(crate) struct SpendArgs {
+#[derive(Args)]
+struct SpendArgs {
     // A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`;
     // the budgets given replace those already set.
     #[arg(long = "budget")]
@@ -140,7 +140,7 @@ fn parse_rate(value: &str) -> Result<Rate> {
     }
 }
 
-#[derive(Default, Args)]
+#[derive(Args)]
 pub(crate) struct PolicyArgs {
     // Allowed runtimes, such as `firecracker` or `docker/gvisor`.
     #[arg(long, value_delimiter = ',')]
@@ -165,49 +165,6 @@ pub(crate) struct PolicyArgs {
 
     #[arg(long)]
     clear_placement: bool,
-}
-
-// Quota limits, budgets, rates, and ceilings to change.
-#[derive(Default, Args)]
-pub(crate) struct LimitArgs {
-    #[command(flatten)]
-    quota: QuotaArgs,
-
-    // Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit,
-    // such as `networks`, returns to its default share.
-    #[arg(long = "unset")]
-    unset: Vec<Limit>,
-
-    #[command(flatten)]
-    spend: SpendArgs,
-
-    // The largest single object, as `CEILING=VALUE`, such as
-    // `script_cpu_ms=50`; `CEILING` alone clears it.
-    #[arg(long = "ceiling", value_parser = parse_setting)]
-    ceilings: Vec<(Ceiling, Option<u64>)>,
-}
-
-impl LimitArgs {
-    pub(crate) fn update(self) -> LimitsUpdate {
-        let mut limits: Vec<(Limit, Option<u64>)> = self
-            .quota
-            .limits()
-            .into_iter()
-            .map(|(limit, value)| (limit, Some(value)))
-            .collect();
-        limits.extend(self.unset.into_iter().map(|limit| (limit, None)));
-        LimitsUpdate {
-            limits,
-            budgets: self.spend.budgets(),
-            requests_per_minute: self.spend.requests_per_minute.map(|rate| rate.0),
-            token_requests_per_minute: self.spend.token_requests_per_minute.map(|rate| rate.0),
-            ceilings: self.ceilings,
-        }
-    }
-}
-
-fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
-    Ok(profile::parse_setting(value)?)
 }
 
 impl PolicyArgs {
@@ -239,6 +196,45 @@ impl PolicyArgs {
     }
 }
 
+// Quota limits, budgets, rates, and ceilings to change.
+#[derive(Args)]
+pub(crate) struct LimitArgs {
+    #[command(flatten)]
+    quota: QuotaArgs,
+
+    // Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit,
+    // such as `networks`, returns to its default share.
+    #[arg(long = "unset")]
+    unset: Vec<Limit>,
+
+    #[command(flatten)]
+    spend: SpendArgs,
+
+    // The largest single object, as `CEILING=VALUE`, such as
+    // `script_cpu_ms=50`; `CEILING` alone clears it.
+    #[arg(long = "ceiling", value_parser = profile::parse_setting)]
+    ceilings: Vec<(Ceiling, Option<u64>)>,
+}
+
+impl LimitArgs {
+    pub(crate) fn update(self) -> LimitsUpdate {
+        let mut limits: Vec<(Limit, Option<u64>)> = self
+            .quota
+            .limits()
+            .into_iter()
+            .map(|(limit, value)| (limit, Some(value)))
+            .collect();
+        limits.extend(self.unset.into_iter().map(|limit| (limit, None)));
+        LimitsUpdate {
+            limits,
+            budgets: self.spend.budgets(),
+            requests_per_minute: self.spend.requests_per_minute.map(|rate| rate.0),
+            token_requests_per_minute: self.spend.token_requests_per_minute.map(|rate| rate.0),
+            ceilings: self.ceilings,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     // Lists the profiles and how many projects use each.
@@ -261,7 +257,7 @@ pub(crate) enum Command {
 
         // What an object that leaves a value out gets, as `CEILING=VALUE`,
         // such as `script_cpu_ms=10`; `CEILING` alone clears it.
-        #[arg(long = "default", value_parser = parse_setting)]
+        #[arg(long = "default", value_parser = profile::parse_setting)]
         defaults: Vec<(Ceiling, Option<u64>)>,
     },
 

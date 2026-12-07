@@ -13,7 +13,7 @@ use capsid_store::ControllerStore;
 use super::{Caller, authenticate, creates, secret_digest};
 use crate::{
     access::{Check, Param},
-    testing::Result,
+    testing::{self, Result},
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
@@ -78,7 +78,7 @@ fn test_the_socket_owner_is_root_in_the_default_project_unless_it_selects_anothe
     let mut store = capsid_store::testing::store()?;
     let team = project(&mut store, "team-a")?;
     let root = authenticate(&store, None, None, NOW)?;
-    assert_eq!(root, Caller::root());
+    assert_eq!(root, testing::root());
     assert_eq!(root.scope(), Some(ProjectId::DEFAULT));
     assert_eq!(
         authenticate(&store, None, Some("team-a"), NOW)?.scope(),

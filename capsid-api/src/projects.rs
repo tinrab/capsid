@@ -70,8 +70,8 @@ async fn resume(state: ApiState, Path(target): Path<String>) -> Result<Json<Tran
     state.call(control::Resume { target }).await.map(Json)
 }
 
-async fn restriction(state: ApiState) -> Result<Json<Terms>> {
-    state.call(control::Restriction).await.map(Json)
+async fn limits(state: ApiState) -> Result<Json<Terms>> {
+    state.call(control::Limits).await.map(Json)
 }
 
 async fn restrict(state: ApiState, Json(update): Json<LimitsUpdate>) -> Result<Json<Terms>> {
@@ -124,7 +124,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::PROJECT_REMOVE, post(remove))
         .route(route::PROJECT_SUSPEND, post(suspend))
         .route(route::PROJECT_RESUME, post(resume))
-        .route(route::RESTRICTION, get(restriction).post(restrict))
+        .route(route::RESTRICTION, get(limits).post(restrict))
         .route(route::WHOAMI, get(whoami))
         .route(route::TOKENS, get(list_tokens).post(create_token))
         .route(route::TOKEN, get(inspect_token))

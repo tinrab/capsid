@@ -35,21 +35,6 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    // The owner of the daemon's Unix socket, acting in the default project.
-    #[cfg(test)]
-    pub(crate) fn root() -> Self {
-        use capsid_model::profile::Profile;
-
-        let project = Project::default_project(UnixMillis::from_ms(0));
-        Self {
-            principal: Principal::Root,
-            subject: None,
-            terms: Some(project.terms(Profile::unrestricted())),
-            project: Some(project),
-            expires_at: None,
-        }
-    }
-
     pub(crate) fn scope(&self) -> Option<ProjectId> {
         self.project.as_ref().map(|project| project.id)
     }

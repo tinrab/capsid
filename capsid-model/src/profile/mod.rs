@@ -101,6 +101,19 @@ impl Ceiling {
         }
     }
 
+    // Refuses a value that no object of the kind may have; `what` names the
+    // value in the message.
+    pub fn check_range(self, what: &str, value: u64) -> Result<()> {
+        let (minimum, maximum) = (self.minimum(), self.maximum());
+        if (minimum..=maximum).contains(&value) {
+            return Ok(());
+        }
+
+        Err(Error::invalid(format!(
+            "{what} must be between {minimum} and {maximum}"
+        )))
+    }
+
     // What an object that leaves the value out gets before a profile's
     // default; `None` where leaving it out means no bound.
     pub fn built_in_default(self) -> Option<u64> {
@@ -168,13 +181,7 @@ impl Ceilings {
 
     fn validate(&self) -> Result<()> {
         for (ceiling, value) in self.iter() {
-            if !(ceiling.minimum()..=ceiling.maximum()).contains(&value) {
-                return Err(Error::invalid(format!(
-                    "{ceiling} must be between {} and {}",
-                    ceiling.minimum(),
-                    ceiling.maximum()
-                )));
-            }
+            ceiling.check_range(ceiling.as_str(), value)?;
         }
         Ok(())
     }
@@ -257,14 +264,7 @@ impl Profile {
                 )));
             }
 
-            if !(ceiling.minimum()..=ceiling.maximum()).contains(&value) {
-                return Err(Error::invalid(format!(
-                    "the default {ceiling} must be between {} and {}",
-                    ceiling.minimum(),
-                    ceiling.maximum()
-                )));
-            }
-
+            ceiling.check_range(&format!("the default {ceiling}"), value)?;
             if let Some(limit) = self.ceilings.get(ceiling)
                 && value > limit
             {
@@ -454,14 +454,6 @@ pub struct Terms {
     pub restriction: Restriction,
 }
 
-fn lower(first: Option<(u64, Layer)>, second: Option<(u64, Layer)>) -> Option<(u64, Layer)> {
-    match (first, second) {
-        (Some(first), Some(second)) if second.0 < first.0 => Some(second),
-        (Some(first), _) => Some(first),
-        (None, second) => second,
-    }
-}
-
 impl Terms {
     // The most the project may hold of `limit`, and the layer that set it.
     pub fn limit_from(&self, limit: Limit) -> Option<(u64, Layer)> {
@@ -502,17 +494,21 @@ impl Terms {
     }
 
     pub fn requests_per_minute(&self) -> Option<u32> {
-        min_set(
-            self.profile.quota.requests_per_minute,
-            self.restriction.quota.requests_per_minute,
-        )
+        let (profile, restriction) = (&self.profile.quota, &self.restriction.quota);
+        profile
+            .requests_per_minute
+            .into_iter()
+            .chain(restriction.requests_per_minute)
+            .min()
     }
 
     pub fn token_requests_per_minute(&self) -> Option<u32> {
-        min_set(
-            self.profile.quota.token_requests_per_minute,
-            self.restriction.quota.token_requests_per_minute,
-        )
+        let (profile, restriction) = (&self.profile.quota, &self.restriction.quota);
+        profile
+            .token_requests_per_minute
+            .into_iter()
+            .chain(restriction.token_requests_per_minute)
+            .min()
     }
 
     // The lowest ceiling a profile or restriction sets, or `None` when only
@@ -530,12 +526,11 @@ impl Terms {
         )
     }
 
+    // Ceilings that profiles and restrictions set are validated against the
+    // compiled bound, so one that is set is never above it.
     pub fn ceiling_from(&self, ceiling: Ceiling) -> (u64, Layer) {
-        lower(
-            Some((ceiling.maximum(), Layer::BuiltIn)),
-            self.set_ceiling(ceiling),
-        )
-        .unwrap_or((ceiling.maximum(), Layer::BuiltIn))
+        self.set_ceiling(ceiling)
+            .unwrap_or((ceiling.maximum(), Layer::BuiltIn))
     }
 
     pub fn ceiling(&self, ceiling: Ceiling) -> u64 {
@@ -545,7 +540,7 @@ impl Terms {
     // What an object that leaves `ceiling` out gets: the profile's default or
     // Capsid's, lowered to the ceiling, or the ceiling a profile or
     // restriction sets when neither has a default.
-    pub fn default(&self, ceiling: Ceiling) -> Option<u64> {
+    pub fn default_value(&self, ceiling: Ceiling) -> Option<u64> {
         let limit = self.ceiling(ceiling);
         self.profile
             .defaults
@@ -566,7 +561,7 @@ impl Terms {
         let profile = &self.profile.name;
         Err(Error::denied(match layer {
             Layer::Restriction => format!(
-                "project {project} restricts {ceiling} to {limit}, and this asks for {value}; a project admin can change it with `capsid project restrict --ceiling {ceiling}`"
+                "project {project} restricts {ceiling} to {limit}, and this asks for {value}; a project admin can change it with `capsid project restrict --ceiling {ceiling}=N`"
             ),
             Layer::Profile | Layer::Share => format!(
                 "project {project}'s profile {profile} limits {ceiling} to {limit}, and this asks for {value}; the provider can raise it with `capsid profile set {profile} --ceiling {ceiling}=N` or give the project another profile"
@@ -578,7 +573,7 @@ impl Terms {
     // The value an object gets: what it asks for, or the default, refused
     // above the ceiling.
     pub fn resolve(&self, ceiling: Ceiling, requested: Option<u64>) -> Result<Option<u64>> {
-        let value = requested.or_else(|| self.default(ceiling));
+        let value = requested.or_else(|| self.default_value(ceiling));
         if let Some(value) = value {
             self.check(ceiling, value)?;
         }
@@ -589,7 +584,7 @@ impl Terms {
     // the current ceiling, so a lower ceiling reaches jobs already deployed.
     pub fn job_timeout(&self, requested: Option<u64>) -> Option<u64> {
         requested
-            .or_else(|| self.default(Ceiling::JobTimeoutMs))
+            .or_else(|| self.default_value(Ceiling::JobTimeoutMs))
             .map(|timeout| timeout.min(self.ceiling(Ceiling::JobTimeoutMs)))
     }
 
@@ -633,6 +628,33 @@ impl Terms {
         )
     }
 
+    pub fn summary(&self) -> Summary {
+        Summary {
+            limits: Limit::ALL
+                .into_iter()
+                .filter_map(|limit| Some((limit, self.limit_from(limit)?.into())))
+                .collect(),
+            ceilings: Ceiling::ALL
+                .into_iter()
+                .filter_map(|ceiling| Some((ceiling, self.set_ceiling(ceiling)?.into())))
+                .collect(),
+            defaults: Ceiling::ALL
+                .into_iter()
+                .filter(|ceiling| ceiling.has_default())
+                .filter_map(|ceiling| Some((ceiling, self.default_value(ceiling)?)))
+                .collect(),
+            budgets: self
+                .budgets()
+                .map(|(from, budget)| LayeredBudget {
+                    budget: budget.to_string(),
+                    from,
+                })
+                .collect(),
+            requests_per_minute: self.requests_per_minute(),
+            token_requests_per_minute: self.token_requests_per_minute(),
+        }
+    }
+
     // Why a used-up budget refuses, naming its layer.
     pub fn describe_budget(&self, layer: Layer, budget: &Budget) -> String {
         let owner = match layer {
@@ -640,13 +662,6 @@ impl Terms {
             _ => format!("its profile {}", self.profile.name),
         };
         format!("{} under {owner}", budget.describe(&self.project))
-    }
-}
-
-fn min_set(first: Option<u32>, second: Option<u32>) -> Option<u32> {
-    match (first, second) {
-        (Some(first), Some(second)) => Some(first.min(second)),
-        (first, second) => first.or(second),
     }
 }
 
@@ -697,33 +712,12 @@ pub struct Summary {
     pub token_requests_per_minute: Option<u32>,
 }
 
-impl Terms {
-    pub fn summary(&self) -> Summary {
-        Summary {
-            limits: Limit::ALL
-                .into_iter()
-                .filter_map(|limit| Some((limit, self.limit_from(limit)?.into())))
-                .collect(),
-            ceilings: Ceiling::ALL
-                .into_iter()
-                .filter_map(|ceiling| Some((ceiling, self.set_ceiling(ceiling)?.into())))
-                .collect(),
-            defaults: Ceiling::ALL
-                .into_iter()
-                .filter(|ceiling| ceiling.has_default())
-                .filter_map(|ceiling| Some((ceiling, self.default(ceiling)?)))
-                .collect(),
-            budgets: self
-                .budgets()
-                .map(|(from, budget)| LayeredBudget {
-                    budget: budget.to_string(),
-                    from,
-                })
-                .collect(),
-            requests_per_minute: self.requests_per_minute(),
-            token_requests_per_minute: self.token_requests_per_minute(),
-        }
-    }
+// The lower of two values; the first wins a tie.
+fn lower(first: Option<(u64, Layer)>, second: Option<(u64, Layer)>) -> Option<(u64, Layer)> {
+    first
+        .into_iter()
+        .chain(second)
+        .min_by_key(|(value, _)| *value)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -63,7 +63,7 @@ mod tests {
 
     use super::List;
     use crate::{
-        testing::{Result, caller},
+        testing::{self, Result, caller},
         tokens::Caller,
     };
 
@@ -89,7 +89,7 @@ mod tests {
             terms: selected
                 .map(|id| core.store.project_terms(id))
                 .transpose()?,
-            ..Caller::root()
+            ..testing::root()
         })
     }
 

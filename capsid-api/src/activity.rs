@@ -149,7 +149,7 @@ mod tests {
     };
 
     use super::{Answered, entry, note_request, observe, recorded};
-    use crate::{testing::Result, tokens::Caller};
+    use crate::testing::{self, Result};
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {
@@ -172,7 +172,7 @@ mod tests {
             }))
             .route_layer(middleware::from_fn(
                 |mut request: Request, next: Next| async move {
-                    request.extensions_mut().insert(Arc::new(Caller::root()));
+                    request.extensions_mut().insert(Arc::new(testing::root()));
                     next.run(request).await
                 },
             ));
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn test_a_failed_request_is_recorded_with_its_status_and_category() {
-        let caller = Caller::root();
+        let caller = testing::root();
         let path = "/v1/volumes/missing/remove".to_owned();
         let answered = |route: &str, status| Answered {
             route: route.to_owned(),

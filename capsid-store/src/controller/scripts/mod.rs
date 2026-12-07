@@ -437,9 +437,8 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let attempt = attempt.to_string();
         let sequence = records::signed(report.sequence)?;
-        let last: Option<i64> = records::value(&tx, REPORTED, [&attempt])?;
+        let last: Option<i64> = records::value(&tx, REPORTED, [attempt])?;
         if last.is_some_and(|last| last >= sequence) {
             return Ok(());
         }
@@ -463,7 +462,8 @@ impl ControllerStore {
                         hour,
                         project,
                         kind,
-                        (&resource, &name),
+                        &resource,
+                        &name,
                         amount.saturating_mul(MILLI),
                     )?;
                 }
