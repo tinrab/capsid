@@ -1,7 +1,7 @@
 [package]
 name = "capsid-egress"
 description = "Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

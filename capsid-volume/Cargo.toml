@@ -1,7 +1,7 @@
 [package]
 name = "capsid-volume"
 description = "Named Capsid volumes: provisioning, backups, and moves between hosts."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

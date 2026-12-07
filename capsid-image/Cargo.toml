@@ -1,7 +1,7 @@
 [package]
 name = "capsid-image"
 description = "OCI image selection and validation, shared by the Capsid host and its image builder."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

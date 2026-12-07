@@ -1,7 +1,7 @@
 [package]
 name = "capsid-protocol"
 description = "Versioned, size-bounded messages between the Capsid host and its guest agent."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

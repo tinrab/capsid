@@ -1,7 +1,7 @@
 [package]
 name = "capsid-daemon"
 description = "Wires the Capsid host service together: the daemon, its periodic work, helper processes, and doctor checks."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

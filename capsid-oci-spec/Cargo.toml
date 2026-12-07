@@ -1,7 +1,7 @@
 [package]
 name = "capsid-oci-spec"
 description = "OCI image and distribution data models, with validation."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

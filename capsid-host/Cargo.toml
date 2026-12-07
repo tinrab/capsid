@@ -1,7 +1,7 @@
 [package]
 name = "capsid-host"
 description = "Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

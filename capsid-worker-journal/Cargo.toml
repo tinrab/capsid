@@ -1,7 +1,7 @@
 [package]
 name = "capsid-worker-journal"
 description = "A Capsid worker's journal: its membership, the attempts it runs and their history, and deliveries from controllers."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

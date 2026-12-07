@@ -1,7 +1,7 @@
 [package]
 name = "capsid-recovery"
 description = "Checks a Capsid node's state after a restart and inventories what a lost worker left behind."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

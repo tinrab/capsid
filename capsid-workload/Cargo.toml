@@ -1,7 +1,7 @@
 [package]
 name = "capsid-workload"
 description = "Capsid workloads and sandbox pools: revisions, rolling updates, autoscaling, and published services."
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
