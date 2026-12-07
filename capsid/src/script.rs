@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -10,7 +10,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, Name, RequestId, SecretBindings, Validate,
+    AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Validate,
     api::route,
     script::{
         CONTROL_PORT, DeployRequest, Inspection, Limits, MAX_MODULES, MAX_SOURCE_BYTES, Module,
@@ -34,6 +34,8 @@ const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 const DEPLOY_POLL: Duration = Duration::from_millis(250);
+
+const LOG_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -95,6 +97,10 @@ pub(crate) enum Command {
     // Prints the script's invocation records from every script host.
     Logs {
         name: String,
+
+        // Keep printing records as the hosts write them.
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
@@ -236,7 +242,7 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             data,
             headers,
         } => fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
-        Command::Logs { name } => logs(client, &name).await,
+        Command::Logs { name, follow } => logs(client, &name, follow).await,
     }
 }
 
@@ -482,48 +488,63 @@ async fn fetch(
 
 // Prints the invocation records the script hosts logged for `name`; a host
 // keeps its recent output only.
-async fn logs(client: &Client, name: &str) -> Result<ExitCode> {
+async fn logs(client: &Client, name: &str, follow: bool) -> Result<ExitCode> {
     let mut stdout = output::stdout();
-    for host in script_hosts(client).await? {
-        let mut offset = 0;
-        let mut read = 0;
-        let mut pending = Vec::new();
-        while read < LOG_RETENTION_BYTES {
-            let result: GuestResult = client
-                .get(&format!(
-                    "{}?offset={offset}&attempt={}",
-                    route::instance_logs(host.id),
-                    host.attempt
-                ))
-                .await?;
-            let GuestResult::Logs {
-                next_offset, bytes, ..
-            } = result
-            else {
-                return Err(Error::internal("unexpected log response"));
-            };
-            if bytes.is_empty() {
-                break;
+    // Where each host attempt's log was read up to, and its unfinished line.
+    let mut cursors: HashMap<(InstanceId, AttemptId), (u64, Vec<u8>)> = HashMap::new();
+    loop {
+        for host in script_hosts(client).await? {
+            let (offset, pending) = cursors.entry((host.id, host.attempt)).or_default();
+            let mut read = 0;
+            while read < LOG_RETENTION_BYTES {
+                let result: GuestResult = client
+                    .get(&format!(
+                        "{}?offset={offset}&attempt={}",
+                        route::instance_logs(host.id),
+                        host.attempt
+                    ))
+                    .await?;
+                let GuestResult::Logs {
+                    next_offset, bytes, ..
+                } = result
+                else {
+                    return Err(Error::internal("unexpected log response"));
+                };
+                if bytes.is_empty() {
+                    break;
+                }
+
+                pending.extend_from_slice(&bytes);
+                read += bytes.len();
+                *offset = next_offset;
             }
 
-            pending.extend_from_slice(&bytes);
-            read += bytes.len();
-            offset = next_offset;
-        }
-
-        for line in pending.split(|byte| *byte == b'\n') {
-            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
-                continue;
-            };
-            if record.get("script").and_then(serde_json::Value::as_str) == Some(name) {
-                stdout.write_all(line)?;
-                stdout.write_all(b"\n")?;
+            let complete = pending
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |end| end + 1);
+            for line in pending
+                .drain(..complete)
+                .as_slice()
+                .split(|byte| *byte == b'\n')
+            {
+                let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
+                    continue;
+                };
+                if record.get("script").and_then(serde_json::Value::as_str) == Some(name) {
+                    stdout.write_all(line)?;
+                    stdout.write_all(b"\n")?;
+                }
             }
         }
+
+        stdout.flush()?;
+        if !follow {
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        sleep(LOG_POLL).await;
     }
-
-    stdout.flush()?;
-    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

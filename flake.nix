@@ -25,6 +25,23 @@
           hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
         };
         guestBusybox = pkgs.pkgsStatic.busybox;
+        # Prebuilt V8 for the `v8` crate in Cargo.lock, for the host build and
+        # capsid-isolate's musl build; its build script reads this directory
+        # through RUSTY_V8_ARCHIVE instead of downloading.
+        rustyV8Version = "158.0.0";
+        rustyV8Asset = name: hash: {
+          inherit name;
+          path = pkgs.fetchurl {
+            url = "https://github.com/denoland/rusty_v8/releases/download/v${rustyV8Version}/${name}";
+            inherit hash;
+          };
+        };
+        rustyV8 = pkgs.linkFarm "rusty-v8-${rustyV8Version}" [
+          (rustyV8Asset "librusty_v8_release_x86_64-unknown-linux-gnu.a.gz" "sha256-uJ7ZOuMcS6ZrNmC3Nt8qJ/jpOC3O7HASbxW2tV9Wvwc=")
+          (rustyV8Asset "librusty_v8_release_x86_64-unknown-linux-musl.a.gz" "sha256-zt3nqmaYqVVDLdBMOwtPz22Vbt+rtg3AjNKJT5a9zWE=")
+          (rustyV8Asset "src_binding_release_x86_64-unknown-linux-gnu.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
+          (rustyV8Asset "src_binding_release_x86_64-unknown-linux-musl.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
+        ];
         workspaceKernelConfig =
           pkgs.runCommand "capsid-workspace-kernel.config"
             {
@@ -169,6 +186,7 @@
         packages.firecracker = firecracker;
         packages.guest-kernel = guestKernel;
         packages.guest-busybox = guestBusybox;
+        packages.rusty-v8 = rustyV8;
         packages.guest-umoci = guestUmoci;
         packages.guest-e2fsprogs = guestE2fsprogs;
         # Optional shared-workspace feasibility inputs; not part of every shell.
@@ -232,6 +250,7 @@
           CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
+          RUSTY_V8_ARCHIVE = "${rustyV8}";
 
           shellHook = ''
             # Keep GCC as the default despite also including Clang.

@@ -442,3 +442,105 @@ async fn test_one_executor_runs_and_drops_isolates_in_any_order() -> Result {
     }
     Ok(())
 }
+
+// The cases of open-compute's `test/conformance/fixtures/workers/portable-runtime`
+// (Apache-2.0) that fall inside this runtime's API set: request and response
+// round trips, headers, URLs, text codecs, digests, base64, events, aborts,
+// and the runtime globals. Streams, HTMLRewriter, Buffer, WebSocketPair,
+// URLPattern, MessageChannel, and Wasm are outside it.
+#[tokio::test]
+async fn test_the_portable_runtime_cases_of_open_compute_pass() -> Result {
+    let pool = pool()?;
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"
+            const hex = (buffer) =>
+                [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+            async function runtime(request) {
+                const url = new URL(request.url);
+                const headers = new Headers(request.headers);
+                headers.append("x-roundtrip", "one");
+                headers.set("x-roundtrip", "two");
+                const cloned = request.clone();
+                const body = await cloned.text();
+                const encoded = new TextEncoder().encode("portable");
+                const decoded = new TextDecoder().decode(encoded);
+                const digest = hex(await crypto.subtle.digest("SHA-256", encoded));
+                const response = Response.json({ ok: true }, { headers: { "x-response": "portable" } });
+                const responseClone = response.clone();
+                const responseBody = await response.json();
+                const before = performance.now();
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                const after = performance.now();
+                const target = new EventTarget();
+                let custom = "";
+                target.addEventListener("portable", (event) => {
+                    if (event instanceof CustomEvent) custom = String(event.detail);
+                }, { once: true });
+                target.dispatchEvent(new CustomEvent("portable", { detail: "portable" }));
+                const controller = new AbortController();
+                controller.abort(new DOMException("portable", "AbortError"));
+                return Response.json({
+                    fetch: {
+                        request: request.method === "POST" && request instanceof Request,
+                        headers: headers.get("x-portable") === "yes" && headers.get("x-roundtrip") === "two",
+                        body,
+                        url: url.searchParams.get("a") === "1" && new URLSearchParams(url.search).size === 2,
+                        response: responseClone instanceof Response
+                            && responseClone.headers.get("x-response") === "portable"
+                            && responseBody.ok === true,
+                    },
+                    binary: {
+                        text: decoded,
+                        digest,
+                        base64: btoa(String.fromCharCode(...encoded)),
+                    },
+                    events: { custom, aborted: controller.signal.aborted },
+                    runtime: {
+                        uuid: /^[0-9a-f-]{36}$/.test(crypto.randomUUID()),
+                        performance: Number.isFinite(before) && after >= before,
+                        navigator: typeof navigator.userAgent === "string" && navigator.userAgent.length > 0,
+                    },
+                });
+            }
+
+            export default {
+                async fetch(request) {
+                    const path = new URL(request.url).pathname;
+                    if (path === "/runtime" && request.method === "POST") return runtime(request);
+                    return new Response("not found", { status: 404 });
+                },
+            };
+            "#,
+        )],
+        Limits::default(),
+    )?;
+    let event = Event::Fetch(HttpRequest {
+        method: "POST".to_owned(),
+        url: "http://scripts.example/runtime?b=2&a=1".to_owned(),
+        headers: vec![("x-portable".to_owned(), "yes".to_owned())],
+        body: b"portable-body".to_vec(),
+    });
+    let response = response(invoke(&pool, &version, event).await?)?;
+    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let expected = serde_json::json!({
+        "fetch": {
+            "request": true,
+            "headers": true,
+            "body": "portable-body",
+            "url": true,
+            "response": true,
+        },
+        "binary": {
+            "text": "portable",
+            "digest": "01e782826ae5182220bd6158f883d01ceb1bce659dc020e7c511f802a9aa7737",
+            "base64": "cG9ydGFibGU=",
+        },
+        "events": { "custom": "portable", "aborted": true },
+        "runtime": { "uuid": true, "performance": true, "navigator": true },
+    });
+    assert_eq!(actual, expected);
+    Ok(())
+}

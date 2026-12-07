@@ -357,6 +357,35 @@ def main():
             "thrown on purpose" in exception["error"],
         )
 
+        follower = subprocess.Popen(
+            [
+                str(session.capsid),
+                "--socket",
+                str(session.socket_path),
+                "script",
+                "logs",
+                "limited",
+                "--follow",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=session.environment,
+        )
+        try:
+            # The earlier records print first; a new invocation follows them.
+            for _ in outcomes:
+                follower.stdout.readline()
+            fetch("limited")
+            followed = json.loads(follower.stdout.readline())
+        finally:
+            follower.terminate()
+            follower.wait(timeout=15)
+        check(
+            "logs --follow prints records as the hosts write them",
+            followed["script"] == "limited" and followed["outcome"] == "ok",
+        )
+
         cron = script(
             "ticker",
             """export default {

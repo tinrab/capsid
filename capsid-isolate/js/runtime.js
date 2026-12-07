@@ -213,6 +213,17 @@
     stopImmediatePropagation() {}
   }
 
+  class CustomEvent extends Event {
+    #detail;
+    constructor(type, init = {}) {
+      super(type, init);
+      this.#detail = init.detail ?? null;
+    }
+    get detail() {
+      return this.#detail;
+    }
+  }
+
   class EventTarget {
     #listeners = new Map();
     addEventListener(type, listener, options = {}) {
@@ -997,6 +1008,7 @@
     atob,
     btoa,
     Event,
+    CustomEvent,
     EventTarget,
     AbortSignal,
     AbortController,

@@ -16,7 +16,7 @@ Private notes for this checkout, such as the current plan and where reference ma
 ## Environment
 
 The toolchain comes from `flake.nix`, loaded by direnv (`.envrc`: `use flake`).
-Rust comes from the host; the Nix shell adds Firecracker, the guest kernel and tools, and the rest of what the fixtures and acceptance suites need.
+Rust comes from the host; the Nix shell adds Firecracker, the guest kernel and tools, the prebuilt V8 that `capsid-isolate` links (through `RUSTY_V8_ARCHIVE`), and the rest of what the fixtures and acceptance suites need.
 Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
