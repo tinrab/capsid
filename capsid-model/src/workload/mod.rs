@@ -26,10 +26,7 @@ pub use self::{
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
     },
-    plan::{
-        Action, Change, DeployPlan, Expectation, MAX_CHANGES, PlanRequest, PlannedReplica,
-        changed_paths,
-    },
+    plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica},
     rollout::{
         Migration, RollbackRequest, Rollout, Selection, UpdatePhase, UpdateSettings, UpdateStrategy,
     },

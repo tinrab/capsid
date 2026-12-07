@@ -560,23 +560,20 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                 RunResponse::Pending(intent) => intent,
             };
             match intent.state {
-                run::State::Pending { stage, blocked }
-                    if previous.as_ref() != Some(&(stage, blocked.clone())) =>
-                {
-                    match (stage, intent.worker, &blocked) {
-                        (RunStage::Capacity, _, Some(blocked)) => {
-                            eprintln!("run request {request}: {}", blocked.reason);
+                run::State::Pending { stage, blocked } => {
+                    let status = match (stage, intent.worker, blocked) {
+                        (RunStage::Capacity, _, Some(blocked)) => blocked.reason,
+                        (RunStage::Capacity, Some(worker), None) => {
+                            format!("waiting for capacity on worker {worker}")
                         }
-                        (RunStage::Capacity, Some(worker), None) => eprintln!(
-                            "run request {request}: waiting for capacity on worker {worker}"
-                        ),
-                        _ => eprintln!("run request {request}: {}", stage_name(stage)),
+                        _ => stage_name(stage).to_owned(),
+                    };
+                    if previous.as_ref() != Some(&status) {
+                        eprintln!("run request {request}: {status}");
+                        previous = Some(status);
                     }
-
-                    previous = Some((stage, blocked));
                     Ok(None)
                 }
-                run::State::Pending { .. } => Ok(None),
                 run::State::Failed { reason } => Err(Error::internal(reason)),
                 run::State::Cancelled => Err(Error::conflict(
                     "run request was cancelled; use a new request ID for a new launch",

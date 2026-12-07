@@ -1,15 +1,15 @@
 use capsid_database::Result;
 use capsid_model::{
-    InstanceId, RequestId, Source, Valid,
+    RequestId, Source, Valid,
     placement::Blocked,
     run::RunSource,
     time::UnixMillis,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Spec, State, UpdateStrategy,
-        changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
+use serde_json::Value;
 
 use crate::controller::{
     ControllerStore, placement,
@@ -21,6 +21,10 @@ use crate::controller::{
         revision,
     },
 };
+
+// How many changed fields a plan lists; past it, the last entry says how many
+// more there are.
+const MAX_CHANGES: usize = 64;
 
 impl ControllerStore {
     // What deploying `spec` would do. The plan runs the deploy in a
@@ -93,7 +97,7 @@ impl ControllerStore {
             });
         }
 
-        replicas.sort_by_key(|replica| (order(replica.change), replica.ordinal));
+        replicas.sort_by_key(|replica| (replica.change, replica.ordinal));
 
         let resolved = match workload_sources::find(&tx, after.revision)?.state {
             AcquisitionState::Ready { resolved, .. } => Some(resolved),
@@ -113,7 +117,11 @@ impl ControllerStore {
                 .collect::<Vec<_>>();
             let replacing = launching
                 .iter()
-                .map(|replica| replacement_of(replica))
+                .map(|replica| {
+                    replica
+                        .instance
+                        .filter(|_| replica.change == Change::Replace)
+                })
                 .collect::<Vec<_>>();
             let placed = placement::preview(
                 &tx,
@@ -135,7 +143,7 @@ impl ControllerStore {
         // Dropping the transaction rolls the deploy back; nothing replicates.
         drop(tx);
         Ok(DeployPlan {
-            name: after.name.clone(),
+            name: after.name,
             action,
             workload: before.as_ref().map(|workload| workload.id),
             generation: before.as_ref().map(|workload| workload.generation),
@@ -152,21 +160,43 @@ impl ControllerStore {
     }
 }
 
-// Kept replicas first, then launches, replacements, and retirements, in the
-// order the scheduler takes them.
-fn order(change: Change) -> u8 {
-    match change {
-        Change::Keep => 0,
-        Change::Launch => 1,
-        Change::Replace => 2,
-        Change::Retire => 3,
+// The dotted paths at which two manifests differ: objects are compared key by
+// key, and anything else as a whole.
+fn changed_paths(before: &Value, after: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    collect(before, after, "", &mut paths);
+    if paths.len() > MAX_CHANGES {
+        let more = paths.len() - (MAX_CHANGES - 1);
+        paths.truncate(MAX_CHANGES - 1);
+        paths.push(format!("and {more} more"));
     }
+    paths
 }
 
-fn replacement_of(replica: &PlannedReplica) -> Option<InstanceId> {
-    (replica.change == Change::Replace)
-        .then_some(replica.instance)
-        .flatten()
+fn collect(before: &Value, after: &Value, prefix: &str, paths: &mut Vec<String>) {
+    match (before, after) {
+        (Value::Object(before), Value::Object(after)) => {
+            let mut keys = before.keys().chain(after.keys()).collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            for key in keys {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                let missing = Value::Null;
+                collect(
+                    before.get(key).unwrap_or(&missing),
+                    after.get(key).unwrap_or(&missing),
+                    &path,
+                    paths,
+                );
+            }
+        }
+        (before, after) if before != after => paths.push(prefix.to_owned()),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

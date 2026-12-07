@@ -86,13 +86,9 @@ pub struct Node<'a> {
 // An instance a worker holds, or one a plan would add, which has no ID yet.
 pub struct Resident {
     pub id: Option<InstanceId>,
-
     pub worker: NodeId,
-
     pub workload: Option<WorkloadId>,
-
     pub demand: Demand,
-
     pub dormant: bool,
 }
 
@@ -165,29 +161,29 @@ fn peer_memory(report: &Report) -> Result<u64, Rejection> {
 fn missing_capability(
     report: &Report,
     capabilities: &Scheduling,
-    spec: &Demand,
+    demand: &Demand,
 ) -> Option<Rejection> {
-    let gvisor = spec.isolation == Isolation::Gvisor;
+    let gvisor = demand.isolation == Isolation::Gvisor;
     if !report.has(Capability::Execution) || !report.native_platform() {
         Some(Rejection::Execution)
-    } else if !report.runtimes.contains(&spec.runtime) {
+    } else if !report.runtimes.contains(&demand.runtime) {
         Some(Rejection::Runtime)
     } else if (gvisor && !report.has(Capability::Gvisor))
-        || (gvisor && spec.resources.gpus > 0 && !report.has(Capability::GvisorGpus))
-        || (spec.runtime == Runtime::Docker && spec.isolation < report.minimum_isolation)
+        || (gvisor && demand.resources.gpus > 0 && !report.has(Capability::GvisorGpus))
+        || (demand.runtime == Runtime::Docker && demand.isolation < report.minimum_isolation)
     {
         Some(Rejection::Isolation)
-    } else if usize::from(spec.resources.gpus) > report.capacity.gpus {
+    } else if usize::from(demand.resources.gpus) > report.capacity.gpus {
         Some(Rejection::Gpus)
-    } else if spec.workspaces && !report.has(Capability::WorkspaceData) {
+    } else if demand.workspaces && !report.has(Capability::WorkspaceData) {
         Some(Rejection::Workspaces)
-    } else if spec.private_network && !report.serves_private_networks() {
+    } else if demand.private_network && !report.serves_private_networks() {
         Some(Rejection::PrivateNetwork)
-    } else if spec.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
+    } else if demand.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
         Some(Rejection::RestrictedEgress)
-    } else if spec.egress.public() && !capabilities.public_egress {
+    } else if demand.egress.public() && !capabilities.public_egress {
         Some(Rejection::PublicEgress)
-    } else if spec.published_ports && !report.serves_ingress() {
+    } else if demand.published_ports && !report.serves_ingress() {
         Some(Rejection::Ingress)
     } else {
         None
@@ -205,19 +201,19 @@ fn load(
 ) -> Result<(usize, u64), Rejection> {
     let report = &node.candidate.report;
     let capacity = &report.capacity;
-    let spec = request.demand;
-    let memory = |demand: &Demand| {
-        demand.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
+    let demand = request.demand;
+    let memory = |instance: &Demand| {
+        instance.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
     };
     let authority_memory = report.egress_authority_memory_mib();
-    let mut cpu = u64::from(spec.resources.vcpus);
-    let mut gpus = usize::from(spec.resources.gpus);
-    let mut ram = memory(spec)
+    let mut cpu = u64::from(demand.resources.vcpus);
+    let mut gpus = usize::from(demand.resources.gpus);
+    let mut ram = memory(demand)
         .saturating_add(authority_memory)
         .saturating_add(peer_memory)
         .saturating_add(node.reserved.memory_mib);
     let writable = if request.restarting.is_none() {
-        mib(u64::from(spec.resources.writable_mib))
+        mib(u64::from(demand.resources.writable_mib))
     } else {
         0
     };
@@ -258,7 +254,7 @@ fn load(
     } else if gpus > capacity.gpus {
         Some(Resource::Gpus)
     } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
-        || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(spec))
+        || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(demand))
     {
         Some(Resource::Memory)
     } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {

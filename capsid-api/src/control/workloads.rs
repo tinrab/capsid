@@ -135,7 +135,6 @@ impl Request for Plan {
     fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
         let spec = Valid::create(self.request.spec)?;
         let source = admit(&mut context, &spec)?;
-        let launch = spec.template.launch.clone();
         let candidates = match &spec.template.placement {
             Placement::Local => None,
             Placement::Cluster { labels } => {
@@ -148,21 +147,27 @@ impl Request for Plan {
                 }
             }
         };
+        // The local worker admits a replica only when it launches; the plan
+        // asks it now.
+        let local = match candidates {
+            Some(_) => None,
+            None => context
+                .worker
+                .admit_replacement(
+                    Footprint::from(&spec.template.launch),
+                    &context.store.all_instances()?,
+                )
+                .err()
+                .map(|error| error.blocked()),
+        };
         let mut plan =
             context
                 .store
                 .plan_workload(spec, source, candidates.as_deref(), context.wall)?;
-        if candidates.is_none() {
-            let instances = context.store.all_instances()?;
-            if let Err(error) = context
-                .worker
-                .admit_replacement(Footprint::from(&launch), &instances)
-            {
-                let blocked = error.blocked();
-                for replica in &mut plan.replicas {
-                    if matches!(replica.change, Change::Launch | Change::Replace) {
-                        replica.blocked = Some(blocked.clone());
-                    }
+        if let Some(blocked) = local {
+            for replica in &mut plan.replicas {
+                if matches!(replica.change, Change::Launch | Change::Replace) {
+                    replica.blocked = Some(blocked.clone());
                 }
             }
         }

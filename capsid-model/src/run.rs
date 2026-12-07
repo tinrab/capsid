@@ -51,7 +51,7 @@ pub enum RunStage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
-    // `blocked` says why a run waiting for capacity has not started yet.
+    // `blocked` says why a run waiting for capacity or quota has not started.
     Pending {
         stage: RunStage,
 

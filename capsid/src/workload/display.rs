@@ -1,4 +1,5 @@
 use std::{
+    fmt::Display,
     io::{self, Write},
     path::Path,
 };
@@ -6,6 +7,7 @@ use std::{
 use capsid_error::Result;
 use capsid_model::{
     job::{Outcome, Run, State as JobState},
+    placement::Blocked,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection,
         State, UpdatePhase, UpdateStrategy, Workload,
@@ -34,7 +36,7 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
     };
     let strategy = match plan.strategy {
         UpdateStrategy::Rolling => "rolling",
-        UpdateStrategy::StopBeforeStart => "stop-before-start",
+        UpdateStrategy::StopBeforeStart => "stop_before_start",
     };
     let generation = plan
         .generation
@@ -66,14 +68,7 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
 
         writeln!(out)?;
         if let Some(blocked) = &replica.blocked {
-            writeln!(out, "blocked\t{}\t{}", replica.ordinal, blocked.reason)?;
-            for worker in &blocked.workers {
-                writeln!(
-                    out,
-                    "refused\t{}\tworker={}\t{}",
-                    replica.ordinal, worker.node, worker.rejection
-                )?;
-            }
+            describe_blocked(out, replica.ordinal, blocked)?;
         }
     }
 
@@ -81,14 +76,28 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         writeln!(out, "image\tresolved when deployed")?;
     }
 
-    let expect = plan
-        .generation
-        .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
     writeln!(
         out,
-        "apply\tcapsid deploy --expect {expect} {}",
+        "apply\tcapsid deploy --expect {generation} {}",
         file.display()
     )
+}
+
+// Why a replica waits, then each worker that refused it.
+fn describe_blocked(
+    out: &mut impl Write,
+    replica: impl Display,
+    blocked: &Blocked,
+) -> io::Result<()> {
+    writeln!(out, "blocked\t{replica}\t{}", blocked.reason)?;
+    for worker in &blocked.workers {
+        writeln!(
+            out,
+            "refused\t{replica}\tworker={}\t{}",
+            worker.node, worker.rejection
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn job(run: &Run, json: bool) -> Result<()> {
@@ -205,14 +214,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             )?;
         }
         if let Some(blocked) = &entry.replica.blocked {
-            writeln!(out, "blocked\t{}\t{}", entry.replica.id, blocked.reason)?;
-            for worker in &blocked.workers {
-                writeln!(
-                    out,
-                    "refused\t{}\tworker={}\t{}",
-                    entry.replica.id, worker.node, worker.rejection
-                )?;
-            }
+            describe_blocked(out, entry.replica.id, blocked)?;
         }
     }
 

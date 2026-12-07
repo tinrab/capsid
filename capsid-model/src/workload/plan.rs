@@ -1,15 +1,10 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{
     InstanceId, NodeId, ReplicaId, RevisionId, WorkloadId,
     placement::Blocked,
     workload::{Spec, UpdateStrategy},
 };
-
-// How many changed fields a plan lists; past it, the last entry says how many
-// more there are.
-pub const MAX_CHANGES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +45,8 @@ pub enum Action {
     Unchanged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+// In the order the scheduler takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
     Keep,
@@ -115,43 +111,4 @@ pub struct DeployPlan {
 
     // The template names an image a deploy resolves; the plan did not pull it.
     pub image_unresolved: bool,
-}
-
-// The dotted paths at which two manifests differ: objects are compared key by
-// key, and anything else as a whole.
-pub fn changed_paths(before: &Value, after: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    collect(before, after, "", &mut paths);
-    if paths.len() > MAX_CHANGES {
-        let more = paths.len() - (MAX_CHANGES - 1);
-        paths.truncate(MAX_CHANGES - 1);
-        paths.push(format!("and {more} more"));
-    }
-    paths
-}
-
-fn collect(before: &Value, after: &Value, prefix: &str, paths: &mut Vec<String>) {
-    match (before, after) {
-        (Value::Object(before), Value::Object(after)) => {
-            let mut keys = before.keys().chain(after.keys()).collect::<Vec<_>>();
-            keys.sort_unstable();
-            keys.dedup();
-            for key in keys {
-                let path = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix}.{key}")
-                };
-                let missing = Value::Null;
-                collect(
-                    before.get(key).unwrap_or(&missing),
-                    after.get(key).unwrap_or(&missing),
-                    &path,
-                    paths,
-                );
-            }
-        }
-        (before, after) if before != after => paths.push(prefix.to_owned()),
-        _ => {}
-    }
 }

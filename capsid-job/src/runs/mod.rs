@@ -148,11 +148,7 @@ pub fn start(
     context
         .store
         .begin_run_on(request, run, RunSource::Preparation { preparation }, target)?;
-    let capacity = State::Pending {
-        stage: RunStage::Capacity,
-        blocked: Some(blocked),
-    };
-    let intent = context.store.advance_run(request, capacity)?;
+    let intent = context.store.advance_run(request, waiting(blocked))?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
@@ -300,10 +296,14 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
 fn capacity(attempt: Attempt) -> Option<State> {
     match attempt {
         Attempt::Created(_) => None,
-        Attempt::Waiting(blocked) => Some(State::Pending {
-            stage: RunStage::Capacity,
-            blocked: Some(blocked),
-        }),
+        Attempt::Waiting(blocked) => Some(waiting(blocked)),
+    }
+}
+
+fn waiting(blocked: Blocked) -> State {
+    State::Pending {
+        stage: RunStage::Capacity,
+        blocked: Some(blocked),
     }
 }
 

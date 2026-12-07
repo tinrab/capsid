@@ -103,16 +103,9 @@ pub(crate) fn preview(
         restarting: None,
     };
     let mut placed = Vec::with_capacity(replacing.len());
-    for old in replacing {
-        let retire = |inputs: &mut Inputs<'_>| {
-            if let Some(old) = old {
-                inputs
-                    .residents
-                    .retain(|resident| resident.id != Some(*old));
-            }
-        };
+    for &old in replacing {
         if stop_first {
-            retire(&mut inputs);
+            retire(&mut inputs, old);
         }
 
         let choice = placement::score(&inputs, &request);
@@ -126,10 +119,21 @@ pub(crate) fn preview(
             });
         }
 
-        retire(&mut inputs);
+        if !stop_first {
+            retire(&mut inputs, old);
+        }
+
         placed.push(choice);
     }
     Ok(placed)
+}
+
+fn retire(inputs: &mut Inputs<'_>, instance: Option<InstanceId>) {
+    if let Some(instance) = instance {
+        inputs
+            .residents
+            .retain(|resident| resident.id != Some(instance));
+    }
 }
 
 fn gather<'a>(

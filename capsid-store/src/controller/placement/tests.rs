@@ -788,7 +788,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
 
 #[test]
 fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
-    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<Refusal> {
+    let refusal = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<Refusal> {
         let mut store = testing::store()?;
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;
@@ -800,6 +800,9 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
             Err(StoreError::Unplaced(refusal)) => Ok(*refusal),
             other => Err(format!("expected a queued placement: {:?}", other.err()).into()),
         }
+    };
+    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<String> {
+        Ok(refusal(requested, workers)?.to_string())
     };
     let full = || {
         let mut worker = candidate(1);
@@ -819,23 +822,14 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     let (_, spec) = input("blocked")?;
     let mut public = spec.clone();
     public.egress = EgressPolicy::Public;
-    let waiting = blocked(&spec, &[full()])?;
-    assert!(waiting.to_string().contains("lack unreserved CPU"));
-    assert!(
-        blocked(&spec, &[incapable()])?
-            .to_string()
-            .contains("execution platform")
-    );
-    assert!(
-        blocked(&spec, &[without_runtime()])?
-            .to_string()
-            .contains("instance's runtime")
-    );
+    assert!(blocked(&spec, &[full()])?.contains("lack unreserved CPU"));
+    assert!(blocked(&spec, &[incapable()])?.contains("execution platform"));
+    assert!(blocked(&spec, &[without_runtime()])?.contains("instance's runtime"));
     // One capable but full worker means waiting, even beside an incapable one,
     // and each worker keeps its own reason.
     let (unable, busy) = (incapable(), full());
     let nodes = (unable.node, busy.node);
-    let mixed = blocked(&spec, &[unable, busy])?;
+    let mixed = refusal(&spec, &[unable, busy])?;
     assert!(mixed.to_string().contains("waiting for capacity"));
     assert_eq!(
         mixed.workers,
@@ -852,28 +846,16 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
             },
         ]
     );
-    assert!(
-        blocked(&public, &[candidate(1)])?
-            .to_string()
-            .contains("public egress")
-    );
+    assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
     let mut gvisor = spec.clone();
     gvisor.isolation = Isolation::Gvisor;
-    assert!(
-        blocked(&gvisor, &[candidate(1)])?
-            .to_string()
-            .contains("instance's isolation")
-    );
+    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's isolation"));
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
     let mut strict = candidate(1);
     strict.report.runtimes.insert(Runtime::Docker);
     strict.report.minimum_isolation = Isolation::Gvisor;
-    assert!(
-        blocked(&docker, &[strict])?
-            .to_string()
-            .contains("instance's isolation")
-    );
+    assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
     let mut gpu = docker.clone();
     gpu.resources.gpus = 1;
     let docker_worker = || {
@@ -881,31 +863,15 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
         worker.report.runtimes.insert(Runtime::Docker);
         worker
     };
-    assert!(
-        blocked(&gpu, &[docker_worker()])?
-            .to_string()
-            .contains("enough GPUs")
-    );
+    assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
     let mut with_gpu = docker_worker();
     with_gpu.report.capacity.gpus = 1;
     with_gpu.report.capacity.logical_cpus = 0;
-    assert!(
-        blocked(&gpu, &[with_gpu])?
-            .to_string()
-            .contains("waiting for capacity")
-    );
+    assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
     capable.report.capabilities.insert(Capability::Gvisor);
-    assert!(
-        blocked(&gvisor, &[capable])?
-            .to_string()
-            .contains("waiting for capacity")
-    );
-    assert!(
-        blocked(&spec, &[])?
-            .to_string()
-            .contains("no online enrolled worker")
-    );
+    assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
+    assert!(blocked(&spec, &[])?.contains("no online enrolled worker"));
     Ok(())
 }
 

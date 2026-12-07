@@ -8,6 +8,7 @@ fails. A replica no worker has room for says why in `workload inspect`, and
 loses the reason once a smaller revision places it.
 """
 
+import shutil
 from pathlib import Path
 
 import scratch
@@ -47,10 +48,10 @@ def main():
     workers = []
     manifest = root / "web.toml"
 
-    def write(memory_mib, replicas=2):
+    def write(memory_mib):
         manifest.write_text(
             'name = "web"\nkind = "service"\ntemplate = "base"\negress = "none"\n'
-            f"replicas = {replicas}\n"
+            "replicas = 2\n"
             'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
             'readiness = { kind = "file", path = "/ready" }\n'
             '[placement]\nmode = "cluster"\n'
@@ -172,20 +173,16 @@ def main():
 
         session.wait(serving, 300)
         checked("a_smaller_revision_places_the_replicas_and_clears_the_reason")
+        session.command("workload", "rm", "web", timeout=300)
+        session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()
     finally:
-        try:
-            if session.daemon is not None and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=300)
-        except Exception:
-            report.fail()
-            raise
-        finally:
-            for worker in workers:
-                stop(worker)
-            session.stop_daemon()
-            report.save()
+        for worker in workers:
+            stop(worker)
+        session.stop_daemon()
+        report.save()
+        if report.passed:
+            shutil.rmtree(root)
     return 0
 
 
