@@ -350,6 +350,56 @@ mod tests {
     }
 
     #[test]
+    fn test_nested_project_commands_parse() -> Result {
+        for args in [
+            &[
+                "project",
+                "create",
+                "x/acme",
+                "--kind",
+                "customer",
+                "--profile",
+                "small",
+            ][..],
+            &["project", "set", "x/acme", "--no-profile", "--kind", "team"],
+            &["project", "ls", "--depth", "2"],
+            &["profile", "--owner", "x", "set", "small", "--projects", "3"],
+            &["profile", "ls", "--owner", "x/acme"],
+            &[
+                "role",
+                "--owner",
+                "x",
+                "create",
+                "reader",
+                "--action",
+                "instance.read",
+            ],
+            &["image", "share", "base", "--with", "cluster"],
+            &["template", "share", "python", "--with", "private"],
+            &["usage", "--by", "child"],
+        ] {
+            Cli::try_parse_from(["capsid"].iter().chain(args))?;
+        }
+        assert!(
+            Cli::try_parse_from([
+                "capsid",
+                "project",
+                "set",
+                "x",
+                "--profile",
+                "a",
+                "--no-profile"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["capsid", "image", "share", "base", "--with", "everyone"])
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_host_commands_refuse_a_daemon_selection() -> Result {
         let cli = Cli::try_parse_from(["capsid", "--socket", "/run/api.sock", "version"])?;
         assert!(cli.validate_target().is_err());

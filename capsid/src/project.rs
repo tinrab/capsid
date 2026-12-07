@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, process::ExitCode, time::Duration};
+use std::{collections::BTreeMap, io::Write, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -47,10 +47,16 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    // Lists the projects the caller sees as a tree, from its own project
+    // down.
     Ls {
         // Lists only projects with these labels, as `KEY=VALUE[,KEY=VALUE]`.
         #[arg(long)]
         selector: Option<Labels>,
+
+        // Levels to show below the top of the listing; 1 shows only the top.
+        #[arg(long)]
+        depth: Option<usize>,
     },
 
     Inspect {
@@ -152,13 +158,34 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
             let project: Project = client.post(route::PROJECTS, &request).await?;
             output::describe(json, &project)?;
         }
-        Command::Ls { selector } => {
+        Command::Ls { selector, depth } => {
             let path = match selector {
                 Some(selector) => format!("{}?selector={selector}", route::PROJECTS),
                 None => route::PROJECTS.to_owned(),
             };
-            let projects: Vec<Project> = client.get(&path).await?;
-            output::describe(json, &projects)?;
+            let projects = tree(client.get(&path).await?, depth);
+            output::show(json, &projects, |out| {
+                writeln!(out, "PROJECT\tKIND\tPROFILE\tSTATE")?;
+                let top = projects.iter().map(Project::depth).min().unwrap_or(1);
+                for project in &projects {
+                    let indent = "  ".repeat(project.depth() - top);
+                    let state = if project.removal.is_some() {
+                        "removing"
+                    } else if project.suspension.is_some() {
+                        "suspended"
+                    } else {
+                        "active"
+                    };
+                    writeln!(
+                        out,
+                        "{indent}{}\t{}\t{}\t{state}",
+                        project.name,
+                        project.kind.as_deref().unwrap_or("-"),
+                        project.profile.as_deref().unwrap_or("-"),
+                    )?;
+                }
+                Ok(())
+            })?;
         }
         Command::Inspect { target } => {
             let target = current(client, target).await?;
@@ -238,6 +265,17 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// The projects in tree order, each under its parent, down to `depth` levels
+// below the shallowest.
+fn tree(mut projects: Vec<Project>, depth: Option<usize>) -> Vec<Project> {
+    projects.sort_by(|first, second| first.path.split('/').cmp(second.path.split('/')));
+    let top = projects.iter().map(Project::depth).min().unwrap_or(1);
+    if let Some(depth) = depth {
+        projects.retain(|project| project.depth() - top < depth);
+    }
+    projects
 }
 
 fn project_route(target: &str) -> String {
