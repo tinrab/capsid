@@ -14,6 +14,10 @@ policy, that a cron slot runs on one host only, and that logs carry one record
 per invocation.
 A third host in a second project serves only that project's scripts, and
 purging the project removes them.
+The daemon is a controller with one enrolled worker; the hosts above run on the
+controller, and a last host on the worker loads a version larger than 32 KiB
+with a secret and runs its cron, through guest calls the worker forwards to
+the controller.
 """
 
 import json
@@ -31,6 +35,7 @@ from acceptance_http import unused_port
 from acceptance_process import terminal
 from acceptance_report import Report
 from cli_session import CliSession
+from cluster_fixture import enroll
 from guest_images import build_guest_packages
 from host_prerequisites import block, prerequisites
 
@@ -89,8 +94,10 @@ def main():
         scope = ["--project", project] if project else []
         return session.json(*scope, "bundle", "push", directory, timeout=300)["id"]
 
-    def host(name, bundle_id, *extra, project=None):
+    def host(name, bundle_id, *extra, project=None, node=None):
         scope = ["--project", project] if project else []
+        if node:
+            extra = ("--node", node, *extra)
         session.command(
             *scope,
             "run",
@@ -164,9 +171,17 @@ def main():
         lines = session.command("script", "logs", name, timeout=60).splitlines()
         return [json.loads(line) for line in lines if line.strip()]
 
+    worker = None
     try:
         isolate = build()
         session.start()
+        worker = enroll(session, base, base / "worker", output)
+        controller = session.json("whoami")["controller"]
+        remote = next(
+            node["id"]
+            for node in session.json("cluster", "nodes")
+            if node["id"] != controller
+        )
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
@@ -438,6 +453,34 @@ def main():
         for name in ("scripts-a", "scripts-b"):
             session.command("stop", name, timeout=120)
             session.command("rm", name, timeout=60)
+
+        host("scripts-remote", bundle_id, node=remote)
+        # Reaching a worker's port needs an attachment relay, so the check
+        # reads the scheduled handler's record instead of fetching.
+        large = script(
+            "large",
+            """import blob from "./blob.txt";
+            export default {
+                scheduled(event, env) {
+                    console.log(blob.length, env.TOKEN === "secret-value");
+                },
+            };""",
+            settings=f'crons = ["* * * * *"]\n[secrets]\nTOKEN = "{reference}"\n',
+        )
+        (large / "blob.txt").write_text("x" * 600_000)
+        loaded = json.loads(deploy(large).stdout)
+        ran = session.wait(
+            lambda: [r for r in records("large") if r.get("logs")] or None,
+            timeout=150,
+        )
+        check(
+            "a host on a worker loads a large version with its secret and runs its cron",
+            loaded["state"] == "ready"
+            and ran[0]["outcome"] == "ok"
+            and ran[0]["logs"][0]["message"] == "600000 true",
+        )
+        session.command("stop", "scripts-remote", timeout=120)
+        session.command("rm", "scripts-remote", timeout=60)
         session.wait(lambda: session.json("ps") == [], timeout=120)
         report.succeed()
     finally:
@@ -459,6 +502,12 @@ def main():
                     "--all-projects", "stop", instance["id"], expected=None, timeout=120
                 )
                 session.execute("--all-projects", "rm", instance["id"], expected=None)
+        if worker is not None and worker.poll() is None:
+            worker.terminate()
+            try:
+                worker.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                worker.kill()
         session.stop_daemon()
         report.save()
         if report.passed:
