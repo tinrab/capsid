@@ -86,9 +86,10 @@ pub(crate) fn held(connection: &Connection, volume: &Volume) -> Result<bool> {
         params![owner.workload.as_str(), volume.project],
     )?;
     Ok(found.is_some_and(|workload| {
-        workload.replicas.iter().any(|replica| {
-            replica.ordinal == owner.ordinal && replica.state != State::Removed
-        })
+        workload
+            .replicas
+            .iter()
+            .any(|replica| replica.ordinal == owner.ordinal && replica.state != State::Removed)
     }))
 }
 
@@ -199,19 +200,15 @@ impl ControllerStore {
         Ok(())
     }
 
-    // The worker for a stateful replica's first start, before its volumes
-    // exist: the scheduler's choice for the replica, spread from its siblings.
+    // The worker for a stateful replica's first start, before its claims
+    // have volumes: the scheduler's choice for the replica, spread from its
+    // siblings and pinned to any named volume it mounts.
     pub fn place_replica(
         &self,
         workload: WorkloadId,
         spec: &InstanceSpec,
         candidates: &[Candidate],
     ) -> Result<NodeId> {
-        if !spec.mounts.is_empty() {
-            return Err(StoreError::conflict(
-                "a stateful replica is placed before its volumes are mounted",
-            ));
-        }
         placement::select_replica(&self.connection, workload, spec, candidates)
     }
 
@@ -220,14 +217,13 @@ impl ControllerStore {
         let workload = find_by_id(&self.connection, workload)?;
         let scope = self.scope;
         self.set_scope(Scope::Project(workload.project));
-        let removed = owned(&self.connection, workload.project, &workload.name).and_then(
-            |volumes| {
+        let removed =
+            owned(&self.connection, workload.project, &workload.name).and_then(|volumes| {
                 volumes.iter().try_for_each(|volume| {
                     let request = RequestId::derived(volume.request_id, "owner removal");
                     self.remove_volume(volume.id, request).map(drop)
                 })
-            },
-        );
+            });
         self.set_scope(scope);
         removed
     }

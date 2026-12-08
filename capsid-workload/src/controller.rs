@@ -354,12 +354,15 @@ fn launch_blocker(
         ));
     }
 
-    let leaving = |other: &&Replica| {
-        other.id != replica.id
-            && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })
-    };
-    if revision.spec.launch.has_exclusive_storage() && workload.replicas.iter().any(|r| leaving(&r))
-    {
+    let leaving: Vec<&Replica> = workload
+        .replicas
+        .iter()
+        .filter(|other| {
+            other.id != replica.id
+                && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })
+        })
+        .collect();
+    if revision.spec.launch.has_exclusive_storage() && !leaving.is_empty() {
         return Ok(Some(
             "waiting for exclusive-volume replica cleanup".to_owned(),
         ));
@@ -367,13 +370,7 @@ fn launch_blocker(
 
     // A stateful replica's volumes are its ordinal's; the replica that held
     // them stops first.
-    if revision.spec.stateful()
-        && workload
-            .replicas
-            .iter()
-            .filter(leaving)
-            .any(|other| other.ordinal == replica.ordinal)
-    {
+    if revision.spec.stateful() && leaving.iter().any(|other| other.ordinal == replica.ordinal) {
         return Ok(Some(format!(
             "waiting for the replica that held ordinal {} to stop",
             replica.ordinal

@@ -706,7 +706,13 @@ def lab(args):
         )
 
         named = session.json(
-            "network", "create", "named", "--service", "echo:8080", "--ordinals", "echo=2"
+            "network",
+            "create",
+            "named",
+            "--service",
+            "echo:8080",
+            "--ordinals",
+            "echo=2",
         )
         ordinals = named["services"][0]["ordinals"]
         assert len(ordinals) == 2, named

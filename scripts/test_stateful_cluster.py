@@ -114,7 +114,7 @@ def main():
         manifest.write_text(
             'name = "db"\nkind = "service"\nimage = "base"\nuser = "0:0"\n'
             f'egress = "none"\nreplicas = 2\nentrypoint = "/bin/sh"\n'
-            f"argv = [\"-c\", {json.dumps(PROGRAM)}]\n"
+            f'argv = ["-c", {json.dumps(PROGRAM)}]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
             '[volumes.data]\nsize_mib = 32\npath = "/data"\n'
@@ -148,8 +148,9 @@ def main():
         assert new["owner"] == old["owner"]
         assert {i["worker"] for i in live.values()} == {nodes[1]}
         wait(
-            lambda: session.json("cluster", "drain-status", nodes[0])["phase"]
-            == "drained",
+            lambda: (
+                session.json("cluster", "drain-status", nodes[0])["phase"] == "drained"
+            ),
             timeout=120,
         )
         checked("a_drain_moves_the_replica_with_its_volume_and_keeps_its_ordinal")

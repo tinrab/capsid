@@ -119,8 +119,10 @@ def main():
             return live
 
         early = session.wait(waiting, 60)
-        assert not (early[0].get("instance") or {}).get("observed", {}).get(
-            "application_ready"
+        assert (
+            not (early[0].get("instance") or {})
+            .get("observed", {})
+            .get("application_ready")
         ), early[0]
         live = ready("db", 2)
         owned = volumes()
@@ -136,7 +138,11 @@ def main():
         checked("ordered_replicas_start_in_turn_and_each_owns_its_volume")
 
         session.command(
-            "exec", live[1]["instance"]["id"], "--", "/bin/sh", "-c",
+            "exec",
+            live[1]["instance"]["id"],
+            "--",
+            "/bin/sh",
+            "-c",
             "echo kept > /data/marker",
         )
         session.command("--json", "scale", "db", "--replicas", "1")

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_authority::Authority;
 use capsid_host::StateLayout;
 use capsid_model::{
-    AttemptId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
+    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
     time::UnixMillis,
     workload::{AcquisitionState, Spec, State, UpdatePhase},
 };
@@ -631,6 +631,7 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
         Valid::create(definition)?,
         UnixMillis::now(),
     )?;
+    let node = NodeId::new();
     let mut bound = Vec::new();
     for replica in &workload.replicas {
         let spec = attached(
@@ -639,7 +640,7 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
             serde_json::json!({"provide":["db:5432"],"allow":["db:5432"]}),
         )?;
         let instance = store
-            .create_instance(NewInstance::new(replica.run_request, spec))?
+            .create_instance(NewInstance::new(replica.run_request, spec).on(node))?
             .instance;
         store.observe_instance(
             instance.id,
@@ -661,15 +662,26 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
         bound.push((replica.ordinal, store.find_instance(instance.id)?));
     }
 
+    let routes = store.private_routes(node)?;
     let (_, caller) = &bound[0];
-    for (ordinal, instance) in &bound {
+    let backends = |address| -> Result<Vec<InstanceId>> {
         let request = ConnectRequest {
             instance: caller.id,
             attempt: caller.attempt,
-            address: service.ordinals[usize::from(*ordinal)],
+            address,
             port: 5432.try_into()?,
         };
-        assert_eq!(store.private_destination(&request)?.instance.id, instance.id);
+        let call = routes.call(&request).ok_or("missing the caller's route")?;
+        Ok(call
+            .backends
+            .iter()
+            .map(|backend| backend.instance)
+            .collect())
+    };
+    for (ordinal, instance) in &bound {
+        let address = service.ordinals[usize::from(*ordinal)];
+        assert_eq!(backends(address)?, [instance.id]);
     }
+    assert_eq!(backends(service.address)?.len(), 2);
     Ok(())
 }

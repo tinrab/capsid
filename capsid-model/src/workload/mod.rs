@@ -254,7 +254,9 @@ impl Template {
     fn validate_claims(&self) -> Result<()> {
         if self.volumes.is_empty() {
             if self.ordering != Ordering::default() {
-                return Err(Error::invalid("ordering applies only to stateful workloads"));
+                return Err(Error::invalid(
+                    "ordering applies only to stateful workloads",
+                ));
             }
             return Ok(());
         }
@@ -786,10 +788,14 @@ mod tests {
         )?);
         assert!(refused(serde_json::json!({"volumes":{
             "data":{"size_mib":64,"path":"/data"},"logs":{"size_mib":64,"path":"/data"}}}))?);
-        assert!(refused(serde_json::json!({"autoscale":{"source":{"kind":"queue",
-            "capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}}))?);
+        assert!(refused(
+            serde_json::json!({"autoscale":{"source":{"kind":"queue",
+            "capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}})
+        )?);
         assert!(!refused(serde_json::json!({"ordering":"parallel"}))?);
-        assert!(refused(serde_json::json!({"ordering":"parallel","volumes":{}}))?);
+        assert!(refused(
+            serde_json::json!({"ordering":"parallel","volumes":{}})
+        )?);
         Ok(())
     }
 }

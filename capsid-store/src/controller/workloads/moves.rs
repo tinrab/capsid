@@ -117,6 +117,7 @@ impl ControllerStore {
         if !current.mounts.is_empty() {
             renew_revision(&tx, &mut workload, &current)?;
         }
+
         let drain_timeout_ms = workload.update.drain_timeout_ms;
         let replica = workload
             .replicas

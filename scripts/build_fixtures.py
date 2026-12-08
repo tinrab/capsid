@@ -104,7 +104,13 @@ def fixtures():
         return Fixture(
             f"oci-{mode}",
             FIXTURES / "oci" / mode,
-            lambda: {"script": script("build_oci_fixture.py"), "mode": mode},
+            # The images carry programs built from `guest/`, such as the
+            # private network probe.
+            lambda: {
+                "script": script("build_oci_fixture.py"),
+                "mode": mode,
+                "guest": tree_digest(REPO / "guest"),
+            },
             build,
         )
 

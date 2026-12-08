@@ -9,9 +9,7 @@ use capsid_model::{
     image::PreparedRecord,
     run::RunStage,
     volume::Volume,
-    workload::{
-        Acquisition, AcquisitionState, Lifecycle, Placement, Replica, Revision, Workload,
-    },
+    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Replica, Revision, Workload},
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::{ContentDigest, reason};
@@ -136,7 +134,7 @@ fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) 
 // What a replica's launch came to.
 #[derive(Debug)]
 pub enum Launched {
-    Created(Creation),
+    Created(Box<Creation>),
 
     // The image, or the replica's volumes, are not ready yet.
     Waiting(Option<String>),
@@ -179,7 +177,7 @@ pub fn launch(
         })
         .collect();
     if let Some(creation) = context.store.replay_create_run(request, &run)? {
-        return Ok(Launched::Created(creation));
+        return Ok(Launched::Created(Box::new(creation)));
     }
 
     let Some((manifest, mut spec)) = resolved(context, revision)? else {
@@ -201,9 +199,9 @@ pub fn launch(
         Placement::Cluster { labels } => Destination::Scheduled(labels),
     };
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
-    Ok(Launched::Created(
+    Ok(Launched::Created(Box::new(
         context.create_instance(instance, destination)?,
-    ))
+    )))
 }
 
 // The revision's image manifest and resolved spec, once its image is ready.
@@ -245,12 +243,9 @@ fn create_volumes(
             )
         }
     };
-    context.store.create_replica_volumes(
-        workload.id,
-        &revision.spec,
-        replica.ordinal,
-        worker,
-    )?;
+    context
+        .store
+        .create_replica_volumes(workload.id, &revision.spec, replica.ordinal, worker)?;
     Ok(Launched::Waiting(Some(format!(
         "creating the volumes of replica {}",
         replica.ordinal
@@ -321,13 +316,7 @@ mod tests {
         let run_request = replica.run_request;
         for _ in 0..2 {
             let revision = core.store.find_workload_revision(job.revision)?;
-            match launch(
-                &mut core.context()?,
-                &job,
-                &revision,
-                replica,
-                run_request,
-            ) {
+            match launch(&mut core.context()?, &job, &revision, replica, run_request) {
                 Err(error) if error.category() == Category::Busy => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),

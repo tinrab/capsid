@@ -189,8 +189,13 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
         action: Action::Pause,
     };
     store.put_autoscale("web", &pause)?;
-    let deleting =
-        store.remove_workload("web", RequestId::new(), false, UnixMillis::now(), &testing::boot())?;
+    let deleting = store.remove_workload(
+        "web",
+        RequestId::new(),
+        false,
+        UnixMillis::now(),
+        &testing::boot(),
+    )?;
     for replica in &deleting.replicas {
         store.observe_replica(
             original.id,

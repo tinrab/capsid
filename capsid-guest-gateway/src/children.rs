@@ -96,14 +96,13 @@ pub fn execute(
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
-            let workload =
-                store.remove_workload(
-                    workload.id,
-                    *request,
-                    false,
-                    UnixMillis::now(),
-                    &boot_time()?,
-                )?;
+            let workload = store.remove_workload(
+                workload.id,
+                *request,
+                false,
+                UnixMillis::now(),
+                &boot_time()?,
+            )?;
             describe(root, store, name, workload)
         }
     }
