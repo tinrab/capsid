@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     ProjectId,
-    project::{Policy, Usage},
+    project::{Policy, Usage, validate_issuer_destinations},
     testing::Result,
 };
 
@@ -338,5 +338,42 @@ fn test_policies_narrow_ports_egress_and_placement() -> Result {
     assert_eq!(narrowed.egress, EgressMode::Policies);
     assert_eq!(narrowed.placement.get("zone"), Some("a"));
     assert_eq!(narrowed.placement.get("disk"), Some("ssd"));
+    Ok(())
+}
+
+#[test]
+fn test_issuer_destinations_narrow_to_what_both_levels_allow() -> Result {
+    let destinations = |entries: &[&str]| -> BTreeSet<String> {
+        entries.iter().map(|entry| (*entry).to_owned()).collect()
+    };
+    let policy = |entries: &[&str]| Policy {
+        issuer_destinations: destinations(entries),
+        ..Policy::default()
+    };
+    let narrowed = policy(&["any"]).narrow(&policy(&["public", "db.internal:5432"]));
+    assert_eq!(
+        narrowed.issuer_destinations,
+        destinations(&["db.internal:5432", "public"])
+    );
+    assert!(narrowed.allows_issuer("db.internal", 5432, false));
+    assert!(narrowed.allows_issuer("db.example", 5432, true));
+    assert!(!narrowed.allows_issuer("db.internal", 6432, false));
+
+    let narrowed = policy(&["public"]).narrow(&policy(&["any", "db.internal:5432"]));
+    assert_eq!(narrowed.issuer_destinations, destinations(&["public"]));
+    assert!(!narrowed.allows_issuer("db.internal", 5432, false));
+    assert!(!Policy::default().allows_issuer("db.example", 5432, true));
+
+    for invalid in [
+        &["db.internal"][..],
+        &["db.internal:0"],
+        &[":5432"],
+        &["a b:5432"],
+    ] {
+        assert!(
+            validate_issuer_destinations(&destinations(invalid)).is_err(),
+            "{invalid:?}"
+        );
+    }
     Ok(())
 }
