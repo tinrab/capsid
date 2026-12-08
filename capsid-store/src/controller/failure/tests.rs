@@ -9,7 +9,7 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance,
+    ClaimVolumes, NewInstance,
     controller::failure::*,
     testing::{self, Result, valid_name},
 };
@@ -673,5 +673,116 @@ fn test_a_running_service_moves_its_volume_and_its_replica_to_another_worker() -
             .iter()
             .any(|r| matches!(r.state, State::Retiring { .. }))
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -> Result {
+    use capsid_model::{
+        relocation::MoveRequest,
+        volume::backup::{CreateRequest, RestoreRequest},
+    };
+
+    let mut store = testing::store()?;
+    let (lost, other) = (NodeId::new(), NodeId::new());
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name":"db","kind":"service","image":"base","egress":"none","replicas":2,
+        "placement":{"mode":"cluster"},"volumes":{"data":{"size_mib":32,"path":"/data"}}
+    }))?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let revision = store.find_workload_revision(workload.revision)?;
+    let mut instances = Vec::new();
+    for replica in &workload.replicas {
+        store.create_replica_volumes(workload.id, &revision.spec, replica.ordinal, Some(lost))?;
+        let name = format!("db-data-{}", replica.ordinal);
+        store.observe_volume(store.find_volume(name.as_str())?.id, volume::State::Ready)?;
+        let backup = store.create_backup(
+            name.as_str(),
+            &CreateRequest {
+                request_id: RequestId::new(),
+                name: None,
+            },
+            UnixMillis::from_ms(1),
+        )?;
+        store.finish_backup(backup.id, UnixMillis::from_ms(2))?;
+        let ClaimVolumes::Ready(mounts) =
+            store.replica_volumes(&workload, &revision.spec, replica.ordinal)?
+        else {
+            return Err("the replica's volume is not ready".into());
+        };
+        let mut run = revision.spec.run(revision.id);
+        run.name = Name::workload_run(replica.run_request.as_uuid());
+        let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],
+            "environment":{},"resources":run.launch.resources
+        }))?;
+        spec.mounts = mounts;
+        let created = store
+            .create_instance(
+                NewInstance::new(replica.run_request, spec)
+                    .run(NamedCreation {
+                        run,
+                        manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
+                    })
+                    .on(lost),
+            )?
+            .instance;
+        store.observe_replica(
+            workload.id,
+            replica.id,
+            &State::Pending,
+            State::Bound {
+                instance: created.id,
+            },
+            UnixMillis::now(),
+        )?;
+        instances.push((replica.ordinal, created));
+    }
+
+    store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(3))?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
+    let found = store.recovery_moves()?;
+    assert_eq!(found.len(), 2);
+
+    let (ordinal, instance) = instances.pop().ok_or("no replica")?;
+    let record = store.create_relocation(
+        instance.id.to_string(),
+        &MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(other),
+        },
+        None,
+    )?;
+    let name = format!("db-data-{ordinal}");
+    let old = store.find_volume(name.as_str())?;
+    let backup = store.list_backups(Some(old.id))?.remove(0);
+    let restored = store.restore_volume(
+        old.id.to_string(),
+        &RestoreRequest {
+            request_id: record.volumes[0].request_id,
+            backup: backup.id.to_string(),
+            node: Some(other),
+        },
+        Some(other),
+        Some(instance.id),
+    )?;
+    store.observe_volume(restored.id, volume::State::Ready)?;
+    store.advance_volume_moves()?;
+    let current = store.find_volume(name.as_str())?;
+    assert_eq!(current.id, restored.id);
+    assert_eq!(current.owner, old.owner);
+
+    // Claims resolve by name, so the other replica keeps its revision.
+    store.remap_service(&record, UnixMillis::now())?;
+    let current = store.find_workload(workload.id)?;
+    assert_eq!(current.revision, workload.revision);
+    let replacement = current
+        .replicas
+        .iter()
+        .find(|r| r.run_request == record.replacement_request)
+        .ok_or("no replacement")?;
+    assert_eq!(replacement.ordinal, ordinal);
+    assert_eq!(replacement.state, State::Pending);
     Ok(())
 }

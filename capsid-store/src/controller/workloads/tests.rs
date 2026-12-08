@@ -1025,3 +1025,26 @@ fn remove_replicas(store: &mut ControllerStore, id: WorkloadId) -> Result {
     tx.commit()?;
     Ok(())
 }
+
+#[test]
+fn test_an_update_cannot_resize_a_volume_claim() -> Result {
+    let mut store = testing::store()?;
+    store.deploy_workload(
+        RequestId::new(),
+        Valid::create(stateful(1)?)?,
+        UnixMillis::now(),
+    )?;
+    let mut resized = stateful(1)?;
+    let claim = resized
+        .template
+        .volumes
+        .values_mut()
+        .next()
+        .ok_or("missing the claim")?;
+    claim.size_mib = 128;
+    assert!(matches!(
+        store.deploy_workload(RequestId::new(), Valid::create(resized)?, UnixMillis::now()),
+        Err(StoreError::Conflict(message)) if message.contains("size cannot change")
+    ));
+    Ok(())
+}
