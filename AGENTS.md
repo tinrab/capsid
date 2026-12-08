@@ -165,7 +165,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
-- `www/docs`: the documentation site, built with Fumadocs on TanStack Start and managed with pnpm; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint) and `pnpm format` (Oxfmt) check it.
+- `www`: a pnpm and Turborepo workspace for the websites; run `pnpm` commands from it.
+  `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
+  `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.
 - `xtask`: the `no-slop` checker; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
   `xtask` declares the dependencies only it uses itself.

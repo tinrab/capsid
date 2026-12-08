@@ -1,0 +1,24 @@
+{
+  "name": "capsid-www",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "turbo build",
+    "dev": "turbo dev",
+    "typecheck": "turbo typecheck",
+    "lint": "turbo lint",
+    "format": "turbo format",
+    "format:check": "turbo format:check",
+    "alchemy": "pnpm --filter @capsid/docs exec alchemy",
+    "plan:production": "pnpm alchemy plan --stage production",
+    "deploy:production": "pnpm alchemy deploy --stage production --yes",
+    "destroy:production": "pnpm alchemy destroy --stage production"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.13"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "packageManager": "pnpm@12.21.0"
+}
